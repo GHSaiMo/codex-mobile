@@ -15,7 +15,7 @@ func TestPatchBounds(t *testing.T) {
 	if json.Unmarshal(raw, &p) != nil {
 		t.Fatal("parse")
 	}
-	summary, _ := display(raw)
+	summary, _ := display(raw, "turn")
 	encoded, _ := json.Marshal(summary)
 	if !summary.Changes || strings.Contains(string(encoded), "private") || strings.Contains(string(encoded), "removed") {
 		t.Fatal("history disclosed diff")

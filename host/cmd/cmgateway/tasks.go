@@ -69,18 +69,21 @@ func (c *rpc) goal(thread string) (*objective, error) {
 	err := c.call("thread/goal/get", wire{"threadId": thread}, &out)
 	return out.Goal, err
 }
-func (c *rpc) details(thread string, full bool) (wire, error) {
-	if err := c.resume(thread); err != nil {
-		return nil, err
-	}
+
+// Opening the conversation already subscribes it. Another resume broadcasts
+// the current goal to existing listeners and can trigger a refresh loop.
+func (c *rpc) details(thread string, grant access) (wire, error) {
 	out := wire{}
 	args := wire{"threadId": thread}
 	if goal, err := c.goal(thread); err == nil {
 		out["goal"] = goal
 		out["goalsEnabled"] = true
+		if grant.Goals {
+			out["goalVersion"] = goalVersion(goal)
+		}
 	}
 	// The selected memory summary can describe work outside this conversation.
-	if full {
+	if grant.Scope == "*" {
 		var memory struct{ Summary string }
 		if c.call("thread/memory/read", args, &memory) == nil {
 			out["memory"] = memory.Summary

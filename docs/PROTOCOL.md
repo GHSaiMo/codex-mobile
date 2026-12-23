@@ -31,28 +31,34 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Send, steer, stop | POST /v1/action | turn/start, turn/steer, turn/interrupt |
 | Limited approvals and questions | GET /v1/events, POST /v1/action | item/commandExecution/requestApproval, item/tool/requestUserInput, serverRequest/resolved |
 | Read-only patch preview | GET /v1/changes | thread/items/read, replay of pending fileChange items on thread/resume |
+| Plan and default modes | GET /v1/events, POST /v1/action | collaborationMode/list, thread/settings/updated, turn/start, turn/plan/updated |
 | New project conversation | POST /v1/action | project/list, thread/start, turn/start |
 | Organize | POST /v1/action | thread/name/set, thread/archive, thread/unarchive |
 | Pending input | GET /v1/queue, POST /v1/action | thread/queue/list, add, update, delete, start |
 | Goal, selected memory and background task metrics | GET /v1/details | thread/goal/get, thread/memory/read, thread/backgroundTerminals/list |
+| Manage an authorized goal | POST /v1/action | thread/goal/get, thread/goal/set, thread/goal/clear |
 | Tools and account | GET /v1/library | model/list, account/rateLimits/read, mcpServerStatus/list, skills/list, plugin/installed, memory/status |
 | Schedule proposal | POST /v1/action | Fixed codex_app automation_update call in suggested_create mode |
 
 ## Consistency
 
-The foreground iPhone opens a newline-delimited JSON stream. The gateway subscribes before it fetches the latest page of twelve turns. It filters notifications by thread and forwards visible messages, selected activity summaries, text deltas and token usage. On completion the client reconciles the finished turn with history. Reconnecting reloads a snapshot. Earlier pages are merged by turn ID.
+The foreground iPhone opens a newline-delimited JSON stream. The gateway subscribes before it fetches the latest page of twelve turns. It filters notifications by thread and forwards visible messages, selected activity summaries, text deltas and token usage. The client batches completion events and reconciles finished turns from recent history without blocking incoming events. Reconnecting reloads a snapshot. Earlier pages are merged by turn ID.
 
 Mutations are serialized within a gateway process. The gateway checks the most recent turn before submitting a message and uses the expected turn ID for steering and the exact turn ID for interruption. Starting a new turn is a separate RPC after this check. Another client can still act in that interval. A queue submission may run immediately if the previous turn finishes in that interval. Queue edits compare the displayed entry with fresh data before submission. The server owns the queue.
 
 Request IDs are retained in memory for 15 minutes to catch repeats. A restart clears that cache. This does not guarantee exactly-once delivery. The iPhone avoids automatically retrying a write with an uncertain result. Check desktop history before submitting again. Creating a thread and sending its first message are separate operations, so a failure can leave an empty thread.
 
+Mode switching requires both collaboration presets. A mode change is part of starting a new turn and uses the server’s built-in instructions. The gateway checks the expected previous mode, preserving the current model and reasoning effort unless the user selects a different setting. Live step lists are transient. The client clears them when restoring a snapshot.
+
 ## Optional device permissions
 
-Each grant is independent of conversation scope and defaults to off. The panel restricts both grants to devices with conversation access. Removing a grant invalidates the event stream on its next delivery.
+Each grant is independent of conversation scope and defaults to off. The panel restricts these grants to devices with conversation access. Removing a grant invalidates the event stream on its next delivery.
 
 A review card corresponds to a pending server request. Without the review grant the phone receives a desktop reminder. For supported local commands the gateway exposes only the available single-use decisions. It filters session decisions, rule changes, network and additional permission prompts, nonlocal environments and secret questions. The phone sees the full eligible command and its working directory. A reply requires a fresh subscription to replay the same request, with matching server PID, thread, active turn, callback, displayed content and available choices. The gateway derives the RPC ID locally and waits for the resolution notification. A concurrent desktop decision can win the race. Resolution indicates that the request closed, with the outcome visible in subsequent activity.
 
 Patch preview requires a separate read grant. A request identifies a turn and item in the visible conversation. The gateway extracts only that file change from saved history or an outstanding change replayed by the server. It returns base names and bounded patch content, including rejected proposals. Each preview is limited to 80 files and 512 KiB of input text, with at most 128 KiB and 2,500 lines per file. The gateway never opens paths specified by the phone.
+
+Goal management is independent of read access. The gateway compares the displayed goal, budget and lifecycle state with a fresh read before changing them. The comparison and write are separate operations. New goals start paused and activation requires explicit confirmation. The service may keep a goal in the budget-limited state after an edit until the user starts it again. A paused goal does not necessarily interrupt a running turn. The details endpoint reads an already open conversation without resuming it because resume can broadcast a goal update to every subscriber.
 
 ## Version-specific behavior
 

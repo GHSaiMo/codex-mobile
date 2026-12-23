@@ -237,6 +237,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.Scope = a.Scope
 			ov.Review = a.Review
 			ov.Changes = a.Changes
+			ov.Goals = a.Goals
 		}
 		if ov.Scope != "*" {
 			ov.Cursor = ""

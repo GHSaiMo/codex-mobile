@@ -35,7 +35,7 @@ type rawTurn struct {
 	Error      *struct{ Message string }
 }
 
-func display(raw json.RawMessage) (entry, bool) {
+func display(raw json.RawMessage, turnID string) (entry, bool) {
 	var it struct {
 		ID, Type, Text, Status, Tool, Server, Name, Query, Phase string
 		Content                                                  json.RawMessage
@@ -48,23 +48,32 @@ func display(raw json.RawMessage) (entry, bool) {
 	switch it.Type {
 	case "userMessage":
 		var parts []struct {
-			Type, Text, Name string
-			ImageRef         *imageRef
+			Type, Text, Name, URL string
+			ImageRef              *imageRef
 		}
 		if json.Unmarshal(it.Content, &parts) != nil {
 			return entry{}, false
 		}
 		var lines []string
-		for _, p := range parts {
+		for index, p := range parts {
 			switch p.Type {
 			case "text":
 				lines = append(lines, p.Text)
 			case "skill", "mention":
 				lines = append(lines, p.Name)
 			case "image", "localImage":
-				if p.Type == "image" && p.ImageRef != nil && p.ImageRef.ItemID == it.ID && p.ImageRef.valid() {
+				if p.Type == "image" && p.ImageRef != nil && p.ImageRef.ItemID == it.ID && p.ImageRef.TurnID == turnID && p.ImageRef.valid() {
 					e.Images = append(e.Images, *p.ImageRef)
 					continue
+				}
+				// Small images can remain inline even with deferImages. The
+				// read endpoint indexes the original content array including text.
+				if p.Type == "image" && p.ImageRef == nil && len(p.URL) <= 14<<20 && (strings.HasPrefix(p.URL, "data:image/jpeg;base64,") || strings.HasPrefix(p.URL, "data:image/png;base64,")) {
+					ref := imageRef{TurnID: turnID, ItemID: it.ID, Index: index}
+					if ref.valid() {
+						e.Images = append(e.Images, ref)
+						continue
+					}
 				}
 				lines = append(lines, "[图片]")
 			case "audio", "localAudio":
@@ -112,7 +121,7 @@ func display(raw json.RawMessage) (entry, bool) {
 func (t rawTurn) view() turn {
 	v := turn{ID: t.ID, Status: t.Status, StartedAt: t.StartedAt, Items: []entry{}}
 	for _, it := range t.Items {
-		if e, ok := display(it); ok {
+		if e, ok := display(it, t.ID); ok {
 			v.Items = append(v.Items, e)
 		}
 	}
@@ -143,17 +152,13 @@ func (c *rpc) history(id, cursor string) (history, error) {
 	return h, nil
 }
 func (c *rpc) resume(tid string) error {
-	var res struct{ Thread struct{ ID string } }
-	if err := c.call("thread/resume", wire{"threadId": tid, "excludeTurns": true}, &res); err != nil {
-		return err
-	}
-	if res.Thread.ID != tid {
-		return errChanged
-	}
-	return nil
+	_, err := c.resumeSettings(tid)
+	return err
 }
 
 type action struct {
+	Goal                                                        *goalChange
+	Mode                                                        *modeChange
 	Reply                                                       *reviewReply
 	Images                                                      [][]byte
 	Skills                                                      []string
@@ -167,8 +172,17 @@ type response struct {
 }
 
 func (a action) validate() error {
+	if a.Mode != nil && (a.Kind != "start" || !validMode(a.Mode.From) || !validMode(a.Mode.To) || a.Mode.From == a.Mode.To) {
+		return errInput
+	}
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
+	}
+	if a.Kind == "goal" || a.Goal != nil {
+		if a.Kind != "goal" || a.Goal == nil || a.Thread == "" || a.Turn != "" || a.Model != "" || a.Effort != "" || a.Text != "" || a.Entry != "" || a.Version != "" || a.Project != "" || len(a.Images) > 0 || len(a.Skills) > 0 || a.Reply != nil || a.Schedule != nil || !a.Goal.valid() {
+			return errInput
+		}
+		return nil
 	}
 	if a.Kind == "review" || a.Reply != nil {
 		if a.Kind != "review" || a.Reply == nil || len(a.Reply.ID) != 64 || len(a.Reply.Version) != 64 || a.Thread == "" || a.Turn == "" || a.Text != "" || a.Model != "" || a.Project != "" || a.Schedule != nil || len(a.Images) > 0 || len(a.Skills) > 0 || a.Entry != "" || a.Version != "" || a.Effort != "" {
@@ -282,6 +296,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if g.access(device) != a || !a.permits(req.Thread) {
 		return reply, errDenied
 	}
+	if req.Kind == "goal" && !a.Goals {
+		return reply, errDenied
+	}
 	if req.Kind == "review" && !a.Review {
 		return reply, errDenied
 	}
@@ -299,6 +316,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if !g.claim("request:" + req.RequestID) {
 		return reply, errChanged
 	}
+	if req.Kind == "goal" {
+		return g.updateObjective(c, device, a, req)
+	}
 	if req.Kind == "review" {
 		return g.answer(c, device, a, req)
 	}
@@ -315,6 +335,7 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if err != nil {
 		return reply, err
 	}
+	var mode wire
 	if req.Kind == "create" {
 		var ps struct{ Data []projectRecord }
 		if err = c.call("project/list", wire{"limit": 80}, &ps); err != nil {
@@ -338,8 +359,18 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		}
 		req.Thread = created.Thread.ID
 	} else {
-		if err = c.resume(req.Thread); err != nil {
-			return reply, err
+		if req.Mode != nil && !c.supportsModes() {
+			return reply, errChanged
+		}
+		settings, e := c.resumeSettings(req.Thread)
+		if e != nil {
+			return reply, e
+		}
+		if req.Mode != nil {
+			mode, err = req.modeParams(settings)
+			if err != nil {
+				return reply, err
+			}
 		}
 		var latest struct{ Data []rawTurn }
 		if err = c.call("thread/turns/list", wire{"threadId": req.Thread, "itemsView": "notLoaded", "limit": 1, "sortDirection": "desc"}, &latest); err != nil {
@@ -378,10 +409,12 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		reply.Turn = confirmation.TurnID
 		return reply, nil
 	}
-	if req.Model != "" {
+	if mode != nil {
+		params["collaborationMode"] = mode
+	} else if req.Model != "" {
 		params["model"] = req.Model
 	}
-	if req.Effort != "" {
+	if mode == nil && req.Effort != "" {
 		params["effort"] = req.Effort
 	}
 	var started struct{ Turn struct{ ID string } }
@@ -473,7 +506,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	} else if r.URL.Path == "/v1/queue" {
 		value, err = c.queue(id)
 	} else if r.URL.Path == "/v1/details" {
-		value, err = c.details(id, a.Scope == "*")
+		value, err = c.details(id, a)
 	} else {
 		value, err = c.history(id, r.URL.Query().Get("cursor"))
 	}

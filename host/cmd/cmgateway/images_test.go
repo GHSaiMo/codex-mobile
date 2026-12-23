@@ -43,7 +43,7 @@ func TestPhotoValidation(t *testing.T) {
 	}
 }
 func TestPhotoHistory(t *testing.T) {
-	e, ok := display(json.RawMessage(`{"type":"userMessage","id":"m","content":[{"type":"image","imageRef":{"turnId":"t","itemId":"m","index":2}},{"type":"localImage","path":"/tmp/confidential.png"},{"type":"image","url":"https://example.invalid"}]}`))
+	e, ok := display(json.RawMessage(`{"type":"userMessage","id":"m","content":[{"type":"image","imageRef":{"turnId":"t","itemId":"m","index":2}},{"type":"localImage","path":"/tmp/confidential.png"},{"type":"image","url":"https://example.invalid"}]}`), "t")
 	if !ok || len(e.Images) != 1 || e.Images[0].Index != 2 {
 		t.Fatal("missing reference")
 	}
@@ -53,6 +53,27 @@ func TestPhotoHistory(t *testing.T) {
 	}
 }
 
+func TestInlineHistoryIndex(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
+		t.Fatal(err)
+	}
+	inline := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	raw, _ := json.Marshal(wire{"type": "userMessage", "id": "item", "content": []wire{
+		{"type": "text", "text": "sample"},
+		{"type": "image", "url": inline},
+		{"type": "image", "url": "https://example.invalid"},
+		{"type": "image", "imageRef": wire{"itemId": "item", "turnId": "other", "index": 3}},
+	}})
+	entry, ok := display(raw, "turn")
+	if !ok || len(entry.Images) != 1 || entry.Images[0].Index != 1 || entry.Images[0].TurnID != "turn" || entry.Images[0].ItemID != "item" {
+		t.Fatal("inline image index")
+	}
+	encoded, _ := json.Marshal(entry)
+	if strings.Contains(string(encoded), "base64") || strings.Contains(string(encoded), "example.invalid") {
+		t.Fatal("raw image forwarded")
+	}
+}
 func TestLoadSavedPhoto(t *testing.T) {
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 3, 3)), nil); err != nil {

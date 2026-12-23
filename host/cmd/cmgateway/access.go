@@ -9,9 +9,9 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
-	Scope           string
-	Review, Changes bool
-	Account         string
+	Scope                  string
+	Review, Changes, Goals bool
+	Account                string
 }
 
 func (a access) permits(thread string) bool {
@@ -27,10 +27,12 @@ func (g *gateway) access(id string) access {
 	}
 	return access{}
 }
-func (g *gateway) setAccess(id, scope string) error { return g.grantAccess(id, scope, false, false) }
-func (g *gateway) grantAccess(id, scope string, review, changes bool) error {
-	a := access{Scope: scope, Review: review && scope != "", Changes: changes && scope != ""}
-	if scope != "" {
+func (g *gateway) setAccess(id, scope string) error { return g.grantAccess(id, access{Scope: scope}) }
+func (g *gateway) grantAccess(id string, a access) error {
+	scope := a.Scope
+	if scope == "" {
+		a = access{}
+	} else {
 		ov := g.overview()
 		if !ov.desktop || ov.account == "" {
 			return errors.New("no shared desktop")

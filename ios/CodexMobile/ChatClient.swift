@@ -17,7 +17,14 @@ struct ChatPage: Decodable {
   let turns: [ChatTurn]
   let cursor: String
 }
+struct ChatSettings: Decodable, Equatable {
+  let mode, model, effort: String
+}
+struct ModeChange: Encodable { let from, to: String }
 struct ChatEvent: Decodable {
+  let settings: ChatSettings?
+  let canSwitchMode: Bool?
+  let steps: [PlanStep]?
   let kind: String
   let history: ChatPage?
   let turn: ChatTurn?
@@ -42,6 +49,8 @@ struct Mutation: Encodable {
   var skills: [String] = []
   var images: [Data] = []
   var reply: ReviewReply? = nil
+  var mode: ModeChange? = nil
+  var goal: GoalMutation? = nil
   let requestId = UUID().uuidString
 }
 struct Receipt: Decodable { let thread, turn: String }
@@ -107,6 +116,27 @@ final class Conversation: ObservableObject {
   @Published var photos: [PhotoDraft] = []
   @Published var importing = false
   @Published var selectedSkills: [Resource] = []
+  @Published var settings: ChatSettings?
+  @Published var canSwitchMode = false
+  @Published var proposedMode: String?
+  @Published var steps: [String: [PlanStep]] = [:]
+  var effectiveMode: String { proposedMode ?? settings?.mode ?? "" }
+  var modelLabel: String {
+    if !model.isEmpty { return effort.isEmpty ? model : model + " · " + effort }
+    if let s = settings, !s.model.isEmpty { return s.model }
+    return chat.model.flatMap { $0.isEmpty ? nil : $0 } ?? "默认模型"
+  }
+  func changeMode() {
+    guard canSwitchMode, streaming, !live, !busy, let current = settings?.mode,
+      ["plan", "default"].contains(current)
+    else { return }
+    let next = effectiveMode == "plan" ? "default" : "plan"
+    proposedMode = next == current ? nil : next
+  }
+  private func updateSettings(_ s: ChatSettings?) {
+    if let s, s.mode == proposedMode { proposedMode = nil }
+    settings = s
+  }
   @Published var model = ""
   @Published var effort = ""
   @Published var usage: Int?
@@ -153,11 +183,20 @@ final class Conversation: ObservableObject {
         reviews = []
         awaiting = []
         canReadChanges = event.canReadChanges == true
+        canSwitchMode = event.canSwitchMode == true
+        updateSettings(event.settings)
+        steps = [:]
         apply(history)
         streaming = true
         denied = false
         queueRevision += 1
         detailsRevision += 1
+      }
+    case "settings": updateSettings(event.settings)
+    case "plan":
+      if let id = event.turnId, id == current, let items = event.steps {
+        steps[id] = items
+        revision += 1
       }
     case "review":
       guard let r = event.review, live, r.turn == current else { return }
@@ -214,37 +253,63 @@ final class Conversation: ObservableObject {
     default: break
     }
   }
-  func subscribe() async {
-    defer {
-      streaming = false
-      reviews = []
-      awaiting = []
+  private var reconciliation: Task<Void, Never>?
+  private var subscriptionID = UUID()
+
+  // Merge completed turns in one read after a burst. Keep the event reader
+  // free to receive new text, requests or a desktop interruption meanwhile.
+  private func scheduleHistoryRefresh() {
+    reconciliation?.cancel()
+    reconciliation = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+      guard let self, streaming, !denied else { return }
+      guard let page = try? await API.history(device, chat.id), !Task.isCancelled, streaming,
+        !denied
+      else { return }
+      var changed = false
+      for settled in page.turns where settled.status != "inProgress" {
+        guard let i = turns.lastIndex(where: { $0.id == settled.id }),
+          turns[i].status != "inProgress", turns[i] != settled
+        else { continue }
+        turns[i] = settled
+        changed = true
+      }
+      if changed { revision += 1 }
     }
+  }
+  private func disconnected() {
+    reconciliation?.cancel()
+    reconciliation = nil
+    streaming = false
+    reviews = []
+    awaiting = []
+  }
+  func subscribe() async {
+    let serial = UUID()
+    subscriptionID = serial
+    disconnected()
+    defer { if serial == subscriptionID { disconnected() } }
     var retry = 0
-    while !Task.isCancelled {
+    while !Task.isCancelled && serial == subscriptionID {
       do {
         try await API.events(device, chat.id) { event in
+          guard serial == subscriptionID, !Task.isCancelled else { return }
           self.receive(event)
           if event.kind == "snapshot" {
             retry = 0
             self.error = nil
           }
           if let finished = event.turn, finished.status != "inProgress" {
-            // Reconcile only this turn. Other desktop events stay queued on the stream.
-            if let page = try? await API.history(device, chat.id),
-              let settled = page.turns.first(where: {
-                $0.id == finished.id && $0.status != "inProgress"
-              }),
-              let i = turns.lastIndex(where: { $0.id == finished.id })
-            {
-              turns[i] = settled
-              revision += 1
-            }
+            scheduleHistoryRefresh()
           }
         }
       } catch let e as LinkFailure where e == .denied || e == .revoked {
+        guard serial == subscriptionID else { return }
         self.error = e.localizedDescription
         denied = true
+        steps = [:]
+        settings = nil
+        proposedMode = nil
         canReadChanges = false
         turns = []
         cursor = ""
@@ -254,12 +319,11 @@ final class Conversation: ObservableObject {
         photos = []
         return
       } catch {
-        if Task.isCancelled { return }
+        if Task.isCancelled || serial != subscriptionID { return }
         self.error = "连接中断，正在恢复…"
       }
-      streaming = false
-      reviews = []
-      awaiting = []
+      guard serial == subscriptionID else { return }
+      disconnected()
       retry = min(retry + 1, 5)
       try? await Task.sleep(for: .seconds(retry))
     }
@@ -276,11 +340,19 @@ final class Conversation: ObservableObject {
     let prev = current
     let msg = draft
     let sentPhotoIDs = Set(photos.map(\.id))
+    var mode: ModeChange?
+    if kind == "start", let next = proposedMode {
+      guard let from = settings?.mode, canSwitchMode, ["plan", "default"].contains(from) else {
+        error = LinkFailure.changed.localizedDescription
+        return
+      }
+      mode = ModeChange(from: from, to: next)
+    }
     let request = Mutation(
       kind: kind, thread: chat.id, turn: prev, text: kind == "interrupt" ? "" : text,
       model: kind == "start" ? model : "", effort: kind == "start" ? effort : "",
       skills: kind == "interrupt" ? [] : selectedSkills.map(\.id),
-      images: kind == "interrupt" ? [] : photos.map(\.data))
+      images: kind == "interrupt" ? [] : photos.map(\.data), mode: mode)
     busy = true
     error = nil
     defer { busy = false }
@@ -288,6 +360,15 @@ final class Conversation: ObservableObject {
       let ok = try await API.mutate(device, request)
       guard ok.thread == chat.id, kind == "start" || ok.turn == prev else {
         throw LinkFailure.changed
+      }
+      if let mode {
+        if let s = settings, s.mode == mode.from {
+          updateSettings(
+            ChatSettings(
+              mode: mode.to, model: request.model.isEmpty ? s.model : request.model,
+              effort: request.effort.isEmpty ? s.effort : request.effort))
+        }
+        proposedMode = nil
       }
       if kind != "interrupt" { photos.removeAll { sentPhotoIDs.contains($0.id) } }
       if kind != "interrupt" && draft == msg {

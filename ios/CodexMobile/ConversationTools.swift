@@ -27,6 +27,7 @@ struct ChatDetails: Decodable {
   let tasks: [BackgroundTask]?
   let goal: Goal?
   let goalsEnabled: Bool?
+  let goalVersion: String?
   let memory: String?
 }
 
@@ -161,10 +162,15 @@ struct ThreadTasks: View {
   @ObservedObject var chat: Conversation
   @Environment(\.dismiss) private var dismiss
   @State private var details: ChatDetails?
+  @State private var draft: GoalDraft?
+  @State private var decision: GoalMutation?
+  @State private var actionError: String?
+  @State private var saving = false
   @State private var error: String?
   var body: some View {
     NavigationStack {
       List {
+        if let actionError { Text(actionError).foregroundStyle(.orange) }
         if let error { Text(error).foregroundStyle(.orange) }
         if let details {
           if details.goalsEnabled == true {
@@ -180,6 +186,12 @@ struct ThreadTasks: View {
                     .time(pattern: .hourMinuteSecond)))
               } else {
                 Label("当前对话未设置目标", systemImage: "target").foregroundStyle(.secondary)
+              }
+              if let version = details.goalVersion {
+                GoalControls(
+                  goal: details.goal, version: version, draft: $draft, decision: $decision
+                )
+                .disabled(saving || chat.busy || !chat.streaming)
               }
             }
           }
@@ -214,6 +226,21 @@ struct ThreadTasks: View {
       .navigationTitle("任务与记忆").navigationBarTitleDisplayMode(.inline)
       .toolbar { Button("完成") { dismiss() } }
       .refreshable { await refresh() }
+      .confirmationDialog(
+        decision?.question ?? "确认更改？",
+        isPresented: Binding(get: { decision != nil }, set: { if !$0 { decision = nil } }),
+        titleVisibility: .visible, presenting: decision
+      ) { request in
+        if request.operation == "clear" {
+          Button("确认移除", role: .destructive) { Task { await perform(request) } }
+        } else {
+          Button("确认更改") { Task { await perform(request) } }
+        }
+        Button("取消", role: .cancel) {}
+      }
+      .sheet(item: $draft) { d in
+        GoalEditor(draft: d) { request in try await changeGoal(request) }
+      }
       .task(id: chat.detailsRevision) { await refresh() }
       .onChange(of: chat.denied) { _, value in
         if value {
@@ -221,7 +248,25 @@ struct ThreadTasks: View {
           dismiss()
         }
       }
-    }.presentationDetents([.medium, .large])
+    }.presentationDetents(details?.goalVersion == nil ? [.medium, .large] : [.large])
+  }
+  func perform(_ request: GoalMutation) async {
+    do { try await changeGoal(request) } catch { actionError = error.localizedDescription }
+  }
+  func changeGoal(_ request: GoalMutation) async throws {
+    guard chat.streaming, !chat.busy, !saving, !chat.denied, request.version == details?.goalVersion
+    else { throw LinkFailure.changed }
+    chat.busy = true
+    saving = true
+    actionError = nil
+    defer {
+      chat.busy = false
+      saving = false
+      chat.detailsRevision += 1
+    }
+    let receipt = try await API.mutate(
+      chat.device, Mutation(kind: "goal", thread: chat.chat.id, goal: request))
+    guard receipt.thread == chat.chat.id else { throw LinkFailure.unknown }
   }
   func refresh() async {
     do {

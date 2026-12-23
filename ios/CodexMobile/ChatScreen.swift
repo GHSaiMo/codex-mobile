@@ -24,7 +24,7 @@ struct ChatScreen: View {
   var body: some View {
     ScrollViewReader { scroll in
       ScrollView {
-        VStack(spacing: 14) {
+        LazyVStack(spacing: 14) {
           if !chat.cursor.isEmpty {
             Button {
               let first = chat.turns.first?.id
@@ -42,7 +42,7 @@ struct ChatScreen: View {
           ForEach(chat.turns) { turn in
             TurnBlock(
               preview: { opened = $0 }, viewChanges: { patch = $0 },
-              canReadChanges: chat.canReadChanges, turn: turn
+              canReadChanges: chat.canReadChanges, steps: chat.steps[turn.id] ?? [], turn: turn
             ).equatable().id(turn.id)
           }
           ForEach(chat.reviews) { prompt in
@@ -245,6 +245,13 @@ struct ChatScreen: View {
       if let error = chat.error {
         Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal)
       }
+      if let mode = chat.proposedMode, !chat.live {
+        HStack {
+          Text(mode == "plan" ? "发送后，电脑和手机都将使用计划模式。" : "发送后，电脑和手机都将使用默认模式。")
+          Spacer()
+          Button("撤销") { chat.proposedMode = nil }.disabled(chat.busy)
+        }.font(.footnote).foregroundStyle(Color.indigo).padding(.horizontal, 16)
+      }
       if chat.live && !chat.draft.isEmpty && chat.queue != nil && chat.photos.isEmpty {
         HStack(spacing: 14) {
           Label("排队至下一轮", systemImage: "text.badge.plus")
@@ -272,17 +279,33 @@ struct ChatScreen: View {
           Button {
             chooseModel = true
           } label: {
-            Text(
-              chat.model.isEmpty
-                ? (chat.chat.model.flatMap { $0.isEmpty ? nil : $0 } ?? "默认模型")
-                : chat.model + " · " + chat.effort
-            )
-            .font(.subheadline.weight(.medium)).foregroundStyle(Color.blue)
-            .padding(.horizontal, 12).frame(height: 34).background(
-              .blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 10)
-            )
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.blue.opacity(0.25)))
-          }.disabled(!full || chat.live).accessibilityLabel("选择模型")
+            Text(chat.modelLabel)
+              .font(.subheadline.weight(.medium)).foregroundStyle(Color.blue)
+              .padding(.horizontal, 12).frame(height: 34).background(
+                .blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 10)
+              )
+              .overlay(RoundedRectangle(cornerRadius: 10).stroke(.blue.opacity(0.25)))
+          }.disabled(!full || chat.live || chat.busy).accessibilityLabel("选择模型")
+          if chat.canSwitchMode, ["plan", "default"].contains(chat.settings?.mode ?? "") {
+            let plan = chat.effectiveMode == "plan"
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              chat.changeMode()
+            } label: {
+              Label(plan ? "计划" : "默认", systemImage: plan ? "checklist" : "bolt")
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 11).frame(height: 34)
+                .foregroundStyle(plan ? Color.indigo : Color.primary)
+                .background(
+                  plan ? Color.indigo.opacity(0.11) : Color(uiColor: .secondarySystemBackground),
+                  in: RoundedRectangle(cornerRadius: 10)
+                )
+                .overlay(
+                  RoundedRectangle(cornerRadius: 10).stroke(
+                    plan ? Color.indigo.opacity(0.25) : Color.clear))
+            }.buttonStyle(.plain).disabled(chat.live || chat.busy || !chat.streaming)
+              .accessibilityIdentifier("chat.mode").accessibilityHint("轻点切换。发送下一条消息时，同步更改电脑上的会话模式。")
+          }
           if full {
             ForEach(chat.selectedSkills) { skill in
               Button {
@@ -361,8 +384,9 @@ struct TurnBlock: View, Equatable {
   let preview: (ChatImageRef) -> Void
   let viewChanges: (ChangeReference) -> Void
   let canReadChanges: Bool
+  let steps: [PlanStep]
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.turn == rhs.turn && lhs.canReadChanges == rhs.canReadChanges
+    lhs.turn == rhs.turn && lhs.canReadChanges == rhs.canReadChanges && lhs.steps == rhs.steps
   }
   let turn: ChatTurn
   var body: some View {
@@ -409,6 +433,7 @@ struct TurnBlock: View, Equatable {
           }
         }
       }
+      if !steps.isEmpty { StepPlanCardView(steps: steps, running: turn.status == "inProgress") }
       if turn.status == "inProgress" {
         HStack {
           ProgressView().controlSize(.mini)

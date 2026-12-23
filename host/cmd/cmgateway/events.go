@@ -11,6 +11,8 @@ type notification struct {
 	Method string
 	Params struct {
 		reviewFields
+		ThreadSettings                  threadSettings
+		Plan                            []planStep
 		ThreadID, TurnID, ItemID, Delta string
 		Turn                            rawTurn
 		Item                            json.RawMessage
@@ -50,7 +52,7 @@ func (n notification) event(thread string) wire {
 			return wire{"kind": "turn", "turn": p.Turn.view()}
 		}
 	case "item/started", "item/completed":
-		if item, ok := display(p.Item); ok && p.TurnID != "" {
+		if item, ok := display(p.Item, p.TurnID); ok && p.TurnID != "" {
 			return wire{"kind": "item", "turnId": p.TurnID, "item": item}
 		}
 	case "item/agentMessage/delta", "item/plan/delta":
@@ -62,6 +64,10 @@ func (n notification) event(thread string) wire {
 			role = "plan"
 		}
 		return wire{"kind": "delta", "turnId": p.TurnID, "item": entry{ID: p.ItemID, Role: role, Text: p.Delta}}
+	case "thread/settings/updated":
+		return wire{"kind": "settings", "settings": p.ThreadSettings.visible()}
+	case "turn/plan/updated":
+		return planEvent(p.TurnID, p.Plan)
 	case "thread/tokenUsage/updated":
 		return wire{"kind": "usage", "tokens": p.TokenUsage.Last.TotalTokens, "window": p.TokenUsage.ModelContextWindow}
 	case "thread/queue/changed":
@@ -83,8 +89,13 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		if n.Method == "account/updated" {
 			stale = true
 		}
+		if n.Method == "turn/plan/updated" || n.Method == "thread/settings/updated" {
+			if e := n.event(tid); e != nil {
+				early = append(early, e)
+			}
+		}
 		if n.Method == "item/started" && n.Params.ThreadID == tid {
-			if file, ok := display(n.Params.Item); ok && file.Changes && n.Params.TurnID != "" {
+			if file, ok := display(n.Params.Item, n.Params.TurnID); ok && file.Changes && n.Params.TurnID != "" {
 				early = append(early, n.event(tid))
 			}
 		}
@@ -92,7 +103,9 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			early = append(early, e)
 		}
 	}
-	if err := c.resume(tid); err != nil {
+	supports := c.supportsModes()
+	settings, err := c.resumeSettings(tid)
+	if err != nil {
 		fail(w, err)
 		return
 	}
@@ -116,7 +129,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
 		return json.NewEncoder(w).Encode(event) == nil && controller.Flush() == nil
 	}
-	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes}) {
+	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes, "settings": settings.visible(), "canSwitchMode": supports}) {
 		return
 	}
 	for _, e := range early {

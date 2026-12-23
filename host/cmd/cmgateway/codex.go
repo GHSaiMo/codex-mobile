@@ -29,6 +29,7 @@ type Overview struct {
 	desktop  bool
 	account  string
 	Scope    string `json:"scope"`
+	Goals    bool   `json:"goals"`
 	Changes  bool   `json:"changes"`
 	Review   bool   `json:"review"`
 	Cursor   string `json:"cursor,omitempty"`

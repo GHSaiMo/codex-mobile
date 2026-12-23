@@ -4,7 +4,7 @@
 
 An experimental, unofficial iPhone companion for Codex on macOS. Pair with your Mac over a trusted local network to see projects, recent conversations and which conversations are running.
 
-**Version 0.2** adds paged conversation history, live output, sending, steering an active turn and interrupting it. Pairing grants overview access by default. A separate permission on the Mac enables chat control. The Mac can separately enable limited mobile approvals and read-only patch previews.
+**Version 0.2** adds paged conversation history, live output, sending, steering an active turn and interrupting it. Pairing grants overview access by default. A separate permission on the Mac enables chat control. The Mac can separately enable limited mobile approvals, read-only patch previews and goal management.
 
 ## How it works
 
@@ -58,6 +58,7 @@ The following options are off by default, including for existing devices with fu
 
 - **允许一次性命令审批及回答问题** lets the phone answer supported questions and review a pending local command. Open **查看详情** to check the full command, working directory and reason. Confirming **仅允许这一次** may run the command outside the sandbox. The desktop can resolve the request while you are reviewing it.
 - **允许只读预览文件改动** lets the phone read file names and patches from the conversation. They can include sensitive code. Tap a change to inspect it. Rejected patches are labeled and large previews are limited.
+- **允许管理会话目标与预算** lets the phone draft a paused goal, change the objective or token budget, activate or pause it, and remove an inactive goal. Activation can start more work on the host. Token usage may exceed the threshold before the server reports a limit.
 
 **Only grant control to a trusted device.** A message can cause Codex to run commands, call tools or edit files under the conversation’s current permissions. Restricting control to one chat does not sandbox its tools. The phone can see sensitive content in messages. Choose **仅概览** to withdraw control, or **撤销访问** to unpair.
 
@@ -65,6 +66,7 @@ Open a conversation and use the arrow to send. While it is running, enter text t
 
 ### 5. Work with an active conversation
 
+- On compatible builds the chip beside the model switches between the default and plan modes. The selection is local until your next message starts a turn. The selected mode then applies to the shared desktop conversation. When Codex reports a step list, tap its progress indicator to expand or collapse it.
 - The curved arrow steers the running turn. **加入队列** submits a separate message for a later turn. The desktop can automatically run it when the current turn ends. Edit a plain-text entry with the pencil or remove it with the cross. Rich entries keep their original attachments and references.
 - In an existing chat, choose **更多操作 → 从相册选择** to attach up to three photos to a new turn or a steering message. The app resizes each to a maximum of 1600 pixels on its longest edge and sends a JPEG. Tap **查看图片** on a supported historical image to load it. The text queue is hidden while attaching photos.
 - Open **更多操作 → 任务与记忆** for the conversation goal and background task counts. With full access, this page can include a memory summary selected for the thread.
