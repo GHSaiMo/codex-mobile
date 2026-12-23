@@ -11,11 +11,12 @@ import (
 
 type wire map[string]any
 type entry struct {
-	Images []imageRef `json:"images,omitempty"`
-	ID     string     `json:"id"`
-	Role   string     `json:"role"`
-	Text   string     `json:"text"`
-	Status string     `json:"status,omitempty"`
+	Changes bool       `json:"changes,omitempty"`
+	Images  []imageRef `json:"images,omitempty"`
+	ID      string     `json:"id"`
+	Role    string     `json:"role"`
+	Text    string     `json:"text"`
+	Status  string     `json:"status,omitempty"`
 }
 type turn struct {
 	ID        string  `json:"id"`
@@ -83,7 +84,18 @@ func display(raw json.RawMessage) (entry, bool) {
 	case "webSearch":
 		e.Text = "搜索网页"
 	case "fileChange":
-		e.Text = fmt.Sprintf("修改 %d 个文件", len(it.Changes))
+		e.Changes = len(it.Changes) > 0
+		e.Text = fmt.Sprintf("%d 个文件改动", len(it.Changes))
+		switch it.Status {
+		case "declined":
+			e.Text += " · 已拒绝"
+		case "failed":
+			e.Text += " · 未应用"
+		case "inProgress":
+			e.Text += " · 处理中"
+		case "completed":
+			e.Text += " · 已应用"
+		}
 	case "mcpToolCall":
 		e.Text = it.Server + " · " + it.Tool
 	case "dynamicToolCall":
@@ -142,6 +154,7 @@ func (c *rpc) resume(tid string) error {
 }
 
 type action struct {
+	Reply                                                       *reviewReply
 	Images                                                      [][]byte
 	Skills                                                      []string
 	Schedule                                                    *suggestion
@@ -156,6 +169,12 @@ type response struct {
 func (a action) validate() error {
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
+	}
+	if a.Kind == "review" || a.Reply != nil {
+		if a.Kind != "review" || a.Reply == nil || len(a.Reply.ID) != 64 || len(a.Reply.Version) != 64 || a.Thread == "" || a.Turn == "" || a.Text != "" || a.Model != "" || a.Project != "" || a.Schedule != nil || len(a.Images) > 0 || len(a.Skills) > 0 || a.Entry != "" || a.Version != "" || a.Effort != "" {
+			return errInput
+		}
+		return nil
 	}
 	if len(a.Images) > 0 {
 		if len(a.Images) > 3 || (a.Kind != "start" && a.Kind != "steer") {
@@ -263,6 +282,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if g.access(device) != a || !a.permits(req.Thread) {
 		return reply, errDenied
 	}
+	if req.Kind == "review" && !a.Review {
+		return reply, errDenied
+	}
 	if len(req.Skills) > 0 && a.Scope != "*" {
 		return reply, errDenied
 	}
@@ -274,8 +296,11 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		return reply, err
 	}
 	defer c.ws.Close()
-	if !g.claim(req.RequestID) {
+	if !g.claim("request:" + req.RequestID) {
 		return reply, errChanged
+	}
+	if req.Kind == "review" {
+		return g.answer(c, device, a, req)
 	}
 	if req.Kind == "schedule" {
 		return g.propose(c, device, a, req)
@@ -392,6 +417,10 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		jsonOut(w, result)
 		return
 	}
+	if r.URL.Path == "/v1/changes" && !a.Changes {
+		fail(w, errDenied)
+		return
+	}
 	id := r.URL.Query().Get("thread")
 	if r.URL.Path == "/v1/library" || r.URL.Path == "/v1/threads" {
 		if a.Scope != "*" {
@@ -437,6 +466,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			return
 		}
 		value, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
+	} else if r.URL.Path == "/v1/changes" {
+		value, err = c.readChanges(id, r.URL.Query().Get("turn"), r.URL.Query().Get("item"))
 	} else if r.URL.Path == "/v1/image" {
 		value, err = c.readImage(id, r.URL.Query())
 	} else if r.URL.Path == "/v1/queue" {

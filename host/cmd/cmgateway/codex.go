@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,12 +23,14 @@ type Overview struct {
 	Connected bool      `json:"connected"`
 	Projects  []Project `json:"projects"`
 	Chats     []Chat    `json:"chats"`
-	// Local diagnostics only. Neither PIDs nor filesystem paths go to the phone.
+	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
 	pid      int
 	endpoint string
 	desktop  bool
 	account  string
 	Scope    string `json:"scope"`
+	Changes  bool   `json:"changes"`
+	Review   bool   `json:"review"`
 	Cursor   string `json:"cursor,omitempty"`
 	roots    []projectRecord
 }
@@ -44,9 +47,10 @@ type Chat struct {
 	Model   string `json:"model"`
 }
 type rpc struct {
-	ws  *websocket.Conn
-	n   int
-	pid int
+	observe func(notification)
+	ws      *websocket.Conn
+	n       int
+	pid     int
 }
 
 func (c *rpc) call(method string, params, result any) error {
@@ -63,15 +67,27 @@ func (c *rpc) call(method string, params, result any) error {
 	}
 	for {
 		var env struct {
-			ID     int
+			ID     json.RawMessage
 			Method string
+			Params json.RawMessage
 			Error  json.RawMessage
 			Result json.RawMessage
 		}
 		if err := c.ws.ReadJSON(&env); err != nil {
 			return err
 		}
-		if env.Method != "" || env.ID != c.n {
+		if env.Method != "" {
+			if c.observe != nil {
+				var n notification
+				n.Method = env.Method
+				n.ID = env.ID
+				if json.Unmarshal(env.Params, &n.Params) == nil {
+					c.observe(n)
+				}
+			}
+			continue
+		}
+		if string(env.ID) != strconv.Itoa(c.n) {
 			continue
 		}
 		if len(env.Error) > 0 {

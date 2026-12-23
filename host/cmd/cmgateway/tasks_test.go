@@ -103,13 +103,13 @@ func TestPreviewOnly(t *testing.T) {
 	}
 	defer ws.Close()
 	c := rpc{ws: ws}
-	grant := access{"*", "owner"}
+	grant := access{Scope: "*", Account: "owner"}
 	g := gateway{peers: []device{{ID: "device", Access: grant}}}
 	a := action{Kind: "schedule", Thread: "one", RequestID: random(16), Text: "check", Schedule: &suggestion{Name: "Review", Frequency: "weekly", Weekday: 1, Interval: 1}}
 	if a.validate() != nil {
 		t.Fatal("schedule validation")
 	}
-	if _, e = g.propose(&c, "device", access{"one", "owner"}, a); e != errDenied {
+	if _, e = g.propose(&c, "device", access{Scope: "one", Account: "owner"}, a); e != errDenied {
 		t.Fatal("scoped proposal")
 	}
 	if _, e = g.propose(&c, "device", grant, a); e != nil {
@@ -117,7 +117,7 @@ func TestPreviewOnly(t *testing.T) {
 	}
 }
 func TestChatManagementRequiresFullAccess(t *testing.T) {
-	grant := access{"one", "owner"}
+	grant := access{Scope: "one", Account: "owner"}
 	g := gateway{peers: []device{{ID: "phone", Access: grant}}}
 	for _, kind := range []string{"archive", "unarchive", "rename"} {
 		a := action{Kind: kind, Thread: "one", RequestID: random(16)}

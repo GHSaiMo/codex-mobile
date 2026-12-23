@@ -28,7 +28,7 @@ xcodebuild -project ios/CodexMobile.xcodeproj -scheme CodexMobile \
 
 For a device, use [local signing overrides](ios/Local.xcconfig.example). The optional signed-in profile test is skipped by default. Setting `CM_TEST_SIGNED_IN_GUI=yes` launches a second desktop profile that uses the current account. It requires an installed gateway and a compatible desktop app.
 
-To check same-turn operation on a compatible desktop, use a disposable conversation and a paired test simulator. Grant access to that conversation only. Start a harmless wait from the desktop, steer it from the phone and compare the turn ID and final answer. In a separate turn check reconnect and interrupt. Also verify pagination, incremental text and withdrawal of access. Keep the evidence local.
+To check same-turn operation on a compatible desktop, use a disposable conversation and a paired test simulator. Grant access to that conversation only. Start a harmless wait from the desktop, steer it from the phone and compare the turn ID and final answer. In a separate turn check reconnect and interrupt. Also verify pagination, incremental text and withdrawal of access. Keep the evidence local. For optional grants, check that an existing pairing has neither permission, a late join replays pending prompts, a desktop resolution removes the mobile card and an outdated response fails. Use an isolated server with synthetic model responses for approval and file-change tests.
 
 ## Before sharing
 

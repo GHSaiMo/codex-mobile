@@ -99,7 +99,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 			g.offer = grant{}
 			g.mu.Unlock()
 		case "access":
-			if g.setAccess(r.PostFormValue("id"), r.PostFormValue("scope")) != nil {
+			if g.grantAccess(r.PostFormValue("id"), r.PostFormValue("scope"), r.PostFormValue("review") == "once", r.PostFormValue("changes") == "read") != nil {
 				http.Error(w, "请刷新后重新选择已连接的桌面对话", 409)
 				return
 			}

@@ -7,8 +7,10 @@ import (
 )
 
 type notification struct {
+	ID     json.RawMessage
 	Method string
 	Params struct {
+		reviewFields
 		ThreadID, TurnID, ItemID, Delta string
 		Turn                            rawTurn
 		Item                            json.RawMessage
@@ -17,6 +19,24 @@ type notification struct {
 			ModelContextWindow int64
 		}
 	}
+}
+
+// Ignore unfamiliar payload shapes without dropping the event stream.
+// Discard the whole payload on a type error, especially for approval requests.
+func (n *notification) UnmarshalJSON(raw []byte) error {
+	var envelope struct {
+		ID     json.RawMessage
+		Method string
+		Params json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return err
+	}
+	*n = notification{ID: envelope.ID, Method: envelope.Method}
+	if len(envelope.Params) > 0 && json.Unmarshal(envelope.Params, &n.Params) != nil {
+		*n = notification{Method: envelope.Method}
+	}
+	return nil
 }
 
 func (n notification) event(thread string) wire {
@@ -57,6 +77,21 @@ func (n notification) event(thread string) wire {
 // One device stream owns one App Server subscription. Fetch history after
 // resume so an event while the app opens a conversation is covered by the page.
 func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device string, a access, tid string) {
+	var early []wire
+	stale := false
+	c.observe = func(n notification) {
+		if n.Method == "account/updated" {
+			stale = true
+		}
+		if n.Method == "item/started" && n.Params.ThreadID == tid {
+			if file, ok := display(n.Params.Item); ok && file.Changes && n.Params.TurnID != "" {
+				early = append(early, n.event(tid))
+			}
+		}
+		if e := n.reviewEvent(tid, a.Review, c.pid); e != nil {
+			early = append(early, e)
+		}
+	}
 	if err := c.resume(tid); err != nil {
 		fail(w, err)
 		return
@@ -64,6 +99,11 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	initial, err := c.history(tid, "")
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	c.observe = nil
+	if stale {
+		fail(w, errDenied)
 		return
 	}
 	c.ws.SetReadDeadline(time.Time{})
@@ -76,8 +116,13 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
 		return json.NewEncoder(w).Encode(event) == nil && controller.Flush() == nil
 	}
-	if !send(wire{"kind": "snapshot", "history": initial}) {
+	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes}) {
 		return
+	}
+	for _, e := range early {
+		if !send(e) {
+			return
+		}
 	}
 	stop := make(chan struct{})
 	defer close(stop)
@@ -93,7 +138,11 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				g.invalidate()
 				return
 			}
-			if e := n.event(tid); e != nil {
+			e := n.reviewEvent(tid, a.Review, c.pid)
+			if e == nil {
+				e = n.event(tid)
+			}
+			if e != nil {
 				select {
 				case updates <- e:
 				case <-stop:

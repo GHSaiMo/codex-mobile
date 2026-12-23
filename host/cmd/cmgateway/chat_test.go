@@ -41,6 +41,20 @@ func TestConversationPermissions(t *testing.T) {
 		t.Fatal("thread access scope")
 	}
 	check("history?thread=two", 403)
+	check("changes?thread=one", 403)
+	if scoped.Review || scoped.Changes {
+		t.Fatal("implicit grant")
+	}
+	if err := g.grantAccess(id, "one", false, true); err != nil || !g.access(id).Changes || g.access(id).Review {
+		t.Fatal("separate read access")
+	}
+	check("changes?thread=two", 403)
+	if err := g.grantAccess(id, "one", true, false); err != nil || !g.access(id).Review || g.access(id).Changes {
+		t.Fatal("separate review access")
+	}
+	if err := g.setAccess(id, "one"); err != nil || g.access(id) != scoped {
+		t.Fatal("revocation")
+	}
 	check("library?kind=skills", 403)
 	check("events?thread=two", 403)
 	request := action{Kind: "start", Text: "test", Thread: "two", RequestID: random(16)}

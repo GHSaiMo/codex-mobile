@@ -4,7 +4,7 @@
 
 An experimental, unofficial iPhone companion for Codex on macOS. Pair with your Mac over a trusted local network to see projects, recent conversations and which conversations are running.
 
-**Version 0.2** adds paged conversation history, live output, sending, steering an active turn and interrupting it. Pairing grants overview access by default. A separate permission on the Mac enables chat control. Approvals stay on the desktop.
+**Version 0.2** adds paged conversation history, live output, sending, steering an active turn and interrupting it. Pairing grants overview access by default. A separate permission on the Mac enables chat control. The Mac can separately enable limited mobile approvals and read-only patch previews.
 
 ## How it works
 
@@ -54,6 +54,11 @@ Open **已配对设备** in the local panel. Select the device’s permission an
 | 仅控制 · … | Overview plus history and control of the selected conversation in the signed-in account. |
 | 对话控制 · 全部 | All accessible conversations in the account, new project chats, full-text search, renaming, archiving, restore, model selection, quota, MCP tools, skills, installed plugins, selected memory summaries and scheduling proposals. |
 
+The following options are off by default, including for existing devices with full chat access.
+
+- **允许一次性命令审批及回答问题** lets the phone answer supported questions and review a pending local command. Open **查看详情** to check the full command, working directory and reason. Confirming **仅允许这一次** may run the command outside the sandbox. The desktop can resolve the request while you are reviewing it.
+- **允许只读预览文件改动** lets the phone read file names and patches from the conversation. They can include sensitive code. Tap a change to inspect it. Rejected patches are labeled and large previews are limited.
+
 **Only grant control to a trusted device.** A message can cause Codex to run commands, call tools or edit files under the conversation’s current permissions. Restricting control to one chat does not sandbox its tools. The phone can see sensitive content in messages. Choose **仅概览** to withdraw control, or **撤销访问** to unpair.
 
 Open a conversation and use the arrow to send. While it is running, enter text to steer the active turn or tap the red square to interrupt. Both operations target the turn displayed on the device. If delivery is uncertain, check the latest messages before sending again. Tap the title for the outline and search or scroll to the top to load earlier turns.
@@ -72,7 +77,7 @@ See [Gateway and desktop protocol](docs/PROTOCOL.md) for the request map and com
 
 - A paired device can read project names, conversation titles or the first line of a preview, and activity status. Keep the QR code, panel URL and `~/.codex-mobile` private. Revoke a device with **撤销访问** in the panel.
 - The foreground list refreshes about every six seconds. The open chat uses a separate event stream and refreshes its recent history on reconnect. The initial list contains up to 40 recent chats and 80 projects. If the desktop omits a project ID, the gateway uses the longest unambiguous matching project root.
-- History includes text, supported user image references, placeholders for other attachments and selected activity summaries. The gateway filters out raw tool outputs and internal reasoning. The desktop handles approvals and manages existing schedules. The global memory page displays status only.
+- History includes text, supported user image references, placeholders for other attachments and selected activity summaries. The gateway filters out raw tool outputs and internal reasoning. The desktop handles file approvals, extra permissions, network requests, secret input, persistent rules and existing schedules. The global memory page displays status only.
 - The gateway targets local networks. There is no internet relay. Address or certificate changes may require re-pairing.
 - Desktop launch behavior depends on the installed ChatGPT build. The panel distinguishes a shared desktop endpoint from a standalone daemon. The latter alone cannot establish which process owns an active conversation.
 

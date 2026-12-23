@@ -4,6 +4,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
   let id, role: String
   var text: String
   var status: String?
+  var changes: Bool?
   var images: [ChatImageRef]?
 }
 struct ChatTurn: Codable, Identifiable, Equatable {
@@ -23,6 +24,9 @@ struct ChatEvent: Decodable {
   let turnId: String?
   let item: ChatItem?
   let tokens, window: Int?
+  let review: ReviewPrompt?
+  let reviewID: String?
+  let canReadChanges: Bool?
 }
 struct Mutation: Encodable {
   let kind: String
@@ -37,6 +41,7 @@ struct Mutation: Encodable {
   var schedule: ScheduleDraft? = nil
   var skills: [String] = []
   var images: [Data] = []
+  var reply: ReviewReply? = nil
   let requestId = UUID().uuidString
 }
 struct Receipt: Decodable { let thread, turn: String }
@@ -96,6 +101,9 @@ final class Conversation: ObservableObject {
   @Published var busy = false
   @Published var paging = false
   @Published var cursor = ""
+  @Published var canReadChanges = false
+  @Published var reviews: [ReviewPrompt] = []
+  @Published var awaiting: Set<String> = []
   @Published var photos: [PhotoDraft] = []
   @Published var importing = false
   @Published var selectedSkills: [Resource] = []
@@ -142,14 +150,29 @@ final class Conversation: ObservableObject {
     switch event.kind {
     case "snapshot":
       if let history = event.history {
+        reviews = []
+        awaiting = []
+        canReadChanges = event.canReadChanges == true
         apply(history)
         streaming = true
         denied = false
         queueRevision += 1
         detailsRevision += 1
       }
+    case "review":
+      guard let r = event.review, live, r.turn == current else { return }
+      reviews.removeAll { $0.id == r.id }
+      reviews.append(r)
+      revision += 1
+    case "resolved":
+      if let id = event.reviewID { resolve(id) }
     case "turn":
       guard let t = event.turn else { return }
+      if t.status != "inProgress" {
+        reviews.removeAll { $0.turn == t.id }
+      } else {
+        reviews.removeAll { $0.turn != t.id }
+      }
       if let index = turns.firstIndex(where: { $0.id == t.id }) {
         // Notifications may contain only the final answer or the latest tool call.
         turns[index].status = t.status
@@ -192,7 +215,11 @@ final class Conversation: ObservableObject {
     }
   }
   func subscribe() async {
-    defer { streaming = false }
+    defer {
+      streaming = false
+      reviews = []
+      awaiting = []
+    }
     var retry = 0
     while !Task.isCancelled {
       do {
@@ -218,6 +245,7 @@ final class Conversation: ObservableObject {
       } catch let e as LinkFailure where e == .denied || e == .revoked {
         self.error = e.localizedDescription
         denied = true
+        canReadChanges = false
         turns = []
         cursor = ""
         usage = nil
@@ -230,6 +258,8 @@ final class Conversation: ObservableObject {
         self.error = "连接中断，正在恢复…"
       }
       streaming = false
+      reviews = []
+      awaiting = []
       retry = min(retry + 1, 5)
       try? await Task.sleep(for: .seconds(retry))
     }

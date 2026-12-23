@@ -7,6 +7,7 @@ struct ChatScreen: View {
   @State private var showPhotos = false
   @State private var selected: [PhotosPickerItem] = []
   @State private var opened: ChatImageRef?
+  @State private var patch: ChangeReference?
   @State private var showTasks = false
   @State private var jump = false
   @State private var chooseModel = false
@@ -39,7 +40,13 @@ struct ChatScreen: View {
           }
           if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
           ForEach(chat.turns) { turn in
-            TurnBlock(preview: { opened = $0 }, turn: turn).equatable().id(turn.id)
+            TurnBlock(
+              preview: { opened = $0 }, viewChanges: { patch = $0 },
+              canReadChanges: chat.canReadChanges, turn: turn
+            ).equatable().id(turn.id)
+          }
+          ForEach(chat.reviews) { prompt in
+            ReviewCard(chat: chat, prompt: prompt).id(prompt.id + prompt.version)
           }
           Color.clear.frame(height: 2).id("bottom").onAppear { follow = true }
         }.padding(.horizontal, 16).padding(.bottom, 12)
@@ -90,7 +97,11 @@ struct ChatScreen: View {
             HStack(spacing: 4) {
               Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
                 .system(size: 7))
-              Text(chat.denied ? "未授权" : !chat.streaming ? "连接中" : chat.live ? "运行中" : "已连接")
+              Text(
+                chat.denied
+                  ? "未授权"
+                  : !chat.streaming
+                    ? "连接中" : !chat.reviews.isEmpty ? "等待确认" : chat.live ? "运行中" : "已连接")
               if let percent = chat.usage { Text("· 上下文 \(percent)%") }
             }.font(.caption2.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 1)
               .background(.green.opacity(0.1), in: Capsule()).foregroundStyle(
@@ -137,6 +148,8 @@ struct ChatScreen: View {
     .fullScreenCover(item: $opened) {
       SavedPhoto(image: $0, device: chat.device, thread: chat.chat.id)
     }
+    .sheet(item: $patch) { ref in ChangesScreen(chat: chat, ref: ref) }
+    .onChange(of: chat.canReadChanges) { _, enabled in if !enabled { patch = nil } }
     .sheet(isPresented: $showTasks) { ThreadTasks(chat: chat) }
     .sheet(isPresented: $chooseModel) {
       ModelSelector(device: chat.device, model: $chat.model, effort: $chat.effort)
@@ -346,7 +359,11 @@ struct ChatScreen: View {
 }
 struct TurnBlock: View, Equatable {
   let preview: (ChatImageRef) -> Void
-  static func == (lhs: Self, rhs: Self) -> Bool { lhs.turn == rhs.turn }
+  let viewChanges: (ChangeReference) -> Void
+  let canReadChanges: Bool
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.turn == rhs.turn && lhs.canReadChanges == rhs.canReadChanges
+  }
   let turn: ChatTurn
   var body: some View {
     VStack(spacing: 13) {
@@ -355,7 +372,20 @@ struct TurnBlock: View, Equatable {
           .foregroundStyle(.secondary).padding(.vertical, 5)
       }
       ForEach(turn.items) { item in
-        if item.role == "activity" {
+        if item.changes == true && canReadChanges {
+          Button {
+            viewChanges(ChangeReference(turn: turn.id, item: item.id))
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: "doc.text.fill").foregroundStyle(Color.accentColor)
+              Text(item.text).font(.subheadline.weight(.medium))
+              Spacer()
+              Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(
+                .secondary)
+            }.padding(12).background(
+              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+          }.buttonStyle(.plain).accessibilityIdentifier("review.changes")
+        } else if item.role == "activity" {
           HStack(spacing: 6) {
             Image(systemName: "terminal").font(.caption2)
             Text(item.text).lineLimit(2)

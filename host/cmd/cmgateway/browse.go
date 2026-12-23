@@ -87,7 +87,7 @@ func (g *gateway) organizeChat(device string, grant access, a action) (response,
 		return r, err
 	}
 	defer c.ws.Close()
-	if !g.claim(a.RequestID) {
+	if !g.claim("request:" + a.RequestID) {
 		return r, errChanged
 	}
 	var current struct{ Data []threadSummary }

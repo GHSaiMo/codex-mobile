@@ -9,8 +9,9 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
-	Scope   string
-	Account string
+	Scope           string
+	Review, Changes bool
+	Account         string
 }
 
 func (a access) permits(thread string) bool {
@@ -26,8 +27,9 @@ func (g *gateway) access(id string) access {
 	}
 	return access{}
 }
-func (g *gateway) setAccess(id, scope string) error {
-	a := access{Scope: scope}
+func (g *gateway) setAccess(id, scope string) error { return g.grantAccess(id, scope, false, false) }
+func (g *gateway) grantAccess(id, scope string, review, changes bool) error {
+	a := access{Scope: scope, Review: review && scope != "", Changes: changes && scope != ""}
 	if scope != "" {
 		ov := g.overview()
 		if !ov.desktop || ov.account == "" {

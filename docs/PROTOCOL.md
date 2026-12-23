@@ -29,6 +29,8 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Selected photos and supported user images | POST /v1/action, GET /v1/image | Inline image input, thread/images/read by thread, turn, item and index |
 | Live conversation | GET /v1/events | thread/resume, thread/turns/list, turn and item notifications |
 | Send, steer, stop | POST /v1/action | turn/start, turn/steer, turn/interrupt |
+| Limited approvals and questions | GET /v1/events, POST /v1/action | item/commandExecution/requestApproval, item/tool/requestUserInput, serverRequest/resolved |
+| Read-only patch preview | GET /v1/changes | thread/items/read, replay of pending fileChange items on thread/resume |
 | New project conversation | POST /v1/action | project/list, thread/start, turn/start |
 | Organize | POST /v1/action | thread/name/set, thread/archive, thread/unarchive |
 | Pending input | GET /v1/queue, POST /v1/action | thread/queue/list, add, update, delete, start |
@@ -44,8 +46,16 @@ Mutations are serialized within a gateway process. The gateway checks the most r
 
 Request IDs are retained in memory for 15 minutes to catch repeats. A restart clears that cache. This does not guarantee exactly-once delivery. The iPhone avoids automatically retrying a write with an uncertain result. Check desktop history before submitting again. Creating a thread and sending its first message are separate operations, so a failure can leave an empty thread.
 
+## Optional device permissions
+
+Each grant is independent of conversation scope and defaults to off. The panel restricts both grants to devices with conversation access. Removing a grant invalidates the event stream on its next delivery.
+
+A review card corresponds to a pending server request. Without the review grant the phone receives a desktop reminder. For supported local commands the gateway exposes only the available single-use decisions. It filters session decisions, rule changes, network and additional permission prompts, nonlocal environments and secret questions. The phone sees the full eligible command and its working directory. A reply requires a fresh subscription to replay the same request, with matching server PID, thread, active turn, callback, displayed content and available choices. The gateway derives the RPC ID locally and waits for the resolution notification. A concurrent desktop decision can win the race. Resolution indicates that the request closed, with the outcome visible in subsequent activity.
+
+Patch preview requires a separate read grant. A request identifies a turn and item in the visible conversation. The gateway extracts only that file change from saved history or an outstanding change replayed by the server. It returns base names and bounded patch content, including rejected proposals. Each preview is limited to 80 files and 512 KiB of input text, with at most 128 KiB and 2,500 lines per file. The gateway never opens paths specified by the phone.
+
 ## Version-specific behavior
 
 These interfaces are based on a locally installed build, including experimental capabilities. They may change independently of the mobile app. The host implementation currently targets macOS and the client targets iOS. Host launch, process identification, Unix socket transport and service registration are separate portability concerns.
 
-The gateway does not expose arbitrary shell commands, RPC forwarding, tool arguments, approval decisions or full memory stores. Schedule proposals require the desktop to advertise support for the heartbeat and proposal schema. The mobile app cannot enumerate schedules or confirm that a desktop user saved a proposal. Unsupported attachments are represented as placeholders. Remote media embedded in Markdown is not fetched automatically.
+The gateway does not expose arbitrary shell commands, RPC forwarding, general tool arguments or full memory stores. Schedule proposals require the desktop to advertise support for the heartbeat and proposal schema. The mobile app cannot enumerate schedules or confirm that a desktop user saved a proposal. Unsupported attachments are represented as placeholders. Remote media embedded in Markdown is not fetched automatically.

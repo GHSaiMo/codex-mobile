@@ -84,6 +84,8 @@ struct MainView: View {
             if snapshot?.full == true { LibraryLinks(device: peer) }
             Section("已配对的 Mac") {
               LabeledContent("主机", value: peer.name)
+              LabeledContent("文件改动预览", value: snapshot?.changes == true ? "只读" : "仅电脑端")
+              LabeledContent("命令审批与回答", value: snapshot?.review == true ? "已授权" : "仅电脑端")
               LabeledContent("地址", value: peer.host.addresses.first ?? "")
               LabeledContent(
                 "访问范围",
@@ -204,7 +206,11 @@ struct MainView: View {
     do {
       let next = try await API.snapshot(device)
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
-      if let old = snapshot?.scope, !old.isEmpty, old != next.scope && next.scope != "*" {
+      if (snapshot?.review == true && next.review != true)
+        || (snapshot?.changes == true && next.changes != true)
+      {
+        clearPrivateViews()
+      } else if let old = snapshot?.scope, !old.isEmpty, old != next.scope && next.scope != "*" {
         clearPrivateViews()
       }
       snapshot = next
