@@ -39,6 +39,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Pending input | GET /v1/queue, POST /v1/action | thread/queue/list, add, update, delete, start |
 | Goal, selected memory and background task metrics | GET /v1/details | thread/goal/get, thread/memory/read, thread/backgroundTerminals/list |
 | Manage an authorized goal | POST /v1/action | thread/goal/get, thread/goal/set, thread/goal/clear |
+| Enable or disable a personal skill | POST /v1/action | skills/list, skills/config/write, skills/list |
 | Tools and account | GET /v1/library | model/list, account/rateLimits/read, mcpServerStatus/list, skills/list, plugin/installed, memory/status |
 | Schedule proposal | POST /v1/action | Fixed codex_app automation_update call in suggested_create mode |
 
@@ -63,6 +64,8 @@ A review card corresponds to a pending server request. Without the review grant 
 File name search needs the separate files grant and a visible conversation. The gateway resolves local aliases, checks a unique matching registered project and searches only from the conversation’s working directory. A home directory, its ancestors and filesystem roots are ineligible. The phone supplies a search term of at most 128 bytes. Results include at most 30 regular relative file names. The gateway drops hidden paths, symlinks and selected sensitive extensions. These filters cannot determine whether a name is confidential. Choosing a result inserts a visible path into the message. This operation sends no file bytes. A later tool call may read files under the conversation’s existing permissions.
 
 Patch preview requires a separate read grant. A request identifies a turn and item in the visible conversation. The gateway extracts only that file change from saved history or an outstanding change replayed by the server. It returns base names and bounded patch content, including rejected proposals. Each preview is limited to 80 files and 512 KiB of input text, with at most 128 KiB and 2,500 lines per file. The gateway never opens paths specified by the phone.
+
+Personal skill configuration requires both full control and a separate administration grant. Only eligible user skills receive an editable revision. The gateway resolves the opaque catalog ID, compares the expected state and description with a forced reload, checks account and device access again, and writes an explicit enabled value using the host-supplied path. It verifies the effective response and reloads the catalog before acknowledging success. A revision identifies metadata, not file contents. Desktop and mobile writes can race between the check and the configuration change. An unconfirmed write requires a fresh read and is never retried automatically.
 
 Goal management is independent of read access. The gateway compares the displayed goal, budget and lifecycle state with a fresh read before changing them. The comparison and write are separate operations. New goals start paused and activation requires explicit confirmation. The service may keep a goal in the budget-limited state after an edit until the user starts it again. A paused goal does not necessarily interrupt a running turn. The details endpoint reads an already open conversation without resuming it because resume can broadcast a goal update to every subscriber.
 

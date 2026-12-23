@@ -178,6 +178,12 @@ func (a action) validate() error {
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
 	}
+	if a.skillChange() {
+		if len(a.Entry) != 64 || len(a.Version) != 64 || a.Turn != "" || a.Text != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
+			return errInput
+		}
+		return nil
+	}
 	if a.Kind == "fork" {
 		if a.Thread == "" || a.Turn == "" || a.Model != "" || a.Project != "" || a.Text != "" || a.Effort != "" || a.Entry != "" || a.Version != "" || a.Reply != nil || a.Schedule != nil || a.Goal != nil || len(a.Skills) > 0 || len(a.Images) > 0 {
 			return errInput
@@ -302,6 +308,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if g.access(device) != a || !a.permits(req.Thread) {
 		return reply, errDenied
 	}
+	if req.skillChange() && (a.Scope != "*" || !a.SkillAdmin) {
+		return reply, errDenied
+	}
 	if req.Kind == "fork" && a.Scope != "*" {
 		return reply, errDenied
 	}
@@ -324,6 +333,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	defer c.ws.Close()
 	if !g.claim("request:" + req.RequestID) {
 		return reply, errChanged
+	}
+	if req.skillChange() {
+		return g.updateSkill(c, device, a, req)
 	}
 	if req.Kind == "fork" {
 		return g.fork(c, device, a, req)
@@ -496,8 +508,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	var value any
 	if r.URL.Path == "/v1/library" {
-		if id != "" {
-			value, err = c.skillList(id)
+		if r.URL.Query().Get("kind") == "skills" {
+			value, err = c.skillList(id, a.SkillAdmin)
 		} else if r.URL.Query().Get("kind") == "scheduling" {
 			value, err = c.scheduling()
 		} else {

@@ -77,7 +77,9 @@ struct ChatScreen: View {
           }.mgyGlassCapsule().padding(15).accessibilityLabel("跳到最新")
         }
       }
-      .onGeometryChange(for: Int.self) { Int($0.size.height.rounded()) } action: { height in
+      .onGeometryChange(for: Int.self) {
+        Int($0.size.height.rounded())
+      } action: { height in
         if height > 0 && follow && !chat.paging && !expanded {
           scroll.scrollTo("bottom", anchor: .bottom)
         }
@@ -202,14 +204,18 @@ struct ChatScreen: View {
     }
     .sheet(isPresented: $showSkills) {
       NavigationStack {
-        LibraryScreen(device: chat.device, kind: "skills", thread: chat.chat) { r in
-          if !chat.selectedSkills.contains(where: { $0.id == r.id })
-            && chat.selectedSkills.count < 8
-          {
-            chat.selectedSkills.append(r)
+        LibraryScreen(
+          device: chat.device, kind: "skills", thread: chat.chat,
+          onDisabled: { id in chat.selectedSkills.removeAll { $0.id == id } },
+          pick: { r in
+            if !chat.selectedSkills.contains(where: { $0.id == r.id })
+              && chat.selectedSkills.count < 8
+            {
+              chat.selectedSkills.append(r)
+            }
+            showSkills = false
           }
-          showSkills = false
-        }
+        )
         .toolbar { Button("完成") { showSkills = false } }
       }
     }

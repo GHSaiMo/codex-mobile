@@ -6,12 +6,14 @@ import (
 )
 
 type resource struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Detail  string   `json:"detail"`
-	Enabled bool     `json:"enabled"`
-	Options []string `json:"options,omitempty"`
-	Default string   `json:"preferred,omitempty"`
+	SkillScope string   `json:"skillScope,omitempty"`
+	Version    string   `json:"version,omitempty"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Detail     string   `json:"detail"`
+	Enabled    bool     `json:"enabled"`
+	Options    []string `json:"options,omitempty"`
+	Default    string   `json:"preferred,omitempty"`
 }
 type window struct {
 	Used     int   `json:"usedPercent"`
@@ -81,7 +83,7 @@ func (c *rpc) library(kind string) (any, error) {
 			list = append(list, v)
 		}
 	case "skills":
-		return c.skillList("")
+		return c.skillList("", false)
 	case "plugins":
 		var out struct {
 			Marketplaces []struct {

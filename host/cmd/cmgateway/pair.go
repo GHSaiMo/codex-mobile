@@ -239,6 +239,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.Changes = a.Changes
 			ov.Goals = a.Goals
 			ov.Files = a.Files
+			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin
 		}
 		if ov.Scope != "*" {
 			ov.Cursor = ""

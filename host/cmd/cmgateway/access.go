@@ -9,9 +9,9 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
-	Scope                         string
-	Review, Changes, Goals, Files bool
-	Account                       string
+	Scope                                     string
+	Review, Changes, Goals, Files, SkillAdmin bool
+	Account                                   string
 }
 
 func (a access) permits(thread string) bool {
@@ -30,6 +30,9 @@ func (g *gateway) access(id string) access {
 func (g *gateway) setAccess(id, scope string) error { return g.grantAccess(id, access{Scope: scope}) }
 func (g *gateway) grantAccess(id string, a access) error {
 	scope := a.Scope
+	if scope != "*" {
+		a.SkillAdmin = false
+	}
 	if scope == "" {
 		a = access{}
 	} else {

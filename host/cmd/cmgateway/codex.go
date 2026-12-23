@@ -24,17 +24,18 @@ type Overview struct {
 	Projects  []Project `json:"projects"`
 	Chats     []Chat    `json:"chats"`
 	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
-	pid      int
-	endpoint string
-	desktop  bool
-	account  string
-	Scope    string `json:"scope"`
-	Files    bool   `json:"files"`
-	Goals    bool   `json:"goals"`
-	Changes  bool   `json:"changes"`
-	Review   bool   `json:"review"`
-	Cursor   string `json:"cursor,omitempty"`
-	roots    []projectRecord
+	pid        int
+	endpoint   string
+	desktop    bool
+	account    string
+	SkillAdmin bool   `json:"skillAdmin"`
+	Scope      string `json:"scope"`
+	Files      bool   `json:"files"`
+	Goals      bool   `json:"goals"`
+	Changes    bool   `json:"changes"`
+	Review     bool   `json:"review"`
+	Cursor     string `json:"cursor,omitempty"`
+	roots      []projectRecord
 }
 type Project struct {
 	ID   string `json:"id"`

@@ -59,6 +59,7 @@ struct Resource: Decodable, Identifiable {
   let enabled: Bool
   let options: [String]?
   let preferred: String?
+  let skillScope, version: String?
 }
 struct Quotas: Decodable {
   struct Limit: Decodable {

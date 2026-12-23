@@ -31,11 +31,12 @@ struct LibraryScreen: View {
   let device: Device
   @State var kind = "mcp"
   var thread: Snapshot.Chat?
+  var onDisabled: ((String) -> Void)?
   var pick: ((Resource) -> Void)?
+  @State private var skillDetail: Resource?
   @State private var resources: [Resource]?
   @State private var error: String?
   @State private var search = ""
-  @Environment(\.dismiss) private var dismiss
   private var title: String {
     switch kind {
     case "mcp": return "MCP"
@@ -77,29 +78,37 @@ struct LibraryScreen: View {
             || $0.detail.localizedCaseInsensitiveContains(search)
             || ($0.options?.contains(where: { $0.localizedCaseInsensitiveContains(search) }) == true)
         }
-        Section("\(title) · \(matches.count)") {
-          if matches.isEmpty {
-            Text(search.isEmpty && kind == "tasks" ? "最近的对话中没有运行中的任务" : "没有匹配的内容").foregroundStyle(
-              .secondary)
-          }
+        if kind == "skills", !matches.isEmpty {
           ForEach(matches) { r in
-            if let pick, kind == "skills", r.enabled {
+            Section {
               Button {
-                pick(r)
-                dismiss()
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                skillDetail = r
               } label: {
-                row(r)
-              }.buttonStyle(.plain)
-            } else if let options = r.options, !options.isEmpty {
-              DisclosureGroup {
-                ForEach(options, id: \.self) {
-                  Text($0).font(.footnote.monospaced()).textSelection(.enabled)
+                SkillRow(skill: r)
+              }
+              .buttonStyle(.plain).accessibilityIdentifier("skill." + r.name)
+            }
+          }
+        } else {
+          Section("\(title) · \(matches.count)") {
+            if matches.isEmpty {
+              Text(search.isEmpty && kind == "tasks" ? "最近的对话中没有运行中的任务" : "没有匹配的内容")
+                .foregroundStyle(
+                  .secondary)
+            }
+            ForEach(matches) { r in
+              if let options = r.options, !options.isEmpty {
+                DisclosureGroup {
+                  ForEach(options, id: \.self) {
+                    Text($0).font(.footnote.monospaced()).textSelection(.enabled)
+                  }
+                } label: {
+                  row(r)
                 }
-              } label: {
+              } else {
                 row(r)
               }
-            } else {
-              row(r)
             }
           }
         }
@@ -112,12 +121,24 @@ struct LibraryScreen: View {
     .onChange(of: kind) { _, _ in search = "" }
     .refreshable { await load() }
     .task(id: kind) { await load() }
+    .sheet(item: $skillDetail) { item in
+      SkillDetail(
+        device: device, thread: thread?.id ?? "", skill: item, canPick: pick != nil,
+        select: { chosen in
+          skillDetail = nil
+          pick?(chosen)
+        },
+        refresh: {
+          await load(preserve: true)
+          return resources?.first(where: { $0.id == item.id })
+        }, onDisabled: { onDisabled?($0) })
+    }
   }
-  private func load() async {
+  private func load(preserve: Bool = false) async {
     let key = kind
     if key == "schedule" { return }
     error = nil
-    resources = nil
+    if !preserve { resources = nil }
     do {
       let result: [Resource]
       if let thread, key == "skills" {
@@ -127,7 +148,12 @@ struct LibraryScreen: View {
         result = try await API.library(device, key)
       }
       if !Task.isCancelled && key == kind { resources = result }
-    } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    } catch {
+      if !Task.isCancelled && key == kind {
+        resources = nil
+        self.error = error.localizedDescription
+      }
+    }
   }
   func row(_ r: Resource) -> some View {
     VStack(alignment: .leading, spacing: 6) {

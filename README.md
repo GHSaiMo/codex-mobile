@@ -4,7 +4,7 @@
 
 An experimental, unofficial iPhone companion for Codex on macOS. Pair with your Mac over a trusted local network to see projects, recent conversations and which conversations are running.
 
-**Version 0.2** adds paged conversation history, live output, sending, steering an active turn and interrupting it. Pairing grants overview access by default. A separate permission on the Mac enables chat control. The Mac can separately enable limited mobile approvals, read-only patch previews, project file name search and goal management.
+**Version 0.2** adds paged conversation history, live output, sending, steering an active turn and interrupting it. Pairing grants overview access by default. A separate permission on the Mac enables chat control. The Mac can separately enable limited mobile approvals, read-only patch previews, project file name search, personal skill configuration and goal management.
 
 ## How it works
 
@@ -59,6 +59,7 @@ The following options are off by default, including for existing devices with fu
 - **允许一次性命令审批及回答问题** lets the phone answer supported questions and review a pending local command. Open **查看详情** to check the full command, working directory and reason. Confirming **仅允许这一次** may run the command outside the sandbox. The desktop can resolve the request while you are reviewing it.
 - **允许只读预览文件改动** lets the phone read file names and patches from the conversation. They can include sensitive code. Tap a change to inspect it. Rejected patches are labeled and large previews are limited.
 - **允许搜索项目文件名** lets the phone search for relative file names under the conversation’s working directory in a registered project. File names may be sensitive. The picker sends the path as editable text. Codex can use its usual tools to read the file after you send.
+- **允许管理个人技能** requires full access. In **技能**, open a personal skill, toggle **在主机上启用** and confirm. This changes the host configuration across conversations. Project, plugin, system and managed skills stay read-only.
 - **允许管理会话目标与预算** lets the phone draft a paused goal, change the objective or token budget, activate or pause it, and remove an inactive goal. Activation can start more work on the host. Token usage may exceed the threshold before the server reports a limit.
 
 **Only grant control to a trusted device.** A message can cause Codex to run commands, call tools or edit files under the conversation’s current permissions. Restricting control to one chat does not sandbox its tools. The phone can see sensitive content in messages. Choose **仅概览** to withdraw control, or **撤销访问** to unpair.
@@ -73,7 +74,7 @@ Open a conversation and use the arrow to send. While it is running, enter text t
 - Type `@` and part of a file name, or hold **+**. Select a result to insert its relative path. Tap **+ → 长文本编辑** or the expand button in a multiline draft to edit full-screen.
 - Type `/` to choose an available command or enabled skill. Commands act on the interface. Selected skills appear as removable chips and are checked again at send time.
 - Open **更多操作 → 任务与记忆** for the conversation goal and background task counts. With full access, this page can include a memory summary selected for the thread.
-- With full access, tap **技能** to open the tools board. A selected skill appears as a removable chip. The Mac resolves it against the current workspace before sending. The **定时** tab prepares a paused proposal for desktop review on builds that support it. Saving and activation happen on the computer.
+- With full access, tap **技能** to open the tools board. Open a skill and tap **添加到输入栏** to add a removable chip. The Mac resolves it against the current workspace before sending. The **定时** tab prepares a paused proposal for desktop review on builds that support it. Saving and activation happen on the computer.
 - With full access, long-press an assistant reply in a completed turn and choose **分叉会话**. Confirm **在当前文件夹中分叉** to open a separate conversation through the end of that turn. Both conversations use the same working directory. Files are neither copied nor rolled back. A branch icon marks forks created or recognized on this device. The new conversation can have its own model and settings. Check these before your next message.
 - Search from the conversation list. With full access, the gateway also searches conversation text. Long-press a card to pin it locally or manage it on the desktop. Choose **已归档** from the filter menu to restore a conversation.
 
