@@ -102,7 +102,23 @@ func TestCurrentProjectReadOnly(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 	g := gateway{dir: filepath.Join(home, ".codex-mobile")}
-	ov := g.overview()
+	// No panel or device request may populate this cache. Verify that the
+	// watcher itself discovers the existing official server on agent startup.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	go g.watchDesktop(ctx)
+	var ov Overview
+	for !ov.desktop || ov.account == "" {
+		select {
+		case <-ctx.Done():
+			t.Fatal("background discovery did not find a signed-in desktop")
+		case <-time.After(100 * time.Millisecond):
+			g.counter.Lock()
+			ov = g.cached
+			g.counter.Unlock()
+		}
+	}
+	t.Logf("background discovery verified App Server PID %d", ov.pid)
 	for _, chat := range ov.Chats {
 		if chat.ID != os.Getenv("CODEX_THREAD_ID") {
 			continue

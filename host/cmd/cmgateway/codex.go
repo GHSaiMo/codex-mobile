@@ -138,10 +138,20 @@ func private(path string, mode os.FileMode) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return ok && st.Uid == uint32(os.Getuid())
 }
-func dial(path string) (*rpc, error) {
+
+// Some CLI builds publish rpc.sock as a symlink into a user-private
+// temporary directory. Discovery and dialing must agree on eligible sockets.
+func privateSocket(path string) (string, error) {
 	real, e := filepath.EvalSymlinks(path)
 	if e != nil || !private(real, os.ModeSocket) || !private(filepath.Dir(real), os.ModeDir) || !private(filepath.Dir(path), os.ModeDir) {
-		return nil, errors.New("not a private endpoint")
+		return "", errors.New("not a private endpoint")
+	}
+	return real, nil
+}
+func dial(path string) (*rpc, error) {
+	real, e := privateSocket(path)
+	if e != nil {
+		return nil, e
 	}
 	d := websocket.Dialer{HandshakeTimeout: 2 * time.Second, NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", real)

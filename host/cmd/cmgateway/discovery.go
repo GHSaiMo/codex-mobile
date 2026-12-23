@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -22,8 +21,8 @@ func socketSet(dir string) string {
 	paths, _ := filepath.Glob(filepath.Join(dir, "run", "run-*", "rpc.sock"))
 	var valid []string
 	for _, p := range paths {
-		if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSocket != 0 {
-			valid = append(valid, p)
+		if target, err := privateSocket(p); err == nil {
+			valid = append(valid, p, target)
 		}
 	}
 	return strings.Join(valid, "\x00")

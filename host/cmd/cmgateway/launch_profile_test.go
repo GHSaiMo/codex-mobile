@@ -120,6 +120,10 @@ func TestSocketReplacement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := os.Chmod(s.Addr().String(), 0600); err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
 		return s
 	}
 	a := socket("a")
@@ -132,5 +136,57 @@ func TestSocketReplacement(t *testing.T) {
 	defer b.Close()
 	if after := socketSet(d); after == before || after == "" {
 		t.Fatal("missed replacement")
+	}
+}
+
+func TestDiscoverLinkedSocket(t *testing.T) {
+	d := launchTestDir(t)
+	dir := filepath.Join(d, "run", "run-linked")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "rpc.sock")
+	bind := func(name string) net.Listener {
+		s, err := net.Listen("unix", filepath.Join(d, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		if err := os.Chmod(s.Addr().String(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if err := os.Symlink(filepath.Join(d, "first"), link); err != nil {
+		t.Fatal(err)
+	}
+	if socketSet(d) != "" {
+		t.Fatal("dangling link detected as live")
+	}
+	a := bind("first")
+	initial := socketSet(d)
+	if initial == "" {
+		t.Fatal("missed CLI socket symlink")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	b := bind("second")
+	if err := os.Symlink(b.Addr().String(), link); err != nil {
+		t.Fatal(err)
+	}
+	if next := socketSet(d); next == "" || next == initial {
+		t.Fatal("missed retargeted link")
+	}
+	if err := os.Chmod(b.Addr().String(), 0666); err != nil {
+		t.Fatal(err)
+	}
+	if socketSet(d) != "" {
+		t.Fatal("accepted a non-private target")
+	}
+	a.Close()
+	b.Close()
+	if socketSet(d) != "" {
+		t.Fatal("stale socket after shutdown")
 	}
 }
