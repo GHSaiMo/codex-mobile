@@ -66,6 +66,7 @@ struct Snapshot: Codable {
   let chats: [Chat]
   let scope: String?
   let review, changes, goals, files, skillAdmin, mcpDetails: Bool?
+  let terminalCommands, terminalStop: Bool?
   let usageHistory: Bool?
   let pluginLifecycle: Bool?
   let pluginAdmin: Bool?

@@ -180,6 +180,12 @@ func (a action) validate() error {
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
 	}
+	if a.Kind == "stopTerminal" {
+		if a.Thread == "" || len(a.Entry) != 64 || len(a.Version) != 64 || a.Turn != "" || a.Text != "" || a.Effort != "" || a.Project != "" || a.Model != "" || a.Schedule != nil || a.Reply != nil || a.Goal != nil || len(a.Skills) > 0 || len(a.Images) > 0 {
+			return errInput
+		}
+		return nil
+	}
 	if a.pluginChange() {
 		return a.validatePlugin()
 	}
@@ -325,6 +331,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if req.pluginChange() && !req.pluginAllowed(a) {
 		return reply, errDenied
 	}
+	if req.Kind == "stopTerminal" && (!a.TerminalStop || !a.TerminalCommands) {
+		return reply, errDenied
+	}
 	if req.Kind == "compact" && !a.Compact {
 		return reply, errDenied
 	}
@@ -362,6 +371,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	if req.Kind == "fork" {
 		return g.fork(c, device, a, req)
+	}
+	if req.Kind == "stopTerminal" {
+		return g.stopTerminal(c, device, a, req)
 	}
 	if req.Kind == "goal" {
 		return g.updateObjective(c, device, a, req)
@@ -524,7 +536,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			return
 		}
 		kind := r.URL.Query().Get("kind")
-		if r.URL.Path != "/v1/library" || (kind != "skills" && kind != "mcp") {
+		if r.URL.Path != "/v1/library" || (kind != "skills" && kind != "mcp" && kind != "terminals") {
 			id = ""
 		}
 	} else if id == "" {
@@ -550,6 +562,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	if r.URL.Path == "/v1/library" {
 		if kind := r.URL.Query().Get("kind"); kind == "usage" {
 			value, err = c.usageHistory(a)
+		} else if kind == "terminals" {
+			value, err = c.taskBoard(a, id)
 		} else if kind == "plugins" || kind == "market" {
 			value, err = c.pluginRows(a, kind == "market")
 		} else if kind == "mcp" {

@@ -2,15 +2,16 @@ import SwiftUI
 
 struct LibraryLinks: View {
   let device: Device
+  let openTask: (Snapshot.Chat) -> Void
   var body: some View {
     Section("工具与能力") {
       NavigationLink {
-        LibraryScreen(device: device)
+        LibraryScreen(device: device, openTask: openTask)
       } label: {
         Label("MCP 与技能 · 工具与任务看板", systemImage: "square.grid.2x2")
       }
       NavigationLink {
-        LibraryScreen(device: device, kind: "plugins")
+        LibraryScreen(device: device, kind: "plugins", openTask: openTask)
       } label: {
         Label("已安装插件", systemImage: "puzzlepiece.extension")
       }
@@ -31,6 +32,10 @@ struct LibraryScreen: View {
   let device: Device
   @State var kind = "mcp"
   var thread: Snapshot.Chat?
+  var openTask: ((Snapshot.Chat) -> Void)?
+  @State private var taskReport: TerminalReport?
+  @State private var taskUnavailable = false
+  @State private var taskRevision = 0
   var onDisabled: ((String) -> Void)?
   var pick: ((Resource) -> Void)?
   @State private var skillDetail: Resource?
@@ -54,12 +59,12 @@ struct LibraryScreen: View {
     case "mcp": return "搜索 MCP 服务或工具名称"
     case "skills": return "搜索技能名称或描述"
     case "plugins": return "搜索插件名称或描述"
-    case "tasks": return "搜索运行中的对话"
+    case "tasks": return "搜索命令或会话标题"
     default: return "搜索"
     }
   }
   var body: some View {
-    List {
+    VStack(spacing: 0) {
       if board {
         Picker("能力", selection: $kind) {
           Text("MCP").tag("mcp")
@@ -67,76 +72,93 @@ struct LibraryScreen: View {
           Text("插件").tag("plugins")
           if thread != nil { Text("定时").tag("schedule") }
           Text("任务").tag("tasks")
-        }.pickerStyle(.segmented).listRowBackground(Color.clear)
+        }.pickerStyle(.segmented).padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8)
       }
-      if kind == "schedule", let thread {
-        ScheduleProposal(device: device, thread: thread)
-      } else if let error {
-        Text(error).foregroundStyle(.secondary)
-      } else if let resources {
-        let matches = resources.filter {
-          search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
-            || $0.detail.localizedCaseInsensitiveContains(search)
-            || ($0.options?.contains(where: { $0.localizedCaseInsensitiveContains(search) }) == true)
-        }
-        if kind == "plugins" {
-          PluginBoard(
-            device: device, installed: resources, search: search,
+      List {
+        if kind == "schedule", let thread {
+          ScheduleProposal(device: device, thread: thread)
+        } else if let error {
+          Text(error).foregroundStyle(.secondary)
+        } else if kind == "tasks", let taskReport {
+          TerminalBoard(
+            device: device, report: taskReport, current: thread?.id, search: search, open: openTask,
             refresh: { await load(preserve: true) })
-        } else if kind == "mcp" {
-          if matches.isEmpty {
-            Section {
-              VStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").font(.system(size: 32)).foregroundColor(
-                  .secondary)
-                Text("未找到匹配的 MCP 服务或工具").font(.system(size: 14)).foregroundColor(.secondary)
-              }.frame(maxWidth: .infinity).padding(.vertical, 24)
-            }
+        } else if let resources {
+          let matches = resources.filter {
+            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
+              || $0.detail.localizedCaseInsensitiveContains(search)
+              || ($0.options?.contains(where: { $0.localizedCaseInsensitiveContains(search) })
+                == true)
           }
-          ForEach(matches) { r in MCPServerSection(item: r, search: search) }
-        } else if kind == "skills", !matches.isEmpty {
-          ForEach(matches) { r in
-            Section {
-              Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                skillDetail = r
-              } label: {
-                SkillRow(skill: r)
+          if kind == "plugins" {
+            PluginBoard(
+              device: device, installed: resources, search: search,
+              refresh: { await load(preserve: true) })
+          } else if kind == "mcp" {
+            if matches.isEmpty {
+              Section {
+                VStack(spacing: 8) {
+                  Image(systemName: "magnifyingglass").font(.system(size: 32)).foregroundColor(
+                    .secondary)
+                  Text("未找到匹配的 MCP 服务或工具").font(.system(size: 14)).foregroundColor(.secondary)
+                }.frame(maxWidth: .infinity).padding(.vertical, 24)
               }
-              .buttonStyle(.plain).accessibilityIdentifier("skill." + r.name)
+            }
+            ForEach(matches) { r in MCPServerSection(item: r, search: search) }
+          } else if kind == "skills", !matches.isEmpty {
+            ForEach(matches) { r in
+              Section {
+                Button {
+                  UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                  skillDetail = r
+                } label: {
+                  SkillRow(skill: r)
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("skill." + r.name)
+              }
+            }
+          } else {
+            if kind == "tasks" && taskUnavailable {
+              Text("未能读取后台终端，以下仅列出运行中的对话。").font(.footnote).foregroundStyle(.secondary)
+            }
+            Section("\(title) · \(matches.count)") {
+              if matches.isEmpty {
+                Text(search.isEmpty && kind == "tasks" ? "最近的对话中没有运行中的任务" : "没有匹配的内容")
+                  .foregroundStyle(
+                    .secondary)
+              }
+              ForEach(matches) { r in
+                if let options = r.options, !options.isEmpty {
+                  DisclosureGroup {
+                    ForEach(options, id: \.self) {
+                      Text($0).font(.footnote.monospaced()).textSelection(.enabled)
+                    }
+                  } label: {
+                    row(r)
+                  }
+                } else {
+                  row(r)
+                }
+              }
             }
           }
         } else {
-          Section("\(title) · \(matches.count)") {
-            if matches.isEmpty {
-              Text(search.isEmpty && kind == "tasks" ? "最近的对话中没有运行中的任务" : "没有匹配的内容")
-                .foregroundStyle(
-                  .secondary)
-            }
-            ForEach(matches) { r in
-              if let options = r.options, !options.isEmpty {
-                DisclosureGroup {
-                  ForEach(options, id: \.self) {
-                    Text($0).font(.footnote.monospaced()).textSelection(.enabled)
-                  }
-                } label: {
-                  row(r)
-                }
-              } else {
-                row(r)
-              }
-            }
-          }
+          ProgressView()
         }
-      } else {
-        ProgressView()
       }
     }
+    .presentationDragIndicator(.visible)
     .navigationTitle(board ? "工具与任务看板" : title).navigationBarTitleDisplayMode(.inline)
     .modifier(BoardSearch(enabled: kind != "schedule", search: $search, prompt: prompt))
     .onChange(of: kind) { _, _ in search = "" }
     .refreshable { await load() }
-    .task(id: kind + (kind == "plugins" ? pluginPermissions.key : "")) { await load() }
+    .task(id: kind + (kind == "plugins" ? pluginPermissions.key : "")) {
+      await load()
+      while kind == "tasks" && !Task.isCancelled && taskReport != nil {
+        do { try await Task.sleep(for: .seconds(6)) } catch { return }
+        if kind == "tasks" && !Task.isCancelled { await load(preserve: true) }
+      }
+    }
     .sheet(item: $skillDetail) { item in
       SkillDetail(
         device: device, thread: thread?.id ?? "", skill: item, canPick: pick != nil,
@@ -154,7 +176,29 @@ struct LibraryScreen: View {
     let key = kind
     if key == "schedule" { return }
     error = nil
-    if !preserve { resources = nil }
+    if !preserve {
+      resources = nil
+      taskReport = nil
+    }
+    taskRevision += 1
+    let revision = taskRevision
+    if key == "tasks" {
+      do {
+        let report = try await API.fetch(
+          TerminalReport.self, device,
+          API.path("library", ["kind": "terminals", "thread": thread?.id ?? ""]))
+        if !Task.isCancelled && key == kind && revision == taskRevision {
+          taskReport = report
+          taskUnavailable = false
+        }
+        return
+      } catch {
+        guard !Task.isCancelled && key == kind && revision == taskRevision else { return }
+        taskReport = nil
+        taskUnavailable = true
+        // Older gateways can still show running conversations.
+      }
+    }
     do {
       let result: [Resource]
       if let thread, ["skills", "mcp"].contains(key) {
@@ -163,9 +207,9 @@ struct LibraryScreen: View {
       } else {
         result = try await API.library(device, key)
       }
-      if !Task.isCancelled && key == kind { resources = result }
+      if !Task.isCancelled && key == kind && revision == taskRevision { resources = result }
     } catch {
-      if !Task.isCancelled && key == kind {
+      if !Task.isCancelled && key == kind && revision == taskRevision {
         resources = nil
         self.error = error.localizedDescription
       }
@@ -317,7 +361,9 @@ struct BoardSearch: ViewModifier {
   @Binding var search: String
   let prompt: String
   func body(content: Content) -> some View {
-    if enabled {
+    if enabled, #available(iOS 26.0, *) {
+      content.searchable(text: $search, prompt: prompt)
+    } else if enabled {
       content.searchable(
         text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
     } else {

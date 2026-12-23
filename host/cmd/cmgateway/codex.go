@@ -19,10 +19,12 @@ import (
 )
 
 type Overview struct {
-	Host      string    `json:"host"`
-	Connected bool      `json:"connected"`
-	Projects  []Project `json:"projects"`
-	Chats     []Chat    `json:"chats"`
+	TerminalCommands bool      `json:"terminalCommands"`
+	TerminalStop     bool      `json:"terminalStop"`
+	Host             string    `json:"host"`
+	Connected        bool      `json:"connected"`
+	Projects         []Project `json:"projects"`
+	Chats            []Chat    `json:"chats"`
 	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
 	pid             int
 	endpoint        string

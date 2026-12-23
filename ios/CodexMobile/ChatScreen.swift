@@ -4,6 +4,7 @@ import SwiftUI
 struct ChatScreen: View {
   @StateObject private var chat: Conversation
   let full: Bool
+  let openTask: (Snapshot.Chat) -> Void
   let openBranch: (Snapshot.Chat) -> Void
   @State private var forkTurn: String?
   @State private var showPhotos = false
@@ -22,9 +23,11 @@ struct ChatScreen: View {
   @Environment(\.scenePhase) private var phase
   init(
     _ device: Device, _ item: Snapshot.Chat, full: Bool,
+    openTask: @escaping (Snapshot.Chat) -> Void,
     openBranch: @escaping (Snapshot.Chat) -> Void
   ) {
     self.openBranch = openBranch
+    self.openTask = openTask
     _chat = StateObject(wrappedValue: Conversation(device, item))
     self.full = full
   }
@@ -228,6 +231,10 @@ struct ChatScreen: View {
       NavigationStack {
         LibraryScreen(
           device: chat.device, kind: "skills", thread: chat.chat,
+          openTask: { item in
+            showSkills = false
+            openTask(item)
+          },
           onDisabled: { id in chat.selectedSkills.removeAll { $0.id == id } },
           pick: { r in
             if !chat.selectedSkills.contains(where: { $0.id == r.id })

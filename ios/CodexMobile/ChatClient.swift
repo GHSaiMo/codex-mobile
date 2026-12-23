@@ -225,6 +225,7 @@ final class Conversation: ObservableObject {
     case "turn":
       guard let t = event.turn else { return }
       if t.status != "inProgress" {
+        detailsRevision += 1
         reviews.removeAll { $0.turn == t.id }
       } else {
         reviews.removeAll { $0.turn != t.id }

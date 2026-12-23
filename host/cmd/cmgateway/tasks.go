@@ -136,19 +136,9 @@ func (c *rpc) details(thread string, grant access) (wire, error) {
 			out["memory"] = memory.Summary
 		}
 	}
-	var background struct {
-		Data []struct {
-			ProcessID  string
-			CPUPercent *float64
-			RSSKb      *int64
-		}
-	}
-	if c.call("thread/backgroundTerminals/list", args, &background) == nil {
-		metrics := []wire{}
-		for _, p := range background.Data {
-			metrics = append(metrics, wire{"cpu": p.CPUPercent, "rss": p.RSSKb})
-		}
-		out["tasks"] = metrics
+	if page, err := c.terminals(thread); err == nil {
+		out["tasks"] = page.rows(thread, c.pid, grant)
+		out["moreTerminals"] = page.NextCursor != ""
 	}
 	return out, nil
 }

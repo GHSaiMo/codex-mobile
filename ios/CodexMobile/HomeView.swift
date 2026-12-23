@@ -262,7 +262,15 @@ struct HomeView: View {
           }.padding(.vertical, 6)
         }
       }
-      if snapshot?.full == true { LibraryLinks(device: device) }
+      if snapshot?.full == true {
+        LibraryLinks(
+          device: device,
+          openTask: { item in
+            guard snapshot?.full == true else { return }
+            limits = false
+            open(item)
+          })
+      }
       Button("刷新", systemImage: "arrow.clockwise") {
         limits = false
         Task { await refresh() }

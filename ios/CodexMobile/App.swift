@@ -34,7 +34,13 @@ struct MainView: View {
       .navigationTitle(peer == nil ? "" : "Codex Mobile")
       .navigationDestination(for: Snapshot.Chat.self) { chat in
         if let peer {
-          ChatScreen(peer, chat, full: snapshot?.full == true) { branch in
+          ChatScreen(
+            peer, chat, full: snapshot?.full == true,
+            openTask: { item in
+              guard snapshot?.full == true, path.last?.id == chat.id else { return }
+              path.append(item)
+            }
+          ) { branch in
             guard path.last?.id == chat.id, snapshot?.full == true else { return }
             BranchHints.record(peer, branch.id)
             path.append(branch)
@@ -93,11 +99,21 @@ struct MainView: View {
       NavigationStack {
         Form {
           if let peer {
-            if snapshot?.full == true { LibraryLinks(device: peer) }
+            if snapshot?.full == true {
+              LibraryLinks(
+                device: peer,
+                openTask: { item in
+                  guard snapshot?.full == true else { return }
+                  settings = false
+                  path.append(item)
+                })
+            }
             Section("已配对的 Mac") {
               LabeledContent("主机", value: peer.name)
               LabeledContent("管理会话目标", value: snapshot?.goals == true ? "已授权" : "仅电脑端")
               LabeledContent("MCP 工具详情", value: snapshot?.mcpDetails == true ? "只读" : "仅名称")
+              LabeledContent("查看后台命令", value: snapshot?.terminalCommands == true ? "已授权" : "仅电脑端")
+              LabeledContent("停止后台任务", value: snapshot?.terminalStop == true ? "已授权" : "仅电脑端")
               LabeledContent("账号 Token 历史", value: snapshot?.usageHistory == true ? "已授权" : "仅电脑端")
               LabeledContent("安装与卸载插件", value: snapshot?.pluginLifecycle == true ? "已授权" : "仅电脑端")
               LabeledContent("启停已安装插件", value: snapshot?.pluginAdmin == true ? "已授权" : "仅电脑端")
@@ -230,6 +246,8 @@ struct MainView: View {
       if (snapshot?.goals == true && next.goals != true)
         || (snapshot?.review == true && next.review != true)
         || (snapshot?.mcpDetails == true && next.mcpDetails != true)
+        || (snapshot?.terminalCommands == true && next.terminalCommands != true)
+        || (snapshot?.terminalStop == true && next.terminalStop != true)
         || (snapshot?.usageHistory == true && next.usageHistory != true)
         || (snapshot?.pluginLifecycle == true && next.pluginLifecycle != true)
         || (snapshot?.pluginAdmin == true && next.pluginAdmin != true)

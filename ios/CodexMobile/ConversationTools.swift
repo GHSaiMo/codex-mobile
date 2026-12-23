@@ -21,10 +21,7 @@ struct ChatDetails: Decodable {
       ][status] ?? status
     }
   }
-  struct BackgroundTask: Decodable {
-    let cpu: Double?
-    let rss: Int?
-  }
+  let moreTerminals: Bool?
   let tasks: [BackgroundTask]?
   let goal: Goal?
   let goalsEnabled: Bool?
@@ -204,6 +201,7 @@ struct ThreadTasks: View {
   @ObservedObject var chat: Conversation
   @Environment(\.dismiss) private var dismiss
   @State private var details: ChatDetails?
+  @State private var loadNumber = 0
   @State private var draft: GoalDraft?
   @State private var decision: GoalMutation?
   @State private var actionError: String?
@@ -243,12 +241,13 @@ struct ThreadTasks: View {
                 Label("没有正在运行的后台终端", systemImage: "terminal").foregroundStyle(.secondary)
               }
               ForEach(Array(tasks.enumerated()), id: \.offset) { index, t in
-                HStack {
-                  Label("后台终端 \(index+1)", systemImage: "terminal")
-                  Spacer()
-                  if let cpu = t.cpu { Text("CPU \(cpu.formatted())%") }
-                  if let rss = t.rss { Text("\(rss/1024) MB") }
-                }.font(.footnote)
+                TerminalRow(
+                  device: chat.device, chat: chat.chat, task: t, index: index, refresh: refresh
+                )
+                .id(t.id ?? String(index))
+              }
+              if details.moreTerminals == true {
+                Text("未列出全部任务，请在桌面查看。").font(.footnote).foregroundStyle(.secondary)
               }
             }
           }
@@ -283,14 +282,22 @@ struct ThreadTasks: View {
       .sheet(item: $draft) { d in
         GoalEditor(draft: d) { request in try await changeGoal(request) }
       }
-      .task(id: chat.detailsRevision) { await refresh() }
+      .task(id: chat.detailsRevision) {
+        await refresh()
+        while !Task.isCancelled && !chat.denied {
+          do { try await Task.sleep(for: .seconds(6)) } catch { return }
+          if !saving && !chat.denied && !Task.isCancelled { await refresh() }
+        }
+      }
       .onChange(of: chat.denied) { _, value in
         if value {
           details = nil
           dismiss()
         }
       }
-    }.presentationDetents(details?.goalVersion == nil ? [.medium, .large] : [.large])
+    }.presentationDetents(
+      details?.goalVersion == nil && details?.tasks?.isEmpty != false
+        ? [.medium, .large] : [.large])
   }
   func perform(_ request: GoalMutation) async {
     do { try await changeGoal(request) } catch { actionError = error.localizedDescription }
@@ -310,14 +317,21 @@ struct ThreadTasks: View {
       chat.device, Mutation(kind: "goal", thread: chat.chat.id, goal: request))
     guard receipt.thread == chat.chat.id else { throw LinkFailure.unknown }
   }
-  func refresh() async {
+  @MainActor func refresh() async {
+    loadNumber += 1
+    let ticket = loadNumber
     do {
       let value = try await API.fetch(
         ChatDetails.self, chat.device, API.path("details", ["thread": chat.chat.id]))
-      if !Task.isCancelled && !chat.denied {
+      if !Task.isCancelled && !chat.denied && loadNumber == ticket {
         details = value
         error = nil
       }
-    } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    } catch {
+      if !Task.isCancelled && loadNumber == ticket {
+        details = nil
+        self.error = error.localizedDescription
+      }
+    }
   }
 }
