@@ -241,7 +241,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOut(w, ov)
 		g.stamp(id)
-	case "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/queue", "GET /v1/details":
+	case "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
 		g.conversations(w, r, id)
 	case "DELETE /v1/device":
 		if err := g.revoke(id); err != nil {

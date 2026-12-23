@@ -1,8 +1,12 @@
+import PhotosUI
 import SwiftUI
 
 struct ChatScreen: View {
   @StateObject private var chat: Conversation
   let full: Bool
+  @State private var showPhotos = false
+  @State private var selected: [PhotosPickerItem] = []
+  @State private var opened: ChatImageRef?
   @State private var showTasks = false
   @State private var jump = false
   @State private var chooseModel = false
@@ -35,7 +39,7 @@ struct ChatScreen: View {
           }
           if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
           ForEach(chat.turns) { turn in
-            TurnBlock(turn: turn).equatable().id(turn.id)
+            TurnBlock(preview: { opened = $0 }, turn: turn).equatable().id(turn.id)
           }
           Color.clear.frame(height: 2).id("bottom").onAppear { follow = true }
         }.padding(.horizontal, 16).padding(.bottom, 12)
@@ -111,6 +115,8 @@ struct ChatScreen: View {
         jump = false
         chooseModel = false
         showTasks = false
+        showPhotos = false
+        opened = nil
         showSkills = false
         MarkdownBlockCache.shared.clearAll()
         CodeSyntaxHighlighter.clearCache()
@@ -118,6 +124,19 @@ struct ChatScreen: View {
     }
     .task(id: phase) { if phase == .active { await chat.subscribe() } }
     .task(id: chat.queueRevision) { await chat.refreshQueue() }
+    .photosPicker(
+      isPresented: $showPhotos, selection: $selected,
+      maxSelectionCount: max(1, 3 - chat.photos.count), matching: .images
+    )
+    .onChange(of: selected) { _, items in
+      if !items.isEmpty {
+        selected = []
+        Task { await chat.addPhotos(items) }
+      }
+    }
+    .fullScreenCover(item: $opened) {
+      SavedPhoto(image: $0, device: chat.device, thread: chat.chat.id)
+    }
     .sheet(isPresented: $showTasks) { ThreadTasks(chat: chat) }
     .sheet(isPresented: $chooseModel) {
       ModelSelector(device: chat.device, model: $chat.model, effort: $chat.effort)
@@ -209,10 +228,11 @@ struct ChatScreen: View {
     VStack(alignment: .leading, spacing: 9) {
       Divider()
       if let q = chat.queue, !q.items.isEmpty { QueueCard(chat: chat, queue: q) }
+      if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
       if let error = chat.error {
         Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal)
       }
-      if chat.live && !chat.draft.isEmpty && chat.queue != nil {
+      if chat.live && !chat.draft.isEmpty && chat.queue != nil && chat.photos.isEmpty {
         HStack(spacing: 14) {
           Label("排队至下一轮", systemImage: "text.badge.plus")
           Label("追加到本轮", systemImage: "arrow.turn.up.right")
@@ -223,6 +243,8 @@ struct ChatScreen: View {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 9) {
           Menu {
+            Button("从相册选择", systemImage: "photo.on.rectangle") { showPhotos = true }.disabled(
+              chat.importing || chat.busy || chat.photos.count >= 3)
             Button("任务与记忆", systemImage: "list.bullet.clipboard") { showTasks = true }
             Button("对话导航", systemImage: "list.bullet") { jump = true }
             if full { Button("技能", systemImage: "wand.and.stars") { showSkills = true } }
@@ -277,7 +299,7 @@ struct ChatScreen: View {
           )
           .accessibilityIdentifier("chat.composer")
         let expected = chat.current
-        if chat.live && chat.queue != nil
+        if chat.live && chat.queue != nil && chat.photos.isEmpty && !chat.importing
           && !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
           let draft = chat.draft
@@ -291,11 +313,12 @@ struct ChatScreen: View {
           }.disabled(!chat.streaming || chat.busy).accessibilityLabel("加入队列")
             .accessibilityHint("当前轮结束后自动发送").accessibilityIdentifier("chat.enqueue")
         }
-        if !chat.live || !chat.draft.isEmpty {
+        if !chat.live || !chat.draft.isEmpty || !chat.photos.isEmpty {
           let kind = chat.live ? "steer" : "start"
           let ready =
-            chat.streaming && !chat.busy
-            && !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            chat.streaming && !chat.busy && !chat.importing
+            && (!chat.photos.isEmpty
+              || !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           Button {
             writing = false
             follow = true
@@ -322,6 +345,8 @@ struct ChatScreen: View {
   }
 }
 struct TurnBlock: View, Equatable {
+  let preview: (ChatImageRef) -> Void
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.turn == rhs.turn }
   let turn: ChatTurn
   var body: some View {
     VStack(spacing: 13) {
@@ -342,8 +367,16 @@ struct TurnBlock: View, Equatable {
             Spacer()
           }.font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
         } else {
-          MessageBubble(
-            item: item, streaming: turn.status == "inProgress" && turn.items.last?.id == item.id)
+          if let refs = item.images {
+            ForEach(refs) { ref in
+              Button("查看图片", systemImage: "photo") { preview(ref) }.buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, alignment: item.role == "user" ? .trailing : .leading)
+            }
+          }
+          if !item.text.isEmpty {
+            MessageBubble(
+              item: item, streaming: turn.status == "inProgress" && turn.items.last?.id == item.id)
+          }
         }
       }
       if turn.status == "inProgress" {

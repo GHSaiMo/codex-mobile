@@ -1,5 +1,7 @@
 package main
 
+import "encoding/base64"
+
 // Resolve references against the desktop's enabled skills at submission time.
 // Device input never specifies a path or receives the metadata used for loading.
 type skill struct {
@@ -53,7 +55,13 @@ func (c *rpc) skillList(thread string) ([]resource, error) {
 	return result, nil
 }
 func (a action) input(available []skill) ([]wire, error) {
-	input := []wire{{"type": "text", "text": a.Text}}
+	input := []wire{}
+	if a.Text != "" {
+		input = append(input, wire{"type": "text", "text": a.Text})
+	}
+	for _, photo := range a.Images {
+		input = append(input, wire{"type": "image", "url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(photo)})
+	}
 	enabled := map[string]skill{}
 	for _, s := range available {
 		if s.Enabled && s.Path != "" {

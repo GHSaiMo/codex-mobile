@@ -11,10 +11,11 @@ import (
 
 type wire map[string]any
 type entry struct {
-	ID     string `json:"id"`
-	Role   string `json:"role"`
-	Text   string `json:"text"`
-	Status string `json:"status,omitempty"`
+	Images []imageRef `json:"images,omitempty"`
+	ID     string     `json:"id"`
+	Role   string     `json:"role"`
+	Text   string     `json:"text"`
+	Status string     `json:"status,omitempty"`
 }
 type turn struct {
 	ID        string  `json:"id"`
@@ -45,7 +46,10 @@ func display(raw json.RawMessage) (entry, bool) {
 	e := entry{ID: it.ID, Role: "activity", Status: it.Status}
 	switch it.Type {
 	case "userMessage":
-		var parts []struct{ Type, Text, Name string }
+		var parts []struct {
+			Type, Text, Name string
+			ImageRef         *imageRef
+		}
 		if json.Unmarshal(it.Content, &parts) != nil {
 			return entry{}, false
 		}
@@ -57,6 +61,10 @@ func display(raw json.RawMessage) (entry, bool) {
 			case "skill", "mention":
 				lines = append(lines, p.Name)
 			case "image", "localImage":
+				if p.Type == "image" && p.ImageRef != nil && p.ImageRef.ItemID == it.ID && p.ImageRef.valid() {
+					e.Images = append(e.Images, *p.ImageRef)
+					continue
+				}
 				lines = append(lines, "[图片]")
 			case "audio", "localAudio":
 				lines = append(lines, "[音频]")
@@ -87,7 +95,7 @@ func display(raw json.RawMessage) (entry, bool) {
 	default:
 		return entry{}, false
 	}
-	return e, e.Text != ""
+	return e, e.Text != "" || len(e.Images) > 0
 }
 func (t rawTurn) view() turn {
 	v := turn{ID: t.ID, Status: t.Status, StartedAt: t.StartedAt, Items: []entry{}}
@@ -134,6 +142,7 @@ func (c *rpc) resume(tid string) error {
 }
 
 type action struct {
+	Images                                                      [][]byte
 	Skills                                                      []string
 	Schedule                                                    *suggestion
 	Kind, Thread, Turn, RequestID, Text, Model, Effort, Project string
@@ -147,6 +156,16 @@ type response struct {
 func (a action) validate() error {
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
+	}
+	if len(a.Images) > 0 {
+		if len(a.Images) > 3 || (a.Kind != "start" && a.Kind != "steer") {
+			return errInput
+		}
+		for _, data := range a.Images {
+			if !supportedImage(data, true) {
+				return errInput
+			}
+		}
 	}
 	if len(a.Skills) > 0 {
 		if len(a.Skills) > 8 || (a.Kind != "start" && a.Kind != "steer" && a.Kind != "enqueue") {
@@ -192,7 +211,7 @@ func (a action) validate() error {
 	default:
 		return errInput
 	}
-	if a.Kind != "interrupt" && strings.TrimSpace(a.Text) == "" {
+	if a.Kind != "interrupt" && len(a.Images) == 0 && strings.TrimSpace(a.Text) == "" {
 		return errInput
 	}
 	switch a.Effort {
@@ -358,7 +377,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	if r.URL.Path == "/v1/action" {
 		var act action
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96<<10))
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 7<<20))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&act) != nil {
 			fail(w, errInput)
@@ -418,6 +437,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			return
 		}
 		value, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
+	} else if r.URL.Path == "/v1/image" {
+		value, err = c.readImage(id, r.URL.Query())
 	} else if r.URL.Path == "/v1/queue" {
 		value, err = c.queue(id)
 	} else if r.URL.Path == "/v1/details" {

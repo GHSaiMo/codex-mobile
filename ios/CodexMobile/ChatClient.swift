@@ -4,6 +4,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
   let id, role: String
   var text: String
   var status: String?
+  var images: [ChatImageRef]?
 }
 struct ChatTurn: Codable, Identifiable, Equatable {
   let id: String
@@ -35,6 +36,7 @@ struct Mutation: Encodable {
   var version = ""
   var schedule: ScheduleDraft? = nil
   var skills: [String] = []
+  var images: [Data] = []
   let requestId = UUID().uuidString
 }
 struct Receipt: Decodable { let thread, turn: String }
@@ -94,6 +96,8 @@ final class Conversation: ObservableObject {
   @Published var busy = false
   @Published var paging = false
   @Published var cursor = ""
+  @Published var photos: [PhotoDraft] = []
+  @Published var importing = false
   @Published var selectedSkills: [Resource] = []
   @Published var model = ""
   @Published var effort = ""
@@ -219,6 +223,7 @@ final class Conversation: ObservableObject {
         usage = nil
         queue = nil
         selectedSkills = []
+        photos = []
         return
       } catch {
         if Task.isCancelled { return }
@@ -235,13 +240,17 @@ final class Conversation: ObservableObject {
       return
     }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !busy, streaming, !text.isEmpty || kind == "interrupt" else { return }
+    guard !busy, streaming,
+      kind == "interrupt" || (!importing && (!photos.isEmpty || !text.isEmpty))
+    else { return }
     let prev = current
     let msg = draft
+    let sentPhotoIDs = Set(photos.map(\.id))
     let request = Mutation(
       kind: kind, thread: chat.id, turn: prev, text: kind == "interrupt" ? "" : text,
       model: kind == "start" ? model : "", effort: kind == "start" ? effort : "",
-      skills: kind == "interrupt" ? [] : selectedSkills.map(\.id))
+      skills: kind == "interrupt" ? [] : selectedSkills.map(\.id),
+      images: kind == "interrupt" ? [] : photos.map(\.data))
     busy = true
     error = nil
     defer { busy = false }
@@ -250,6 +259,7 @@ final class Conversation: ObservableObject {
       guard ok.thread == chat.id, kind == "start" || ok.turn == prev else {
         throw LinkFailure.changed
       }
+      if kind != "interrupt" { photos.removeAll { sentPhotoIDs.contains($0.id) } }
       if kind != "interrupt" && draft == msg {
         draft = ""
         selectedSkills.removeAll { request.skills.contains($0.id) }

@@ -61,6 +61,7 @@ Open a conversation and use the arrow to send. While it is running, enter text t
 ### 5. Work with an active conversation
 
 - The curved arrow steers the running turn. **加入队列** submits a separate message for a later turn. The desktop can automatically run it when the current turn ends. Edit a plain-text entry with the pencil or remove it with the cross. Rich entries keep their original attachments and references.
+- In an existing chat, choose **更多操作 → 从相册选择** to attach up to three photos to a new turn or a steering message. The app resizes each to a maximum of 1600 pixels on its longest edge and sends a JPEG. Tap **查看图片** on a supported historical image to load it. The text queue is hidden while attaching photos.
 - Open **更多操作 → 任务与记忆** for the conversation goal and background task counts. With full access, this page can include a memory summary selected for the thread.
 - With full access, tap **技能** to open the tools board. A selected skill appears as a removable chip. The Mac resolves it against the current workspace before sending. The **定时** tab prepares a paused proposal for desktop review on builds that support it. Saving and activation happen on the computer.
 - Search from the conversation list. With full access, the gateway also searches conversation text. Long-press a card to pin it locally or manage it on the desktop. Choose **已归档** from the filter menu to restore a conversation.
@@ -71,7 +72,7 @@ See [Gateway and desktop protocol](docs/PROTOCOL.md) for the request map and com
 
 - A paired device can read project names, conversation titles or the first line of a preview, and activity status. Keep the QR code, panel URL and `~/.codex-mobile` private. Revoke a device with **撤销访问** in the panel.
 - The foreground list refreshes about every six seconds. The open chat uses a separate event stream and refreshes its recent history on reconnect. The initial list contains up to 40 recent chats and 80 projects. If the desktop omits a project ID, the gateway uses the longest unambiguous matching project root.
-- History includes text, attachment placeholders and selected activity summaries. The gateway filters out raw tool outputs and internal reasoning. The desktop handles approvals and manages existing schedules. The global memory page displays status only.
+- History includes text, supported user image references, placeholders for other attachments and selected activity summaries. The gateway filters out raw tool outputs and internal reasoning. The desktop handles approvals and manages existing schedules. The global memory page displays status only.
 - The gateway targets local networks. There is no internet relay. Address or certificate changes may require re-pairing.
 - Desktop launch behavior depends on the installed ChatGPT build. The panel distinguishes a shared desktop endpoint from a standalone daemon. The latter alone cannot establish which process owns an active conversation.
 

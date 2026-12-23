@@ -26,6 +26,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Recent chats and projects | GET /v1/state | project/list, thread/list, account/read |
 | Older results, archived chats and text search | GET /v1/threads | thread/list, thread/search |
 | Older messages | GET /v1/history | thread/turns/list |
+| Selected photos and supported user images | POST /v1/action, GET /v1/image | Inline image input, thread/images/read by thread, turn, item and index |
 | Live conversation | GET /v1/events | thread/resume, thread/turns/list, turn and item notifications |
 | Send, steer, stop | POST /v1/action | turn/start, turn/steer, turn/interrupt |
 | New project conversation | POST /v1/action | project/list, thread/start, turn/start |
