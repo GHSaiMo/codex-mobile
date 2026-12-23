@@ -157,20 +157,13 @@ func (g *gateway) updateMemory(c *rpc, device string, grant access, req action) 
 	}
 	// Omitting filePath targets the user layer. A JSON null clears only this
 	// override. Never reset the store or force a reload of running sessions.
-	params := wire{"expectedVersion": r.Memory.version, "keyPath": key, "value": value, "mergeStrategy": "replace"}
-	var result struct {
-		Status, Version    string
-		OverriddenMetadata *json.RawMessage
-	}
-	if err = c.call("config/value/write", params, &result); err != nil {
+	version, err := c.writePreference(key, value, r.Memory.version)
+	if err != nil {
 		return receipt, err
 	}
 	unconfirmed := errors.New("memory preference not confirmed")
-	if result.Status != "ok" || result.Version == "" || result.OverriddenMetadata != nil {
-		return receipt, unconfirmed
-	}
 	after, err := c.memorySettings()
-	if err != nil || after.User == nil || result.Version != after.version {
+	if err != nil || after.User == nil || version != after.version {
 		return receipt, unconfirmed
 	}
 	_, saved := after.User.preference(req.Entry)

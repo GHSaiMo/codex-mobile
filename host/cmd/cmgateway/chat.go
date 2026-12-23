@@ -201,7 +201,7 @@ func (a action) validate() error {
 		}
 		return nil
 	}
-	if a.skillChange() {
+	if a.skillChange() || a.mcpChange() {
 		if len(a.Entry) != 64 || len(a.Version) != 64 || a.Turn != "" || a.Text != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
 			return errInput
 		}
@@ -331,6 +331,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if req.pluginChange() && !req.pluginAllowed(a) {
 		return reply, errDenied
 	}
+	if req.mcpChange() && (a.Scope != "*" || !a.MCPAdmin) {
+		return reply, errDenied
+	}
 	if req.memoryChange() && (a.Scope != "*" || !a.MemoryAdmin) {
 		return reply, errDenied
 	}
@@ -386,6 +389,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	if req.Kind == "review" {
 		return g.answer(c, device, a, req)
+	}
+	if req.mcpChange() {
+		return g.updateMCP(c, device, a, req)
 	}
 	if req.memoryChange() {
 		return g.updateMemory(c, device, a, req)
@@ -581,7 +587,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		} else if kind == "plugins" || kind == "market" {
 			value, err = c.pluginRows(a, kind == "market")
 		} else if kind == "mcp" {
-			value, err = c.mcpList(id, a.MCPDetails)
+			value, _, err = c.mcpBoard(id, a)
 		} else if r.URL.Query().Get("kind") == "skills" {
 			value, err = c.skillList(id, a.SkillAdmin)
 		} else if r.URL.Query().Get("kind") == "scheduling" {

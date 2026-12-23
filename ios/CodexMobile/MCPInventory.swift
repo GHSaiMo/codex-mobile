@@ -1,7 +1,18 @@
 // Adapted from Multigravity's MCP server and tool list. See ../Multigravity-LICENSE.txt.
 import SwiftUI
 
+private enum MCPAdminKey: EnvironmentKey {
+  static let defaultValue = false
+}
+extension EnvironmentValues {
+  var mcpAdmin: Bool {
+    get { self[MCPAdminKey.self] }
+    set { self[MCPAdminKey.self] = newValue }
+  }
+}
+
 struct MCPInventory: Decodable {
+  let configured: Bool?
   struct Tool: Decodable {
     struct Parameter: Decodable {
       let name, type: String
@@ -18,6 +29,9 @@ struct MCPInventory: Decodable {
 struct MCPServerSection: View {
   let item: Resource
   let search: String
+  let busy: Bool
+  let edit: () -> Void
+  @Environment(\.mcpAdmin) private var manage
   @State private var expanded = false
   @State private var expandedToolIds = Set<String>()
   private var state: String { item.server?.state ?? "unknown" }
@@ -30,7 +44,7 @@ struct MCPServerSection: View {
     case "failed": return "连接失败"
     case "cancelled": return "已取消"
     case "disabled": return "已停用"
-    default: return "未报告状态"
+    default: return item.server?.configured == false ? "配置已停用" : "未报告状态"
     }
   }
   private var badgeColor: Color {
@@ -85,7 +99,23 @@ struct MCPServerSection: View {
           .padding(.vertical, 3)
           .background(badgeColor.opacity(0.12))
           .clipShape(Capsule())
-
+          if let configured = item.server?.configured, item.version != nil, manage {
+            Toggle(
+              "",
+              isOn: Binding(
+                get: { configured }, set: { value in if value != configured { edit() } })
+            )
+            .labelsHidden()
+            .scaleEffect(0.85)
+            .disabled(busy)
+            .accessibilityLabel("启用 " + item.name)
+            .accessibilityIdentifier("mcp.toggle." + item.name)
+          }
+        }
+        if item.server?.configured == false && state == "connected" {
+          Text("个人配置已停用，当前对话仍然连接。").font(.caption).foregroundStyle(.secondary)
+        } else if item.server?.configured == true && state == "disabled" {
+          Text("个人配置已启用，当前对话仍然停用。").font(.caption).foregroundStyle(.secondary)
         }
       }
       if tools.isEmpty {
@@ -217,4 +247,26 @@ struct MCPServerSection: View {
     .padding(.vertical, 4)
   }
 
+}
+
+struct MCPConfirmation: ViewModifier {
+  @Binding var target: Resource?
+  let apply: (Resource) -> Void
+  func body(content: Content) -> some View {
+    content.alert(
+      target?.server?.configured == true ? "停用 MCP 服务？" : "启用 MCP 服务？",
+      isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+      presenting: target
+    ) { item in
+      Button(item.server?.configured == true ? "确认停用" : "确认启用") { apply(item) }
+        .accessibilityIdentifier("mcp.confirm")
+      Button("取消", role: .cancel) {}
+    } message: { item in
+      if item.server?.configured == true {
+        Text("将从电脑的个人配置中停用 \(item.name)。已运行的服务可能保持连接，其他对话也会受到影响。")
+      } else {
+        Text("将在电脑的个人配置中启用 \(item.name)。此服务可能启动程序、访问网络或读取数据。仅启用你信任的服务。")
+      }
+    }
+  }
 }

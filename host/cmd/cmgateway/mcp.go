@@ -8,7 +8,7 @@ import (
 )
 
 // The App Server inventory also contains URLs, resources, authentication
-// metadata and errors. Decode only the fields used by the read-only board.
+// metadata and errors. Decode only the fields used by the board.
 type mcpStatus struct {
 	Name, EnvironmentID, RuntimeStatus string
 	ServerInfo                         struct{ Version string }
@@ -16,9 +16,11 @@ type mcpStatus struct {
 }
 
 type mcpInventory struct {
-	State   string        `json:"state"`
-	Release string        `json:"release,omitempty"`
-	Tools   []toolSummary `json:"tools,omitempty"`
+	Configured *bool `json:"configured,omitempty"`
+	ambiguous  bool
+	State      string        `json:"state"`
+	Release    string        `json:"release,omitempty"`
+	Tools      []toolSummary `json:"tools,omitempty"`
 }
 type toolSummary struct {
 	Name        string      `json:"name"`
@@ -115,7 +117,7 @@ func (c *rpc) mcpList(thread string, details bool) ([]resource, error) {
 		params["threadId"] = thread
 	}
 	list := []resource{}
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	// Fail a repeating or excessive page sequence rather than presenting a
 	// partial inventory as the complete list.
 	for page := 0; page < 10; page++ {
@@ -131,9 +133,11 @@ func (c *rpc) mcpList(thread string, details bool) ([]resource, error) {
 				continue
 			}
 			item := s.entry(details)
-			if !seen[item.ID] {
+			if index, ok := seen[item.ID]; ok {
+				list[index].Server.ambiguous = true
+			} else {
+				seen[item.ID] = len(list)
 				list = append(list, item)
-				seen[item.ID] = true
 			}
 		}
 		if out.NextCursor == "" {

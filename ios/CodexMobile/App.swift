@@ -106,6 +106,7 @@ struct MainView: View {
             Section("已配对的 Mac") {
               LabeledContent("主机", value: peer.name)
               LabeledContent("管理会话目标", value: snapshot?.goals == true ? "已授权" : "仅电脑端")
+              LabeledContent("启停个人 MCP 服务", value: snapshot?.mcpAdmin == true ? "已授权" : "仅电脑端")
               LabeledContent("MCP 工具详情", value: snapshot?.mcpDetails == true ? "只读" : "仅名称")
               LabeledContent("查看后台命令", value: snapshot?.terminalCommands == true ? "已授权" : "仅电脑端")
               LabeledContent("停止后台任务", value: snapshot?.terminalStop == true ? "已授权" : "仅电脑端")
@@ -160,6 +161,7 @@ struct MainView: View {
       PluginPermissions(
         admin: snapshot?.pluginAdmin == true, packages: snapshot?.pluginLifecycle == true)
     )
+    .environment(\.mcpAdmin, snapshot?.mcpAdmin == true)
     .environment(\.memoryAdmin, snapshot?.memoryAdmin == true)
     .environment(
       \.scheduleAccess,
@@ -253,6 +255,7 @@ struct MainView: View {
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
       if (snapshot?.goals == true && next.goals != true)
         || (snapshot?.review == true && next.review != true)
+        || (snapshot?.mcpAdmin == true && next.mcpAdmin != true)
         || (snapshot?.mcpDetails == true && next.mcpDetails != true)
         || (snapshot?.terminalCommands == true && next.terminalCommands != true)
         || (snapshot?.terminalStop == true && next.terminalStop != true)

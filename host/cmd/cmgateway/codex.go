@@ -34,6 +34,7 @@ type Overview struct {
 	desktop         bool
 	account         string
 	SkillAdmin      bool   `json:"skillAdmin"`
+	MCPAdmin        bool   `json:"mcpAdmin"`
 	MCPDetails      bool   `json:"mcpDetails"`
 	UsageHistory    bool   `json:"usageHistory"`
 	PluginLifecycle bool   `json:"pluginLifecycle"`

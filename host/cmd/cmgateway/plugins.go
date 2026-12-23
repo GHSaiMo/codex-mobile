@@ -265,16 +265,8 @@ func (g *gateway) updatePlugin(c *rpc, device string, grant access, req action) 
 		if !r.Plugin.Toggle || enable == p.Enabled {
 			return receipt, errChanged
 		}
-		var out struct {
-			Status, Version    string
-			OverriddenMetadata *json.RawMessage
-		}
-		params := wire{"keyPath": `plugins."` + p.ID + `".enabled`, "value": enable, "mergeStrategy": "replace", "expectedVersion": layer.Version}
-		if err = c.call("config/value/write", params, &out); err != nil {
+		if _, err = c.writePreference(`plugins."`+p.ID+`".enabled`, &enable, layer.Version); err != nil {
 			return receipt, err
-		}
-		if out.Status != "ok" || out.OverriddenMetadata != nil || out.Version == "" {
-			return receipt, errors.New("plugin configuration not confirmed")
 		}
 	}
 	// An empty installed list is not sufficient evidence for uninstall. Check

@@ -67,7 +67,7 @@ struct Snapshot: Codable {
   let scope: String?
   let review, changes, goals, files, skillAdmin, mcpDetails: Bool?
   let terminalCommands, terminalStop: Bool?
-  let memoryAdmin: Bool?
+  let mcpAdmin, memoryAdmin: Bool?
   let schedules, scheduleAdmin: Bool?
   let usageHistory: Bool?
   let pluginLifecycle: Bool?

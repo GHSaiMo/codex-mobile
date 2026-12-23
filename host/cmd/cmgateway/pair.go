@@ -240,6 +240,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.Goals = a.Goals
 			ov.Files = a.Files
 			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin
+			ov.MCPAdmin = a.Scope == "*" && a.MCPAdmin
 			ov.MCPDetails = a.Scope == "*" && a.MCPDetails
 			ov.UsageHistory = a.Scope == "*" && a.UsageHistory
 			ov.PluginLifecycle = a.Scope == "*" && a.PluginLifecycle

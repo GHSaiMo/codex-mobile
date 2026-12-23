@@ -36,6 +36,11 @@ struct LibraryScreen: View {
   var prepareSchedule: (() -> Void)?
   @State private var scheduleRevision = 0
   @Environment(\.scheduleAccess) private var scheduleAccess
+  @Environment(\.mcpAdmin) private var mcpAdmin
+  @State private var mcpTarget: Resource?
+  @State private var mcpBusy = false
+  @State private var mcpSuccess = false
+  @State private var mcpNotice: String?
   @State private var taskReport: TerminalReport?
   @State private var taskUnavailable = false
   @State private var taskRevision = 0
@@ -83,6 +88,12 @@ struct LibraryScreen: View {
           prepare: prepareSchedule)
       } else {
         List {
+          if kind == "mcp", let mcpNotice {
+            Label(
+              mcpNotice, systemImage: mcpSuccess ? "checkmark.circle" : "exclamationmark.triangle"
+            )
+            .font(.footnote).foregroundStyle(mcpSuccess ? Color.secondary : .orange)
+          }
           if kind == "skills" && search.isEmpty { MemoryLink(device: device) }
           if let error {
             Text(error).foregroundStyle(.secondary)
@@ -112,7 +123,9 @@ struct LibraryScreen: View {
                   }.frame(maxWidth: .infinity).padding(.vertical, 24)
                 }
               }
-              ForEach(matches) { r in MCPServerSection(item: r, search: search) }
+              ForEach(matches) { r in
+                MCPServerSection(item: r, search: search, busy: mcpBusy) { mcpTarget = r }
+              }
             } else if kind == "skills", !matches.isEmpty {
               ForEach(matches) { r in
                 Section {
@@ -162,9 +175,15 @@ struct LibraryScreen: View {
       BoardSearch(
         enabled: kind != "schedule" || scheduleAccess.read, search: $search, prompt: prompt)
     )
-    .onChange(of: kind) { _, _ in search = "" }
+    .onChange(of: kind) { _, _ in
+      search = ""
+      mcpNotice = nil
+    }
+    .modifier(MCPConfirmation(target: $mcpTarget) { item in Task { await configure(item) } })
     .refreshable { if kind == "schedule" { scheduleRevision += 1 } else { await load() } }
-    .task(id: kind + (kind == "plugins" ? pluginPermissions.key : "")) {
+    .task(
+      id: kind + (kind == "plugins" ? pluginPermissions.key : kind == "mcp" ? String(mcpAdmin) : "")
+    ) {
       await load()
       while kind == "tasks" && !Task.isCancelled && taskReport != nil {
         do { try await Task.sleep(for: .seconds(6)) } catch { return }
@@ -183,6 +202,32 @@ struct LibraryScreen: View {
           return resources?.first(where: { $0.id == item.id })
         }, onDisabled: { onDisabled?($0) })
     }
+  }
+  @MainActor private func configure(_ item: Resource) async {
+    guard mcpAdmin, !mcpBusy, kind == "mcp", let original = item.server?.configured,
+      let version = item.version
+    else { return }
+    mcpBusy = true
+    mcpSuccess = false
+    mcpNotice = nil
+    defer { mcpBusy = false }
+    do {
+      _ = try await API.mutate(
+        device,
+        Mutation(
+          kind: original ? "disableMCP" : "enableMCP", thread: thread?.id ?? "", entry: item.id,
+          version: version))
+      mcpSuccess = true
+      mcpNotice = "已在电脑的个人配置中\(original ? "停用" : "启用") \(item.name)。已打开的对话可能需要重新打开。"
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+    } catch LinkFailure.changed {
+      mcpNotice = "电脑上的配置已变化，请核对后再操作。"
+    } catch LinkFailure.denied {
+      mcpNotice = "请在电脑端确认 MCP 服务管理权限。"
+    } catch {
+      mcpNotice = "暂时无法确认修改结果，请先在电脑上核对配置。"
+    }
+    if kind == "mcp" { await load(preserve: true) }
   }
   private func load(preserve: Bool = false) async {
     let key = kind

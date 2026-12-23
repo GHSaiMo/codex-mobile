@@ -9,6 +9,7 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
+	MCPAdmin                                              bool
 	MemoryAdmin                                           bool
 	Schedules, ScheduleAdmin                              bool
 	TerminalCommands, TerminalStop                        bool
@@ -48,6 +49,7 @@ func (g *gateway) grantAccess(id string, a access) error {
 		a.Schedules = false
 		a.ScheduleAdmin = false
 		a.SkillAdmin = false
+		a.MCPAdmin = false
 		a.MCPDetails = false
 		a.UsageHistory = false
 		a.PluginLifecycle = false
