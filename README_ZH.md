@@ -23,9 +23,12 @@ open "$HOME/Applications/Codex Mobile Gateway.app"
 
 ### 启动共享桌面
 
-等正在执行的任务结束并保存工作，再在本机管理页点「启动新版共享桌面」。如果 ChatGPT 正在运行，用 ⌘Q 完全退出。网关最多等待 15 分钟，检测到应用退出后自动拉起。刷新面板，确认显示「共享桌面」。
+安装或从旧版本升级后默认开启共享启动。若桌面已经在运行，请等任务结束、保存工作并用 ⌘Q 完全退出一次。之后可直接从 Dock、Spotlight 或「应用程序」打开官方应用。网关自动检测新套接字。打开网关面板，在「Codex 服务」确认显示「共享桌面」和新的 App Server PID。手机保留原有配对，回到前台会重新同步。
 
-桌面与网关各自通过本机私有 Unix 套接字连接同一个 App Server，适配器负责转换桌面的标准输入输出协议。使用私有标准输入输出通道的旧进程无法直接切换。关闭桌面可能中断任务。要恢复默认模式，等工作结束后退出，再从官方图标打开即可。
+- 网关在当前用户的 macOS 图形登录环境中设置 `CODEX_CLI_PATH`，并在登录时重新应用。之后启动的其他应用也能看到该变量。适配器仅为官方桌面的默认本地 App Server 启用共享，其他调用转交给官方 CLI。安装器不会改写官方应用、Dock 或 shell 配置。
+- 已有自定义 CLI 或 WebSocket 地址时，网关保留原值。在面板点「单次启动共享桌面」可单独启动，网关最多等待 15 分钟。等待期间请在工作结束后用 ⌘Q 退出桌面，让网关拉起新窗口。
+- 「默认共享启动已就绪」表示下次启动的配置，实际连接以「共享桌面」为准。已运行的私有进程无法原地切换。开机时如果桌面比网关更早恢复，或某个启动工具覆盖环境变量，检查面板，必要时点「重新应用」再完全退出并重开。退出会中断当前任务，自动重连不会重新发送指令。
+- 在面板中点「关闭默认共享」即可恢复普通启动。重装保留此选择。也可运行 `~/.codex-mobile/bin/cmgateway shared-launch status` 查看状态，将 `status` 换成 `enable` 或 `disable` 开关。停用只会删除当前仍指向本安装的启动变量，已启动的应用保留原环境。
 
 ### 在 iPhone 上运行和配对
 
@@ -106,11 +109,12 @@ open ios/CodexMobile.xcodeproj
 等任务完成后执行以下命令。配对记录会保留。
 
 ```sh
+~/.codex-mobile/bin/cmgateway shared-launch disable
 launchctl disable "gui/$(id -u)/local.codexmobile.gateway"
 launchctl bootout "gui/$(id -u)/local.codexmobile.gateway"
 ```
 
-要恢复服务，先执行 `launchctl enable "gui/$(id -u)/local.codexmobile.gateway"`，再运行安装脚本。
+要恢复服务，先执行 `launchctl enable "gui/$(id -u)/local.codexmobile.gateway"`，再运行安装脚本，并在面板中点「开启默认共享」。
 
 ## 许可
 

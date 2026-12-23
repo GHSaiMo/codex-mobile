@@ -12,6 +12,12 @@ iPhone ── pinned HTTPS ── gateway ────────────�
 
 The adapter starts the bundled server and forwards the desktop protocol. The gateway uses a separate WebSocket connection via the same private Unix socket. It checks local ownership, permissions, the reported PID, executable and open socket. If it only detects a standalone daemon, it does not grant conversation access.
 
+## macOS startup and rediscovery
+
+The installer creates a per-user preference at `~/.codex-mobile/shared-launch` if missing. The LaunchAgent applies it at startup through `launchctl` in the owning Aqua session. Only `CODEX_CLI_PATH` is set. The explicit one-time launch uses its own child environment. A pre-existing custom CLI or WebSocket setting in the login domain prevents automatic activation. Disable the preference before removing the adapter. The local panel and the `shared-launch` command expose this control only on the Mac.
+
+For ordinary starts the adapter checks its install directory, opt-in, argument shape and the official desktop parent or Electron helper ancestry before creating a private `run-*/rpc.sock`. This is a routing decision. Peer, account, device and per-thread checks still apply to each connection. A background watcher checks for socket replacement every two seconds, invalidates stale results and retries read-only discovery while the new server initializes. Foreground requests continue to perform discovery on demand. The gateway never forces a desktop restart, resumes a thread during discovery or replays an interrupted operation.
+
 ## Connection and trust
 
 The local panel generates a five-minute single-use invitation. The phone verifies the certificate fingerprint and stores its own bearer credential in Keychain. The gateway stores a hash of this credential. The panel is loopback-only. The LAN API accepts TLS connections from a local private IPv4 subnet. It offers a fixed set of methods.

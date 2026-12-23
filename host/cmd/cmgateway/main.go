@@ -126,6 +126,16 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(500)
 				return
 			}
+		case "share-on", "share-off":
+			action := "enable"
+			if r.PostFormValue("action") == "share-off" {
+				action = "disable"
+			}
+			report := g.launchProfile(action)
+			if !report.Ready {
+				http.Error(w, report.Message, http.StatusConflict)
+				return
+			}
 		case "launch":
 			g.launch()
 		case "cancel":
@@ -143,6 +153,10 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	}
 	ov := g.overview()
 	diagnostics := ov.describe()
+	profile := g.launchProfile("status")
+	if !ov.desktop && profile.Active && desktopRunning() {
+		diagnostics += "。检测到运行中的桌面，若启动完成后仍未连接，请在任务结束后用 ⌘Q 完全退出并重开。"
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var png template.URL
@@ -153,7 +167,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Chats": ov.Chats, "Shared": ov.desktop && ov.account != "", "Account": ov.account, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "Note": g.note, "Waiting": g.switching})
+	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Chats": ov.Chats, "Shared": ov.desktop && ov.account != "", "Account": ov.account, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "Note": g.note, "Waiting": g.switching, "Launch": profile})
 }
 func server(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 28 * time.Second, MaxHeaderBytes: 4096}
@@ -166,6 +180,15 @@ func main() {
 	dir := filepath.Join(home, ".codex-mobile")
 	if err := os.MkdirAll(filepath.Join(dir, "run"), 0700); err != nil || !private(dir, os.ModeDir) {
 		log.Fatal("need private gateway directory")
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "shared-launch" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: cmgateway shared-launch enable|disable|status")
+		}
+		if err := (&gateway{dir: dir}).launchCommand(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	urlFile := filepath.Join(dir, "panel-url")
 	if len(os.Args) == 2 && os.Args[1] == "open" {
@@ -193,6 +216,13 @@ func main() {
 	if err := save(urlFile, []byte("http://"+local.Addr().String()+"/"+g.admin)); err != nil {
 		log.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(g.dir, "shared-launch")); err == nil {
+		report := g.launchProfile("restore")
+		if !report.Ready {
+			log.Print(report.Message)
+		}
+	}
+	go g.watchDesktop(context.Background())
 	go func() { log.Fatal(server(http.HandlerFunc(g.control)).Serve(local)) }()
 	tlsLAN := tls.NewListener(localNets{lan}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}})
 	log.Fatal(server(http.HandlerFunc(g.mobile)).Serve(tlsLAN))

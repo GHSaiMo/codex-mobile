@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"codex-mobile/host/internal/maclaunch"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -127,15 +129,32 @@ func run() error {
 		return transport(os.Args[2])
 	}
 
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	args := os.Args[1:]
+	automatic := os.Getenv("CM_REAL_CODEX") == "" && os.Getenv("CM_RUNTIME_DIR") == ""
+	root := os.Getenv("CM_RUNTIME_DIR")
 	real := os.Getenv("CM_REAL_CODEX")
+	if automatic {
+		// The login variable is visible to other applications. Stay transparent
+		// for ordinary CLI commands and for servers outside the desktop.
+		real = maclaunch.CLI
+		base := filepath.Dir(filepath.Dir(self))
+		root = filepath.Join(base, "run")
+		if self != maclaunch.Adapter(base) || !isDefaultServer(args) ||
+			privateDir(base) != nil || privateDir(filepath.Dir(self)) != nil ||
+			!maclaunch.Requested(base) || privateDir(root) != nil ||
+			!maclaunch.SocketFits(base) || !maclaunch.FromDesktop(os.Getppid()) {
+			os.Unsetenv("CODEX_CLI_PATH")
+			return syscall.Exec(real, append([]string{real}, args...), os.Environ())
+		}
+	}
 	if !filepath.IsAbs(real) {
 		return errors.New("CM_REAL_CODEX must point to the real CLI")
 	}
 	target, err := os.Stat(real)
-	if err != nil {
-		return err
-	}
-	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
@@ -146,8 +165,7 @@ func run() error {
 	if os.SameFile(target, current) {
 		return errors.New("refusing recursive launch")
 	}
-	root := os.Getenv("CM_RUNTIME_DIR")
-	// Do not propagate the test launcher selection to later subprocesses.
+	// Do not propagate the launcher selection to later subprocesses.
 	for _, key := range []string{"CM_REAL_CODEX", "CM_RUNTIME_DIR", "CODEX_CLI_PATH"} {
 		os.Unsetenv(key)
 	}
@@ -156,8 +174,7 @@ func run() error {
 		return err
 	}
 	os.Setenv("PATH", filepath.Dir(real)+":"+os.Getenv("PATH"))
-	args := os.Args[1:]
-	if !isDefaultServer(args) {
+	if !automatic && !isDefaultServer(args) {
 		return syscall.Exec(real, append([]string{real}, args...), os.Environ())
 	}
 	if err := privateDir(root); err != nil {

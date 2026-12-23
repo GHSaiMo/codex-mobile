@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"codex-mobile/host/internal/maclaunch"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -172,7 +174,10 @@ func (g *gateway) overview() Overview {
 	g.counter.Lock()
 	defer g.counter.Unlock()
 	if time.Since(g.updated) < 4*time.Second {
-		return g.cached
+		// Do not advertise a desktop which exited inside the cache window.
+		if g.cached.endpoint == "" || private(g.cached.endpoint, os.ModeSocket) {
+			return g.cached
+		}
 	}
 	result := Overview{Host: g.hostname, Projects: []Project{}, Chats: []Chat{}}
 	defer func() { g.cached = result; g.updated = time.Now() }()
@@ -251,8 +256,8 @@ func (ov Overview) describe() string {
 	return label
 }
 
-const gui = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
-const cli = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+const gui = maclaunch.GUI
+const cli = maclaunch.CLI
 
 func (g *gateway) launch() {
 	g.mu.Lock()
@@ -328,6 +333,6 @@ func desktopCommand(dir string) *exec.Cmd {
 		}
 		cmd.Env = append(cmd.Env, entry)
 	}
-	cmd.Env = append(cmd.Env, "CODEX_APP_SERVER_USE_LOCAL_DAEMON=1", "CODEX_CLI_PATH="+filepath.Join(dir, "bin/cm-desktop"), "CM_REAL_CODEX="+cli, "CM_RUNTIME_DIR="+filepath.Join(dir, "run"))
+	cmd.Env = append(cmd.Env, "CODEX_APP_SERVER_USE_LOCAL_DAEMON=1", "CODEX_CLI_PATH="+maclaunch.Adapter(dir), "CM_REAL_CODEX="+cli, "CM_RUNTIME_DIR="+filepath.Join(dir, "run"))
 	return cmd
 }

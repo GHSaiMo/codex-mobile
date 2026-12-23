@@ -29,9 +29,12 @@ The [installer](host/install-macos.sh) builds the gateway, desktop adapter and p
 
 ### 2. Start a shared desktop
 
-Wait for any running tasks to finish and save your work. In the local panel, choose **启动新版共享桌面**. If ChatGPT is already running, quit with ⌘Q. The gateway waits up to 15 minutes for it to close and launches it again. Refresh the panel to verify **共享桌面**.
+A fresh installation or upgrade enables shared launches by default. If Codex is already running, let current work finish, save and quit with ⌘Q once. Then open the official app from the Dock, Spotlight or Applications. Check **共享桌面** and the App Server PID in the gateway panel. The phone keeps its pairing and resynchronizes in the foreground.
 
-A desktop already using a private standard I/O channel cannot switch live. Closing the desktop can interrupt in-flight work. To return to the default launch mode, quit after your tasks finish and open ChatGPT directly.
+- The LaunchAgent applies `CODEX_CLI_PATH` in the current macOS GUI login at startup. Other newly launched apps can see this variable. The adapter changes transport only for the official desktop’s default local server. Other commands go to the bundled CLI. The installer leaves the app bundle, Dock and shell profiles intact.
+- The gateway preserves an existing custom CLI or WebSocket URL. For a one-time shared launch, choose **单次启动共享桌面** and quit after saving. The gateway waits up to 15 minutes and starts the app itself.
+- **默认共享启动已就绪** describes the next launch. Check **共享桌面** for a live connection. An already running private desktop cannot switch in place. If macOS restores the desktop before the login agent or a launcher overrides the environment, check the panel, reapply if necessary and quit and reopen the desktop. Quitting can interrupt work. Reconnection never resubmits an instruction.
+- Choose **关闭默认共享** to opt out. Reinstalling preserves your choice. Run `~/.codex-mobile/bin/cmgateway shared-launch status` or replace `status` with `enable` or `disable`. Disabling only removes a login variable that still points at this installation. Running apps keep their existing environment.
 
 ### 3. Build and pair the iPhone app
 
@@ -108,11 +111,12 @@ See [Gateway and desktop protocol](docs/PROTOCOL.md) for the request map and com
 To disable automatic startup and stop the gateway, finish your work first, then run
 
 ```sh
+~/.codex-mobile/bin/cmgateway shared-launch disable
 launchctl disable "gui/$(id -u)/local.codexmobile.gateway"
 launchctl bootout "gui/$(id -u)/local.codexmobile.gateway"
 ```
 
-This preserves local pairing data. To enable it again, run `launchctl enable "gui/$(id -u)/local.codexmobile.gateway"` and rerun the installer.
+This preserves local pairing data. To enable it again, run `launchctl enable "gui/$(id -u)/local.codexmobile.gateway"` and rerun the installer. Choose **开启默认共享** to restore default shared launches.
 
 ## License
 

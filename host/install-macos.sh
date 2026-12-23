@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the three Go binaries, then install under the current macOS login.
-# No sudo, no system-wide variables, no edits to ChatGPT.app.
+# No sudo or edits to ChatGPT.app. Set CODEX_CLI_PATH only in this GUI login.
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ "$(uname -s)" == "Darwin" && "$(id -u)" != 0 ]] || { echo "Run as the macOS desktop user." >&2; exit 1; }
@@ -47,6 +47,10 @@ if ! mv "$bundle" "$app"; then
   exit 1
 fi
 mv "$stage/service.plist" "$config"
+# Newly installed or upgraded gateways default to shared launches. Keep opt-outs.
+if [[ ! -e "$base/shared-launch" && ! -L "$base/shared-launch" ]]; then
+  ( set -C; printf 'enabled\n' >"$base/shared-launch" )
+fi
 if launchctl print "$domain/$label" >/dev/null 2>&1; then
   # Keep existing GUI descendants independent on a gateway-only update.
   launchctl kickstart -k "$domain/$label"
@@ -56,6 +60,7 @@ fi
 for i in {1..40}; do
   if [[ -s "$base/panel-url" ]] && /usr/sbin/lsof -nP -a -c cmgateway -iTCP:47357 -sTCP:LISTEN -t >/dev/null 2>&1; then
     echo "Gateway online. Open $app to pair or launch the shared desktop."
+    "$base/bin/cmgateway" shared-launch status || echo "Check the default launch setting in the local panel." >&2
     exit 0
   fi
   sleep 0.5

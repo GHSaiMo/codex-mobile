@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh"><head><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
 <title>Codex Mobile · 设备配对</title>
-{{if or .Code .Waiting}}<meta http-equiv="refresh" content="6">{{end}}
+{{if or .Code .Waiting (and .Launch.Active (not .Live))}}<meta http-equiv="refresh" content="6">{{end}}
 <style>
 :root{color-scheme:light dark;--bg:#f4f5fa;--card:white;--fg:#191c2d;--secondary:#656b80;--line:#dee1ea;--accent:#484ad6;--good:#087759;--soft:#eff0ff}
 @media(prefers-color-scheme:dark){:root{--bg:#101118;--card:#1d1e28;--fg:#f6f7ff;--secondary:#b7bacb;--line:#353644;--accent:#6769ee;--good:#54d6ac;--soft:#2a2d4a}}
@@ -49,5 +49,12 @@ select{max-width:255px;padding:9px;border-radius:9px;border:1px solid var(--line
 {{if $.Shared}}<label><input type=checkbox name=scheduleAdmin value=manage {{if and (eq $scope "*") .Access.Schedules .Access.ScheduleAdmin}}checked{{end}}>允许管理定时任务（需同时允许查看，启用后会自动执行并消耗用量）</label>{{end}}
 <button name=action value=access>保存权限</button></form>
 <form method=post><input type=hidden name=id value="{{.ID}}"><button name=action value=drop class=alt>撤销访问</button></form></div>{{else}}<p>还没有设备。二维码被使用后，此页会自动更新。</p>{{end}}</section>
-<section><div class=row><h2>Codex 服务</h2>{{if .Live}}<strong>已连接 · {{.Count}} 条对话</strong>{{end}}</div><p>{{.Diagnostics}}</p>{{if .Live}}<small>工具数量来自服务清单，每条对话可用的工具取决于自身设置。刷新此页可重新检查。</small>{{end}}<p>{{if .Note}}{{.Note}}{{else}}如需启动新版共享桌面，请先保存工作。网关不会强行关闭应用。{{end}}</p><form method=post>{{if .Waiting}}<button class=alt name=action value=cancel>取消等待</button>{{else}}<button class=alt name=action value=launch>启动新版共享桌面</button>{{end}}</form></section>
+<section><div class=row><h2>Codex 服务</h2>{{if .Live}}<strong>已连接 · {{.Count}} 条对话</strong>{{end}}</div><p>{{.Diagnostics}}</p>{{if .Live}}<small>工具数量来自服务清单，每条对话可用的工具取决于自身设置。刷新此页可重新检查。</small>{{end}}<p>{{if .Note}}{{.Note}}{{else}}网关不会强行退出桌面。单次启动会等待原窗口完全退出。{{end}}</p><form method=post>{{if .Waiting}}<button class=alt name=action value=cancel>取消等待</button>{{else}}<button class=alt name=action value=launch>单次启动共享桌面</button>{{end}}</form></section>
+<section><h2>默认共享启动</h2>
+<p>{{.Launch.Message}}</p>
+<small>登录时恢复当前用户的 CODEX_CLI_PATH。其他新开的应用也会继承此变量。自动模式只为官方 Codex 桌面创建共享连接。此设置不会切换已经运行的桌面。</small>
+<form method=post>
+{{if not .Launch.Active}}<button name=action value=share-on>{{if .Launch.Enabled}}重新应用{{else}}开启默认共享{{end}}</button>{{end}}
+{{if .Launch.Enabled}}<button name=action value=share-off class=alt>关闭默认共享</button>{{end}}
+</form></section>
 </main></body></html>
