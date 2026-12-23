@@ -100,14 +100,16 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 			g.mu.Unlock()
 		case "access":
 			if g.grantAccess(r.PostFormValue("id"), access{
-				Scope:      r.PostFormValue("scope"),
-				Review:     r.PostFormValue("review") == "once",
-				Changes:    r.PostFormValue("changes") == "read",
-				Goals:      r.PostFormValue("goals") == "manage",
-				Files:      r.PostFormValue("files") == "search",
-				SkillAdmin: r.PostFormValue("skills") == "manage",
-				MCPDetails: r.PostFormValue("mcp") == "details",
-				Compact:    r.PostFormValue("compact") == "allow",
+				Scope:           r.PostFormValue("scope"),
+				Review:          r.PostFormValue("review") == "once",
+				Changes:         r.PostFormValue("changes") == "read",
+				Goals:           r.PostFormValue("goals") == "manage",
+				Files:           r.PostFormValue("files") == "search",
+				SkillAdmin:      r.PostFormValue("skills") == "manage",
+				MCPDetails:      r.PostFormValue("mcp") == "details",
+				PluginLifecycle: r.PostFormValue("packages") == "manage",
+				PluginAdmin:     r.PostFormValue("plugins") == "manage",
+				Compact:         r.PostFormValue("compact") == "allow",
 			}) != nil {
 				http.Error(w, "请刷新后重新选择已连接的桌面对话", 409)
 				return

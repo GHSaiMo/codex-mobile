@@ -54,7 +54,10 @@ struct Mutation: Encodable {
   var goal: GoalMutation? = nil
   let requestId = UUID().uuidString
 }
-struct Receipt: Decodable { let thread, turn: String }
+struct Receipt: Decodable {
+  let thread, turn: String
+  let needsLogin: Bool?
+}
 struct Resource: Decodable, Identifiable {
   let id, name, detail: String
   let enabled: Bool
@@ -62,6 +65,7 @@ struct Resource: Decodable, Identifiable {
   let preferred: String?
   let skillScope, version: String?
   let server: MCPInventory?
+  let plugin: PluginInfo?
 }
 struct Quotas: Decodable {
   struct Limit: Decodable {

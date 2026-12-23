@@ -168,8 +168,9 @@ type action struct {
 	Entry, Version                                              string
 }
 type response struct {
-	Thread string `json:"thread"`
-	Turn   string `json:"turn"`
+	NeedsLogin bool   `json:"needsLogin,omitempty"`
+	Thread     string `json:"thread"`
+	Turn       string `json:"turn"`
 }
 
 func (a action) validate() error {
@@ -178,6 +179,9 @@ func (a action) validate() error {
 	}
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
+	}
+	if a.pluginChange() {
+		return a.validatePlugin()
 	}
 	if a.Kind == "compact" {
 		if a.Thread == "" || a.Turn == "" || a.Text != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
@@ -318,6 +322,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if g.access(device) != a || !a.permits(req.Thread) {
 		return reply, errDenied
 	}
+	if req.pluginChange() && !req.pluginAllowed(a) {
+		return reply, errDenied
+	}
 	if req.Kind == "compact" && !a.Compact {
 		return reply, errDenied
 	}
@@ -346,6 +353,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	defer c.ws.Close()
 	if !g.claim("request:" + req.RequestID) {
 		return reply, errChanged
+	}
+	if req.pluginChange() {
+		return g.updatePlugin(c, device, a, req)
 	}
 	if req.skillChange() {
 		return g.updateSkill(c, device, a, req)
@@ -538,7 +548,9 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	var value any
 	if r.URL.Path == "/v1/library" {
-		if r.URL.Query().Get("kind") == "mcp" {
+		if kind := r.URL.Query().Get("kind"); kind == "plugins" || kind == "market" {
+			value, err = c.pluginRows(a, kind == "market")
+		} else if kind == "mcp" {
 			value, err = c.mcpList(id, a.MCPDetails)
 		} else if r.URL.Query().Get("kind") == "skills" {
 			value, err = c.skillList(id, a.SkillAdmin)

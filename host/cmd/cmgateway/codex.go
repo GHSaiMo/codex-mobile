@@ -24,20 +24,22 @@ type Overview struct {
 	Projects  []Project `json:"projects"`
 	Chats     []Chat    `json:"chats"`
 	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
-	pid        int
-	endpoint   string
-	desktop    bool
-	account    string
-	SkillAdmin bool   `json:"skillAdmin"`
-	MCPDetails bool   `json:"mcpDetails"`
-	Compact    bool   `json:"compact"`
-	Scope      string `json:"scope"`
-	Files      bool   `json:"files"`
-	Goals      bool   `json:"goals"`
-	Changes    bool   `json:"changes"`
-	Review     bool   `json:"review"`
-	Cursor     string `json:"cursor,omitempty"`
-	roots      []projectRecord
+	pid             int
+	endpoint        string
+	desktop         bool
+	account         string
+	SkillAdmin      bool   `json:"skillAdmin"`
+	MCPDetails      bool   `json:"mcpDetails"`
+	PluginLifecycle bool   `json:"pluginLifecycle"`
+	PluginAdmin     bool   `json:"pluginAdmin"`
+	Compact         bool   `json:"compact"`
+	Scope           string `json:"scope"`
+	Files           bool   `json:"files"`
+	Goals           bool   `json:"goals"`
+	Changes         bool   `json:"changes"`
+	Review          bool   `json:"review"`
+	Cursor          string `json:"cursor,omitempty"`
+	roots           []projectRecord
 }
 type Project struct {
 	ID   string `json:"id"`
@@ -61,7 +63,7 @@ type rpc struct {
 func (c *rpc) call(method string, params, result any) error {
 	c.n++
 	deadline := time.Now().Add(8 * time.Second)
-	if method == "plugin/installed" {
+	if method == "plugin/installed" || method == "plugin/list" {
 		c.ws.SetReadLimit(100 << 20)
 		deadline = time.Now().Add(18 * time.Second)
 	}
@@ -96,6 +98,16 @@ func (c *rpc) call(method string, params, result any) error {
 			continue
 		}
 		if len(env.Error) > 0 {
+			if method == "config/value/write" {
+				var detail struct {
+					Data struct {
+						Code string `json:"config_write_error_code"`
+					}
+				}
+				if json.Unmarshal(env.Error, &detail) == nil && detail.Data.Code == "configVersionConflict" {
+					return errChanged
+				}
+			}
 			return errors.New("RPC failed")
 		}
 		if result != nil {

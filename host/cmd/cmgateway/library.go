@@ -5,6 +5,7 @@ import (
 )
 
 type resource struct {
+	Plugin     *pluginInfo   `json:"plugin,omitempty"`
 	Server     *mcpInventory `json:"server,omitempty"`
 	SkillScope string        `json:"skillScope,omitempty"`
 	Version    string        `json:"version,omitempty"`
@@ -63,30 +64,6 @@ func (c *rpc) library(kind string) (any, error) {
 				v.Options = append(v.Options, o.ReasoningEffort)
 			}
 			list = append(list, v)
-		}
-	case "plugins":
-		var out struct {
-			Marketplaces []struct {
-				Plugins []struct {
-					ID, Name, Version  string
-					Enabled, Installed bool
-					Interface          struct{ DisplayName, ShortDescription string }
-				}
-			}
-		}
-		if err := c.call("plugin/installed", wire{}, &out); err != nil {
-			return nil, err
-		}
-		for _, market := range out.Marketplaces {
-			for _, p := range market.Plugins {
-				if !p.Installed {
-					continue
-				}
-				if p.Interface.DisplayName != "" {
-					p.Name = p.Interface.DisplayName
-				}
-				list = append(list, resource{ID: p.ID, Name: p.Name, Detail: p.Interface.ShortDescription, Enabled: p.Enabled})
-			}
 		}
 	case "memory":
 		var out struct {

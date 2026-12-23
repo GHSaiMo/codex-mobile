@@ -61,6 +61,11 @@ struct MainView: View {
         }
       }
     }
+    .environment(
+      \.pluginPermissions,
+      PluginPermissions(
+        admin: snapshot?.pluginAdmin == true, packages: snapshot?.pluginLifecycle == true)
+    )
     .id(accessEpoch)
     .task(id: phase) {
       guard phase == .active else { return }
@@ -93,6 +98,8 @@ struct MainView: View {
               LabeledContent("主机", value: peer.name)
               LabeledContent("管理会话目标", value: snapshot?.goals == true ? "已授权" : "仅电脑端")
               LabeledContent("MCP 工具详情", value: snapshot?.mcpDetails == true ? "只读" : "仅名称")
+              LabeledContent("安装与卸载插件", value: snapshot?.pluginLifecycle == true ? "已授权" : "仅电脑端")
+              LabeledContent("启停已安装插件", value: snapshot?.pluginAdmin == true ? "已授权" : "仅电脑端")
               LabeledContent("压缩上下文", value: snapshot?.compact == true ? "已授权" : "仅电脑端")
               LabeledContent("管理个人技能", value: snapshot?.skillAdmin == true ? "已授权" : "仅电脑端")
               LabeledContent("搜索项目文件名", value: snapshot?.files == true ? "已授权" : "仅电脑端")
@@ -222,6 +229,8 @@ struct MainView: View {
       if (snapshot?.goals == true && next.goals != true)
         || (snapshot?.review == true && next.review != true)
         || (snapshot?.mcpDetails == true && next.mcpDetails != true)
+        || (snapshot?.pluginLifecycle == true && next.pluginLifecycle != true)
+        || (snapshot?.pluginAdmin == true && next.pluginAdmin != true)
         || (snapshot?.compact == true && next.compact != true)
         || (snapshot?.skillAdmin == true && next.skillAdmin != true)
         || (snapshot?.files == true && next.files != true)

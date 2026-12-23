@@ -34,6 +34,7 @@ struct LibraryScreen: View {
   var onDisabled: ((String) -> Void)?
   var pick: ((Resource) -> Void)?
   @State private var skillDetail: Resource?
+  @Environment(\.pluginPermissions) private var pluginPermissions
   @State private var resources: [Resource]?
   @State private var error: String?
   @State private var search = ""
@@ -78,7 +79,11 @@ struct LibraryScreen: View {
             || $0.detail.localizedCaseInsensitiveContains(search)
             || ($0.options?.contains(where: { $0.localizedCaseInsensitiveContains(search) }) == true)
         }
-        if kind == "mcp" {
+        if kind == "plugins" {
+          PluginBoard(
+            device: device, installed: resources, search: search,
+            refresh: { await load(preserve: true) })
+        } else if kind == "mcp" {
           if matches.isEmpty {
             Section {
               VStack(spacing: 8) {
@@ -131,7 +136,7 @@ struct LibraryScreen: View {
     .modifier(BoardSearch(enabled: kind != "schedule", search: $search, prompt: prompt))
     .onChange(of: kind) { _, _ in search = "" }
     .refreshable { await load() }
-    .task(id: kind) { await load() }
+    .task(id: kind + (kind == "plugins" ? pluginPermissions.key : "")) { await load() }
     .sheet(item: $skillDetail) { item in
       SkillDetail(
         device: device, thread: thread?.id ?? "", skill: item, canPick: pick != nil,
