@@ -1,0 +1,4 @@
+// Copy to Local.xcconfig and set both values for development on a real iPhone.
+// Use a bundle identifier registered to your Apple developer team.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+PRODUCT_BUNDLE_IDENTIFIER = com.example.yourname.codexmobile

@@ -1,0 +1,23 @@
+PRODUCT_NAME = CodexMobile
+PRODUCT_BUNDLE_IDENTIFIER = com.example.codexmobile
+SWIFT_VERSION = 5.0
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+TARGETED_DEVICE_FAMILY = 1
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Development
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Info.plist
+INFOPLIST_KEY_CFBundleDisplayName = Codex Mobile
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait
+INFOPLIST_KEY_NSCameraUsageDescription = 扫描 Mac 上的一次性二维码，配对这台 iPhone。
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = 通过局域网连接你配对的 Mac，显示项目与会话状态。
+
+ALWAYS_SEARCH_USER_PATHS = NO
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+
+// Optional overrides for local device signing.
+#include? "Local.xcconfig"

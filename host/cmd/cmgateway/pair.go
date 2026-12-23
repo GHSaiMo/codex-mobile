@@ -1,0 +1,265 @@
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+type device struct {
+	ID, Name, Digest string
+	Created          time.Time
+}
+type grant struct {
+	Code  string
+	Until time.Time
+}
+type gateway struct {
+	mu                        sync.Mutex
+	dir, hostname, pin, admin string
+	peers                     []device
+	offer                     grant
+	last                      map[string]time.Time
+	switching                 bool
+	launchID                  uint64
+	note                      string
+	counter                   sync.Mutex
+	cached                    Overview
+	updated                   time.Time
+}
+
+func random(size int) string {
+	b := make([]byte, size)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+func digest(b []byte) string { d := sha256.Sum256(b); return hex.EncodeToString(d[:]) }
+func matches(a, b string) bool {
+	return len(a) > 0 && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+func save(path string, b []byte) error {
+	f, e := os.CreateTemp(filepath.Dir(path), ".cm-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(b); e == nil {
+		e = f.Sync()
+	}
+	if ce := f.Close(); e == nil {
+		e = ce
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), path)
+}
+func cert(dir string) (tls.Certificate, error) {
+	path := filepath.Join(dir, "server.pem")
+	b, e := os.ReadFile(path)
+	if os.IsNotExist(e) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		now := time.Now()
+		t := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "Codex Mobile LAN"}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, DNSNames: []string{"codex-mobile.local"}}
+		for _, s := range addresses() {
+			t.IPAddresses = append(t.IPAddresses, net.ParseIP(s))
+		}
+		der, err := x509.CreateCertificate(rand.Reader, &t, &t, &key.PublicKey, key)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		priv, err := x509.MarshalECPrivateKey(key)
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		b = append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: priv})...)
+		if err = save(path, b); err != nil {
+			return tls.Certificate{}, err
+		}
+	} else if e != nil {
+		return tls.Certificate{}, e
+	}
+	return tls.X509KeyPair(b, b)
+}
+func addresses() []string {
+	var ips []string
+	interfaces, _ := net.Interfaces()
+	for _, it := range interfaces {
+		if it.Flags&net.FlagUp == 0 || !strings.HasPrefix(it.Name, "en") {
+			continue
+		}
+		addrs, _ := it.Addrs()
+		for _, a := range addrs {
+			p, e := netip.ParsePrefix(a.String())
+			if e == nil && p.Addr().Is4() && p.Addr().IsPrivate() {
+				ips = append(ips, p.Addr().String())
+			}
+		}
+	}
+	return ips
+}
+func (g *gateway) issue() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.offer = grant{random(32), time.Now().Add(5 * time.Minute)}
+}
+func (g *gateway) uri() string {
+	q := url.Values{"v": {"1"}, "h": {strings.Join(addresses(), ",")}, "p": {port}, "fp": {g.pin}, "k": {g.offer.Code}}
+	return "codexmobile://pair?" + q.Encode()
+}
+func (g *gateway) persist(peers []device) error {
+	b, e := json.Marshal(peers)
+	if e != nil {
+		return e
+	}
+	if e = save(filepath.Join(g.dir, "peers.json"), b); e == nil {
+		g.peers = peers
+	}
+	return e
+}
+func (g *gateway) pair(code, name string) (string, string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !matches(g.offer.Code, code) || !time.Now().Before(g.offer.Until) || len(g.peers) >= 12 {
+		return "", "", errors.New("invalid offer")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 48 || strings.ContainsAny(name, "\x00\r\n") {
+		return "", "", errors.New("invalid name")
+	}
+	tok := random(32)
+	peer := device{random(12), name, digest([]byte(tok)), time.Now()}
+	if e := g.persist(append(g.peers, peer)); e != nil {
+		return "", "", e
+	}
+	g.offer = grant{}
+	return tok, peer.ID, nil
+}
+func (g *gateway) revoke(id string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var keep []device
+	for _, p := range g.peers {
+		if p.ID != id {
+			keep = append(keep, p)
+		}
+	}
+	return g.persist(keep)
+}
+func (g *gateway) authorize(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if !strings.HasPrefix(h, "Bearer ") || len(h) != 50 {
+		return ""
+	}
+	hash := digest([]byte(h[7:]))
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.peers {
+		if matches(p.Digest, hash) {
+			return p.ID
+		}
+	}
+	return ""
+}
+func jsonOut(w http.ResponseWriter, msg any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(msg)
+}
+func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	remote, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(remote)
+	if r.TLS == nil || !(ip.IsPrivate() || ip.IsLoopback()) || r.Header.Get("Origin") != "" {
+		w.WriteHeader(403)
+		return
+	}
+	if r.URL.Path == "/v1/pair" && r.Method == "POST" {
+		var req struct{ Code, Name string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req) != nil {
+			w.WriteHeader(400)
+			return
+		}
+		token, id, err := g.pair(req.Code, req.Name)
+		if err != nil {
+			w.WriteHeader(410)
+			return
+		}
+		jsonOut(w, map[string]string{"token": token, "id": id, "host": g.hostname})
+		return
+	}
+	id := g.authorize(r)
+	if id == "" {
+		w.WriteHeader(401)
+		return
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "GET /v1/state":
+		ov := g.overview()
+		if g.authorize(r) != id {
+			w.WriteHeader(401)
+			return
+		}
+		jsonOut(w, ov)
+		g.mu.Lock()
+		g.last[id] = time.Now()
+		g.mu.Unlock()
+	case "DELETE /v1/device":
+		if err := g.revoke(id); err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		w.WriteHeader(204)
+	default:
+		http.NotFound(w, r)
+	}
+}
+func load(dir string) (*gateway, tls.Certificate, error) {
+	h, _ := os.Hostname()
+	h = strings.TrimSuffix(h, ".local")
+	g := &gateway{dir: dir, hostname: h, admin: random(32), last: make(map[string]time.Time)}
+	pair, e := cert(dir)
+	if e != nil {
+		return nil, pair, e
+	}
+	g.pin = digest(pair.Certificate[0])
+	data, e := os.ReadFile(filepath.Join(dir, "peers.json"))
+	if e == nil {
+		e = json.Unmarshal(data, &g.peers)
+	} else if os.IsNotExist(e) {
+		e = nil
+	}
+	if e != nil {
+		return nil, pair, fmt.Errorf("device store: %w", e)
+	}
+	return g, pair, nil
+}

@@ -1,0 +1,25 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 77;
+ objects = {
+  AA0000000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; }; buildConfigurationList = AA0000000000000000000007; developmentRegion = "zh-Hans"; knownRegions = ("zh-Hans", en,Base); mainGroup = AA0000000000000000000002; minimizedProjectReferenceProxies = 1; preferredProjectObjectVersion = 77; productRefGroup = AA0000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (AA0000000000000000000006,);};
+  AA0000000000000000000002 = {isa = PBXGroup; children = (AA0000000000000000000003,AA0000000000000000000004,); sourceTree = "<group>";};
+  AA0000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = CodexMobile; sourceTree = "<group>";};
+  AA0000000000000000000004 = {isa = PBXGroup; children = (AA0000000000000000000005,); name = Products; sourceTree = "<group>";};
+  AA0000000000000000000005 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CodexMobile.app; sourceTree = BUILT_PRODUCTS_DIR;};
+  AA0000000000000000000006 = {isa = PBXNativeTarget;buildConfigurationList = AA0000000000000000000008; buildPhases = (AA000000000000000000000D,AA000000000000000000000E,AA000000000000000000000F,); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (AA0000000000000000000003,); name = CodexMobile; productName = CodexMobile; productReference = AA0000000000000000000005; productType = "com.apple.product-type.application";};
+  AA0000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (AA0000000000000000000009, AA000000000000000000000A,);defaultConfigurationIsVisible = 0;defaultConfigurationName = Release;};
+  AA0000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (AA000000000000000000000B, AA000000000000000000000C,);defaultConfigurationIsVisible = 0;defaultConfigurationName = Release;};
+  AA0000000000000000000009 = {isa = XCBuildConfiguration;buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf;};name = Debug;};
+  AA000000000000000000000A = {isa = XCBuildConfiguration;buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_OPTIMIZATION_LEVEL = "-O";};name = Release;};
+  AA000000000000000000000B = {isa = XCBuildConfiguration;baseConfigurationReference = AA0000000000000000000010;buildSettings = {};name = Debug;};
+  AA000000000000000000000C = {isa = XCBuildConfiguration;baseConfigurationReference = AA0000000000000000000010;buildSettings = {};name = Release;};
+  AA000000000000000000000D = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+  AA000000000000000000000E = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+  AA000000000000000000000F = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
+  AA0000000000000000000010 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = SOURCE_ROOT;};
+ };
+ rootObject = AA0000000000000000000001;
+}

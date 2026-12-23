@@ -1,0 +1,176 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	_ "embed"
+	"encoding/base64"
+	"fmt"
+	"html/template"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	qr "github.com/skip2/go-qrcode"
+)
+
+//go:embed panel.html
+var page string
+var panel = template.Must(template.New("gateway").Parse(page))
+
+const port = "47357"
+
+type localNets struct{ net.Listener }
+
+func (l localNets) Accept() (net.Conn, error) {
+	for {
+		c, e := l.Listener.Accept()
+		if e != nil {
+			return nil, e
+		}
+		src := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+		dst := c.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+		if src.IsLoopback() && dst.IsLoopback() {
+			return c, nil
+		}
+		if src.IsPrivate() && dst.IsPrivate() {
+			ifaces, _ := net.Interfaces()
+			for _, it := range ifaces {
+				if !strings.HasPrefix(it.Name, "en") {
+					continue
+				}
+				addrs, _ := it.Addrs()
+				for _, a := range addrs {
+					if prefix, err := netip.ParsePrefix(a.String()); err == nil && prefix.Addr() == dst && prefix.Contains(src) {
+						return c, nil
+					}
+				}
+			}
+		}
+		c.Close()
+	}
+}
+
+func checkPeer(pid int, socket string) error {
+	if pid <= 1 {
+		return fmt.Errorf("invalid pid")
+	}
+	p := strconv.Itoa(pid)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*2)
+	defer cancel()
+	out, e := exec.CommandContext(ctx, "/bin/ps", "-p", p, "-o", "comm=").Output()
+	path := strings.TrimSpace(string(out))
+	home, _ := os.UserHomeDir()
+	if e != nil || !(path == cli || strings.HasPrefix(filepath.Clean(path), home+"/.codex/packages/app-server-daemon/releases/") && strings.HasSuffix(path, "/MacOS/codex")) {
+		return fmt.Errorf("unexpected backend")
+	}
+	out, e = exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", p, "-U", "-Fn").Output()
+	if e != nil || !strings.Contains(string(out), "\nn"+socket+"\n") {
+		return fmt.Errorf("unverified socket")
+	}
+	return nil
+}
+func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	if !matches(r.URL.Path, "/"+g.admin) || r.Host != r.Context().Value(http.LocalAddrContextKey).(net.Addr).String() {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == "POST" {
+		if orig := r.Header.Get("Origin"); orig != "" && orig != "null" && orig != "http://"+r.Host {
+			w.WriteHeader(403)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		switch r.PostFormValue("action") {
+		case "offer":
+			g.issue()
+		case "stop":
+			g.mu.Lock()
+			g.offer = grant{}
+			g.mu.Unlock()
+		case "drop":
+			if g.revoke(r.PostFormValue("id")) != nil {
+				w.WriteHeader(500)
+				return
+			}
+		case "launch":
+			g.launch()
+		case "cancel":
+			g.mu.Lock()
+			g.switching = false
+			g.note = "已取消等待"
+			g.mu.Unlock()
+		}
+		http.Redirect(w, r, r.URL.Path, 303)
+		return
+	}
+	if r.Method != "GET" {
+		w.WriteHeader(405)
+		return
+	}
+	ov := g.overview()
+	diagnostics := ov.describe()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var png template.URL
+	if time.Now().Before(g.offer.Until) && len(addresses()) > 0 {
+		data, err := qr.Encode(g.uri(), qr.Medium, 540)
+		if err == nil {
+			png = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(data))
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "Note": g.note, "Waiting": g.switching})
+}
+func server(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 28 * time.Second, MaxHeaderBytes: 4096}
+}
+func main() {
+	home, e := os.UserHomeDir()
+	if e != nil {
+		log.Fatal(e)
+	}
+	dir := filepath.Join(home, ".codex-mobile")
+	if err := os.MkdirAll(filepath.Join(dir, "run"), 0700); err != nil || !private(dir, os.ModeDir) {
+		log.Fatal("need private gateway directory")
+	}
+	urlFile := filepath.Join(dir, "panel-url")
+	if len(os.Args) == 2 && os.Args[1] == "open" {
+		data, e := os.ReadFile(urlFile)
+		if e != nil || !strings.HasPrefix(string(data), "http://127.0.0.1:") {
+			log.Fatal("gateway not ready")
+		}
+		if e = exec.Command("/usr/bin/open", string(data)).Run(); e != nil {
+			log.Fatal(e)
+		}
+		return
+	}
+	g, identity, e := load(dir)
+	if e != nil {
+		log.Fatal(e)
+	}
+	lan, e := net.Listen("tcp4", "0.0.0.0:"+port)
+	if e != nil {
+		log.Fatal(e)
+	}
+	local, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		log.Fatal(e)
+	}
+	if err := save(urlFile, []byte("http://"+local.Addr().String()+"/"+g.admin)); err != nil {
+		log.Fatal(err)
+	}
+	go func() { log.Fatal(server(http.HandlerFunc(g.control)).Serve(local)) }()
+	tlsLAN := tls.NewListener(localNets{lan}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}})
+	log.Fatal(server(http.HandlerFunc(g.mobile)).Serve(tlsLAN))
+}

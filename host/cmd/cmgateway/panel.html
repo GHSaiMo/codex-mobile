@@ -1,0 +1,25 @@
+<!doctype html><html lang="zh"><head><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>Codex Mobile · 设备配对</title>
+{{if or .Code .Waiting}}<meta http-equiv="refresh" content="6">{{end}}
+<style>
+:root{color-scheme:light dark;--bg:#f4f5fa;--card:white;--fg:#191c2d;--secondary:#656b80;--line:#dee1ea;--accent:#484ad6;--good:#087759;--soft:#eff0ff}
+@media(prefers-color-scheme:dark){:root{--bg:#101118;--card:#1d1e28;--fg:#f6f7ff;--secondary:#b7bacb;--line:#353644;--accent:#6769ee;--good:#54d6ac;--soft:#2a2d4a}}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--fg);font:15px/1.6 system-ui;margin:0}main{max-width:880px;margin:7vh auto;padding:0 24px}
+header,.row,.brand{display:flex;gap:12px;align-items:center}header,.row{justify-content:space-between}.brand{font-size:18px;font-weight:650}i{display:inline-block;padding:6px 10px;border-radius:11px;background:var(--accent);color:white;font:600 20px monospace}strong{color:var(--good);font-size:14px}
+h1{font-size:32px;letter-spacing:-.6px;margin:4px 0 14px}h2{font-size:17px;margin:0}p,small{color:var(--secondary)}section{margin:20px 0;padding:24px;border-radius:19px;background:var(--card);border:1px solid var(--line)}
+.top{display:grid;grid-template-columns:1fr 290px;gap:25px;align-items:center;padding:36px}
+.q{text-align:center;background:var(--soft);border-radius:17px;padding:18px}img{width:100%;height:auto;display:block;border-radius:10px;margin:0 auto 8px}
+button{border:0;border-radius:10px;font:500 14px system-ui;padding:11px 18px;background:var(--accent);color:white;cursor:pointer}
+button.alt{background:var(--soft);color:var(--fg)}button:hover{filter:brightness(1.13)}form{display:inline-block}code{font-size:13px}hr{border:0;border-top:1px solid var(--line);margin:16px 0}.row{flex-wrap:wrap}
+@media(max-width:650px){.top{grid-template-columns:1fr;padding:22px}main{margin:22px auto;padding:0 12px}h1{font-size:24px}}
+</style></head><body><main>
+<header><div class=brand><i>›_</i>Codex Mobile</div><strong>● 网关在线</strong></header>
+<section class=top><div><small>{{.Host}}　/　局域网</small><h1>连接你的 iPhone</h1>
+<p>在手机上打开 Codex Mobile，轻点「扫码配对」，扫描右侧二维码。请允许相机和本地网络访问。</p>
+<p>配对后可读取项目名称、对话标题或首行摘要及运行状态。手机端暂不开放写入。</p>
+<form method=post><button name=action value=offer>{{if .Code}}换一张二维码{{else}}生成配对码{{end}}</button>
+{{if .Code}}<button class=alt name=action value=stop>收起</button>{{end}}</form></div>
+<div class=q>{{if .Code}}<img alt="一次性配对码" src="{{.Code}}"><small>单次有效 · {{.Expires}} 到期</small>{{else if .IPs}}<h2>{{if .Peers}}已配对 {{len .Peers}} 台设备{{else}}等待生成配对码{{end}}</h2><p>配对码有效期为 5 分钟，请勿分享。</p>{{else}}请连接局域网{{end}}</div></section>
+<section><div class=row><h2>已配对设备</h2><small>{{.IPs}}</small></div>{{range .Peers}}<hr><div class=row><span>{{.Name}} · <small>{{.Created.Format "01-02 15:04"}} 配对{{with index $.Last .ID}}{{if not .IsZero}} · 最近同步 {{.Format "15:04:05"}}{{end}}{{end}}</small></span><form method=post><input type=hidden name=id value="{{.ID}}"><button name=action value=drop class=alt>撤销访问</button></form></div>{{else}}<p>还没有设备。二维码被使用后，此页会自动更新。</p>{{end}}</section>
+<section><div class=row><h2>Codex 服务</h2>{{if .Live}}<strong>已连接 · {{.Count}} 条对话</strong>{{end}}</div><p>{{.Diagnostics}}</p>{{if .Live}}<small>工具数量来自服务清单，每条对话可用的工具取决于自身设置。刷新此页可重新检查。</small>{{end}}<p>{{if .Note}}{{.Note}}{{else}}如需启动新版共享桌面，请先保存工作。网关不会强行关闭应用。{{end}}</p><form method=post>{{if .Waiting}}<button class=alt name=action value=cancel>取消等待</button>{{else}}<button class=alt name=action value=launch>启动新版共享桌面</button>{{end}}</form></section>
+</main></body></html>

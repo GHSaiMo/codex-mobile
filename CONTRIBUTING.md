@@ -1,0 +1,33 @@
+# Contributing
+
+## Layout
+
+- [host/cmd/cmgateway](host/cmd/cmgateway) provides pairing, the local management page and read-only Codex queries.
+- [host/cmd/desktop](host/cmd/desktop) bridges the desktop's standard I/O to a user-only Unix socket.
+- [host/cmd/panel](host/cmd/panel) opens the local control page.
+- [ios/CodexMobile](ios/CodexMobile) contains the SwiftUI app, QR scanner, pinned network client and Keychain storage.
+
+## Local checks
+
+From the repo root on macOS, run
+
+```sh
+(cd host && go test -race ./... && go vet ./... && go build ./...)
+bash -n host/install-macos.sh
+git diff --check
+```
+
+To build the simulator target without installing the gateway or signing into Codex, run
+
+```sh
+xcodebuild -project ios/CodexMobile.xcodeproj -scheme CodexMobile \
+  -destination 'generic/platform=iOS Simulator' build
+```
+
+For a device, use [local signing overrides](ios/Local.xcconfig.example). The optional signed-in profile test is skipped by default. Setting `CM_TEST_SIGNED_IN_GUI=yes` launches a second desktop profile that uses the current account. It requires an installed gateway and a compatible desktop app.
+
+## Before sharing
+
+Include a short description of the observed behavior and the checks you ran. For pairing changes, check invitation expiry, replay, revocation and a restart. Use a disposable conversation for any tests that could affect a task.
+
+Keep machine-specific instructions, experiment transcripts and screenshots under the ignored `private-docs/` directory. Never attach live pairing codes, local control URLs, credentials or unredacted conversation data to a public issue.
