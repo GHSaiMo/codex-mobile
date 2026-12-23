@@ -30,6 +30,7 @@ type Overview struct {
 	account    string
 	SkillAdmin bool   `json:"skillAdmin"`
 	MCPDetails bool   `json:"mcpDetails"`
+	Compact    bool   `json:"compact"`
 	Scope      string `json:"scope"`
 	Files      bool   `json:"files"`
 	Goals      bool   `json:"goals"`

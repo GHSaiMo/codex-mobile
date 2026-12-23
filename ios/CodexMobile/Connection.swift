@@ -66,6 +66,7 @@ struct Snapshot: Codable {
   let chats: [Chat]
   let scope: String?
   let review, changes, goals, files, skillAdmin, mcpDetails: Bool?
+  let compact: Bool?
   let cursor: String?
   var full: Bool { scope == "*" }
   func permits(_ chat: Chat) -> Bool { full || scope == chat.id }

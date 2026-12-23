@@ -17,7 +17,8 @@ type notification struct {
 		Turn                            rawTurn
 		Item                            json.RawMessage
 		TokenUsage                      struct {
-			Last               struct{ TotalTokens int64 }
+			Last               struct{ TotalTokens, InputTokens, CachedInputTokens, OutputTokens, ReasoningOutputTokens int64 }
+			Total              struct{ TotalTokens int64 }
 			ModelContextWindow int64
 		}
 	}
@@ -69,7 +70,12 @@ func (n notification) event(thread string) wire {
 	case "turn/plan/updated":
 		return planEvent(p.TurnID, p.Plan)
 	case "thread/tokenUsage/updated":
-		return wire{"kind": "usage", "tokens": p.TokenUsage.Last.TotalTokens, "window": p.TokenUsage.ModelContextWindow}
+		u := p.TokenUsage
+		if p.TurnID == "" || u.Last.TotalTokens < 0 || u.ModelContextWindow <= 0 {
+			return nil
+		}
+		return wire{"kind": "usage", "turnId": p.TurnID, "tokens": u.Last.TotalTokens, "window": u.ModelContextWindow,
+			"input": u.Last.InputTokens, "cached": u.Last.CachedInputTokens, "output": u.Last.OutputTokens, "reasoning": u.Last.ReasoningOutputTokens, "total": u.Total.TotalTokens}
 	case "thread/queue/changed":
 		return wire{"kind": "queue"}
 	case "thread/goal/cleared", "thread/goal/updated":
@@ -89,7 +95,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		if n.Method == "account/updated" {
 			stale = true
 		}
-		if n.Method == "turn/plan/updated" || n.Method == "thread/settings/updated" {
+		if n.Method == "thread/tokenUsage/updated" || n.Method == "turn/plan/updated" || n.Method == "thread/settings/updated" {
 			if e := n.event(tid); e != nil {
 				early = append(early, e)
 			}
@@ -129,7 +135,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
 		return json.NewEncoder(w).Encode(event) == nil && controller.Flush() == nil
 	}
-	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes, "canSearchFiles": a.Files, "settings": settings.visible(), "canSwitchMode": supports, "canFork": a.Scope == "*", "isFork": settings.isFork}) {
+	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes, "canSearchFiles": a.Files, "canCompact": a.Compact, "settings": settings.visible(), "canSwitchMode": supports, "canFork": a.Scope == "*", "isFork": settings.isFork}) {
 		return
 	}
 	for _, e := range early {

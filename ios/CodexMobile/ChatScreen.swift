@@ -10,6 +10,7 @@ struct ChatScreen: View {
   @State private var selected: [PhotosPickerItem] = []
   @State private var opened: ChatImageRef?
   @State private var patch: ChangeReference?
+  @State private var showContext = false
   @State private var showTasks = false
   @State private var jump = false
   @State private var chooseModel = false
@@ -87,9 +88,14 @@ struct ChatScreen: View {
       .onChange(of: chat.revision) { _, _ in
         if follow && !chat.paging { scroll.scrollTo("bottom", anchor: .bottom) }
       }
-      .task(id: chat.turns.last?.id) {
-        try? await Task.sleep(for: .milliseconds(140))
-        if !Task.isCancelled && follow { scroll.scrollTo("bottom", anchor: .bottom) }
+      // After the final delta a lazy stack can resize again, especially when a
+      // progress row becomes a compaction marker. Re-anchor once layout settles.
+      .task(id: chat.revision) {
+        guard follow, !chat.paging, !expanded else { return }
+        try? await Task.sleep(for: .milliseconds(180))
+        if !Task.isCancelled && follow && !expanded && !chat.paging {
+          scroll.scrollTo("bottom", anchor: .bottom)
+        }
       }
       .onChange(of: target) { _, item in
         if let item {
@@ -105,27 +111,40 @@ struct ChatScreen: View {
     transcript.navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .principal) {
-          Button {
-            jump = true
-          } label: {
-            VStack(spacing: 2) {
+          VStack(spacing: 2) {
+            Button {
+              jump = true
+            } label: {
               Text(chat.chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                .foregroundStyle(
-                  .primary)
-              HStack(spacing: 4) {
-                Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
-                  .system(size: 7))
-                Text(
-                  chat.denied
-                    ? "未授权"
-                    : !chat.streaming
-                      ? "连接中" : !chat.reviews.isEmpty ? "等待确认" : chat.live ? "运行中" : "已连接")
-                if let percent = chat.usage { Text("· 上下文 \(percent)%") }
-              }.font(.caption2.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 1)
-                .background(.green.opacity(0.1), in: Capsule()).foregroundStyle(
-                  chat.streaming ? Color.green : .secondary)
+                .foregroundStyle(.primary)
+            }.buttonStyle(.plain)
+            HStack(spacing: 4) {
+              Button {
+                showContext = true
+              } label: {
+                if let u = chat.usage {
+                  ContextMeter(usage: u)
+                } else {
+                  HStack(spacing: 4) {
+                    Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
+                      .system(size: 7))
+                    Text(
+                      chat.denied
+                        ? "未授权"
+                        : !chat.streaming
+                          ? "连接中" : !chat.reviews.isEmpty ? "等待确认" : chat.live ? "运行中" : "已连接")
+                  }.font(.caption2.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 1)
+                    .background(.green.opacity(0.1), in: Capsule()).foregroundStyle(
+                      chat.streaming ? Color.green : .secondary)
+                }
+              }.buttonStyle(.plain).accessibilityIdentifier("context.meter").accessibilityHint(
+                "查看上下文用量与压缩选项")
+              if chat.usage != nil && (chat.live || !chat.reviews.isEmpty) {
+                Text(chat.reviews.isEmpty ? "运行中" : "等待确认").font(.caption2).foregroundStyle(
+                  .secondary)
+              }
             }
-          }.buttonStyle(.plain)
+          }
         }
         ToolbarItem(placement: .topBarTrailing) {
           Button {
@@ -146,6 +165,7 @@ struct ChatScreen: View {
         switch action {
         case .model: chooseModel = true
         case .skills: showSkills = true
+        case .compact: showContext = true
         case .tasks: showTasks = true
         case .photos: showPhotos = true
         case .plan: chat.changeMode()
@@ -173,6 +193,7 @@ struct ChatScreen: View {
       if denied {
         jump = false
         chooseModel = false
+        showContext = false
         showTasks = false
         showPhotos = false
         opened = nil
@@ -198,6 +219,7 @@ struct ChatScreen: View {
     }
     .sheet(item: $patch) { ref in ChangesScreen(chat: chat, ref: ref) }
     .onChange(of: chat.canReadChanges) { _, enabled in if !enabled { patch = nil } }
+    .sheet(isPresented: $showContext) { ContextSheet(chat: chat) }
     .sheet(isPresented: $showTasks) { ThreadTasks(chat: chat) }
     .sheet(isPresented: $chooseModel) {
       ModelSelector(device: chat.device, model: $chat.model, effort: $chat.effort)
@@ -342,6 +364,17 @@ struct TurnBlock: View, Equatable {
             }.padding(12).background(
               Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
           }.buttonStyle(.plain).accessibilityIdentifier("review.changes")
+        } else if item.role == "compaction" {
+          HStack(spacing: 8) {
+            Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
+            Label(
+              turn.status == "completed"
+                ? "上下文已压缩" : turn.status == "inProgress" ? "正在压缩上下文" : "上下文压缩未完成",
+              systemImage: "arrow.down.right.and.arrow.up.left"
+            )
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary).fixedSize()
+            Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
+          }.accessibilityIdentifier("context.item")
         } else if item.role == "activity" {
           HStack(spacing: 6) {
             Image(systemName: "terminal").font(.caption2)

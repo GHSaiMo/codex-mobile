@@ -77,7 +77,9 @@ struct ChatComposer: View {
           quickTools
           sendActions
         }
-        .padding(.horizontal, 14).padding(.vertical, 8).overlay(alignment: .top) { popup.fixedSize(horizontal: false, vertical: true).frame(height:0,alignment:.bottom) }
+        .padding(.horizontal, 14).padding(.vertical, 8).overlay(alignment: .top) {
+          popup.fixedSize(horizontal: false, vertical: true).frame(height: 0, alignment: .bottom)
+        }
       } else {
         VStack(spacing: 8) {
           toolbar
@@ -91,7 +93,9 @@ struct ChatComposer: View {
                   Color.secondary.opacity(0.14), lineWidth: 0.8))
             sendActions
           }.padding(.horizontal, 16)
-        }.overlay(alignment: .top) { popup.fixedSize(horizontal: false, vertical: true).frame(height:0,alignment:.bottom) }
+        }.overlay(alignment: .top) {
+          popup.fixedSize(horizontal: false, vertical: true).frame(height: 0, alignment: .bottom)
+        }
       }
     }
     .padding(.bottom, expanded ? 0 : 6).background(.background)
@@ -116,6 +120,7 @@ struct ChatComposer: View {
       Button("引用项目文件") { show("@") }
       Button("斜杠命令与技能") { show("/") }
       if !expanded { Button("长文本编辑") { expand() } }
+      Button("上下文用量") { open(.compact) }
       Button("任务与记忆") { open(.tasks) }
       Button("对话导航") { open(.search) }
       if full { Button("技能") { open(.skills) } }

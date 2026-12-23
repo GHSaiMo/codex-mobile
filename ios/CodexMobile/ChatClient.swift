@@ -33,7 +33,8 @@ struct ChatEvent: Decodable {
   let tokens, window: Int?
   let review: ReviewPrompt?
   let reviewID: String?
-  let canReadChanges, canSearchFiles: Bool?
+  let canReadChanges, canSearchFiles, canCompact: Bool?
+  let input, cached, output, reasoning, total: Int?
 }
 struct Mutation: Encodable {
   let kind: String
@@ -143,7 +144,9 @@ final class Conversation: ObservableObject {
   }
   @Published var model = ""
   @Published var effort = ""
-  @Published var usage: Int?
+  @Published var usage: ContextUsage?
+  @Published var canCompact = false
+  @Published var compactRequest: String?
   @Published var queue: PendingQueue?
   @Published var queueRevision = 0
   @Published var detailsRevision = 0
@@ -186,6 +189,7 @@ final class Conversation: ObservableObject {
       if let history = event.history {
         reviews = []
         awaiting = []
+        canCompact = event.canCompact == true
         canSearchFiles = event.canSearchFiles == true
         canReadChanges = event.canReadChanges == true
         canFork = event.canFork == true
@@ -199,7 +203,9 @@ final class Conversation: ObservableObject {
         queueRevision += 1
         detailsRevision += 1
       }
-    case "settings": updateSettings(event.settings)
+    case "settings":
+      if let next = event.settings, settings?.model != next.model { usage = nil }
+      updateSettings(event.settings)
     case "plan":
       if let id = event.turnId, id == current, let items = event.steps {
         steps[id] = items
@@ -254,8 +260,8 @@ final class Conversation: ObservableObject {
     case "queue": queueRevision += 1
     case "goal": detailsRevision += 1
     case "usage":
-      if let used = event.tokens, let max = event.window, max > 0 {
-        usage = min(100, 100 * used / max)
+      if event.turnId == nil || event.turnId == current {
+        usage = ContextUsage(event)
       }
     default: break
     }
@@ -288,6 +294,8 @@ final class Conversation: ObservableObject {
     reconciliation?.cancel()
     reconciliation = nil
     streaming = false
+    usage = nil
+    canCompact = false
     reviews = []
     awaiting = []
   }

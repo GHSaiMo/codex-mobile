@@ -2,7 +2,7 @@
 import SwiftUI
 
 enum ComposerAction: String {
-  case model, plan, skills, tasks, search, photos
+  case model, plan, skills, tasks, search, photos, compact
 }
 
 struct ComposerOption: Identifiable {
@@ -51,6 +51,9 @@ struct ComposerSuggestions: View {
           .plan, chat.effectiveMode == "plan" ? "下一轮切换到默认模式" : "下一轮切换到计划模式", "checklist"))
     }
     if full { list.append(ComposerOption(.skills, "选择当前项目可用的技能", "wand.and.stars")) }
+    if chat.canCompact {
+      list.append(ComposerOption(.compact, "查看上下文用量并确认压缩", "arrow.down.right.and.arrow.up.left"))
+    }
     list.append(ComposerOption(.tasks, "查看任务、会话目标与记忆", "list.bullet.clipboard"))
     list.append(ComposerOption(.search, "搜索本次对话中已加载的消息", "magnifyingglass"))
     return (list + matches).filter {

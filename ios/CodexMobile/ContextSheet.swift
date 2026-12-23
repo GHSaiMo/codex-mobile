@@ -1,0 +1,159 @@
+// Context ring and usage card adapted from Multigravity. See ../Multigravity-LICENSE.txt.
+import SwiftUI
+
+struct ContextUsage {
+  let tokens, window: Int
+  let input, cached, output, reasoning, total: Int?
+  init?(_ event: ChatEvent) {
+    guard let tokens = event.tokens, tokens >= 0, let window = event.window, window > 0 else {
+      return nil
+    }
+    self.tokens = tokens
+    self.window = window
+    input = event.input
+    cached = event.cached
+    output = event.output
+    reasoning = event.reasoning
+    total = event.total
+  }
+  var fraction: Double { min(1, Double(tokens) / Double(window)) }
+  var label: String { fraction > 0 && fraction < 0.01 ? "<1%" : "\(Int(fraction*100))%" }
+  var tint: Color { fraction >= 0.95 ? .red : fraction >= 0.75 ? .orange : .green }
+}
+struct ContextMeter: View {
+  let usage: ContextUsage
+  @Environment(\.colorScheme) private var scheme
+  var body: some View {
+    HStack(spacing: 4) {
+      ZStack {
+        Circle().stroke(usage.tint.opacity(0.25), lineWidth: 2)
+        Circle().trim(from: 0, to: usage.fraction).stroke(
+          usage.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round)
+        ).rotationEffect(.degrees(-90))
+      }.frame(width: 12, height: 12)
+      Text(usage.label).font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(
+        usage.tint)
+    }.padding(.horizontal, 6).padding(.vertical, 1.5)
+      .background(usage.tint.opacity(scheme == .light ? 0.14 : 0.12))
+      .overlay(Capsule().stroke(usage.tint.opacity(scheme == .light ? 0.42 : 0.35), lineWidth: 0.6))
+      .clipShape(Capsule())
+      .accessibilityLabel("上下文占用 \(usage.label)")
+  }
+}
+
+extension Conversation {
+  var compactUnavailable: String? {
+    if !streaming || denied { return "请先连接共享桌面。" }
+    if !canCompact { return "如需压缩，请在 Mac 网关允许这台设备压缩会话上下文。" }
+    if busy || live { return "请等待当前任务结束。" }
+    guard let latest = turns.last else { return "发送第一条消息后可以压缩上下文。" }
+    if latest.status == "completed" && latest.items.contains(where: { $0.role == "compaction" }) {
+      return "上下文已压缩。继续对话后可再次压缩。"
+    }
+    if compactRequest == current { return "压缩请求已提交，请在对话中查看进度。" }
+    guard let queue else { return "暂时无法确认队列状态。" }
+    if queue.more || !queue.items.isEmpty { return "请先处理队列中的待发消息。" }
+    return nil
+  }
+
+  func compact(expected: String) async {
+    guard expected == current, compactUnavailable == nil else {
+      error = LinkFailure.changed.localizedDescription
+      return
+    }
+    busy = true
+    error = nil
+    compactRequest = expected
+    defer { busy = false }
+    do {
+      let reply = try await API.mutate(
+        device, Mutation(kind: "compact", thread: chat.id, turn: expected))
+      guard reply.thread == chat.id else { throw LinkFailure.unknown }
+    } catch {
+      if let failure = error as? LinkFailure, [.changed, .denied, .rejected].contains(failure) {
+        compactRequest = nil
+      }
+      self.error = error.localizedDescription
+    }
+  }
+}
+
+struct ContextSheet: View {
+  @ObservedObject var chat: Conversation
+  @Environment(\.dismiss) private var dismiss
+  @State private var target: String?
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          if let usage = chat.usage {
+            VStack(alignment: .leading, spacing: 10) {
+              HStack {
+                Text("上下文占用").font(.system(size: 15, weight: .bold))
+                Spacer()
+                ContextMeter(usage: usage)
+              }
+              ProgressView(value: usage.fraction).tint(usage.tint)
+              metric("最近上报的 Token", usage.tokens)
+              metric("上下文窗口", usage.window)
+              if (usage.input ?? 0) > 0 || (usage.output ?? 0) > 0 {
+                Divider()
+                metric("输入", usage.input)
+                metric("其中缓存命中", usage.cached)
+                metric("输出", usage.output)
+                metric("其中推理", usage.reasoning)
+              }
+              Divider()
+              metric("会话累计用量", usage.total)
+            }.padding(14).background(
+              Color(uiColor: .secondarySystemGroupedBackground),
+              in: RoundedRectangle(cornerRadius: 12))
+            Text("按 Codex 最近上报的 Token 数估算占用。压缩后可能只提供总数。").font(.footnote).foregroundStyle(
+              .secondary)
+          } else {
+            Label("等待 Codex 上报用量", systemImage: "chart.bar").font(.headline)
+            Text("连接期间收到新的用量数据后，这里会显示上下文窗口和最近一次请求的统计。").font(.footnote).foregroundStyle(.secondary)
+          }
+          if let reason = chat.compactUnavailable {
+            Text(reason).font(.footnote).foregroundStyle(.secondary)
+          }
+          if chat.canCompact {
+            Button {
+              target = chat.current
+            } label: {
+              Label("一键压缩", systemImage: "arrow.down.right.and.arrow.up.left").font(
+                .system(size: 13, weight: .semibold)
+              )
+              .frame(maxWidth: .infinity).padding(.vertical, 8)
+            }.buttonStyle(.borderedProminent).tint(.orange).disabled(chat.compactUnavailable != nil)
+              .accessibilityIdentifier("context.compact")
+          }
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+      }.background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("上下文详情").navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("完成") { dismiss() }.accessibilityIdentifier("context.done") }
+        .confirmationDialog(
+          "压缩当前会话的上下文？",
+          isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+          titleVisibility: .visible, presenting: target
+        ) { turn in
+          Button("确认压缩") {
+            dismiss()
+            Task { await chat.compact(expected: turn) }
+          }.disabled(turn != chat.current || chat.compactUnavailable != nil)
+          Button("取消", role: .cancel) {}
+        } message: { _ in
+          Text("Codex 会用摘要替代部分模型上下文。电脑和手机后续对话都受影响，可能遗漏细节并消耗用量。")
+        }
+    }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+  }
+  @ViewBuilder private func metric(_ title: String, _ value: Int?) -> some View {
+    if let value, value >= 0 {
+      HStack {
+        Text(title).font(.system(size: 12.5)).foregroundStyle(.secondary)
+        Spacer()
+        Text(value.formatted()).font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+      }
+    }
+  }
+}

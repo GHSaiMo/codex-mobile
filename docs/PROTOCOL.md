@@ -39,6 +39,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Pending input | GET /v1/queue, POST /v1/action | thread/queue/list, add, update, delete, reorder, start |
 | Goal, selected memory and background task metrics | GET /v1/details | thread/goal/get, thread/memory/read, thread/backgroundTerminals/list |
 | Manage an authorized goal | POST /v1/action | thread/goal/get, thread/goal/set, thread/goal/clear |
+| Context usage and compaction | GET /v1/events, POST /v1/action | thread/tokenUsage/updated, thread/compact/start, turn/completed |
 | Enable or disable a personal skill | POST /v1/action | skills/list, skills/config/write, skills/list |
 | Tools and account | GET /v1/library | model/list, account/rateLimits/read, mcpServerStatus/list, skills/list, plugin/installed, memory/status |
 | Schedule proposal | POST /v1/action | Fixed codex_app automation_update call in suggested_create mode |
@@ -64,6 +65,8 @@ A review card corresponds to a pending server request. Without the review grant 
 File name search needs the separate files grant and a visible conversation. The gateway resolves local aliases, checks a unique matching registered project and searches only from the conversation’s working directory. A home directory, its ancestors and filesystem roots are ineligible. The phone supplies a search term of at most 128 bytes. Results include at most 30 regular relative file names. The gateway drops hidden paths, symlinks and selected sensitive extensions. These filters cannot determine whether a name is confidential. Choosing a result inserts a visible path into the message. This operation sends no file bytes. A later tool call may read files under the conversation’s existing permissions.
 
 Patch preview requires a separate read grant. A request identifies a turn and item in the visible conversation. The gateway extracts only that file change from saved history or an outstanding change replayed by the server. It returns base names and bounded patch content, including rejected proposals. Each preview is limited to 80 files and 512 KiB of input text, with at most 128 KiB and 2,500 lines per file. The gateway never opens paths specified by the phone.
+
+The context meter uses the latest reported token count and model context window. Cumulative usage appears separately. A reconnect clears the meter until a new report. Manual compaction needs a separate grant, a known idle turn, an empty queue and a phone confirmation. The gateway checks the latest turn again and rejects consecutive successful compactions. Codex returns an empty start receipt. The UI waits for the compaction item and turn status to display completion. A concurrent desktop action can still intervene after the last check.
 
 The MCP board requests a paged tools-only inventory. A thread ID selects the visible conversation’s registrations. Separate environments may contribute distinct registrations with the same name. An absent runtime status stays unknown even when cached tool names exist. Tool descriptions, versions and summaries of up to 40 top-level parameters require a separate full-access grant. The gateway omits transport URLs, raw errors, defaults, authentication fields, inputs and outputs. Tool descriptions are untrusted text and can themselves include sensitive information. The board cannot invoke a tool.
 

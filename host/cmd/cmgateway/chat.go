@@ -110,6 +110,7 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 	case "dynamicToolCall":
 		e.Text = it.Tool
 	case "contextCompaction":
+		e.Role = "compaction"
 		e.Text = "压缩上下文"
 	case "collabAgentToolCall", "subAgentActivity":
 		e.Text = "子代理任务"
@@ -177,6 +178,12 @@ func (a action) validate() error {
 	}
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
+	}
+	if a.Kind == "compact" {
+		if a.Thread == "" || a.Turn == "" || a.Text != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
+			return errInput
+		}
+		return nil
 	}
 	if a.skillChange() {
 		if len(a.Entry) != 64 || len(a.Version) != 64 || a.Turn != "" || a.Text != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
@@ -267,6 +274,9 @@ func (a action) validate() error {
 	return nil
 }
 func (a action) check(current rawTurn) error {
+	if a.Kind == "compact" && (current.ID == "" || current.Status == "inProgress" || !canCompactAfter(current.view())) {
+		return errChanged
+	}
 	if current.ID != a.Turn {
 		return errChanged
 	}
@@ -306,6 +316,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	g.actions.Lock()
 	defer g.actions.Unlock()
 	if g.access(device) != a || !a.permits(req.Thread) {
+		return reply, errDenied
+	}
+	if req.Kind == "compact" && !a.Compact {
 		return reply, errDenied
 	}
 	if req.skillChange() && (a.Scope != "*" || !a.SkillAdmin) {
@@ -397,7 +410,19 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 			}
 		}
 		var latest struct{ Data []rawTurn }
-		if err = c.call("thread/turns/list", wire{"threadId": req.Thread, "itemsView": "notLoaded", "limit": 1, "sortDirection": "desc"}, &latest); err != nil {
+		query := wire{"threadId": req.Thread, "itemsView": "notLoaded", "limit": 1, "sortDirection": "desc"}
+		if req.Kind == "compact" {
+			q, err := c.queue(req.Thread)
+			if err != nil {
+				return reply, err
+			}
+			if q.More || len(q.Items) != 0 {
+				return reply, errChanged
+			}
+			query["itemsView"] = "full"
+			query["deferImages"] = true
+		}
+		if err = c.call("thread/turns/list", query, &latest); err != nil {
 			return reply, err
 		}
 		var current rawTurn
@@ -415,6 +440,10 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	defer g.invalidate()
 	if req.queueChange() {
 		return g.changeQueue(c, device, a, req, input)
+	}
+	if req.Kind == "compact" {
+		// The service returns an empty receipt. Completion is a separate turn event.
+		return reply, c.call("thread/compact/start", wire{"threadId": req.Thread}, nil)
 	}
 	if req.Kind == "interrupt" {
 		reply.Turn = req.Turn
@@ -548,4 +577,20 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	jsonOut(w, value)
+}
+
+func canCompactAfter(t turn) bool {
+	switch t.Status {
+	case "completed", "interrupted", "failed":
+	default:
+		return false
+	}
+	if t.Status == "completed" {
+		for _, it := range t.Items {
+			if it.Role == "compaction" {
+				return false
+			}
+		}
+	}
+	return true
 }

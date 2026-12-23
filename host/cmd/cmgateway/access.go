@@ -11,6 +11,7 @@ import (
 type access struct {
 	Scope                                                 string
 	Review, Changes, Goals, Files, SkillAdmin, MCPDetails bool
+	Compact                                               bool
 	Account                                               string
 }
 
