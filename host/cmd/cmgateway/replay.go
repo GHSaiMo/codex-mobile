@@ -1,0 +1,72 @@
+package main
+
+import "strings"
+
+// On subscription the server can replay a partially streamed reply as an
+// item/started notification while the history request is in flight. The page
+// can omit that item entirely. Buffer public text only until the page arrives.
+type partialMessage struct {
+	turn, id, role string
+	text           strings.Builder
+}
+type pendingText struct {
+	ordered []*partialMessage
+	size    int
+}
+
+func (p *pendingText) observe(turn string, item entry, delta bool) {
+	if turn == "" || item.ID == "" || (item.Role != "assistant" && item.Role != "plan") {
+		return
+	}
+	// Bound the transient replay separately from normal incremental delivery.
+	if p.size+len(item.Text) > 2<<20 {
+		return
+	}
+	p.size += len(item.Text)
+	for i := len(p.ordered) - 1; i >= 0; i-- {
+		m := p.ordered[i]
+		if m.turn == turn && m.id == item.ID {
+			if m.role != item.Role {
+				return
+			}
+			if !delta {
+				m.text.Reset()
+			}
+			m.text.WriteString(item.Text)
+			return
+		}
+	}
+	if len(p.ordered) >= 128 {
+		return
+	}
+	m := &partialMessage{turn: turn, id: item.ID, role: item.Role}
+	m.text.WriteString(item.Text)
+	p.ordered = append(p.ordered, m)
+}
+
+func (p *pendingText) merge(h history) {
+	if len(h.Turns) == 0 {
+		return
+	}
+	live := &h.Turns[len(h.Turns)-1]
+	if live.Status != "inProgress" {
+		return
+	}
+	for _, m := range p.ordered {
+		if m.turn != live.ID || m.text.Len() == 0 {
+			continue
+		}
+		present := false
+		for _, item := range live.Items {
+			if item.ID == m.id {
+				present = true
+				break
+			}
+		}
+		// A persisted item wins. Never append deltas to a history item that may
+		// already include the same text.
+		if !present {
+			live.Items = append(live.Items, entry{ID: m.id, Role: m.role, Text: m.text.String()})
+		}
+	}
+}

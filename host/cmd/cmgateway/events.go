@@ -53,7 +53,19 @@ func (n notification) event(thread string) wire {
 			return wire{"kind": "turn", "turn": p.Turn.view()}
 		}
 	case "item/started", "item/completed":
-		if item, ok := display(p.Item, p.TurnID); ok && p.TurnID != "" {
+		if p.TurnID == "" {
+			return nil
+		}
+		item, ok := display(p.Item, p.TurnID)
+		if n.Method == "item/started" && (item.Role == "assistant" || item.Role == "plan") {
+			// A provider can recycle an item ID after steering. An empty
+			// start is an explicit boundary, not a zero-length delta.
+			if item.Text == "" {
+				return wire{"kind": "textStart", "turnId": p.TurnID, "item": item}
+			}
+			return wire{"kind": "item", "turnId": p.TurnID, "item": item, "textStart": true}
+		}
+		if ok {
 			return wire{"kind": "item", "turnId": p.TurnID, "item": item}
 		}
 	case "item/agentMessage/delta", "item/plan/delta":
@@ -90,6 +102,7 @@ func (n notification) event(thread string) wire {
 // resume so an event while the app opens a conversation is covered by the page.
 func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device string, a access, tid string) {
 	var early []wire
+	var partial pendingText
 	stale := false
 	c.observe = func(n notification) {
 		if n.Method == "account/updated" {
@@ -100,9 +113,16 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				early = append(early, e)
 			}
 		}
-		if n.Method == "item/started" && n.Params.ThreadID == tid {
-			if file, ok := display(n.Params.Item, n.Params.TurnID); ok && file.Changes && n.Params.TurnID != "" {
-				early = append(early, n.event(tid))
+		switch n.Method {
+		case "item/started", "item/completed", "item/agentMessage/delta", "item/plan/delta":
+			e := n.event(tid)
+			if item, ok := e["item"].(entry); ok {
+				if n.Method == "item/started" && item.Changes {
+					early = append(early, e)
+				}
+				if item.Role == "assistant" || item.Role == "plan" {
+					partial.observe(n.Params.TurnID, item, e["kind"] == "delta")
+				}
 			}
 		}
 		if e := n.reviewEvent(tid, a.Review, c.pid); e != nil {
@@ -121,6 +141,8 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		return
 	}
 	c.observe = nil
+	partial.merge(initial)
+	partial = pendingText{}
 	if stale {
 		fail(w, errDenied)
 		return

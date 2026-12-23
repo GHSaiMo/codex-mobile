@@ -22,6 +22,7 @@ struct ChatSettings: Decodable, Equatable {
 }
 struct ModeChange: Encodable { let from, to: String }
 struct ChatEvent: Decodable {
+  let textStart: Bool?
   let settings: ChatSettings?
   let canSwitchMode, canFork, isFork: Bool?
   let steps: [PlanStep]?
@@ -246,8 +247,23 @@ final class Conversation: ObservableObject {
         turns.append(t)
       }
       revision += 1
-    case "item", "delta":
+    case "textStart", "item", "delta":
       guard let tid = event.turnId, let item = event.item else { return }
+      if event.kind == "textStart" || event.textStart == true {
+        // A restarted reply belongs after the new steering message. Never
+        // rewrite another turn, a user message, or a settled transcript.
+        if let turn = turns.lastIndex(where: { $0.id == tid }) {
+          guard turns[turn].status == "inProgress" else { return }
+          if let index = turns[turn].items.firstIndex(where: { $0.id == item.id }) {
+            guard item.role == "assistant" || item.role == "plan",
+              turns[turn].items[index].role == item.role
+            else { return }
+            turns[turn].items.remove(at: index)
+            revision += 1
+          }
+        }
+        if item.text.isEmpty { return }
+      }
       if !turns.contains(where: { $0.id == tid }) {
         turns.append(
           ChatTurn(
