@@ -94,27 +94,24 @@ struct GoalEditor: View {
         if let message { Text(message).foregroundStyle(.orange) }
       }.disabled(submitting || locked)
         .navigationTitle(draft.goal == nil ? "新建目标" : "编辑目标").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button("取消") { dismiss() }.disabled(submitting)
-          }
-          ToolbarItem(placement: .confirmationAction) {
-            Button("保存") {
-              let request = GoalMutation(
-                operation: "save", version: draft.version, objective: text, budget: Int(budget))
-              submitting = true
-              Task {
-                defer { submitting = false }
-                do {
-                  try await save(request)
-                  dismiss()
-                } catch {
-                  message = error.localizedDescription
-                  locked = true
-                }
+        .presentationDragIndicator(.visible)
+        .safeAreaInset(edge: .bottom) {
+          Button("保存") {
+            let request = GoalMutation(
+              operation: "save", version: draft.version, objective: text, budget: Int(budget))
+            submitting = true
+            Task {
+              defer { submitting = false }
+              do {
+                try await save(request)
+                dismiss()
+              } catch {
+                message = error.localizedDescription
+                locked = true
               }
-            }.disabled(!valid || submitting || locked).accessibilityIdentifier("goal.savetarget")
-          }
+            }
+          }.disabled(!valid || submitting || locked).accessibilityIdentifier("goal.savetarget")
+            .buttonStyle(.borderedProminent).padding(.bottom, 8)
         }
     }.interactiveDismissDisabled(submitting)
   }

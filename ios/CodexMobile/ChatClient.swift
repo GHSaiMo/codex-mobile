@@ -114,6 +114,8 @@ extension API {
 final class Conversation: ObservableObject {
   @Published var turns: [ChatTurn] = []
   @Published var draft = ""
+  var draftDefault: ModelChoice?
+  var onCreated: ((Snapshot.Chat) -> Void)?
   @Published var quotes: [QuotedText] = []
   @Published var error: String?
   @Published var streaming = false
@@ -121,6 +123,7 @@ final class Conversation: ObservableObject {
   @Published var busy = false
   @Published var paging = false
   @Published var cursor = ""
+  @Published var earlier: [OutlineRow]?
   @Published var canReadWorkspace = false
   @Published var canSearchFiles = false
   @Published var canReadChanges = false
@@ -149,6 +152,10 @@ final class Conversation: ObservableObject {
   }
   private func updateSettings(_ s: ChatSettings?) {
     if let s, s.mode == proposedMode { proposedMode = nil }
+    if let s, !model.isEmpty, s.model == model, s.effort == effort {
+      model = ""
+      effort = ""
+    }
     settings = s
   }
   @Published var model = ""
@@ -178,7 +185,12 @@ final class Conversation: ObservableObject {
       guard !denied, !Task.isCancelled else { return }
       let existing = Set(turns.map(\.id))
       turns.insert(contentsOf: page.turns.filter { !existing.contains($0.id) }, at: 0)
+      if let earlier {
+        let loaded = Set(page.turns.map(\.id))
+        self.earlier = earlier.filter { !loaded.contains($0.id) }
+      }
       cursor = page.cursor
+      if cursor.isEmpty { earlier = nil }
     } catch { self.error = error.localizedDescription }
   }
   func apply(_ page: ChatPage) {
@@ -187,6 +199,7 @@ final class Conversation: ObservableObject {
     {
       turns = Array(turns.prefix(offset)) + page.turns
     } else {
+      if turns.first?.id != page.turns.first?.id || page.cursor.isEmpty { earlier = nil }
       turns = page.turns
       cursor = page.cursor
     }
@@ -357,6 +370,7 @@ final class Conversation: ObservableObject {
         canFork = false
         turns = []
         cursor = ""
+        earlier = nil
         usage = nil
         queue = nil
         selectedSkills = []
@@ -382,6 +396,27 @@ final class Conversation: ObservableObject {
     guard !busy, streaming,
       kind == "interrupt" || (!importing && (!photos.isEmpty || !text.isEmpty))
     else { return }
+    if chat.localDraft {
+      guard kind == "start", let onCreated else { return }
+      busy = true
+      error = nil
+      defer { busy = false }
+      let choice = model.isEmpty ? draftDefault : ModelChoice(model: model, effort: effort)
+      let req = Mutation(
+        kind: chat.project.isEmpty ? "standalone" : "create", text: text,
+        model: choice?.model ?? "", effort: choice?.effort ?? "", project: chat.project,
+        images: photos.map(\.data))
+      do {
+        let receipt = try await API.mutate(device, req)
+        guard !receipt.thread.isEmpty, !receipt.turn.isEmpty else { throw LinkFailure.unknown }
+        onCreated(
+          .init(
+            id: receipt.thread, title: text.isEmpty ? "图片" : String(text.prefix(48)),
+            project: chat.project, active: true, updated: Int(Date().timeIntervalSince1970),
+            model: choice?.model))
+      } catch { self.error = error.localizedDescription }
+      return
+    }
     let prev = current
     let msg = draft
     let sentQuotes = quotes

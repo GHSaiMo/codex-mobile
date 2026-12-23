@@ -264,7 +264,6 @@ struct WorkspaceSearchTabView: View {
 private struct WorkspaceFilePreviewSheet: View {
   @ObservedObject var chat: Conversation
   let item: WorkspaceHit
-  @Environment(\.dismiss) private var dismiss
   @State private var showRawSource: Bool
   @State private var isLoading = true
   @State private var error: String?
@@ -355,25 +354,18 @@ private struct WorkspaceFilePreviewSheet: View {
       .task { await fetch() }
       .navigationTitle(title)
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
+      .presentationDragIndicator(.visible)
+      .safeAreaInset(edge: .bottom) {
         if isMarkdownFile && !isLoading && error == nil {
-          ToolbarItem(placement: .topBarLeading) {
-            Button {
-              UIImpactFeedbackGenerator(style: .light).impactOccurred()
-              showRawSource.toggle()
-            } label: {
-              Image(
-                systemName: showRawSource
-                  ? "doc.richtext" : "chevron.left.forwardslash.chevron.right"
-              )
-              .font(.system(size: 15, weight: .semibold))
-            }
-            .accessibilityIdentifier("workspace.source").accessibilityLabel(
-              showRawSource ? String(localized: "文档详情") : String(localized: "查看源码"))
-          }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-          Button("关闭") { dismiss() }.accessibilityIdentifier("workspace.previewclose")
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showRawSource.toggle()
+          } label: {
+            Label(
+              showRawSource ? "文档详情" : "查看源码",
+              systemImage: showRawSource
+                ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
+          }.buttonStyle(.bordered).padding(.bottom, 8).accessibilityIdentifier("workspace.source")
         }
       }
     }

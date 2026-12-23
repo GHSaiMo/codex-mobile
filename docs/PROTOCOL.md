@@ -26,6 +26,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Recent chats and projects | GET /v1/state | project/list, thread/list, account/read |
 | Older results, archived chats and text search | GET /v1/threads | thread/list, thread/search |
 | Older messages | GET /v1/history | thread/turns/list |
+| Earlier turn summaries | GET /v1/outline?thread=…&cursor=… | thread/turns/list with summary items and deferred images |
 | Selected photos and supported user images | POST /v1/action, GET /v1/image | Inline image input, thread/images/read by thread, turn, item and index |
 | Live conversation | GET /v1/events | thread/resume, thread/turns/list, turn and item notifications |
 | Send, steer, stop | POST /v1/action | turn/start, turn/steer, turn/interrupt |
@@ -36,7 +37,8 @@ A new or migrated device has overview access. A local user can grant one thread 
 | One-time file decisions | GET /v1/events, GET /v1/changes, POST /v1/action | item/fileChange/requestApproval, thread/resume, serverRequest/resolved |
 | Read-only patch preview | GET /v1/changes | thread/items/read, replay of pending fileChange items on thread/resume |
 | Plan and default modes | GET /v1/events, POST /v1/action | collaborationMode/list, thread/settings/updated, turn/start, turn/plan/updated |
-| New project conversation | POST /v1/action | project/list, thread/start, turn/start |
+| New project conversation | POST /v1/action, kind=create | project/list, thread/start, turn/start |
+| New independent conversation | POST /v1/action, kind=standalone | thread/start in a fresh directory, turn/start |
 | Fork through a selected turn | POST /v1/action | thread/read, thread/fork, thread/turns/list, thread/list |
 | Organize | POST /v1/action | thread/name/set, thread/archive, thread/unarchive |
 | Pending input | GET /v1/queue, POST /v1/action | thread/queue/list, add, update, delete, reorder, start |
@@ -57,6 +59,10 @@ A new or migrated device has overview access. A local user can grant one thread 
 ## Consistency
 
 The foreground iPhone opens a newline-delimited JSON stream. The gateway subscribes before it fetches the latest page of twelve turns. It filters notifications by thread and forwards visible messages, selected activity summaries, text deltas and token usage. The client batches completion events and reconciles finished turns from recent history without blocking incoming events. Reconnecting reloads a snapshot. Earlier pages are merged by turn ID.
+
+The outline uses the same thread grant as history. It continues from the oldest history cursor, reads up to 64 turns per page in descending order and returns only ID, status, start time and question and reply excerpts (up to 180 characters each plus an ellipsis). The client indexes up to 32 earlier pages. If the index is incomplete, it labels the loaded range and supports manual paging. Selecting an earlier entry loads history until the target ID exists. The display preference for hiding activities is local and does not affect approvals or the underlying transcript.
+
+Both creation actions require all-conversations access. The app keeps an unsent draft in memory. The first message can include up to three JPEGs. The gateway resolves a registered project ID for `create`. For `standalone` it rejects a project, thread or turn ID and creates a separate working directory in `~/Library/Application Support/Codex Mobile/Conversations` on the Mac. The client cannot select a filesystem path. Creation does not change the desktop tool policy. Files in this directory persist after archiving.
 
 While history loads, the server can replay unfinished assistant or plan text outside the history page. The gateway buffers up to 128 such items and 2 MiB of input text for this response. It restores missing items only on the current in-progress turn. An item already present in history takes precedence. If a provider restarts an item with the same ID after steering, an empty `textStart` event or an `item` with `textStart: true` starts a fresh reply after the new instruction. Subsequent deltas belong to that reply. Completion still reconciles the settled turn with history.
 

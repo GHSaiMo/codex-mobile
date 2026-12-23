@@ -28,7 +28,6 @@ struct ProcessedDiffLine: Identifiable, Sendable {
 
 struct DiffViewerSheet: View {
   let file: PatchPreviewFile
-  @Environment(\.dismiss) private var dismiss
   @State private var processedLines: [ProcessedDiffLine]
   @State private var viewportWidth: CGFloat = 0
 
@@ -110,7 +109,6 @@ struct DiffViewerSheet: View {
         }
       }
       .navigationTitle(file.fileName)
-      .toolbar { Button("关闭") { dismiss() }.accessibilityIdentifier("diff.close") }
       .safeAreaInset(edge: .bottom) {
         if file.truncated {
           Text("仅显示部分改动，请在电脑上查看完整内容。").font(.footnote).padding().background(.regularMaterial)

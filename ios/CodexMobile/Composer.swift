@@ -139,7 +139,7 @@ struct ChatComposer: View {
     .confirmationDialog("更多操作", isPresented: $more) {
       Button("从相册选择") { open(.photos) }.disabled(
         chat.importing || chat.busy || chat.photos.count >= 3)
-      Button("引用项目文件") { show("@") }
+      if !chat.chat.localDraft { Button("引用项目文件") { show("@") } }
       Button("斜杠命令与技能") { show("/") }
       if !expanded { Button("长文本编辑") { expand() } }
       if chat.canReadChanges || chat.canSearchFiles {
@@ -148,10 +148,12 @@ struct ChatComposer: View {
           open(.changes)
         }
       }
-      Button("上下文用量") { open(.compact) }
-      Button("任务与记忆") { open(.tasks) }
-      Button("对话导航") { open(.search) }
-      if full { Button("技能") { open(.skills) } }
+      if !chat.chat.localDraft {
+        Button("上下文用量") { open(.compact) }
+        Button("任务与记忆") { open(.tasks) }
+        Button("对话导航") { open(.search) }
+        if full { Button("技能") { open(.skills) } }
+      }
       Button("粘贴") { if let text = UIPasteboard.general.string { insert(text) } }
       Button("取消", role: .cancel) {}
     }
@@ -224,18 +226,10 @@ struct ChatComposer: View {
     }
   }
   private var model: some View {
-    Button {
+    ModelChip(chat: chat, enabled: full) {
       writing = false
       open(.model)
-    } label: {
-      HStack(spacing: 4) {
-        Text(chat.modelLabel).lineLimit(1)
-        Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold))
-      }.font(.system(size: expanded ? 12 : 13, weight: .medium)).foregroundStyle(Color.blue)
-        .padding(.horizontal, 10).frame(height: expanded ? 28 : 32)
-        .background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: expanded ? 14 : 10))
-        .overlay(RoundedRectangle(cornerRadius: expanded ? 14 : 10).stroke(.blue.opacity(0.25)))
-    }.buttonStyle(.plain).disabled(!full || chat.live || chat.busy).accessibilityLabel("选择模型")
+    }
   }
   private var skillChips: some View {
     ForEach(chat.selectedSkills) { skill in
@@ -340,7 +334,7 @@ struct ChatComposer: View {
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
         }.buttonStyle(.plain).accessibilityLabel("斜杠命令与技能").accessibilityIdentifier(
           "composer.slash")
-        if full {
+        if full && !chat.chat.localDraft {
           Button("技能") {
             writing = false
             open(.skills)
@@ -371,6 +365,9 @@ struct ChatComposer: View {
   }
   @ViewBuilder private var notices: some View {
     if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
+    if chat.live && !chat.model.isEmpty {
+      Text("模型与强度将在下一轮生效").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+    }
     if let error = chat.error {
       Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal)
     }

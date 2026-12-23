@@ -109,20 +109,15 @@ struct ScheduleEditor: View {
       }.disabled(busy || stale)
         .navigationTitle(selection.item == nil ? "新建定时任务" : editing ? "编辑定时任务" : "定时任务详情")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button(editing ? "取消" : "完成") { dismiss() }.disabled(busy).accessibilityIdentifier(
-              "schedule.scheduleclose")
-          }
+        .safeAreaInset(edge: .bottom) {
           if busy {
-            ToolbarItem(placement: .confirmationAction) { ProgressView() }
+            ProgressView().padding()
           } else if editing && selection.item != nil {
-            ToolbarItem(placement: .confirmationAction) {
-              Button("保存") { operation = .editSchedule }.disabled(
-                !valid || stale
-                  || (draft == selection.item?.timing && prompt == selection.item?.prompt)
-              ).accessibilityIdentifier("schedule.save")
-            }
+            Button("保存") { operation = .editSchedule }.disabled(
+              !valid || stale
+                || (draft == selection.item?.timing && prompt == selection.item?.prompt)
+            ).accessibilityIdentifier("schedule.save")
+              .buttonStyle(.borderedProminent).padding(.bottom, 8)
           }
         }
         .interactiveDismissDisabled(busy)

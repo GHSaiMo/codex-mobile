@@ -59,6 +59,8 @@ struct Snapshot: Codable {
     let active: Bool
     let updated: Int?
     let model: String?
+    var localDraft = false
+    enum CodingKeys: String, CodingKey { case id, title, project, active, updated, model }
   }
   let host: String
   let connected: Bool

@@ -25,6 +25,14 @@ func TestPhotoValidation(t *testing.T) {
 	if e := a.validate(); e != nil {
 		t.Fatal(e)
 	}
+	for _, draft := range []action{
+		{Kind: "standalone", Images: a.Images, RequestID: random(16)},
+		{Kind: "create", Project: "app", Images: a.Images, RequestID: random(16)},
+	} {
+		if err := draft.validate(); err != nil {
+			t.Fatal("photo-only first turn", err)
+		}
+	}
 	inputs, e := a.input(nil)
 	if e != nil || len(inputs) != 1 || inputs[0]["type"] != "image" || inputs[0]["url"] != "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(img) {
 		t.Fatal("photo was not encoded")

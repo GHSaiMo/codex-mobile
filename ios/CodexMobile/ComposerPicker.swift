@@ -50,15 +50,19 @@ struct ComposerSuggestions: View {
         ComposerOption(
           .plan, chat.effectiveMode == "plan" ? "下一轮切换到默认模式" : "下一轮切换到计划模式", "checklist"))
     }
-    if full { list.append(ComposerOption(.skills, "选择当前项目可用的技能", "wand.and.stars")) }
+    if full && !chat.chat.localDraft {
+      list.append(ComposerOption(.skills, "选择当前项目可用的技能", "wand.and.stars"))
+    }
     if chat.canCompact {
       list.append(ComposerOption(.compact, "查看上下文用量并确认压缩", "arrow.down.right.and.arrow.up.left"))
     }
     if chat.canReadChanges || chat.canSearchFiles {
       list.append(ComposerOption(.changes, "工作区改动与搜索", "doc.text.magnifyingglass"))
     }
-    list.append(ComposerOption(.tasks, "查看任务、会话目标与记忆", "list.bullet.clipboard"))
-    list.append(ComposerOption(.search, "搜索本次对话中已加载的消息", "magnifyingglass"))
+    if !chat.chat.localDraft {
+      list.append(ComposerOption(.tasks, "查看任务、会话目标与记忆", "list.bullet.clipboard"))
+      list.append(ComposerOption(.search, "搜索本次对话中已加载的消息", "magnifyingglass"))
+    }
     return (list + matches).filter {
       token.term.isEmpty || $0.name.localizedCaseInsensitiveContains(token.term)
     }
@@ -72,6 +76,10 @@ struct ComposerSuggestions: View {
     .task(id: chat.canSearchFiles) { await load() }
   }
   private func load() async {
+    if chat.chat.localDraft {
+      if token.files { error = "发送第一条消息后可引用工作区文件。" }
+      return
+    }
     error = nil
     matches = []
     if token.files {

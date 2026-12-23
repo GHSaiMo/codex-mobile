@@ -1,33 +1,5 @@
 import SwiftUI
 
-struct LibraryLinks: View {
-  let device: Device
-  let openTask: (Snapshot.Chat) -> Void
-  var body: some View {
-    Section("工具与能力") {
-      NavigationLink {
-        LibraryScreen(device: device, openTask: openTask)
-      } label: {
-        Label("MCP 与技能 · 工具与任务看板", systemImage: "square.grid.2x2")
-      }
-      NavigationLink {
-        LibraryScreen(device: device, kind: "plugins", openTask: openTask)
-      } label: {
-        Label("已安装插件", systemImage: "puzzlepiece.extension")
-      }
-      NavigationLink {
-        MemorySettings(device: device)
-      } label: {
-        Label("全局记忆", systemImage: "brain.head.profile")
-      }
-      NavigationLink {
-        LibraryScreen(device: device, kind: "models")
-      } label: {
-        Label("可用模型", systemImage: "cpu")
-      }
-    }
-  }
-}
 struct LibraryScreen: View {
   let device: Device
   @State var kind = "mcp"
@@ -333,9 +305,8 @@ struct ModelSelector: View {
         } else {
           ProgressView()
         }
-      }.navigationTitle("选择模型").navigationBarTitleDisplayMode(.inline).toolbar {
-        Button("完成") { dismiss() }
-      }
+      }.navigationTitle("选择模型").navigationBarTitleDisplayMode(.inline).presentationDragIndicator(
+        .visible)
     }.task {
       do { items = try await API.library(device, "models") } catch {
         self.error = error.localizedDescription
@@ -343,76 +314,6 @@ struct ModelSelector: View {
     }
   }
 }
-struct NewChat: View {
-  let device: Device
-  let snapshot: Snapshot
-  let created: (Snapshot.Chat) -> Void
-  @State private var project = ""
-  @State private var text = ""
-  @State private var model = ""
-  @State private var effort = ""
-  @State private var choose = false
-  @State private var error: String?
-  @State private var busy = false
-  @Environment(\.dismiss) private var dismiss
-  var body: some View {
-    NavigationStack {
-      Form {
-        if snapshot.full {
-          Section("工作区") {
-            ForEach(snapshot.projects) { p in
-              Button {
-                project = p.id
-              } label: {
-                HStack {
-                  Label(p.name, systemImage: "folder")
-                  Spacer()
-                  if project == p.id { Image(systemName: "checkmark") }
-                }
-              }
-            }
-          }
-          Section {
-            Button {
-              choose = true
-            } label: {
-              Label(model.isEmpty ? "默认模型" : model + " · " + effort, systemImage: "cpu")
-            }
-            TextField("发送给 Agent 的指令…", text: $text, axis: .vertical).lineLimit(4...12)
-          }
-          if let error { Text(error).foregroundStyle(.orange) }
-        } else {
-          Text("新建对话需要在 Mac 网关中为这台设备选择「对话控制 · 全部」。")
-        }
-      }.navigationTitle("新建对话").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(busy) }
-          ToolbarItem(placement: .confirmationAction) {
-            Button("发送") { Task { await submit() } }.disabled(
-              busy || project.isEmpty
-                || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          }
-        }
-        .sheet(isPresented: $choose) {
-          ModelSelector(device: device, model: $model, effort: $effort)
-        }
-    }.interactiveDismissDisabled(busy)
-  }
-  func submit() async {
-    busy = true
-    defer { busy = false }
-    do {
-      let receipt = try await API.mutate(
-        device, Mutation(kind: "create", text: text, model: model, effort: effort, project: project)
-      )
-      created(
-        .init(
-          id: receipt.thread, title: String(text.prefix(48)), project: project, active: true,
-          updated: Int(Date().timeIntervalSince1970), model: model))
-    } catch { self.error = error.localizedDescription }
-  }
-}
-
 struct BoardSearch: ViewModifier {
   let enabled: Bool
   @Binding var search: String

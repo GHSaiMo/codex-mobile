@@ -64,11 +64,7 @@ struct WorkspaceSheet: View {
       }
       .navigationTitle("工作区改动与搜索")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          Button("关闭") { dismiss() }.accessibilityIdentifier("workspace.close")
-        }
-      }
+      .presentationDragIndicator(.visible)
     }
     .onChange(of: tabs) { before, after in
       if !Set(before).isSubset(of: after) { dismiss() }

@@ -18,7 +18,9 @@ struct ChatScreen: View {
   @State private var jump = false
   @State private var chooseModel = false
   @State private var showSkills = false
-  @State private var search = ""
+  @AppStorage("chat.tools") private var tools = ToolDisplay.summary
+  @State private var visible: String?
+  @State private var pinned: String?
   @State private var follow = true
   @State private var target: String?
   @State private var expanded = false
@@ -33,37 +35,55 @@ struct ChatScreen: View {
     _chat = StateObject(wrappedValue: Conversation(device, item))
     self.full = full
   }
+  @ViewBuilder
+  private func messages(_ scroll: ScrollViewProxy) -> some View {
+    if !chat.cursor.isEmpty {
+      Button {
+        let first = chat.turns.first?.id
+        follow = false
+        Task {
+          await chat.loadOlder()
+          if let first { scroll.scrollTo(first, anchor: .top) }
+        }
+      } label: {
+        if chat.paging { ProgressView() } else { Text("加载更早的消息").font(.footnote) }
+      }
+      .disabled(chat.paging).accessibilityIdentifier("chat.earlier")
+    }
+    if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
+    ForEach(chat.turns) { turn in
+      TurnBlock(
+        selectText: { selecting = $0 }, preview: { opened = $0 },
+        canFork: full && chat.canFork && chat.streaming && !chat.busy
+          && turn.status == "completed", fork: { forkTurn = turn.id },
+        viewChanges: { patch = $0 },
+        tools: tools, canReadChanges: chat.canReadChanges, steps: chat.steps[turn.id] ?? [],
+        turn: turn
+      ).equatable().background {
+        GeometryReader { proxy in
+          Color.clear.preference(
+            key: TurnPositions.self, value: [turn.id: proxy.frame(in: .named("transcript")).minY])
+        }
+      }.id(turn.id)
+    }
+    ForEach(chat.reviews) { prompt in
+      ReviewCard(chat: chat, prompt: prompt).id(prompt.id + prompt.version)
+    }
+    Color.clear.frame(height: 2).id("bottom").onAppear {
+      if pinned == nil && target == nil { follow = true }
+    }
+  }
   private var transcript: some View {
     ScrollViewReader { scroll in
       ScrollView {
-        LazyVStack(spacing: 14) {
-          if !chat.cursor.isEmpty {
-            Button {
-              let first = chat.turns.first?.id
-              follow = false
-              Task {
-                await chat.loadOlder()
-                if let first { scroll.scrollTo(first, anchor: .top) }
-              }
-            } label: {
-              if chat.paging { ProgressView() } else { Text("加载更早的消息").font(.footnote) }
-            }
-            .disabled(chat.paging).accessibilityIdentifier("chat.earlier")
+        // Short conversations can shrink below the viewport after interruption.
+        // Keep their rows mounted while the scroll anchor is settling.
+        Group {
+          if chat.turns.count <= 3 && chat.cursor.isEmpty {
+            VStack(spacing: 14) { messages(scroll) }
+          } else {
+            LazyVStack(spacing: 14) { messages(scroll) }
           }
-          if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
-          ForEach(chat.turns) { turn in
-            TurnBlock(
-              selectText: { selecting = $0 }, preview: { opened = $0 },
-              canFork: full && chat.canFork && chat.streaming && !chat.busy
-                && turn.status == "completed", fork: { forkTurn = turn.id },
-              viewChanges: { patch = $0 },
-              canReadChanges: chat.canReadChanges, steps: chat.steps[turn.id] ?? [], turn: turn
-            ).equatable().id(turn.id)
-          }
-          ForEach(chat.reviews) { prompt in
-            ReviewCard(chat: chat, prompt: prompt).id(prompt.id + prompt.version)
-          }
-          Color.clear.frame(height: 2).id("bottom").onAppear { follow = true }
         }.padding(.horizontal, 16).padding(.bottom, 12)
           .onGeometryChange(for: Int.self) {
             Int($0.size.height.rounded())
@@ -74,9 +94,20 @@ struct ChatScreen: View {
             }
           }
       }
+      .coordinateSpace(name: "transcript")
+      .onPreferenceChange(TurnPositions.self) { locations in
+        let atTop =
+          locations.filter { $0.value <= 45 }.max { $0.value < $1.value }
+          ?? locations.min { $0.value < $1.value }
+        if let id = atTop?.key, visible != id { visible = id }
+      }
       .defaultScrollAnchor(.bottom)
       .simultaneousGesture(
         DragGesture(minimumDistance: 12).onChanged { movement in
+          if abs(movement.translation.height) > 12 {
+            target = nil
+            pinned = nil
+          }
           if movement.translation.height > 12 { follow = false }
         }
       )
@@ -84,6 +115,8 @@ struct ChatScreen: View {
       .overlay(alignment: .bottomTrailing) {
         if !follow && !chat.turns.isEmpty {
           Button {
+            target = nil
+            pinned = nil
             follow = true
             withAnimation { scroll.scrollTo("bottom", anchor: .bottom) }
           } label: {
@@ -106,20 +139,47 @@ struct ChatScreen: View {
       .task(id: chat.revision) {
         guard follow, !chat.paging, !expanded else { return }
         try? await Task.sleep(for: .milliseconds(180))
-        if !Task.isCancelled && follow && !expanded && !chat.paging {
-          scroll.scrollTo("bottom", anchor: .bottom)
+        guard !Task.isCancelled, follow, !expanded, !chat.paging else { return }
+        scroll.scrollTo("bottom", anchor: .bottom)
+        if chat.turns.last?.status == "interrupted" {
+          try? await Task.sleep(for: .milliseconds(380))
+          if !Task.isCancelled && follow && !expanded && !chat.paging {
+            scroll.scrollTo("bottom", anchor: .bottom)
+          }
         }
       }
-      .onChange(of: target) { _, item in
-        if let item {
-          follow = item == "bottom"
-          scroll.scrollTo(item, anchor: follow ? .bottom : .top)
-          target = nil
+      .task(id: target) {
+        guard let id = target else { return }
+        follow = id == "bottom"
+        defer { if target == id { target = nil } }
+        if !follow {
+          while !chat.turns.contains(where: { $0.id == id }) {
+            guard !Task.isCancelled, !chat.denied, !chat.paging, !chat.cursor.isEmpty else {
+              return
+            }
+            let previous = chat.cursor
+            await chat.loadOlder()
+            if previous == chat.cursor { return }
+          }
+          pinned = id
+        } else {
+          pinned = nil
+        }
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        scroll.scrollTo(id, anchor: follow ? .bottom : .top)
+        try? await Task.sleep(for: .milliseconds(210))
+        if !Task.isCancelled { scroll.scrollTo(id, anchor: follow ? .bottom : .top) }
+      }
+      .sheet(isPresented: $jump) {
+        TurnNavigator(chat: chat, current: position) { id in
+          jump = false
+          target = id
         }
       }
-      .sheet(isPresented: $jump) { navigator }
     }
   }
+  private var position: String? { follow ? chat.turns.last?.id : pinned ?? visible }
   private var titledTranscript: some View {
     transcript.navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -128,10 +188,25 @@ struct ChatScreen: View {
             Button {
               jump = true
             } label: {
-              Text(chat.chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+              Text(chat.chat.title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
                 .foregroundStyle(.primary)
             }.buttonStyle(.plain)
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
+              if !chat.turns.isEmpty {
+                Button {
+                  jump = true
+                } label: {
+                  HStack(spacing: 3) {
+                    Text(chat.turnLabel(at: position)).monospacedDigit()
+                    Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
+                  }.font(.system(size: 10, weight: .semibold)).padding(.horizontal, 6).padding(
+                    .vertical, 1.5
+                  )
+                  .foregroundStyle(.indigo).background(.indigo.opacity(0.09), in: Capsule())
+                  .contentShape(Rectangle().inset(by: -4))
+                }.buttonStyle(.plain).accessibilityLabel(chat.turnLabel(at: position))
+                  .accessibilityIdentifier("chat.timeline")
+              }
               Button {
                 showContext = true
               } label: {
@@ -159,13 +234,6 @@ struct ChatScreen: View {
             }
           }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-          Button {
-            jump = true
-          } label: {
-            Image(systemName: "sidebar.right").foregroundStyle(.primary)
-          }.accessibilityLabel("对话导航")
-        }
       }
   }
   var body: some View {
@@ -189,6 +257,8 @@ struct ChatScreen: View {
         }
       }
     }
+    .modifier(ModelMenu(chat: chat))
+    .task(id: chat.streaming) { if chat.streaming { await chat.indexEarlierTurns() } }
     .toolbar(expanded ? .hidden : .visible, for: .navigationBar)
     .confirmationDialog(
       "分叉新会话", isPresented: Binding(get: { forkTurn != nil }, set: { if !$0 { forkTurn = nil } }),
@@ -270,78 +340,9 @@ struct ChatScreen: View {
             showSkills = false
           }
         )
-        .toolbar { Button("完成") { showSkills = false } }
+        .presentationDragIndicator(.visible)
       }
     }
-  }
-  private var navigator: some View {
-    NavigationStack {
-      List {
-        Section {
-          if !chat.cursor.isEmpty {
-            Button("加载更早的消息") { Task { await chat.loadOlder() } }.disabled(chat.paging)
-          }
-          let matches = chat.turns.enumerated().filter { _, turn in
-            search.isEmpty
-              || turn.items.contains { $0.text.localizedCaseInsensitiveContains(search) }
-          }
-          ForEach(matches, id: \.element.id) { index, turn in
-            let prompt =
-              turn.items.first { item in
-                search.isEmpty
-                  ? item.role == "user" : item.text.localizedCaseInsensitiveContains(search)
-              } ?? turn.items.first
-            Button {
-              jump = false
-              target = turn.id
-            } label: {
-              VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                  Text("第 \(index+1) 轮").font(.caption.bold()).foregroundStyle(Color.indigo)
-                  if turn.startedAt > 0 {
-                    Text(Date(timeIntervalSince1970: Double(turn.startedAt)), style: .time).font(
-                      .caption2
-                    ).foregroundStyle(.secondary)
-                  }
-                  Spacer()
-                  if turn.status == "inProgress" {
-                    Label("处理中", systemImage: "circle.dotted").foregroundStyle(.green).font(
-                      .caption)
-                  } else if turn.status == "interrupted" {
-                    Text("已中断").foregroundStyle(.secondary).font(.caption)
-                  }
-                  Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                }
-                Text(prompt?.text ?? "任务").font(.subheadline).lineLimit(3)
-                let count = turn.items.filter { $0.role == "activity" }.count
-                if count > 0 {
-                  Label("\(count) 次工具调用", systemImage: "wrench.and.screwdriver").font(.caption2)
-                    .foregroundStyle(.secondary)
-                }
-              }.padding(.vertical, 4)
-            }.buttonStyle(.plain)
-          }
-        } header: {
-          Text(search.isEmpty ? "已加载 \(chat.turns.count) 轮问答步骤" : "搜索已加载的轮次")
-        }
-      }.navigationTitle("对话大纲与步骤导轨").navigationBarTitleDisplayMode(.inline)
-        .searchable(
-          text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索本对话"
-        )
-        .toolbar {
-          ToolbarItemGroup(placement: .topBarLeading) {
-            Button("跳到开头", systemImage: "arrow.up.to.line") {
-              jump = false
-              target = chat.turns.first?.id
-            }
-            Button("跳到最新", systemImage: "arrow.down.to.line") {
-              jump = false
-              target = "bottom"
-            }
-          }
-          ToolbarItem(placement: .confirmationAction) { Button("完成") { jump = false } }
-        }
-    }.presentationDetents([.medium, .large])
   }
   private func forkConversation(_ id: String) async {
     guard full, chat.canFork, chat.streaming, !chat.busy, !chat.denied,
@@ -370,21 +371,51 @@ struct TurnBlock: View, Equatable {
   let canFork: Bool
   let fork: () -> Void
   let viewChanges: (ChangeReference) -> Void
+  let tools: ToolDisplay
   let canReadChanges: Bool
   let steps: [PlanStep]
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.canFork == rhs.canFork && lhs.turn == rhs.turn && lhs.canReadChanges == rhs.canReadChanges
-      && lhs.steps == rhs.steps
+      && lhs.steps == rhs.steps && lhs.tools == rhs.tools
   }
   let turn: ChatTurn
+  private struct Part: Identifiable {
+    let first: ChatItem
+    var calls: [ChatItem] = []
+    var isGroup: Bool { calls.count > 1 }
+    var id: String { first.id }
+  }
+  private var parts: [Part] {
+    var rows: [Part] = []
+    for item in turn.items {
+      if item.role == "activity", !(canReadChanges && item.changes == true),
+        !["failed", "declined", "denied", "error"].contains(item.status ?? "")
+      {
+        if tools == .hidden { continue }
+        if tools == .summary {
+          if rows.last?.calls.isEmpty == false {
+            rows[rows.count - 1].calls.append(item)
+          } else {
+            rows.append(Part(first: item, calls: [item]))
+          }
+          continue
+        }
+      }
+      rows.append(Part(first: item))
+    }
+    return rows
+  }
   var body: some View {
     VStack(spacing: 13) {
       if turn.startedAt > 0 {
         Text(Date(timeIntervalSince1970: Double(turn.startedAt)), style: .time).font(.caption2)
           .foregroundStyle(.secondary).padding(.vertical, 5)
       }
-      ForEach(turn.items) { item in
-        if item.changes == true && canReadChanges {
+      ForEach(parts) { part in
+        let item = part.first
+        if part.isGroup {
+          ToolSummary(items: part.calls)
+        } else if item.changes == true && canReadChanges {
           Button {
             viewChanges(ChangeReference(turn: turn.id, item: item.id))
           } label: {
@@ -409,16 +440,7 @@ struct TurnBlock: View, Equatable {
             Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
           }.accessibilityIdentifier("context.item")
         } else if item.role == "activity" {
-          HStack(spacing: 6) {
-            Image(systemName: "terminal").font(.caption2)
-            Text(item.text).lineLimit(2)
-            if item.status == "inProgress" {
-              ProgressView().controlSize(.mini)
-            } else if item.status == "failed" {
-              Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
-            }
-            Spacer()
-          }.font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+          ActivityRow(item: item)
         } else {
           if let refs = item.images {
             ForEach(refs) { ref in
@@ -490,6 +512,45 @@ struct MessageBubble: View {
           if let fork { Button("分叉会话", systemImage: "arrow.triangle.branch", action: fork) }
         }
       if !isUser { Spacer(minLength: 28) }
+    }
+  }
+}
+
+private struct ActivityRow: View {
+  let item: ChatItem
+  var body: some View {
+    HStack(spacing: 6) {
+      Image(systemName: "terminal").font(.caption2)
+      Text(item.text).lineLimit(2)
+      if item.status == "inProgress" {
+        ProgressView().controlSize(.mini)
+      } else if item.status == "failed" {
+        Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+      }
+      Spacer()
+    }.font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+  }
+}
+private struct ToolSummary: View {
+  let items: [ChatItem]
+  @State private var expanded = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      Button {
+        withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+      } label: {
+        HStack(spacing: 7) {
+          Image(systemName: "terminal").font(.caption2)
+          Text("\(items.count) 次工具调用")
+          if items.contains(where: { $0.status == "inProgress" }) {
+            ProgressView().controlSize(.mini)
+          }
+          Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2)
+          Spacer()
+        }.font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+          .frame(minHeight: 32).contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityIdentifier("tools.summary")
+      if expanded { ForEach(items) { item in ActivityRow(item: item) } }
     }
   }
 }

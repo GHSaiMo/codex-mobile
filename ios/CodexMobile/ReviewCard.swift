@@ -239,7 +239,7 @@ private struct ReviewSheet: View {
       }.disabled(!active || chat.busy || chat.awaiting.contains(prompt.id))
         .navigationTitle(prompt.kind == "command" ? "命令执行审批" : "回答问题")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("关闭") { dismiss() } }
+        .presentationDragIndicator(.visible)
         .confirmationDialog("允许在电脑上执行此命令？", isPresented: $confirm, titleVisibility: .visible) {
           Button("确认仅本次允许") { Task { await chat.respond(prompt, "accept") } }
           Button("取消", role: .cancel) {}

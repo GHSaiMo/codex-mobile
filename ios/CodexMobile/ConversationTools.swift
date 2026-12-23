@@ -283,7 +283,7 @@ struct ThreadTasks: View {
         }
       }
       .navigationTitle("任务与记忆").navigationBarTitleDisplayMode(.inline)
-      .toolbar { Button("完成") { dismiss() } }
+      .presentationDragIndicator(.visible)
       .refreshable { await refresh() }
       .confirmationDialog(
         decision?.question ?? "确认更改？",

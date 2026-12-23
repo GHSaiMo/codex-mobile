@@ -58,7 +58,6 @@ struct QueuePreview: View {
         }
       }.padding(16)
         .navigationTitle("队列消息").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
     }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
       .onAppear {
         originalOrder = queue.order

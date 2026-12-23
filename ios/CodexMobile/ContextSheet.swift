@@ -131,7 +131,6 @@ struct ContextSheet: View {
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
       }.background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("上下文详情").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("完成") { dismiss() }.accessibilityIdentifier("context.done") }
         .confirmationDialog(
           "压缩当前会话的上下文？",
           isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),

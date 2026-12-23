@@ -71,7 +71,6 @@ struct PatchApprovalSheet: View {
         }
       }
       .navigationTitle("文件改动审批").navigationBarTitleDisplayMode(.inline)
-      .toolbar { Button("关闭") { dismiss() }.accessibilityIdentifier("patch.patchclose") }
       .presentationDragIndicator(.visible)
       .alert(
         title, isPresented: Binding(get: { choice != nil }, set: { if !$0 { choice = nil } }),

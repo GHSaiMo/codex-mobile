@@ -11,6 +11,35 @@ struct HomeView: View {
   @State private var search = ""
   @State private var branches: Set<String> = []
   @State private var project: String?
+  @State private var newMenu = false
+  @State private var pendingProject: Snapshot.Project?
+  private func start(_ target: Snapshot.Project) {
+    guard snapshot?.full == true else {
+      accessHint = true
+      return
+    }
+    focused = false
+    open(
+      Snapshot.Chat(
+        id: UUID().uuidString, title: target.name, project: target.id, active: false, updated: nil,
+        model: nil, localDraft: true))
+  }
+  private func newConversation() {
+    guard snapshot?.full == true else {
+      accessHint = true
+      return
+    }
+    focused = false
+    if !browser.archived, project == "" {
+      start(.independent)
+    } else if !browser.archived, let project,
+      let p = snapshot?.projects.first(where: { $0.id == project })
+    {
+      start(p)
+    } else {
+      newMenu = true
+    }
+  }
   @State private var runningOnly = false
   @State private var accessHint = false
   @State private var quota: Quotas?
@@ -45,7 +74,7 @@ struct HomeView: View {
     await browser.begin(query, device)
   }
   private func projectName(_ c: Snapshot.Chat) -> String {
-    snapshot?.projects.first { $0.id == c.project }?.name ?? "未归属项目"
+    c.project.isEmpty ? "独立会话" : snapshot?.projects.first { $0.id == c.project }?.name ?? "未归属项目"
   }
   var body: some View {
     ScrollViewReader { reader in
@@ -80,7 +109,9 @@ struct HomeView: View {
                 self.project = nil
               } label: {
                 Label(
-                  (snapshot.projects.first { $0.id == project }?.name ?? "项目") + " · 清除筛选",
+                  (project.isEmpty
+                    ? "独立会话" : snapshot.projects.first { $0.id == project }?.name ?? "项目")
+                    + " · 清除筛选",
                   systemImage: "xmark.circle.fill"
                 ).font(.footnote)
               }.frame(maxWidth: .infinity, alignment: .leading)
@@ -178,6 +209,13 @@ struct HomeView: View {
               runningOnly = false
             }
             if snapshot?.full == true {
+              Button(
+                "独立会话", systemImage: project == "" ? "checkmark" : "bubble.left.and.bubble.right"
+              ) {
+                project = ""
+                browser.archived = false
+                runningOnly = false
+              }
               Button("已归档", systemImage: "archivebox") {
                 runningOnly = false
                 project = nil
@@ -187,7 +225,10 @@ struct HomeView: View {
             ForEach(snapshot?.projects ?? []) { p in
               let number = snapshot?.chats.filter { $0.project == p.id }.count ?? 0
               Button(p.name + "  \(number)", systemImage: project == p.id ? "checkmark" : "folder")
-              { project = p.id }
+              {
+                project = p.id
+                browser.archived = false
+              }
             }
             Button("刷新", systemImage: "arrow.clockwise") { Task { await refresh() } }
           } label: {
@@ -204,6 +245,42 @@ struct HomeView: View {
             Image(systemName: "chevron.down.2").frame(width: 42, height: 42)
           }.mgyGlassCapsule().padding(.bottom, 66).padding(.trailing, 16).accessibilityLabel("跳到末尾")
         }
+      }
+    }
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Image(systemName: "plus").foregroundStyle(Color.indigo).frame(width: 36, height: 36)
+          .overlay {
+            ChipLongPressSlideGestureOverlay(
+              minimumPressDuration: 0.44, anchorRectProvider: { .zero },
+              onTap: newConversation,
+              onLongPressBegan: { _ in
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                start(.independent)
+              },
+              onLongPressChanged: { _ in }, onLongPressEnded: {}, onLongPressCancelled: {})
+          }
+          .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
+          .accessibilityLabel("新建会话").accessibilityHint("长按直接发起独立会话")
+          .accessibilityIdentifier("home.new").accessibilityAction { newConversation() }
+          .accessibilityAction(named: "独立会话") { start(.independent) }
+      }
+    }
+    .sheet(
+      isPresented: $newMenu,
+      onDismiss: {
+        if let pendingProject {
+          self.pendingProject = nil
+          start(pendingProject)
+        }
+      }
+    ) {
+      if let snapshot {
+        NewConversationSheet(snapshot: snapshot) { p in
+          pendingProject = p
+          newMenu = false
+        }
+        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
       }
     }
     .task(id: query) { await browser.begin(query, device) }
@@ -242,7 +319,6 @@ struct HomeView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("账户与配额").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("完成") { limits = false } }
       }.presentationDetents(snapshot?.usageHistory == true ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -265,15 +341,6 @@ struct HomeView: View {
             }
           }.padding(.vertical, 6)
         }
-      }
-      if snapshot?.full == true {
-        LibraryLinks(
-          device: device,
-          openTask: { item in
-            guard snapshot?.full == true else { return }
-            limits = false
-            open(item)
-          })
       }
       Button("刷新", systemImage: "arrow.clockwise") {
         limits = false

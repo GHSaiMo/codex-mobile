@@ -30,6 +30,7 @@ func TestConversationPermissions(t *testing.T) {
 		}
 	}
 	check("history?thread=one", 403)
+	check("outline?thread=one", 403)
 	if g.setAccess(id, "missing") == nil {
 		t.Fatal("unknown thread allowed")
 	}
@@ -41,6 +42,10 @@ func TestConversationPermissions(t *testing.T) {
 		t.Fatal("thread access scope")
 	}
 	check("history?thread=two", 403)
+	check("outline?thread=two", 403)
+	if _, err := g.mutate(id, scoped, action{Kind: "standalone", Text: "Hi", RequestID: random(16)}); err != errDenied {
+		t.Fatal("standalone requires all conversations", err)
+	}
 	check("changes?thread=one", 403)
 	if scoped.Goals || scoped.Review || scoped.Changes {
 		t.Fatal("implicit grant")
@@ -74,6 +79,7 @@ func TestConversationPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("history?thread=one", 403)
+	check("outline?thread=one", 403)
 	if err := g.revoke(id); err != nil {
 		t.Fatal(err)
 	}

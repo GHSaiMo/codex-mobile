@@ -48,7 +48,6 @@ struct SkillDetail: View {
   @State private var confirm = false
   @State private var working = false
   @State private var message: String?
-  @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     NavigationStack {
@@ -91,11 +90,7 @@ struct SkillDetail: View {
         }.padding(16).disabled(!loaded || working || message != nil)
       }
       .navigationTitle("技能详情").navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("完成") { dismiss() }.disabled(working).accessibilityIdentifier("skill.done")
-        }
-      }
+      .presentationDragIndicator(.visible)
       .confirmationDialog("更改主机上的个人技能", isPresented: $confirm, titleVisibility: .visible) {
         Button(skill.enabled ? "确认停用" : "确认启用", role: skill.enabled ? .destructive : nil) {
           Task { await update() }

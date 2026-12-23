@@ -122,7 +122,6 @@ struct ChangesScreen: View {
           }
         }.padding()
       }.navigationTitle("文件改动").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("关闭") { dismiss() } }
         .presentationDragIndicator(.visible)
         .sheet(item: $viewingDiffFile) { file in DiffViewerSheet(file: file) }
         .task(id: itemStatus) {

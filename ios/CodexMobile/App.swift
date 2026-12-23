@@ -16,9 +16,8 @@ struct MainView: View {
   @State private var pairing = false
   @State private var scanning = false
   @State private var settings = false
-  @State private var disconnect = false
+  @StateObject private var models = ModelDeck()
   @State private var path: [Snapshot.Chat] = []
-  @State private var create = false
   @Environment(\.scenePhase) var phase
   var body: some View {
     NavigationStack(path: $path) {
@@ -33,7 +32,14 @@ struct MainView: View {
       }
       .navigationTitle(peer == nil ? "" : "Codex Mobile")
       .navigationDestination(for: Snapshot.Chat.self) { chat in
-        if let peer {
+        if let peer, chat.localDraft {
+          DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
+            created in
+            guard path.last?.id == chat.id, snapshot?.full == true else { return }
+            path[path.count - 1] = created
+            Task { await refresh() }
+          }
+        } else if let peer {
           ChatScreen(
             peer, chat, full: snapshot?.full == true,
             openTask: { item in
@@ -55,14 +61,7 @@ struct MainView: View {
               settings = true
             } label: {
               Image(systemName: "gearshape").foregroundStyle(Color.indigo)
-            }.accessibilityLabel("连接设置")
-          }
-          ToolbarItem(placement: .topBarTrailing) {
-            Button {
-              create = true
-            } label: {
-              Image(systemName: "plus").foregroundStyle(Color.indigo)
-            }.accessibilityLabel("新建对话")
+            }.accessibilityLabel("设置").accessibilityIdentifier("home.settings")
           }
         }
       }
@@ -81,82 +80,31 @@ struct MainView: View {
         Task { await pair(text) }
       }
     }
-    .sheet(isPresented: $create) {
-      if let peer, let snapshot {
-        NewChat(device: peer, snapshot: snapshot) { item in
-          create = false
-          path.append(item)
-          Task { await refresh() }
-        }
+    .sheet(isPresented: $settings) {
+      if let peer {
+        MobileSettings(
+          device: peer, snapshot: snapshot,
+          openTask: { item in
+            guard snapshot?.full == true else { return }
+            settings = false
+            path.append(item)
+          },
+          remove: {
+            BranchHints.clear(peer)
+            Task { try? await API.remove(peer) }
+            settings = false
+            Keychain.clear()
+            self.peer = nil
+            snapshot = nil
+            clearPrivateViews()
+            message = nil
+          }
+        ).presentationDragIndicator(.visible)
       }
     }
-    .sheet(isPresented: $settings) {
-      NavigationStack {
-        Form {
-          if let peer {
-            if snapshot?.full == true {
-              LibraryLinks(
-                device: peer,
-                openTask: { item in
-                  guard snapshot?.full == true else { return }
-                  settings = false
-                  path.append(item)
-                })
-            }
-            Section("已配对的 Mac") {
-              LabeledContent("主机", value: peer.name)
-              LabeledContent("管理会话目标", value: snapshot?.goals == true ? "已授权" : "仅电脑端")
-              LabeledContent("启停个人 MCP 服务", value: snapshot?.mcpAdmin == true ? "已授权" : "仅电脑端")
-              LabeledContent("MCP 工具详情", value: snapshot?.mcpDetails == true ? "只读" : "仅名称")
-              LabeledContent("查看后台命令", value: snapshot?.terminalCommands == true ? "已授权" : "仅电脑端")
-              LabeledContent("停止后台任务", value: snapshot?.terminalStop == true ? "已授权" : "仅电脑端")
-              LabeledContent("修改全局记忆设置", value: snapshot?.memoryAdmin == true ? "已授权" : "仅电脑端")
-              LabeledContent("查看会话定时任务", value: snapshot?.schedules == true ? "已授权" : "仅电脑端")
-              LabeledContent("管理定时任务", value: snapshot?.scheduleAdmin == true ? "已授权" : "仅电脑端")
-              LabeledContent("账号 Token 历史", value: snapshot?.usageHistory == true ? "已授权" : "仅电脑端")
-              LabeledContent("安装与卸载插件", value: snapshot?.pluginLifecycle == true ? "已授权" : "仅电脑端")
-              LabeledContent("启停已安装插件", value: snapshot?.pluginAdmin == true ? "已授权" : "仅电脑端")
-              LabeledContent("压缩上下文", value: snapshot?.compact == true ? "已授权" : "仅电脑端")
-              LabeledContent("管理个人技能", value: snapshot?.skillAdmin == true ? "已授权" : "仅电脑端")
-              LabeledContent("搜索代码和预览项目文件", value: snapshot?.workspace == true ? "已授权" : "仅电脑端")
-              LabeledContent("搜索项目文件名", value: snapshot?.files == true ? "已授权" : "仅电脑端")
-              LabeledContent("一次性文件审批", value: snapshot?.patchApproval == true ? "已授权" : "仅电脑端")
-              LabeledContent("文件改动预览", value: snapshot?.changes == true ? "已授权" : "仅电脑端")
-              LabeledContent("命令审批与回答", value: snapshot?.review == true ? "已授权" : "仅电脑端")
-              LabeledContent("地址", value: peer.host.addresses.first ?? "")
-              LabeledContent(
-                "访问范围",
-                value: snapshot?.full == true
-                  ? "全部对话" : (snapshot?.scope ?? "").isEmpty ? "仅概览" : "指定对话")
-            }
-            Section("证书指纹") {
-              Text(peer.host.pin).font(.caption.monospaced()).textSelection(.enabled)
-            }
-            Section {
-              Button("解除配对", role: .destructive) { disconnect = true }
-            } footer: {
-              Text("移除本机凭据，并尝试撤销 Mac 上的访问权限。若 Mac 离线，请稍后在网关中撤销该设备。")
-            }
-          }
-        }.navigationTitle("连接设置").navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            ToolbarItem(placement: .confirmationAction) { Button("完成") { settings = false } }
-          }
-          .confirmationDialog("确认解除配对？", isPresented: $disconnect) {
-            Button("解除配对", role: .destructive) {
-              if let previous = peer {
-                BranchHints.clear(previous)
-                Task { try? await API.remove(previous) }
-              }
-              settings = false
-              Keychain.clear()
-              peer = nil
-              snapshot = nil
-              clearPrivateViews()
-              message = nil
-            }
-          }
-      }
+    .environmentObject(models)
+    .task(id: snapshot?.full == true ? peer?.id : nil) {
+      await models.load(snapshot?.full == true ? peer : nil)
     }
     .environment(
       \.pluginPermissions,
@@ -242,8 +190,6 @@ struct MainView: View {
   @MainActor private func clearPrivateViews() {
     path = []
     settings = false
-    create = false
-    disconnect = false
     accessEpoch += 1
     MarkdownBlockCache.shared.clearAll()
     CodeSyntaxHighlighter.clearCache()

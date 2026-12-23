@@ -226,7 +226,7 @@ func (a action) validate() error {
 		return nil
 	}
 	if len(a.Images) > 0 {
-		if len(a.Images) > 3 || (a.Kind != "start" && a.Kind != "steer") {
+		if len(a.Images) > 3 || (a.Kind != "start" && a.Kind != "steer" && a.Kind != "standalone" && a.Kind != "create") {
 			return errInput
 		}
 		for _, data := range a.Images {
@@ -264,6 +264,10 @@ func (a action) validate() error {
 		}
 	case "start":
 		if a.Thread == "" {
+			return errInput
+		}
+	case "standalone":
+		if a.Thread != "" || a.Turn != "" || a.Project != "" {
 			return errInput
 		}
 	case "create":
@@ -413,22 +417,16 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		return reply, err
 	}
 	var mode wire
-	if req.Kind == "create" {
-		var ps struct{ Data []projectRecord }
-		if err = c.call("project/list", wire{"limit": 80}, &ps); err != nil {
+	if req.Kind == "create" || req.Kind == "standalone" {
+		args, err := c.newThreadArgs(req)
+		if err != nil {
 			return reply, err
 		}
-		var cwd string
-		for _, p := range ps.Data {
-			if p.ID == req.Project && len(p.Roots) > 0 {
-				cwd = p.Roots[0].Path
-			}
-		}
-		if cwd == "" || g.access(device) != a {
+		if g.access(device) != a || c.accountKey() != a.Account {
 			return reply, errDenied
 		}
 		var created struct{ Thread struct{ ID string } }
-		if err = c.call("thread/start", wire{"projectId": req.Project, "cwd": cwd}, &created); err != nil {
+		if err = c.call("thread/start", args, &created); err != nil {
 			return reply, err
 		}
 		if created.Thread.ID == "" {
@@ -595,6 +593,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		} else {
 			value, err = c.library(r.URL.Query().Get("kind"))
 		}
+	} else if r.URL.Path == "/v1/outline" {
+		value, err = c.outline(id, r.URL.Query().Get("cursor"))
 	} else if r.URL.Path == "/v1/threads" {
 		query := r.URL.Query()
 		ov := g.overview()
@@ -630,7 +630,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	// A paged traversal or local scan can span an account or thread change.
-	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/changes") && (c.accountKey() != a.Account || !c.visible(id)) {
+	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline") && (c.accountKey() != a.Account || !c.visible(id)) {
 		fail(w, errDenied)
 		return
 	}
