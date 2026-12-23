@@ -33,7 +33,14 @@ struct MainView: View {
       }
       .navigationTitle(peer == nil ? "" : "Codex Mobile")
       .navigationDestination(for: Snapshot.Chat.self) { chat in
-        if let peer { ChatScreen(peer, chat, full: snapshot?.full == true) }
+        if let peer {
+          ChatScreen(peer, chat, full: snapshot?.full == true) { branch in
+            guard path.last?.id == chat.id, snapshot?.full == true else { return }
+            BranchHints.record(peer, branch.id)
+            path.append(branch)
+            Task { await refresh() }
+          }
+        }
       }
       .toolbar {
         if peer != nil {
@@ -109,6 +116,7 @@ struct MainView: View {
           .confirmationDialog("确认解除配对？", isPresented: $disconnect) {
             Button("解除配对", role: .destructive) {
               if let previous = peer {
+                BranchHints.clear(previous)
                 Task { try? await API.remove(previous) }
               }
               settings = false
@@ -221,6 +229,7 @@ struct MainView: View {
     } catch {
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
       if case LinkFailure.revoked = error {
+        BranchHints.clear(device)
         Keychain.clear()
         peer = nil
         snapshot = nil

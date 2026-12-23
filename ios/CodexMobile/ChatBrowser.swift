@@ -1,6 +1,28 @@
 import CryptoKit
 import SwiftUI
 
+// This App Server can omit fork origins from thread/list. Remember a
+// bounded set of branch fingerprints learned on open, without storing titles.
+enum BranchHints {
+  private static func key(_ device: Device) -> String {
+    "branches-" + digest(device.id)
+  }
+  static func digest(_ text: String) -> String {
+    Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString()
+  }
+  static func list(_ device: Device) -> Set<String> {
+    Set(UserDefaults.standard.stringArray(forKey: key(device)) ?? [])
+  }
+  static func record(_ device: Device, _ id: String) {
+    let k = key(device)
+    let value = digest(id)
+    let previous = UserDefaults.standard.stringArray(forKey: k) ?? []
+    if previous.first == value { return }
+    UserDefaults.standard.set([value] + previous.filter { $0 != value }.prefix(255), forKey: k)
+  }
+  static func clear(_ device: Device) { UserDefaults.standard.removeObject(forKey: key(device)) }
+}
+
 struct ChatQuery: Equatable {
   let term: String
   let archived: Bool

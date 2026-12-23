@@ -9,6 +9,7 @@ struct HomeView: View {
   let refresh: () async -> Void
   @StateObject private var browser = ChatBrowser()
   @State private var search = ""
+  @State private var branches: Set<String> = []
   @State private var project: String?
   @State private var runningOnly = false
   @State private var accessHint = false
@@ -95,7 +96,8 @@ struct HomeView: View {
               } label: {
                 ConversationCard(
                   item: chat, project: projectName(chat), locked: !snapshot.permits(chat),
-                  pinned: browser.isPinned(chat))
+                  pinned: browser.isPinned(chat),
+                  branch: branches.contains(BranchHints.digest(chat.id)))
               }.buttonStyle(.plain).accessibilityIdentifier("chat." + chat.id)
                 .contextMenu {
                   Button(
@@ -150,6 +152,7 @@ struct HomeView: View {
         }.padding(.horizontal, 17).padding(.bottom, 18)
       }
       .scrollDismissesKeyboard(.immediately)
+      .onAppear { branches = BranchHints.list(device) }
       .refreshable { await reload() }
       .safeAreaInset(edge: .bottom) {
         HStack(spacing: 9) {
@@ -280,9 +283,14 @@ struct ConversationCard: View {
   let project: String
   let locked: Bool
   let pinned: Bool
+  let branch: Bool
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack(spacing: 8) {
+        if branch {
+          Image(systemName: "arrow.triangle.branch").font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.indigo).accessibilityLabel("分叉会话")
+        }
         if pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.orange) }
         Text(item.title).font(.body.weight(.semibold)).lineLimit(1).frame(
           maxWidth: .infinity, alignment: .leading)

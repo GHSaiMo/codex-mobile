@@ -7,6 +7,7 @@ type modeChange struct {
 	To   string `json:"to"`
 }
 type threadSettings struct {
+	isFork            bool
 	Model             string
 	ReasoningEffort   string
 	CollaborationMode struct {
@@ -44,7 +45,7 @@ func (c *rpc) supportsModes() bool {
 }
 func (c *rpc) resumeSettings(tid string) (threadSettings, error) {
 	var res struct {
-		Thread struct{ ID string }
+		Thread struct{ ID, ForkedFromID string }
 		threadSettings
 	}
 	if err := c.call("thread/resume", wire{"threadId": tid, "excludeTurns": true}, &res); err != nil {
@@ -53,6 +54,7 @@ func (c *rpc) resumeSettings(tid string) (threadSettings, error) {
 	if res.Thread.ID != tid {
 		return threadSettings{}, errChanged
 	}
+	res.isFork = res.Thread.ForkedFromID != ""
 	return res.threadSettings, nil
 }
 func (a action) modeParams(s threadSettings) (wire, error) {

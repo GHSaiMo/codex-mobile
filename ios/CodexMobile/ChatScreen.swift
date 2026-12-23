@@ -4,6 +4,8 @@ import SwiftUI
 struct ChatScreen: View {
   @StateObject private var chat: Conversation
   let full: Bool
+  let openBranch: (Snapshot.Chat) -> Void
+  @State private var forkTurn: String?
   @State private var showPhotos = false
   @State private var selected: [PhotosPickerItem] = []
   @State private var opened: ChatImageRef?
@@ -17,11 +19,15 @@ struct ChatScreen: View {
   @State private var target: String?
   @FocusState private var writing: Bool
   @Environment(\.scenePhase) private var phase
-  init(_ device: Device, _ item: Snapshot.Chat, full: Bool) {
+  init(
+    _ device: Device, _ item: Snapshot.Chat, full: Bool,
+    openBranch: @escaping (Snapshot.Chat) -> Void
+  ) {
+    self.openBranch = openBranch
     _chat = StateObject(wrappedValue: Conversation(device, item))
     self.full = full
   }
-  var body: some View {
+  private var transcript: some View {
     ScrollViewReader { scroll in
       ScrollView {
         LazyVStack(spacing: 14) {
@@ -41,7 +47,10 @@ struct ChatScreen: View {
           if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
           ForEach(chat.turns) { turn in
             TurnBlock(
-              preview: { opened = $0 }, viewChanges: { patch = $0 },
+              preview: { opened = $0 },
+              canFork: full && chat.canFork && chat.streaming && !chat.busy
+                && turn.status == "completed", fork: { forkTurn = turn.id },
+              viewChanges: { patch = $0 },
               canReadChanges: chat.canReadChanges, steps: chat.steps[turn.id] ?? [], turn: turn
             ).equatable().id(turn.id)
           }
@@ -85,37 +94,51 @@ struct ChatScreen: View {
       .safeAreaInset(edge: .bottom, spacing: 0) { composer }
       .sheet(isPresented: $jump) { navigator }
     }
-    .navigationBarTitleDisplayMode(.inline)
-    .toolbar {
-      ToolbarItem(placement: .principal) {
-        Button {
-          jump = true
-        } label: {
-          VStack(spacing: 2) {
-            Text(chat.chat.title).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(
-              .primary)
-            HStack(spacing: 4) {
-              Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
-                .system(size: 7))
-              Text(
-                chat.denied
-                  ? "未授权"
-                  : !chat.streaming
-                    ? "连接中" : !chat.reviews.isEmpty ? "等待确认" : chat.live ? "运行中" : "已连接")
-              if let percent = chat.usage { Text("· 上下文 \(percent)%") }
-            }.font(.caption2.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 1)
-              .background(.green.opacity(0.1), in: Capsule()).foregroundStyle(
-                chat.streaming ? Color.green : .secondary)
-          }
-        }.buttonStyle(.plain)
+  }
+  private var titledTranscript: some View {
+    transcript.navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .principal) {
+          Button {
+            jump = true
+          } label: {
+            VStack(spacing: 2) {
+              Text(chat.chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                .foregroundStyle(
+                  .primary)
+              HStack(spacing: 4) {
+                Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
+                  .system(size: 7))
+                Text(
+                  chat.denied
+                    ? "未授权"
+                    : !chat.streaming
+                      ? "连接中" : !chat.reviews.isEmpty ? "等待确认" : chat.live ? "运行中" : "已连接")
+                if let percent = chat.usage { Text("· 上下文 \(percent)%") }
+              }.font(.caption2.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 1)
+                .background(.green.opacity(0.1), in: Capsule()).foregroundStyle(
+                  chat.streaming ? Color.green : .secondary)
+            }
+          }.buttonStyle(.plain)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            jump = true
+          } label: {
+            Image(systemName: "sidebar.right").foregroundStyle(.primary)
+          }.accessibilityLabel("对话导航")
+        }
       }
-      ToolbarItem(placement: .topBarTrailing) {
-        Button {
-          jump = true
-        } label: {
-          Image(systemName: "sidebar.right").foregroundStyle(.primary)
-        }.accessibilityLabel("对话导航")
-      }
+  }
+  var body: some View {
+    titledTranscript.confirmationDialog(
+      "分叉新会话", isPresented: Binding(get: { forkTurn != nil }, set: { if !$0 { forkTurn = nil } }),
+      titleVisibility: .visible, presenting: forkTurn
+    ) { id in
+      Button("在当前文件夹中分叉") { Task { await forkConversation(id) } }
+      Button("取消", role: .cancel) {}
+    } message: { _ in
+      Text("将复制到选中轮次结束为止的对话，保留原会话。两个会话共用工作目录，文件不会回退。")
     }
     .onDisappear {
       MarkdownBlockCache.shared.clearAll()
@@ -236,6 +259,25 @@ struct ChatScreen: View {
           ToolbarItem(placement: .confirmationAction) { Button("完成") { jump = false } }
         }
     }.presentationDetents([.medium, .large])
+  }
+  private func forkConversation(_ id: String) async {
+    guard full, chat.canFork, chat.streaming, !chat.busy, !chat.denied,
+      chat.turns.contains(where: { $0.id == id && $0.status == "completed" })
+    else { return }
+    chat.busy = true
+    defer { chat.busy = false }
+    chat.error = nil
+    do {
+      let receipt = try await API.mutate(
+        chat.device, Mutation(kind: "fork", thread: chat.chat.id, turn: id))
+      guard receipt.turn == id, !receipt.thread.isEmpty, receipt.thread != chat.chat.id,
+        !chat.denied, chat.canFork
+      else { throw LinkFailure.unknown }
+      openBranch(
+        .init(
+          id: receipt.thread, title: "分叉自「" + chat.chat.title + "」", project: chat.chat.project,
+          active: false, updated: nil, model: nil))
+    } catch { chat.error = error.localizedDescription }
   }
   private var composer: some View {
     VStack(alignment: .leading, spacing: 9) {
@@ -382,11 +424,14 @@ struct ChatScreen: View {
 }
 struct TurnBlock: View, Equatable {
   let preview: (ChatImageRef) -> Void
+  let canFork: Bool
+  let fork: () -> Void
   let viewChanges: (ChangeReference) -> Void
   let canReadChanges: Bool
   let steps: [PlanStep]
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.turn == rhs.turn && lhs.canReadChanges == rhs.canReadChanges && lhs.steps == rhs.steps
+    lhs.canFork == rhs.canFork && lhs.turn == rhs.turn && lhs.canReadChanges == rhs.canReadChanges
+      && lhs.steps == rhs.steps
   }
   let turn: ChatTurn
   var body: some View {
@@ -429,7 +474,8 @@ struct TurnBlock: View, Equatable {
           }
           if !item.text.isEmpty {
             MessageBubble(
-              item: item, streaming: turn.status == "inProgress" && turn.items.last?.id == item.id)
+              item: item, fork: canFork && item.role == "assistant" ? fork : nil,
+              streaming: turn.status == "inProgress" && turn.items.last?.id == item.id)
           }
         }
       }
@@ -449,6 +495,7 @@ struct TurnBlock: View, Equatable {
 }
 struct MessageBubble: View {
   let item: ChatItem
+  let fork: (() -> Void)?
   let streaming: Bool
   var isUser: Bool { item.role == "user" }
   var body: some View {
@@ -471,6 +518,7 @@ struct MessageBubble: View {
         )
         .contextMenu {
           Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
+          if let fork { Button("分叉会话", systemImage: "arrow.triangle.branch", action: fork) }
         }
       if !isUser { Spacer(minLength: 28) }
     }

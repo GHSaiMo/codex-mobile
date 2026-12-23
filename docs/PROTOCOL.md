@@ -33,6 +33,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Read-only patch preview | GET /v1/changes | thread/items/read, replay of pending fileChange items on thread/resume |
 | Plan and default modes | GET /v1/events, POST /v1/action | collaborationMode/list, thread/settings/updated, turn/start, turn/plan/updated |
 | New project conversation | POST /v1/action | project/list, thread/start, turn/start |
+| Fork through a selected turn | POST /v1/action | thread/read, thread/fork, thread/turns/list, thread/list |
 | Organize | POST /v1/action | thread/name/set, thread/archive, thread/unarchive |
 | Pending input | GET /v1/queue, POST /v1/action | thread/queue/list, add, update, delete, start |
 | Goal, selected memory and background task metrics | GET /v1/details | thread/goal/get, thread/memory/read, thread/backgroundTerminals/list |
@@ -49,6 +50,8 @@ Mutations are serialized within a gateway process. The gateway checks the most r
 Request IDs are retained in memory for 15 minutes to catch repeats. A restart clears that cache. This does not guarantee exactly-once delivery. The iPhone avoids automatically retrying a write with an uncertain result. Check desktop history before submitting again. Creating a thread and sending its first message are separate operations, so a failure can leave an empty thread.
 
 Mode switching requires both collaboration presets. A mode change is part of starting a new turn and uses the server’s built-in instructions. The gateway checks the expected previous mode, preserving the current model and reasoning effort unless the user selects a different setting. Live step lists are transient. The client clears them when restoring a snapshot.
+
+Forking requires full access. The gateway uses the parent conversation’s working directory and the selected last turn ID. It requests deferred goal continuation and verifies the new thread’s origin, final turn and account visibility before returning the new ID. The first explicit message can resume an inherited goal. No worktree or file snapshot is created. Some builds omit parent information in list results. The phone keeps a bounded set of branch ID fingerprints learned when creating or opening a conversation. It clears that device’s hints on unpairing. A lost receipt or a failed verification can leave a separate conversation on the desktop. Check the desktop before trying again.
 
 ## Optional device permissions
 

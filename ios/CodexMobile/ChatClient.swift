@@ -23,7 +23,7 @@ struct ChatSettings: Decodable, Equatable {
 struct ModeChange: Encodable { let from, to: String }
 struct ChatEvent: Decodable {
   let settings: ChatSettings?
-  let canSwitchMode: Bool?
+  let canSwitchMode, canFork, isFork: Bool?
   let steps: [PlanStep]?
   let kind: String
   let history: ChatPage?
@@ -117,6 +117,7 @@ final class Conversation: ObservableObject {
   @Published var importing = false
   @Published var selectedSkills: [Resource] = []
   @Published var settings: ChatSettings?
+  @Published var canFork = false
   @Published var canSwitchMode = false
   @Published var proposedMode: String?
   @Published var steps: [String: [PlanStep]] = [:]
@@ -183,6 +184,8 @@ final class Conversation: ObservableObject {
         reviews = []
         awaiting = []
         canReadChanges = event.canReadChanges == true
+        canFork = event.canFork == true
+        if event.isFork == true { BranchHints.record(device, chat.id) }
         canSwitchMode = event.canSwitchMode == true
         updateSettings(event.settings)
         steps = [:]
@@ -311,6 +314,7 @@ final class Conversation: ObservableObject {
         settings = nil
         proposedMode = nil
         canReadChanges = false
+        canFork = false
         turns = []
         cursor = ""
         usage = nil
