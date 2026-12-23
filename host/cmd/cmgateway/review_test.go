@@ -26,14 +26,14 @@ func sampleApproval() notification {
 }
 func TestApprovalConstraints(t *testing.T) {
 	n := sampleApproval()
-	r, ok := n.prompt("chat", true, 42)
+	r, ok := n.prompt("chat", access{Review: true}, 42)
 	if !ok || r.Kind != "command" || strings.Join(r.Choices, ",") != "accept,cancel" {
 		t.Fatal(r)
 	}
-	if n.reviewEvent("other", true, 42) != nil {
+	if n.reviewEvent("other", access{Review: true}, 42) != nil {
 		t.Fatal("wrong thread")
 	}
-	hidden, _ := json.Marshal(n.reviewEvent("chat", false, 42))
+	hidden, _ := json.Marshal(n.reviewEvent("chat", access{Review: false}, 42))
 	for _, v := range []string{"printf", "/tmp/", "opaque", "accept", "choices"} {
 		if strings.Contains(string(hidden), v) {
 			t.Fatal("disclosed command")
@@ -68,7 +68,7 @@ func TestApprovalConstraints(t *testing.T) {
 		case 9:
 			m.Params.StartedAtMs = 0
 		}
-		altered, _ := m.prompt("chat", true, pid)
+		altered, _ := m.prompt("chat", access{Review: true}, pid)
 		if _, err := altered.result(reply); err == nil {
 			t.Fatal("stale response", i)
 		}
@@ -84,7 +84,7 @@ func TestApprovalConstraints(t *testing.T) {
 	}
 	n.Method = resolved
 	n.Params.RequestID = n.ID
-	if n.reviewEvent("chat", false, 42)["reviewID"] != r.ID {
+	if n.reviewEvent("chat", access{Review: false}, 42)["reviewID"] != r.ID {
 		t.Fatal("resolution mismatch")
 	}
 }
@@ -92,7 +92,7 @@ func TestQuestionConstraints(t *testing.T) {
 	n := sampleApproval()
 	n.Method = questionReview
 	n.Params.Questions = []question{{ID: "q", Question: "Format?", Options: []questionOption{{Label: "table"}}}}
-	r, _ := n.prompt("chat", true, 1)
+	r, _ := n.prompt("chat", access{Review: true}, 1)
 	a := reviewReply{ID: r.ID, Version: r.Version, Decision: "answer", Answers: map[string]string{"q": "table"}}
 	result, err := r.result(a)
 	b, _ := json.Marshal(result)
@@ -104,13 +104,13 @@ func TestQuestionConstraints(t *testing.T) {
 		t.Fatal("unlisted choice")
 	}
 	n.Params.Questions[0].IsOther = true
-	r, _ = n.prompt("chat", true, 1)
+	r, _ = n.prompt("chat", access{Review: true}, 1)
 	a.Version = r.Version
 	if _, err = r.result(a); err != nil {
 		t.Fatal(err)
 	}
 	n.Params.Questions[0].IsSecret = true
-	r, _ = n.prompt("chat", true, 1)
+	r, _ = n.prompt("chat", access{Review: true}, 1)
 	if r.Kind != "desktop" || len(r.Questions) > 0 {
 		t.Fatal("secret question")
 	}
@@ -119,7 +119,7 @@ func TestReviewReplayAndResolution(t *testing.T) {
 	for _, desktopFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "desktop", false: "phone"}[desktopFirst], func(t *testing.T) {
 			n := sampleApproval()
-			r, _ := n.prompt("chat", true, 42)
+			r, _ := n.prompt("chat", access{Review: true}, 42)
 			a := access{Account: digest([]byte("test\x00example\x00\x00")), Scope: "chat", Review: true}
 			g := gateway{peers: []device{{ID: "phone", Access: a}}}
 			req := action{Kind: "review", RequestID: random(16), Thread: "chat", Turn: "turn", Reply: &reviewReply{ID: r.ID, Version: r.Version, Decision: "accept"}}

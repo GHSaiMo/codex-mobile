@@ -355,7 +355,7 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if req.Kind == "goal" && !a.Goals {
 		return reply, errDenied
 	}
-	if req.Kind == "review" && !a.Review {
+	if req.Kind == "review" && !a.canReply(req.Reply) {
 		return reply, errDenied
 	}
 	if len(req.Skills) > 0 && a.Scope != "*" {
@@ -604,7 +604,12 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		}
 		value, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
 	} else if r.URL.Path == "/v1/changes" {
-		value, err = c.readChanges(id, r.URL.Query().Get("turn"), r.URL.Query().Get("item"))
+		query := r.URL.Query()
+		if query.Has("review") {
+			value, err = c.patchPreview(a, id, query.Get("turn"), query.Get("review"), query.Get("version"))
+		} else {
+			value, err = c.readChanges(id, query.Get("turn"), query.Get("item"))
+		}
 	} else if r.URL.Path == "/v1/files" {
 		value, err = c.searchFiles(id, r.URL.Query().Get("q"))
 	} else if r.URL.Path == "/v1/image" {

@@ -43,6 +43,7 @@ type Overview struct {
 	Scope           string `json:"scope"`
 	Files           bool   `json:"files"`
 	Goals           bool   `json:"goals"`
+	PatchApproval   bool   `json:"patchApproval"`
 	Changes         bool   `json:"changes"`
 	Review          bool   `json:"review"`
 	Cursor          string `json:"cursor,omitempty"`

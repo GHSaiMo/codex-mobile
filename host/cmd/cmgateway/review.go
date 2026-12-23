@@ -29,7 +29,7 @@ type question struct {
 	Options  []questionOption `json:"options"`
 }
 type reviewFields struct {
-	RequestID                                             json.RawMessage
+	RequestID, GrantRoot                                  json.RawMessage
 	Kind, Command, Cwd, Reason, EnvironmentID, ApprovalID string
 	StartedAtMs                                           int64
 	AdditionalPermissions, NetworkApprovalContext         json.RawMessage
@@ -37,22 +37,24 @@ type reviewFields struct {
 	Questions                                             []question
 }
 type review struct {
-	ID        string     `json:"id"`
-	Version   string     `json:"version"`
-	Turn      string     `json:"turn"`
-	Kind      string     `json:"kind"`
-	Command   string     `json:"command,omitempty"`
-	Directory string     `json:"directory,omitempty"`
-	Reason    string     `json:"reason,omitempty"`
-	Choices   []string   `json:"choices,omitempty"`
-	Questions []question `json:"questions,omitempty"`
-	rawID     json.RawMessage
+	ID          string     `json:"id"`
+	Version     string     `json:"version"`
+	Turn        string     `json:"turn"`
+	Kind        string     `json:"kind"`
+	Command     string     `json:"command,omitempty"`
+	Directory   string     `json:"directory,omitempty"`
+	Reason      string     `json:"reason,omitempty"`
+	Choices     []string   `json:"choices,omitempty"`
+	Questions   []question `json:"questions,omitempty"`
+	rawID       json.RawMessage
+	patchItemID string
 }
 type reviewReply struct {
-	ID       string            `json:"id"`
-	Version  string            `json:"version"`
-	Decision string            `json:"decision"`
-	Answers  map[string]string `json:"answers,omitempty"`
+	PatchVersion string            `json:"patchVersion,omitempty"`
+	ID           string            `json:"id"`
+	Version      string            `json:"version"`
+	Decision     string            `json:"decision"`
+	Answers      map[string]string `json:"answers,omitempty"`
 }
 
 func (r review) result(reply reviewReply) (wire, error) {
@@ -60,7 +62,7 @@ func (r review) result(reply reviewReply) (wire, error) {
 		return nil, errChanged
 	}
 	switch r.Kind {
-	case "command":
+	case "command", "patch":
 		if !slices.Contains(r.Choices, reply.Decision) || len(reply.Answers) > 0 {
 			return nil, errInput
 		}
@@ -101,7 +103,7 @@ func printable(s string) bool {
 	})
 }
 func specified(raw json.RawMessage) bool { return len(raw) > 0 && !bytes.Equal(raw, []byte("null")) }
-func (n notification) prompt(thread string, enabled bool, pid int) (review, bool) {
+func (n notification) prompt(thread string, grant access, pid int) (review, bool) {
 	p := n.Params
 	switch n.Method {
 	case commandReview, questionReview, fileReview, "item/permissions/requestApproval", "mcpServer/elicitation/request":
@@ -113,7 +115,10 @@ func (n notification) prompt(thread string, enabled bool, pid int) (review, bool
 		return review{}, false
 	}
 	r := review{ID: id, Turn: p.TurnID, Kind: "desktop", rawID: n.ID}
-	if !enabled {
+	if n.Method == fileReview {
+		return n.patchPrompt(r, grant, pid), true
+	}
+	if !grant.Review {
 		return r, true
 	}
 	switch n.Method {
@@ -162,23 +167,21 @@ func (n notification) prompt(thread string, enabled bool, pid int) (review, bool
 	r.Version = digest(data)
 	return r, true
 }
-func (n notification) reviewEvent(thread string, enabled bool, pid int) wire {
+func (n notification) reviewEvent(thread string, grant access, pid int) wire {
 	if n.Method == resolved && n.Params.ThreadID == thread {
 		if id := requestKey(thread, n.Params.RequestID); id != "" {
 			return wire{"kind": "resolved", "reviewID": id}
 		}
 	}
-	if r, ok := n.prompt(thread, enabled, pid); ok {
+	if r, ok := n.prompt(thread, grant, pid); ok {
 		return wire{"kind": "review", "review": r}
 	}
 	return nil
 }
 
-func (g *gateway) answer(c *rpc, device string, a access, req action) (response, error) {
-	var next response
-	if !a.Review || req.Reply == nil {
-		return next, errDenied
-	}
+func (c *rpc) pendingReview(a access, thread, turn, id string, file bool) (review, patchReplay, error) {
+	var patches patchReplay
+	defer func() { c.observe = nil }()
 	// Resuming via a fresh connection replays only outstanding requests.
 	// Retain requests delivered before either RPC has returned.
 	var pending review
@@ -187,34 +190,59 @@ func (g *gateway) answer(c *rpc, device string, a access, req action) (response,
 		if n.Method == "account/updated" {
 			closed = true
 		}
-		if n.Params.ThreadID != req.Thread {
+		if n.Params.ThreadID != thread {
 			return
 		}
-		if n.Method == resolved && requestKey(req.Thread, n.Params.RequestID) == req.Reply.ID {
+		if file && n.Params.TurnID == turn {
+			patches.observe(n)
+		}
+		if n.Method == resolved && requestKey(thread, n.Params.RequestID) == id {
 			closed = true
 		}
-		if n.Method == "turn/completed" && n.Params.Turn.ID == req.Turn {
+		if n.Method == "turn/completed" && n.Params.Turn.ID == turn {
 			closed = true
 		}
-		if r, ok := n.prompt(req.Thread, true, c.pid); ok && r.ID == req.Reply.ID {
+		if r, ok := n.prompt(thread, a, c.pid); ok && r.ID == id {
 			pending = r
 		}
 	}
-	if err := c.resume(req.Thread); err != nil {
-		return next, err
+	if err := c.resume(thread); err != nil {
+		return review{}, patchReplay{}, err
 	}
 	var latest struct{ Data []rawTurn }
-	if err := c.call("thread/turns/list", wire{"threadId": req.Thread, "limit": 1, "itemsView": "notLoaded", "sortDirection": "desc"}, &latest); err != nil {
-		return next, err
+	if err := c.call("thread/turns/list", wire{"threadId": thread, "limit": 1, "itemsView": "notLoaded", "sortDirection": "desc"}, &latest); err != nil {
+		return review{}, patchReplay{}, err
 	}
-	if len(latest.Data) != 1 || latest.Data[0].ID != req.Turn || latest.Data[0].Status != "inProgress" {
-		return next, errChanged
+	if len(latest.Data) != 1 || latest.Data[0].ID != turn || latest.Data[0].Status != "inProgress" {
+		return review{}, patchReplay{}, errChanged
 	}
 	if c.accountKey() != a.Account {
+		return review{}, patchReplay{}, errDenied
+	}
+	if closed || pending.Turn != turn {
+		return review{}, patchReplay{}, errChanged
+	}
+
+	if (pending.Kind == "patch") != file || pending.Kind == "desktop" {
+		return review{}, patchReplay{}, errDenied
+	}
+	return pending, patches, nil
+}
+func (g *gateway) answer(c *rpc, device string, a access, req action) (response, error) {
+	var next response
+	if !a.canReply(req.Reply) {
 		return next, errDenied
 	}
-	if closed || pending.Turn != req.Turn {
-		return next, errChanged
+	file := req.Reply.PatchVersion != ""
+	pending, patches, err := c.pendingReview(a, req.Thread, req.Turn, req.Reply.ID, file)
+	if err != nil {
+		return next, err
+	}
+	if file {
+		projection, err := patches.forReview(pending)
+		if err != nil || projection.Version != req.Reply.PatchVersion {
+			return next, errChanged
+		}
 	}
 	result, err := pending.result(*req.Reply)
 	if err != nil {

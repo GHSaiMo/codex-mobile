@@ -104,6 +104,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 				MemoryAdmin: r.PostFormValue("memory") == "manage",
 				Schedules:   r.PostFormValue("schedules") == "read", ScheduleAdmin: r.PostFormValue("scheduleAdmin") == "manage",
 				TerminalCommands: r.PostFormValue("terminals") == "commands", TerminalStop: r.PostFormValue("terminate") == "allow",
+				PatchApproval:   r.PostFormValue("patch") == "once",
 				Review:          r.PostFormValue("review") == "once",
 				Changes:         r.PostFormValue("changes") == "read",
 				Goals:           r.PostFormValue("goals") == "manage",

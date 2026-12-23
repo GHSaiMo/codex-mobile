@@ -119,7 +119,8 @@ struct MainView: View {
               LabeledContent("压缩上下文", value: snapshot?.compact == true ? "已授权" : "仅电脑端")
               LabeledContent("管理个人技能", value: snapshot?.skillAdmin == true ? "已授权" : "仅电脑端")
               LabeledContent("搜索项目文件名", value: snapshot?.files == true ? "已授权" : "仅电脑端")
-              LabeledContent("文件改动预览", value: snapshot?.changes == true ? "只读" : "仅电脑端")
+              LabeledContent("一次性文件审批", value: snapshot?.patchApproval == true ? "已授权" : "仅电脑端")
+              LabeledContent("文件改动预览", value: snapshot?.changes == true ? "已授权" : "仅电脑端")
               LabeledContent("命令审批与回答", value: snapshot?.review == true ? "已授权" : "仅电脑端")
               LabeledContent("地址", value: peer.host.addresses.first ?? "")
               LabeledContent(
@@ -268,6 +269,7 @@ struct MainView: View {
         || (snapshot?.compact == true && next.compact != true)
         || (snapshot?.skillAdmin == true && next.skillAdmin != true)
         || (snapshot?.files == true && next.files != true)
+        || (snapshot?.patchApproval == true && next.patchApproval != true)
         || (snapshot?.changes == true && next.changes != true)
       {
         clearPrivateViews()

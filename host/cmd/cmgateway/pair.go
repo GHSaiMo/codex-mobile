@@ -237,6 +237,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.Scope = a.Scope
 			ov.Review = a.Review
 			ov.Changes = a.Changes
+			ov.PatchApproval = a.canApproveFiles()
 			ov.Goals = a.Goals
 			ov.Files = a.Files
 			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin

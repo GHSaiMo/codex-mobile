@@ -17,11 +17,16 @@ struct ReviewPrompt: Decodable, Identifiable, Equatable {
 struct ReviewReply: Encodable {
   let id, version, decision: String
   var answers: [String: String]?
+  var patchVersion: String?
 }
 
 extension Conversation {
-  func respond(_ prompt: ReviewPrompt, _ decision: String, answers: [String: String]? = nil) async {
-    guard !busy, streaming, live, current == prompt.turn, reviews.contains(prompt),
+  func respond(
+    _ prompt: ReviewPrompt, _ decision: String, answers: [String: String]? = nil,
+    patchVersion: String? = nil
+  ) async {
+    guard (prompt.kind == "patch") == (patchVersion != nil), !busy, streaming, live,
+      current == prompt.turn, reviews.contains(prompt),
       !awaiting.contains(prompt.id)
     else { return }
     busy = true
@@ -29,7 +34,8 @@ extension Conversation {
     error = nil
     defer { busy = false }
     let reply = ReviewReply(
-      id: prompt.id, version: prompt.version, decision: decision, answers: answers)
+      id: prompt.id, version: prompt.version, decision: decision, answers: answers,
+      patchVersion: patchVersion)
     do {
       let receipt = try await API.mutate(
         device, Mutation(kind: "review", thread: chat.id, turn: prompt.turn, reply: reply))
@@ -58,6 +64,7 @@ struct ReviewCard: View {
   @State private var decision: String?
   @State private var showSheet = false
   private var pending: Bool { chat.awaiting.contains(prompt.id) }
+  private var patch: Bool { prompt.kind == "patch" }
   private var command: Bool { prompt.kind == "command" }
   private var desktop: Bool { prompt.kind == "desktop" }
   var body: some View {
@@ -65,23 +72,33 @@ struct ReviewCard: View {
       HStack(spacing: 9) {
         Image(
           systemName: desktop
-            ? "desktopcomputer" : command ? "shield.lefthalf.filled" : "questionmark.bubble.fill"
+            ? "desktopcomputer"
+            : patch
+              ? "doc.badge.ellipsis"
+              : command ? "shield.lefthalf.filled" : "questionmark.bubble.fill"
         )
         .font(.title3).foregroundStyle(Color.indigo)
-        Text(desktop ? "请在电脑上处理" : command ? "命令执行审批" : "需要你的回答").font(
+        Text(desktop ? "请在电脑上处理" : patch ? "文件改动审批" : command ? "命令执行审批" : "需要你的回答").font(
           .subheadline.weight(.semibold))
         Spacer()
         if pending {
           ProgressView().controlSize(.small)
         } else {
-          Text(command ? "安全确认" : desktop ? "等待中" : "待回答").font(.caption2.weight(.semibold))
-            .foregroundStyle(Color.indigo)
-            .padding(.horizontal, 8).padding(.vertical, 4).background(
-              Color.indigo.opacity(0.1), in: Capsule())
+          Text(command || patch ? "安全确认" : desktop ? "等待中" : "待回答").font(
+            .caption2.weight(.semibold)
+          )
+          .foregroundStyle(Color.indigo)
+          .padding(.horizontal, 8).padding(.vertical, 4).background(
+            Color.indigo.opacity(0.1), in: Capsule())
         }
       }
       if desktop {
         Text("此请求需要桌面确认。请检查 Mac 上的待处理内容或设备审批权限。").font(.footnote).foregroundStyle(.secondary)
+      } else if patch {
+        Text("查看本次改动的完整路径和差异后，再决定是否允许写入。")
+          .font(.footnote).foregroundStyle(.secondary)
+        Button("预览改动", systemImage: "doc.text.magnifyingglass") { showSheet = true }
+          .buttonStyle(.borderedProminent).tint(.indigo).accessibilityIdentifier("patch.patchopen")
       } else if command {
         Text(verbatim: prompt.command ?? "").font(.system(.footnote, design: .monospaced))
           .lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
@@ -122,7 +139,13 @@ struct ReviewCard: View {
       }
       Button("返回", role: .cancel) {}
     }
-    .sheet(isPresented: $showSheet) { ReviewSheet(chat: chat, prompt: prompt) }
+    .sheet(isPresented: $showSheet) {
+      if patch {
+        PatchApprovalSheet(chat: chat, prompt: prompt)
+      } else {
+        ReviewSheet(chat: chat, prompt: prompt)
+      }
+    }
   }
 }
 

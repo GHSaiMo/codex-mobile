@@ -16,7 +16,7 @@ struct PatchPreviewFile: Decodable, Identifiable, Sendable {
   let truncated: Bool
   let diffLines: [PatchLine]
   let additions, deletions: Int
-  var fileName: String { moveTo ?? name }
+  var fileName: String { String((moveTo ?? name).split(separator: "/").last ?? "") }
   var fileUri: String {
     if let moveTo { return name + " → " + moveTo }
     return name

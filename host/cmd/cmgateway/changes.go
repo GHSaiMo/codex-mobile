@@ -42,7 +42,9 @@ func safeName(s string) string {
 	}
 	return name
 }
-func (p patchItem) preview(item string) (changeSet, error) {
+func (p patchItem) preview(item string) (changeSet, error) { return p.projectChanges(item, false) }
+
+func (p patchItem) projectChanges(item string, approval bool) (changeSet, error) {
 	var out changeSet
 	if p.ID != item || p.Type != "fileChange" || len(p.Changes) == 0 {
 		return out, errChanged
@@ -66,6 +68,16 @@ func (p patchItem) preview(item string) (changeSet, error) {
 		file := patchFile{Name: safeName(f.Path), MoveTo: safeName(f.Kind.MovePath), Kind: f.Kind.Type}
 		if file.Name == "" {
 			return changeSet{}, errChanged
+		}
+		if !approval && f.Kind.MovePath != "" && f.Kind.Type == "update" {
+			// Codex can append a second copy of the move destination. Remove
+			// the metadata before truncating so a partial path cannot leak.
+			// Lines belonging to the actual file carry a unified diff prefix.
+			suffix := "Moved to: " + f.Kind.MovePath
+			text := strings.TrimSuffix(f.Diff, "\n")
+			if text == suffix || strings.HasSuffix(text, "\n"+suffix) {
+				f.Diff = strings.TrimSuffix(text, suffix)
+			}
 		}
 		// Emit complete lines only, with a bounded number of rendered rows.
 		limit := min(remaining, 128<<10)

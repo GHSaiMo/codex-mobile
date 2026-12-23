@@ -125,7 +125,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				}
 			}
 		}
-		if e := n.reviewEvent(tid, a.Review, c.pid); e != nil {
+		if e := n.reviewEvent(tid, a, c.pid); e != nil {
 			early = append(early, e)
 		}
 	}
@@ -179,7 +179,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				g.invalidate()
 				return
 			}
-			e := n.reviewEvent(tid, a.Review, c.pid)
+			e := n.reviewEvent(tid, a, c.pid)
 			if e == nil {
 				e = n.event(tid)
 			}

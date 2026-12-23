@@ -64,6 +64,14 @@ struct ChatScreen: View {
           }
           Color.clear.frame(height: 2).id("bottom").onAppear { follow = true }
         }.padding(.horizontal, 16).padding(.bottom, 12)
+          .onGeometryChange(for: Int.self) {
+            Int($0.size.height.rounded())
+          } action: { height in
+            // A lazy review row may finish layout after the stream event.
+            if height > 0 && follow && !chat.paging && !expanded {
+              scroll.scrollTo("bottom", anchor: .bottom)
+            }
+          }
       }
       .defaultScrollAnchor(.bottom)
       .simultaneousGesture(
