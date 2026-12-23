@@ -60,12 +60,19 @@ extension Conversation {
       queueRevision += 1
     }
     do {
+      let sentQuotes = quotes
+      let composed = kind == "enqueue" ? composing(text) : text
+      guard composed.utf8.count <= 64000 else {
+        error = "内容过长，请缩短消息或移除部分引用。"
+        return
+      }
       let request = Mutation(
-        kind: kind, thread: chat.id, turn: expected, text: text, entry: entry?.id ?? "",
+        kind: kind, thread: chat.id, turn: expected, text: composed, entry: entry?.id ?? "",
         version: order ?? entry?.version ?? "",
         skills: kind == "enqueue" ? selectedSkills.map(\.id) : [])
       let receipt = try await API.mutate(device, request)
       guard receipt.thread == chat.id else { throw LinkFailure.unknown }
+      if kind == "enqueue" { quotes.removeAll { sentQuotes.contains($0) } }
       if kind == "enqueue", draft == text {
         draft = ""
         selectedSkills.removeAll { request.skills.contains($0.id) }
@@ -76,6 +83,7 @@ extension Conversation {
 
 // Queue rows adapted from Multigravity. See ../Multigravity-LICENSE.txt.
 struct QueueCard: View {
+  @State private var contentHeight: CGFloat = 0
   @State private var preview: QueueItem?
   @ObservedObject var chat: Conversation
   let queue: PendingQueue
@@ -130,7 +138,9 @@ struct QueueCard: View {
                   preview = item
                 } label: {
                   VStack(alignment: .leading, spacing: 3) {
-                    Text(item.text).font(.system(size: 13.5)).lineSpacing(2).foregroundColor(
+                    Text(item.text.split(whereSeparator: \.isNewline).joined(separator: " ")).font(
+                      .system(size: 13.5)
+                    ).lineSpacing(2).foregroundColor(
                       .primary
                     ).lineLimit(2).multilineTextAlignment(.leading)
                     if index == 0 {
@@ -162,8 +172,16 @@ struct QueueCard: View {
                 .padding(9).background(
                   Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
             }
+          }.onGeometryChange(for: CGFloat.self) {
+            $0.size.height.rounded(.up)
+          } action: { h in
+            if h > 1 && abs(h - contentHeight) > 1 { contentHeight = h }
           }
-        }.frame(height: min(180, CGFloat(queue.items.count) * 58))
+        }.frame(
+          height: min(
+            180, contentHeight > 0 ? contentHeight : CGFloat(max(1, queue.items.count)) * 58)
+        ).layoutPriority(1)
+          .scrollBounceBehavior(.basedOnSize)
       }
     }.padding(.horizontal, 14).padding(.vertical, 10)
       .background(

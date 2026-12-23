@@ -11,6 +11,7 @@ struct ChatComposer: View {
   @State private var selection = DraftSelection()
   @State private var writing = false
   @State private var more = false
+  @State private var previewQuote: QuotedText?
   @State private var dismissed: DraftSelection.Trigger?
   @State private var multiline = false
   @State private var lastLongPress: Date = .distantPast
@@ -65,6 +66,23 @@ struct ChatComposer: View {
         if let q = chat.queue, !q.items.isEmpty { QueueCard(chat: chat, queue: q) }
       }
       notices
+      if !chat.quotes.isEmpty {
+        ScrollView {
+          VStack(spacing: 5) {
+            ForEach(chat.quotes) { quote in
+              ComposerQuoteStripCard(
+                item: quote, onTap: { previewQuote = quote },
+                onRemove: {
+                  UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                  chat.quotes.removeAll { $0.id == quote.id }
+                }
+              )
+              .disabled(chat.busy)
+            }
+          }.padding(.horizontal, 16)
+        }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: chat.quotes.count == 1 ? 51 : 106)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       if expanded {
         if !chat.selectedSkills.isEmpty {
           ScrollView(.horizontal, showsIndicators: false) {
@@ -99,6 +117,9 @@ struct ChatComposer: View {
       }
     }
     .padding(.bottom, expanded ? 0 : 6).background(.background)
+    .sheet(item: $previewQuote) { quote in
+      TextSelectionSheet(title: "引用回复", content: quote.text)
+    }
     .onChange(of: chat.draft) { _, text in
       dismissed = nil
       if text.isEmpty {
@@ -109,6 +130,7 @@ struct ChatComposer: View {
     }
     .onChange(of: chat.denied) { _, denied in
       if denied {
+        previewQuote = nil
         writing = false
         expanded = false
         more = false

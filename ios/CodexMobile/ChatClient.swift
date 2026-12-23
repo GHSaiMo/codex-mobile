@@ -111,6 +111,7 @@ extension API {
 final class Conversation: ObservableObject {
   @Published var turns: [ChatTurn] = []
   @Published var draft = ""
+  @Published var quotes: [QuotedText] = []
   @Published var error: String?
   @Published var streaming = false
   @Published var denied = false
@@ -338,6 +339,7 @@ final class Conversation: ObservableObject {
         usage = nil
         queue = nil
         selectedSkills = []
+        quotes = []
         photos = []
         return
       } catch {
@@ -361,6 +363,12 @@ final class Conversation: ObservableObject {
     else { return }
     let prev = current
     let msg = draft
+    let sentQuotes = quotes
+    let composed = kind == "interrupt" ? "" : composing(text)
+    guard composed.utf8.count <= 64000 else {
+      error = "内容过长，请缩短消息或移除部分引用。"
+      return
+    }
     let sentPhotoIDs = Set(photos.map(\.id))
     var mode: ModeChange?
     if kind == "start", let next = proposedMode {
@@ -371,7 +379,7 @@ final class Conversation: ObservableObject {
       mode = ModeChange(from: from, to: next)
     }
     let request = Mutation(
-      kind: kind, thread: chat.id, turn: prev, text: kind == "interrupt" ? "" : text,
+      kind: kind, thread: chat.id, turn: prev, text: composed,
       model: kind == "start" ? model : "", effort: kind == "start" ? effort : "",
       skills: kind == "interrupt" ? [] : selectedSkills.map(\.id),
       images: kind == "interrupt" ? [] : photos.map(\.data), mode: mode)
@@ -392,7 +400,10 @@ final class Conversation: ObservableObject {
         }
         proposedMode = nil
       }
-      if kind != "interrupt" { photos.removeAll { sentPhotoIDs.contains($0.id) } }
+      if kind != "interrupt" {
+        quotes.removeAll { sentQuotes.contains($0) }
+        photos.removeAll { sentPhotoIDs.contains($0.id) }
+      }
       if kind != "interrupt" && draft == msg {
         draft = ""
         selectedSkills.removeAll { request.skills.contains($0.id) }

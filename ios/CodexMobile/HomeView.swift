@@ -124,6 +124,10 @@ struct HomeView: View {
                   if !chat.project.isEmpty {
                     Button("仅显示此项目", systemImage: "folder") { project = chat.project }
                   }
+                  Button("复制会话 ID", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = chat.id
+                    CopiedHUD.show("已复制会话 ID")
+                  }
                   Button("复制标题", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = chat.title
                   }

@@ -10,6 +10,7 @@ struct ChatScreen: View {
   @State private var showPhotos = false
   @State private var selected: [PhotosPickerItem] = []
   @State private var opened: ChatImageRef?
+  @State private var selecting: ChatItem?
   @State private var patch: ChangeReference?
   @State private var showContext = false
   @State private var showTasks = false
@@ -51,7 +52,7 @@ struct ChatScreen: View {
           if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
           ForEach(chat.turns) { turn in
             TurnBlock(
-              preview: { opened = $0 },
+              selectText: { selecting = $0 }, preview: { opened = $0 },
               canFork: full && chat.canFork && chat.streaming && !chat.busy
                 && turn.status == "completed", fork: { forkTurn = turn.id },
               viewChanges: { patch = $0 },
@@ -200,6 +201,7 @@ struct ChatScreen: View {
         showTasks = false
         showPhotos = false
         opened = nil
+        selecting = nil
         showSkills = false
         MarkdownBlockCache.shared.clearAll()
         CodeSyntaxHighlighter.clearCache()
@@ -219,6 +221,13 @@ struct ChatScreen: View {
     }
     .fullScreenCover(item: $opened) {
       SavedPhoto(image: $0, device: chat.device, thread: chat.chat.id)
+    }
+    .sheet(item: $selecting) { item in
+      let rich = item.role == "assistant" && item.text.utf8.count <= 64000
+      let plain = rich ? MarkdownPlainText.convert(item.text) : item.text
+      TextSelectionSheet(
+        content: plain.isEmpty ? item.text : plain, markdownContent: rich ? item.text : nil,
+        onQuote: { snippet in chat.addQuote(snippet) })
     }
     .sheet(item: $patch) { ref in ChangesScreen(chat: chat, ref: ref) }
     .onChange(of: chat.canReadChanges) { _, enabled in if !enabled { patch = nil } }
@@ -340,6 +349,7 @@ struct ChatScreen: View {
 
 }
 struct TurnBlock: View, Equatable {
+  let selectText: (ChatItem) -> Void
   let preview: (ChatImageRef) -> Void
   let canFork: Bool
   let fork: () -> Void
@@ -402,7 +412,8 @@ struct TurnBlock: View, Equatable {
           }
           if !item.text.isEmpty {
             MessageBubble(
-              item: item, fork: canFork && item.role == "assistant" ? fork : nil,
+              item: item, selectText: { selectText(item) },
+              fork: canFork && item.role == "assistant" ? fork : nil,
               streaming: turn.status == "inProgress" && turn.items.last?.id == item.id)
           }
         }
@@ -423,6 +434,7 @@ struct TurnBlock: View, Equatable {
 }
 struct MessageBubble: View {
   let item: ChatItem
+  let selectText: () -> Void
   let fork: (() -> Void)?
   let streaming: Bool
   var isUser: Bool { item.role == "user" }
@@ -435,7 +447,7 @@ struct MessageBubble: View {
         } else {
           ChatMarkdown(source: item.text, streaming: streaming)
         }
-      }.font(isUser ? .system(size: 15.5) : .body).textSelection(.enabled).lineSpacing(3)
+      }.font(isUser ? .system(size: 15.5) : .body).lineSpacing(3)
         .foregroundStyle(
           isUser ? .white : item.role == "error" ? Color.orange : Color.primary
         )
@@ -445,7 +457,20 @@ struct MessageBubble: View {
           in: RoundedRectangle(cornerRadius: 18, style: .continuous)
         )
         .contextMenu {
-          Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
+          Button("选择文本", systemImage: "selection.pin.in.out", action: selectText)
+          Button("复制全文", systemImage: "doc.on.doc") {
+            let plain =
+              isUser || item.text.utf8.count > 64000
+              ? item.text : MarkdownPlainText.convert(item.text)
+            UIPasteboard.general.string = plain.isEmpty ? item.text : plain
+            CopiedHUD.show()
+          }
+          if !isUser {
+            Button("复制 Markdown", systemImage: "text.badge.checkmark") {
+              UIPasteboard.general.string = item.text
+              CopiedHUD.show("已复制 Markdown")
+            }
+          }
           if let fork { Button("分叉会话", systemImage: "arrow.triangle.branch", action: fork) }
         }
       if !isUser { Spacer(minLength: 28) }
