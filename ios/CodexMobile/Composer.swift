@@ -1,0 +1,390 @@
+// Classic toolbar and expanded editor adapted from Multigravity.
+// See ../Multigravity-LICENSE.txt.
+import SwiftUI
+
+struct ChatComposer: View {
+  @ObservedObject var chat: Conversation
+  let full: Bool
+  @Binding var expanded: Bool
+  @Binding var follow: Bool
+  let open: (ComposerAction) -> Void
+  @State private var selection = DraftSelection()
+  @State private var writing = false
+  @State private var more = false
+  @State private var dismissed: DraftSelection.Trigger?
+  @State private var multiline = false
+  @State private var lastLongPress: Date = .distantPast
+  @Environment(\.scenePhase) private var phase
+
+  private var trigger: DraftSelection.Trigger? {
+    guard writing, !chat.denied, !chat.busy, chat.streaming, phase == .active, !more else {
+      return nil
+    }
+    return selection.trigger(in: chat.draft)
+  }
+  private func insert(_ value: String, replacing range: NSRange? = nil, separate: Bool = false) {
+    var text = chat.draft
+    selection.insert(value, into: &text, replacing: range, separate: separate)
+    chat.draft = text
+    dismissed = nil
+    writing = true
+  }
+  private func show(_ symbol: String) {
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    if trigger?.files != (symbol == "@") { insert(symbol, separate: true) }
+    dismissed = nil
+    writing = true
+  }
+  private func choose(_ item: ComposerOption, for token: DraftSelection.Trigger) {
+    guard trigger == token else { return }
+    if token.files {
+      guard chat.canSearchFiles else { return }
+      let path = item.name.contains(where: \.isWhitespace) ? "\"\(item.name)\"" : item.name
+      insert("@" + path + " ", replacing: token.range)
+    } else if let skill = item.skill, full, skill.enabled {
+      if !chat.selectedSkills.contains(where: { $0.id == skill.id }) {
+        guard chat.selectedSkills.count < 8 else {
+          chat.error = "每次最多选择 8 个技能。"
+          return
+        }
+        chat.selectedSkills.append(skill)
+      }
+      insert("", replacing: token.range)
+    } else if let action = item.action {
+      insert("", replacing: token.range)
+      if action != .plan { writing = false }
+      open(action)
+    }
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: expanded ? 0 : 8) {
+      if expanded {
+        header
+      } else {
+        Divider()
+        if let q = chat.queue, !q.items.isEmpty { QueueCard(chat: chat, queue: q) }
+      }
+      notices
+      if expanded {
+        if !chat.selectedSkills.isEmpty {
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack { skillChips }.padding(.horizontal, 16).padding(.top, 6)
+          }
+        }
+        editor.frame(maxWidth: .infinity, maxHeight: .infinity)
+        Divider().opacity(0.3)
+        HStack(spacing: 8) {
+          quickTools
+          sendActions
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8).overlay(alignment: .top) { popup.fixedSize(horizontal: false, vertical: true).frame(height:0,alignment:.bottom) }
+      } else {
+        VStack(spacing: 8) {
+          toolbar
+          HStack(alignment: .bottom, spacing: 9) {
+            editor
+              .background(
+                Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 22).stroke(
+                  Color.secondary.opacity(0.14), lineWidth: 0.8))
+            sendActions
+          }.padding(.horizontal, 16)
+        }.overlay(alignment: .top) { popup.fixedSize(horizontal: false, vertical: true).frame(height:0,alignment:.bottom) }
+      }
+    }
+    .padding(.bottom, expanded ? 0 : 6).background(.background)
+    .onChange(of: chat.draft) { _, text in
+      dismissed = nil
+      if text.isEmpty {
+        selection = DraftSelection()
+      } else if Range(selection.range, in: text) == nil {
+        selection = DraftSelection(range: NSRange(location: text.utf16.count, length: 0))
+      }
+    }
+    .onChange(of: chat.denied) { _, denied in
+      if denied {
+        writing = false
+        expanded = false
+        more = false
+      }
+    }
+    .confirmationDialog("更多操作", isPresented: $more) {
+      Button("从相册选择") { open(.photos) }.disabled(
+        chat.importing || chat.busy || chat.photos.count >= 3)
+      Button("引用项目文件") { show("@") }
+      Button("斜杠命令与技能") { show("/") }
+      if !expanded { Button("长文本编辑") { expand() } }
+      Button("任务与记忆") { open(.tasks) }
+      Button("对话导航") { open(.search) }
+      if full { Button("技能") { open(.skills) } }
+      Button("粘贴") { if let text = UIPasteboard.general.string { insert(text) } }
+      Button("取消", role: .cancel) {}
+    }
+  }
+  @ViewBuilder private var popup: some View {
+    if let token = trigger, token != dismissed {
+      ComposerSuggestions(
+        chat: chat, full: full, token: token, height: expanded ? 190 : multiline ? 150 : 228,
+        choose: { choose($0, for: token) }, close: { dismissed = token }
+      )
+      .id(token.files ? "@" + token.term : "/")
+      .padding(.horizontal, 6).padding(.bottom, 5)
+
+    }
+  }
+  private func expand() {
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    expanded.toggle()
+    writing = true
+  }
+  private var editor: some View {
+    let hint = chat.live ? "向本轮追加指令…" : "发送给 Agent 的指令…"
+    return ComposerText(
+      text: $chat.draft, selection: $selection, focused: $writing, expanded: expanded,
+      multiline: multiline, placeholder: hint
+    )
+    .frame(minHeight: 44)
+    .onGeometryChange(for: Bool.self) {
+      $0.size.height > 55
+    } action: {
+      if !expanded { multiline = $0 }
+    }
+    .overlay(alignment: .topLeading) {
+      if chat.draft.isEmpty {
+        Text(hint).font(.system(size: 16)).foregroundStyle(.tertiary).padding(.horizontal, 16)
+          .padding(.top, 12)
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+    }
+    .overlay(alignment: .topTrailing) {
+      if multiline && !expanded {
+        Button(action: expand) {
+          Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.system(size: 11, weight: .semibold)).foregroundColor(.secondary)
+            .frame(width: 24, height: 24)
+            .background(Color(uiColor: .tertiarySystemFill).opacity(0.8), in: Circle())
+            .contentShape(Circle())
+        }.buttonStyle(.plain).padding(7).accessibilityLabel("展开全屏编辑").accessibilityIdentifier(
+          "composer.expand")
+      }
+    }
+  }
+
+  private var header: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        Text("长文本编辑").font(.system(size: 14, weight: .semibold)).lineLimit(1).minimumScaleFactor(
+          0.85)
+        model
+        Spacer(minLength: 2)
+        Button(action: expand) {
+          Label("收起", systemImage: "arrow.down.right.and.arrow.up.left")
+            .font(.system(size: 12, weight: .semibold)).foregroundColor(.indigo)
+            .padding(.horizontal, 10).frame(height: 28).background(
+              Color.indigo.opacity(0.12), in: Capsule())
+        }.buttonStyle(.plain).fixedSize().accessibilityLabel("收起全屏编辑").accessibilityIdentifier(
+          "composer.collapse")
+      }.padding(.horizontal, 16).padding(.vertical, 10)
+      Divider().opacity(0.35)
+    }
+  }
+  private var model: some View {
+    Button {
+      writing = false
+      open(.model)
+    } label: {
+      HStack(spacing: 4) {
+        Text(chat.modelLabel).lineLimit(1)
+        Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold))
+      }.font(.system(size: expanded ? 12 : 13, weight: .medium)).foregroundStyle(Color.blue)
+        .padding(.horizontal, 10).frame(height: expanded ? 28 : 32)
+        .background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: expanded ? 14 : 10))
+        .overlay(RoundedRectangle(cornerRadius: expanded ? 14 : 10).stroke(.blue.opacity(0.25)))
+    }.buttonStyle(.plain).disabled(!full || chat.live || chat.busy).accessibilityLabel("选择模型")
+  }
+  private var skillChips: some View {
+    ForEach(chat.selectedSkills) { skill in
+      ComposerChip(command: ComposerOption(skill)) {
+        chat.selectedSkills.removeAll { $0.id == skill.id }
+      }.disabled(chat.busy)
+    }
+  }
+  private var plus: some View {
+    Button {
+      if Date().timeIntervalSince(lastLongPress) < 0.35 { return }
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      writing = false
+      more = true
+    } label: {
+      Image(systemName: "plus").font(.system(size: expanded ? 14.5 : 13, weight: .semibold))
+        .foregroundStyle(expanded ? Color.primary : .indigo)
+        .frame(width: expanded ? 28 : 34, height: expanded ? 28 : 32)
+        .background(
+          Color(uiColor: expanded ? .tertiarySystemFill : .secondarySystemBackground),
+          in: RoundedRectangle(cornerRadius: expanded ? 14 : 10)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: expanded ? 14 : 10).stroke(
+            Color.secondary.opacity(expanded ? 0 : 0.25)))
+    }.buttonStyle(.plain)
+      .simultaneousGesture(
+        LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+          lastLongPress = Date()
+          more = false
+          show("@")
+        }
+      )
+      .accessibilityLabel("更多操作").accessibilityHint("长按引用项目文件")
+  }
+  @ViewBuilder private var quickTools: some View {
+    plus
+    ForEach(["@", "/"], id: \.self) { symbol in
+      Button {
+        show(symbol)
+      } label: {
+        Text(symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
+          .frame(width: 28, height: 28).background(
+            Color(uiColor: .tertiarySystemFill).opacity(0.75), in: Circle())
+      }.buttonStyle(.plain).accessibilityLabel(symbol == "@" ? "引用" : "命令").accessibilityIdentifier(
+        symbol == "@" ? "composer.at" : "composer.slash")
+    }
+    Spacer(minLength: 0)
+    if !chat.draft.isEmpty {
+      Text("\(chat.draft.count) 字").font(.system(size: 11.5).monospacedDigit()).foregroundStyle(
+        .secondary
+      ).lineLimit(1).minimumScaleFactor(0.7)
+    }
+    if writing {
+      Button {
+        writing = false
+      } label: {
+        Image(systemName: "keyboard.chevron.compact.down").font(
+          .system(size: 12.5, weight: .semibold)
+        )
+        .foregroundStyle(.secondary).frame(width: 28, height: 28).background(
+          Color(uiColor: .tertiarySystemFill).opacity(0.75), in: Circle())
+      }.buttonStyle(.plain).accessibilityLabel("收起键盘").accessibilityIdentifier("composer.hide")
+    }
+  }
+  private var toolbar: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(alignment: .top, spacing: 8) {
+        plus
+        model
+        skillChips
+        if chat.canSwitchMode, ["plan", "default"].contains(chat.settings?.mode ?? "") {
+          let plan = chat.effectiveMode == "plan"
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            chat.changeMode()
+          } label: {
+            Label(plan ? "计划" : "默认", systemImage: plan ? "checklist" : "bolt")
+              .font(.system(size: 13, weight: .medium))
+              .padding(.horizontal, 11).frame(height: 32)
+              .foregroundStyle(plan ? Color.indigo : Color.primary)
+              .background(
+                plan ? Color.indigo.opacity(0.11) : Color(uiColor: .secondarySystemBackground),
+                in: RoundedRectangle(cornerRadius: 10)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 10).stroke(
+                  plan ? Color.indigo.opacity(0.25) : Color.clear))
+          }.buttonStyle(.plain).disabled(chat.live || chat.busy || !chat.streaming)
+            .accessibilityIdentifier("chat.mode").accessibilityHint("轻点切换。发送下一条消息时，同步更改电脑上的会话模式。")
+        }
+
+        Button {
+          show("/")
+        } label: {
+          Image(systemName: "slash.circle").font(.system(size: 16, weight: .medium))
+            .foregroundStyle(.indigo)
+            .frame(width: 34, height: 32).background(
+              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
+        }.buttonStyle(.plain).accessibilityLabel("斜杠命令与技能").accessibilityIdentifier(
+          "composer.slash")
+        if full {
+          Button("技能") {
+            writing = false
+            open(.skills)
+          }.font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+            .padding(.horizontal, 11).frame(height: 32).background(
+              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        }
+      }.padding(.horizontal, 16).padding(.top, 6)
+    }
+  }
+  @ViewBuilder private var notices: some View {
+    if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
+    if let error = chat.error {
+      Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal)
+    }
+    if let mode = chat.proposedMode, !chat.live {
+      HStack {
+        Text(mode == "plan" ? "发送后，电脑和手机都将使用计划模式。" : "发送后，电脑和手机都将使用默认模式。")
+        Spacer()
+        Button("撤销") { chat.proposedMode = nil }.disabled(chat.busy)
+      }.font(.footnote).foregroundStyle(Color.indigo).padding(.horizontal, 16)
+    }
+    if chat.live && !chat.draft.isEmpty && chat.queue != nil && chat.photos.isEmpty {
+      HStack(spacing: 14) {
+        Label("排队至下一轮", systemImage: "text.badge.plus")
+        Label("追加到本轮", systemImage: "arrow.turn.up.right")
+      }.font(.caption2).foregroundStyle(.secondary).frame(
+        maxWidth: .infinity, alignment: .trailing
+      ).padding(.horizontal, 18)
+    }
+
+  }
+  @ViewBuilder private var sendActions: some View {
+    let expected = chat.current
+    if chat.live && chat.queue != nil && chat.photos.isEmpty && !chat.importing
+      && !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      let draft = chat.draft
+      Button {
+        writing = false
+        expanded = false
+        Task { await chat.changeQueue("enqueue", expected: expected, text: draft) }
+      } label: {
+        Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(Color.indigo)
+          .frame(width: 42, height: 44).background(
+            Color(uiColor: .secondarySystemBackground), in: Capsule())
+      }.disabled(!chat.streaming || chat.busy || selection.marked).accessibilityLabel("加入队列")
+        .accessibilityHint("当前轮结束后自动发送").accessibilityIdentifier("chat.enqueue")
+    }
+    if !chat.live || !chat.draft.isEmpty || !chat.photos.isEmpty {
+      let kind = chat.live ? "steer" : "start"
+      let ready =
+        chat.streaming && !chat.busy && !chat.importing && !selection.marked
+        && (!chat.photos.isEmpty
+          || !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      Button {
+        writing = false
+        expanded = false
+        follow = true
+        Task { await chat.submit(kind, expected: expected) }
+      } label: {
+        Image(systemName: chat.live ? "arrow.turn.up.right" : "arrow.up").font(.title3.bold())
+          .foregroundStyle(ready ? Color.white : Color.secondary.opacity(0.45))
+          .frame(width: 44, height: 44).background(
+            ready ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Circle())
+      }.disabled(!ready).accessibilityLabel(chat.live ? "追加到本轮" : "发送").accessibilityIdentifier(
+        chat.live ? "chat.steer" : "chat.send")
+    }
+    if chat.live {
+      Button {
+        Task { await chat.submit("interrupt", expected: expected) }
+      } label: {
+        Image(systemName: "stop.fill").foregroundStyle(.red).frame(width: 44, height: 44)
+          .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+      }.accessibilityLabel("停止").accessibilityIdentifier("chat.stop").disabled(
+        !chat.streaming || chat.busy)
+    }
+
+  }
+}

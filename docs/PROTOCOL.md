@@ -30,6 +30,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Live conversation | GET /v1/events | thread/resume, thread/turns/list, turn and item notifications |
 | Send, steer, stop | POST /v1/action | turn/start, turn/steer, turn/interrupt |
 | Limited approvals and questions | GET /v1/events, POST /v1/action | item/commandExecution/requestApproval, item/tool/requestUserInput, serverRequest/resolved |
+| Project file names | GET /v1/files?thread=…&q=… | thread/read, project/list, fuzzyFileSearch |
 | Read-only patch preview | GET /v1/changes | thread/items/read, replay of pending fileChange items on thread/resume |
 | Plan and default modes | GET /v1/events, POST /v1/action | collaborationMode/list, thread/settings/updated, turn/start, turn/plan/updated |
 | New project conversation | POST /v1/action | project/list, thread/start, turn/start |
@@ -58,6 +59,8 @@ Forking requires full access. The gateway uses the parent conversation’s worki
 Each grant is independent of conversation scope and defaults to off. The panel restricts these grants to devices with conversation access. Removing a grant invalidates the event stream on its next delivery.
 
 A review card corresponds to a pending server request. Without the review grant the phone receives a desktop reminder. For supported local commands the gateway exposes only the available single-use decisions. It filters session decisions, rule changes, network and additional permission prompts, nonlocal environments and secret questions. The phone sees the full eligible command and its working directory. A reply requires a fresh subscription to replay the same request, with matching server PID, thread, active turn, callback, displayed content and available choices. The gateway derives the RPC ID locally and waits for the resolution notification. A concurrent desktop decision can win the race. Resolution indicates that the request closed, with the outcome visible in subsequent activity.
+
+File name search needs the separate files grant and a visible conversation. The gateway resolves local aliases, checks a unique matching registered project and searches only from the conversation’s working directory. A home directory, its ancestors and filesystem roots are ineligible. The phone supplies a search term of at most 128 bytes. Results include at most 30 regular relative file names. The gateway drops hidden paths, symlinks and selected sensitive extensions. These filters cannot determine whether a name is confidential. Choosing a result inserts a visible path into the message. This operation sends no file bytes. A later tool call may read files under the conversation’s existing permissions.
 
 Patch preview requires a separate read grant. A request identifies a turn and item in the visible conversation. The gateway extracts only that file change from saved history or an outstanding change replayed by the server. It returns base names and bounded patch content, including rejected proposals. Each preview is limited to 80 files and 512 KiB of input text, with at most 128 KiB and 2,500 lines per file. The gateway never opens paths specified by the phone.
 

@@ -65,7 +65,7 @@ struct Snapshot: Codable {
   let projects: [Project]
   let chats: [Chat]
   let scope: String?
-  let review, changes, goals: Bool?
+  let review, changes, goals, files: Bool?
   let cursor: String?
   var full: Bool { scope == "*" }
   func permits(_ chat: Chat) -> Bool { full || scope == chat.id }

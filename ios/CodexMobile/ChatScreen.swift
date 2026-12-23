@@ -17,7 +17,7 @@ struct ChatScreen: View {
   @State private var search = ""
   @State private var follow = true
   @State private var target: String?
-  @FocusState private var writing: Bool
+  @State private var expanded = false
   @Environment(\.scenePhase) private var phase
   init(
     _ device: Device, _ item: Snapshot.Chat, full: Bool,
@@ -77,6 +77,11 @@ struct ChatScreen: View {
           }.mgyGlassCapsule().padding(15).accessibilityLabel("跳到最新")
         }
       }
+      .onGeometryChange(for: Int.self) { Int($0.size.height.rounded()) } action: { height in
+        if height > 0 && follow && !chat.paging && !expanded {
+          scroll.scrollTo("bottom", anchor: .bottom)
+        }
+      }
       .onChange(of: chat.revision) { _, _ in
         if follow && !chat.paging { scroll.scrollTo("bottom", anchor: .bottom) }
       }
@@ -91,7 +96,6 @@ struct ChatScreen: View {
           target = nil
         }
       }
-      .safeAreaInset(edge: .bottom, spacing: 0) { composer }
       .sheet(isPresented: $jump) { navigator }
     }
   }
@@ -131,7 +135,26 @@ struct ChatScreen: View {
       }
   }
   var body: some View {
-    titledTranscript.confirmationDialog(
+    VStack(spacing: 0) {
+      titledTranscript
+        .frame(height: expanded ? 0 : nil)
+        .clipped()
+        .accessibilityHidden(expanded)
+      ChatComposer(chat: chat, full: full, expanded: $expanded, follow: $follow) { action in
+        switch action {
+        case .model: chooseModel = true
+        case .skills: showSkills = true
+        case .tasks: showTasks = true
+        case .photos: showPhotos = true
+        case .plan: chat.changeMode()
+        case .search:
+          expanded = false
+          jump = true
+        }
+      }
+    }
+    .toolbar(expanded ? .hidden : .visible, for: .navigationBar)
+    .confirmationDialog(
       "分叉新会话", isPresented: Binding(get: { forkTurn != nil }, set: { if !$0 { forkTurn = nil } }),
       titleVisibility: .visible, presenting: forkTurn
     ) { id in
@@ -279,148 +302,7 @@ struct ChatScreen: View {
           active: false, updated: nil, model: nil))
     } catch { chat.error = error.localizedDescription }
   }
-  private var composer: some View {
-    VStack(alignment: .leading, spacing: 9) {
-      Divider()
-      if let q = chat.queue, !q.items.isEmpty { QueueCard(chat: chat, queue: q) }
-      if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
-      if let error = chat.error {
-        Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal)
-      }
-      if let mode = chat.proposedMode, !chat.live {
-        HStack {
-          Text(mode == "plan" ? "发送后，电脑和手机都将使用计划模式。" : "发送后，电脑和手机都将使用默认模式。")
-          Spacer()
-          Button("撤销") { chat.proposedMode = nil }.disabled(chat.busy)
-        }.font(.footnote).foregroundStyle(Color.indigo).padding(.horizontal, 16)
-      }
-      if chat.live && !chat.draft.isEmpty && chat.queue != nil && chat.photos.isEmpty {
-        HStack(spacing: 14) {
-          Label("排队至下一轮", systemImage: "text.badge.plus")
-          Label("追加到本轮", systemImage: "arrow.turn.up.right")
-        }.font(.caption2).foregroundStyle(.secondary).frame(
-          maxWidth: .infinity, alignment: .trailing
-        ).padding(.horizontal, 18)
-      }
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 9) {
-          Menu {
-            Button("从相册选择", systemImage: "photo.on.rectangle") { showPhotos = true }.disabled(
-              chat.importing || chat.busy || chat.photos.count >= 3)
-            Button("任务与记忆", systemImage: "list.bullet.clipboard") { showTasks = true }
-            Button("对话导航", systemImage: "list.bullet") { jump = true }
-            if full { Button("技能", systemImage: "wand.and.stars") { showSkills = true } }
-            Button("粘贴", systemImage: "doc.on.clipboard") {
-              chat.draft += UIPasteboard.general.string ?? ""
-            }
-          } label: {
-            Image(systemName: "plus").frame(width: 34, height: 34).background(
-              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-          }
-          .accessibilityLabel("更多操作")
-          Button {
-            chooseModel = true
-          } label: {
-            Text(chat.modelLabel)
-              .font(.subheadline.weight(.medium)).foregroundStyle(Color.blue)
-              .padding(.horizontal, 12).frame(height: 34).background(
-                .blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 10)
-              )
-              .overlay(RoundedRectangle(cornerRadius: 10).stroke(.blue.opacity(0.25)))
-          }.disabled(!full || chat.live || chat.busy).accessibilityLabel("选择模型")
-          if chat.canSwitchMode, ["plan", "default"].contains(chat.settings?.mode ?? "") {
-            let plan = chat.effectiveMode == "plan"
-            Button {
-              UIImpactFeedbackGenerator(style: .light).impactOccurred()
-              chat.changeMode()
-            } label: {
-              Label(plan ? "计划" : "默认", systemImage: plan ? "checklist" : "bolt")
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 11).frame(height: 34)
-                .foregroundStyle(plan ? Color.indigo : Color.primary)
-                .background(
-                  plan ? Color.indigo.opacity(0.11) : Color(uiColor: .secondarySystemBackground),
-                  in: RoundedRectangle(cornerRadius: 10)
-                )
-                .overlay(
-                  RoundedRectangle(cornerRadius: 10).stroke(
-                    plan ? Color.indigo.opacity(0.25) : Color.clear))
-            }.buttonStyle(.plain).disabled(chat.live || chat.busy || !chat.streaming)
-              .accessibilityIdentifier("chat.mode").accessibilityHint("轻点切换。发送下一条消息时，同步更改电脑上的会话模式。")
-          }
-          if full {
-            ForEach(chat.selectedSkills) { skill in
-              Button {
-                chat.selectedSkills.removeAll { $0.id == skill.id }
-              } label: {
-                Label(skill.name, systemImage: "xmark.circle.fill").font(.footnote.weight(.medium))
-                  .padding(.horizontal, 10).frame(height: 34).background(
-                    Color.indigo.opacity(0.1), in: Capsule())
-              }.disabled(chat.busy).accessibilityLabel("移除技能 " + skill.name)
-            }
-            Button("技能") { showSkills = true }.font(.subheadline.weight(.medium)).foregroundStyle(
-              .primary
-            ).padding(.horizontal, 12).frame(height: 34).background(
-              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-          }
-        }.padding(.horizontal, 16)
-      }
-      HStack(alignment: .bottom, spacing: 9) {
-        TextField(chat.live ? "向本轮追加指令…" : "发送给 Agent 的指令…", text: $chat.draft, axis: .vertical)
-          .lineLimit(1...7).focused($writing).autocorrectionDisabled().textInputAutocapitalization(
-            .never
-          )
-          .padding(.horizontal, 17).padding(.vertical, 12).frame(minHeight: 46)
-          .background(
-            Color(uiColor: .secondarySystemBackground),
-            in: RoundedRectangle(cornerRadius: 23, style: .continuous)
-          )
-          .accessibilityIdentifier("chat.composer")
-        let expected = chat.current
-        if chat.live && chat.queue != nil && chat.photos.isEmpty && !chat.importing
-          && !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-          let draft = chat.draft
-          Button {
-            writing = false
-            Task { await chat.changeQueue("enqueue", expected: expected, text: draft) }
-          } label: {
-            Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(Color.indigo)
-              .frame(width: 42, height: 46).background(
-                Color(uiColor: .secondarySystemBackground), in: Capsule())
-          }.disabled(!chat.streaming || chat.busy).accessibilityLabel("加入队列")
-            .accessibilityHint("当前轮结束后自动发送").accessibilityIdentifier("chat.enqueue")
-        }
-        if !chat.live || !chat.draft.isEmpty || !chat.photos.isEmpty {
-          let kind = chat.live ? "steer" : "start"
-          let ready =
-            chat.streaming && !chat.busy && !chat.importing
-            && (!chat.photos.isEmpty
-              || !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          Button {
-            writing = false
-            follow = true
-            Task { await chat.submit(kind, expected: expected) }
-          } label: {
-            Image(systemName: chat.live ? "arrow.turn.up.right" : "arrow.up").font(.title3.bold())
-              .foregroundStyle(ready ? Color.white : Color.secondary.opacity(0.45))
-              .frame(width: 46, height: 46).background(
-                ready ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Circle())
-          }.disabled(!ready).accessibilityLabel(chat.live ? "追加到本轮" : "发送").accessibilityIdentifier(
-            chat.live ? "chat.steer" : "chat.send")
-        }
-        if chat.live {
-          Button {
-            Task { await chat.submit("interrupt", expected: expected) }
-          } label: {
-            Image(systemName: "stop.fill").foregroundStyle(.red).frame(width: 46, height: 46)
-              .background(Color(uiColor: .secondarySystemBackground), in: Circle())
-          }.accessibilityLabel("停止").accessibilityIdentifier("chat.stop").disabled(
-            !chat.streaming || chat.busy)
-        }
-      }.padding(.horizontal, 16)
-    }.padding(.bottom, 6).background(.background)
-  }
+
 }
 struct TurnBlock: View, Equatable {
   let preview: (ChatImageRef) -> Void

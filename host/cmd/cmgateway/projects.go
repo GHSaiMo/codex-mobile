@@ -11,11 +11,30 @@ type projectRecord struct {
 	Roots []struct{ Path string }
 }
 
+// macOS may return /var or /tmp in project/list and /private/... in thread/list.
+// Resolve once per listing. Keep missing roots for grouping historical sessions.
+func canonicalIfPresent(path string) string {
+	if filepath.IsAbs(path) {
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			return real
+		}
+	}
+	return filepath.Clean(path)
+}
+
+func normalizeRoots(projects []projectRecord) {
+	for _, p := range projects {
+		for i, r := range p.Roots {
+			p.Roots[i].Path = canonicalIfPresent(r.Path)
+		}
+	}
+}
+
 func projectID(explicit, cwd string, projects []projectRecord) string {
 	if explicit != "" || !filepath.IsAbs(cwd) {
 		return explicit
 	}
-	cwd = filepath.Clean(cwd)
+	cwd = canonicalIfPresent(cwd)
 	best, depth, ambiguous := "", -1, false
 	for _, p := range projects {
 		for _, r := range p.Roots {

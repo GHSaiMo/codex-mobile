@@ -33,7 +33,7 @@ struct ChatEvent: Decodable {
   let tokens, window: Int?
   let review: ReviewPrompt?
   let reviewID: String?
-  let canReadChanges: Bool?
+  let canReadChanges, canSearchFiles: Bool?
 }
 struct Mutation: Encodable {
   let kind: String
@@ -110,6 +110,7 @@ final class Conversation: ObservableObject {
   @Published var busy = false
   @Published var paging = false
   @Published var cursor = ""
+  @Published var canSearchFiles = false
   @Published var canReadChanges = false
   @Published var reviews: [ReviewPrompt] = []
   @Published var awaiting: Set<String> = []
@@ -183,6 +184,7 @@ final class Conversation: ObservableObject {
       if let history = event.history {
         reviews = []
         awaiting = []
+        canSearchFiles = event.canSearchFiles == true
         canReadChanges = event.canReadChanges == true
         canFork = event.canFork == true
         if event.isFork == true { BranchHints.record(device, chat.id) }
@@ -313,6 +315,7 @@ final class Conversation: ObservableObject {
         steps = [:]
         settings = nil
         proposedMode = nil
+        canSearchFiles = false
         canReadChanges = false
         canFork = false
         turns = []

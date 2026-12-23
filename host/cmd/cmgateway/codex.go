@@ -29,6 +29,7 @@ type Overview struct {
 	desktop  bool
 	account  string
 	Scope    string `json:"scope"`
+	Files    bool   `json:"files"`
 	Goals    bool   `json:"goals"`
 	Changes  bool   `json:"changes"`
 	Review   bool   `json:"review"`
@@ -166,6 +167,7 @@ func (g *gateway) overview() Overview {
 		if c.call("project/list", map[string]int{"limit": 80}, &projects) != nil {
 			continue
 		}
+		normalizeRoots(projects.Data)
 		threads, err := c.browse("", "", false, projects.Data)
 		if err != nil {
 			continue

@@ -9,9 +9,9 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
-	Scope                  string
-	Review, Changes, Goals bool
-	Account                string
+	Scope                         string
+	Review, Changes, Goals, Files bool
+	Account                       string
 }
 
 func (a access) permits(thread string) bool {

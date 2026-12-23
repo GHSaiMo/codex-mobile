@@ -462,7 +462,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		jsonOut(w, result)
 		return
 	}
-	if r.URL.Path == "/v1/changes" && !a.Changes {
+	if (r.URL.Path == "/v1/changes" && !a.Changes) || (r.URL.Path == "/v1/files" && !a.Files) {
 		fail(w, errDenied)
 		return
 	}
@@ -513,6 +513,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		value, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
 	} else if r.URL.Path == "/v1/changes" {
 		value, err = c.readChanges(id, r.URL.Query().Get("turn"), r.URL.Query().Get("item"))
+	} else if r.URL.Path == "/v1/files" {
+		value, err = c.searchFiles(id, r.URL.Query().Get("q"))
 	} else if r.URL.Path == "/v1/image" {
 		value, err = c.readImage(id, r.URL.Query())
 	} else if r.URL.Path == "/v1/queue" {
