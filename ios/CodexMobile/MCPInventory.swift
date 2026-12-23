@@ -1,0 +1,220 @@
+// Adapted from Multigravity's MCP server and tool list. See ../Multigravity-LICENSE.txt.
+import SwiftUI
+
+struct MCPInventory: Decodable {
+  struct Tool: Decodable {
+    struct Parameter: Decodable {
+      let name, type: String
+      let required: Bool
+    }
+    let name, description: String
+    let limited: Bool
+    let parameters: [Parameter]
+  }
+  let state: String
+  let release: String?
+  let tools: [Tool]?
+}
+struct MCPServerSection: View {
+  let item: Resource
+  let search: String
+  @State private var expanded = false
+  @State private var expandedToolIds = Set<String>()
+  private var state: String { item.server?.state ?? "unknown" }
+  private var status: String {
+    switch state {
+    case "connected": return "已连接"
+    case "starting": return "连接中"
+    case "notStarted": return "未启动"
+    case "authenticationRequired": return "需要登录"
+    case "failed": return "连接失败"
+    case "cancelled": return "已取消"
+    case "disabled": return "已停用"
+    default: return "未报告状态"
+    }
+  }
+  private var badgeColor: Color {
+    switch state {
+    case "connected": return .green
+    case "failed": return .red
+    case "authenticationRequired", "starting": return .orange
+    default: return .secondary
+    }
+  }
+  var body: some View {
+    let tools = (item.options ?? []).filter {
+      search.isEmpty || item.name.localizedCaseInsensitiveContains(search)
+        || item.detail.localizedCaseInsensitiveContains(search)
+        || $0.localizedCaseInsensitiveContains(search)
+    }
+    Section {
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(alignment: .center, spacing: 8) {
+          Text(item.name)
+            .font(.system(size: 16, weight: .bold))
+            .foregroundColor(.primary)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+
+          if let ver = item.server?.release, !ver.isEmpty {
+            Text("v\(ver)")
+              .font(.system(size: 11, design: .monospaced))
+              .lineLimit(1)
+              .fixedSize(horizontal: true, vertical: false)
+              .padding(.horizontal, 5)
+              .padding(.vertical, 1.5)
+              .background(Color(.secondarySystemBackground))
+              .clipShape(RoundedRectangle(cornerRadius: 4))
+              .foregroundColor(.secondary)
+          }
+
+          Spacer(minLength: 4)
+
+          HStack(spacing: 4) {
+            Circle()
+              .fill(badgeColor)
+              .frame(width: 7, height: 7)
+            Text(status)
+              .font(.system(size: 11.5, weight: .medium))
+              .lineLimit(1)
+              .foregroundColor(badgeColor)
+          }
+          .fixedSize(horizontal: true, vertical: false)
+          .layoutPriority(1)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 3)
+          .background(badgeColor.opacity(0.12))
+          .clipShape(Capsule())
+
+        }
+      }
+      if tools.isEmpty {
+        Text("暂无注册工具").font(.system(size: 13)).foregroundColor(.secondary)
+      } else {
+        DisclosureGroup(
+          isExpanded: Binding(get: { expanded || !search.isEmpty }, set: { expanded = $0 })
+        ) {
+          ForEach(tools, id: \.self) { key in
+            if let tool = item.server?.tools?.first(where: { $0.name == key }) {
+              toolItemView(tool)
+            } else {
+              Text(key).font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                .textSelection(.enabled)
+            }
+          }
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "wrench.and.screwdriver.fill")
+              .font(.system(size: 13))
+              .foregroundColor(.indigo)
+            Text("可用工具清单 (\(tools.count))")
+              .font(.system(size: 14, weight: .medium))
+              .foregroundColor(.indigo)
+          }
+          .padding(.vertical, 2)
+          .accessibilityIdentifier("mcp.server." + item.name)
+        }
+      }
+    }
+  }
+  func toolItemView(_ tool: MCPInventory.Tool) -> some View {
+    let isExpanded = expandedToolIds.contains(tool.name)
+    let params = tool.parameters
+
+    return VStack(alignment: .leading, spacing: 6) {
+      Button(action: {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if isExpanded {
+          expandedToolIds.remove(tool.name)
+        } else {
+          expandedToolIds.insert(tool.name)
+        }
+      }) {
+        HStack(alignment: .top, spacing: 8) {
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+              Text(tool.name)
+                .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                .foregroundColor(.primary)
+
+              if !params.isEmpty {
+                Text("\(params.count) 参数")
+                  .font(.system(size: 10, weight: .medium))
+                  .padding(.horizontal, 5)
+                  .padding(.vertical, 1)
+                  .background(Color.indigo.opacity(0.1))
+                  .foregroundColor(.indigo)
+                  .clipShape(Capsule())
+              }
+            }
+
+            let desc = tool.description
+            if !desc.isEmpty {
+              Text(desc)
+                .font(.system(size: 12.5))
+                .foregroundColor(.secondary)
+                .lineLimit(isExpanded ? nil : 2)
+            }
+          }
+
+          Spacer()
+
+          Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundColor(Color(.tertiaryLabel))
+            .padding(.top, 4)
+        }.contentShape(Rectangle())
+      }
+      .buttonStyle(.plain).accessibilityIdentifier("mcp.tool." + tool.name)
+
+      // Expanded Parameters List
+      if isExpanded {
+        if params.isEmpty {
+          Text(tool.limited ? "未提供可显示的参数定义" : "无输入参数")
+            .font(.system(size: 12))
+            .foregroundColor(Color(.tertiaryLabel))
+            .padding(.leading, 8)
+            .padding(.vertical, 4)
+        } else {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(tool.limited ? "部分参数定义" : "参数定义")
+              .font(.system(size: 11.5, weight: .semibold))
+              .foregroundColor(.secondary)
+
+            ForEach(params, id: \.name) { param in
+              HStack(alignment: .top, spacing: 6) {
+                Text(param.name)
+                  .font(.system(size: 12, weight: .medium, design: .monospaced))
+                  .foregroundColor(.primary)
+
+                if param.required {
+                  Text("必填")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 0.5)
+                    .background(Color.red.opacity(0.12))
+                    .foregroundColor(.red)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+
+                Text(param.type.isEmpty ? "" : "(\(param.type))")
+                  .font(.system(size: 11, design: .monospaced))
+                  .foregroundColor(.secondary)
+
+                Spacer()
+
+              }
+              Divider()
+                .opacity(0.5)
+            }
+          }
+          .padding(8)
+          .background(Color(.secondarySystemBackground).opacity(0.6))
+          .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+      }
+    }
+    .padding(.vertical, 4)
+  }
+
+}

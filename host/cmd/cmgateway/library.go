@@ -2,18 +2,18 @@ package main
 
 import (
 	"fmt"
-	"sort"
 )
 
 type resource struct {
-	SkillScope string   `json:"skillScope,omitempty"`
-	Version    string   `json:"version,omitempty"`
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Detail     string   `json:"detail"`
-	Enabled    bool     `json:"enabled"`
-	Options    []string `json:"options,omitempty"`
-	Default    string   `json:"preferred,omitempty"`
+	Server     *mcpInventory `json:"server,omitempty"`
+	SkillScope string        `json:"skillScope,omitempty"`
+	Version    string        `json:"version,omitempty"`
+	ID         string        `json:"id"`
+	Name       string        `json:"name"`
+	Detail     string        `json:"detail"`
+	Enabled    bool          `json:"enabled"`
+	Options    []string      `json:"options,omitempty"`
+	Default    string        `json:"preferred,omitempty"`
 }
 type window struct {
 	Used     int   `json:"usedPercent"`
@@ -64,26 +64,6 @@ func (c *rpc) library(kind string) (any, error) {
 			}
 			list = append(list, v)
 		}
-	case "mcp":
-		var out struct {
-			Data []struct {
-				Name  string
-				Tools map[string]any
-			}
-		}
-		if err := c.call("mcpServerStatus/list", wire{"detail": "toolsAndAuthOnly", "limit": 100}, &out); err != nil {
-			return nil, err
-		}
-		for _, s := range out.Data {
-			v := resource{ID: s.Name, Name: s.Name, Detail: fmt.Sprintf("%d 个工具", len(s.Tools)), Enabled: len(s.Tools) > 0}
-			for key := range s.Tools {
-				v.Options = append(v.Options, key)
-			}
-			sort.Strings(v.Options)
-			list = append(list, v)
-		}
-	case "skills":
-		return c.skillList("", false)
 	case "plugins":
 		var out struct {
 			Marketplaces []struct {

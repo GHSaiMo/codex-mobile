@@ -29,6 +29,7 @@ type Overview struct {
 	desktop    bool
 	account    string
 	SkillAdmin bool   `json:"skillAdmin"`
+	MCPDetails bool   `json:"mcpDetails"`
 	Scope      string `json:"scope"`
 	Files      bool   `json:"files"`
 	Goals      bool   `json:"goals"`
@@ -187,7 +188,7 @@ func (g *gateway) overview() Overview {
 	return result
 }
 
-// Only run on a local panel visit. Never forward tool definitions or errors to the LAN.
+// Only run on a local panel visit. Keep this diagnostic call separate from the permission-filtered mobile catalog.
 func (ov Overview) describe() string {
 	if !ov.Connected {
 		return "未连接共享服务"

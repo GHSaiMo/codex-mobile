@@ -78,7 +78,18 @@ struct LibraryScreen: View {
             || $0.detail.localizedCaseInsensitiveContains(search)
             || ($0.options?.contains(where: { $0.localizedCaseInsensitiveContains(search) }) == true)
         }
-        if kind == "skills", !matches.isEmpty {
+        if kind == "mcp" {
+          if matches.isEmpty {
+            Section {
+              VStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 32)).foregroundColor(
+                  .secondary)
+                Text("未找到匹配的 MCP 服务或工具").font(.system(size: 14)).foregroundColor(.secondary)
+              }.frame(maxWidth: .infinity).padding(.vertical, 24)
+            }
+          }
+          ForEach(matches) { r in MCPServerSection(item: r, search: search) }
+        } else if kind == "skills", !matches.isEmpty {
           ForEach(matches) { r in
             Section {
               Button {
@@ -141,9 +152,9 @@ struct LibraryScreen: View {
     if !preserve { resources = nil }
     do {
       let result: [Resource]
-      if let thread, key == "skills" {
+      if let thread, ["skills", "mcp"].contains(key) {
         result = try await API.fetch(
-          [Resource].self, device, API.path("library", ["kind": "skills", "thread": thread.id]))
+          [Resource].self, device, API.path("library", ["kind": key, "thread": thread.id]))
       } else {
         result = try await API.library(device, key)
       }

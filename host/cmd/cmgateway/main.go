@@ -106,6 +106,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 				Goals:      r.PostFormValue("goals") == "manage",
 				Files:      r.PostFormValue("files") == "search",
 				SkillAdmin: r.PostFormValue("skills") == "manage",
+				MCPDetails: r.PostFormValue("mcp") == "details",
 			}) != nil {
 				http.Error(w, "请刷新后重新选择已连接的桌面对话", 409)
 				return

@@ -60,6 +60,7 @@ struct Resource: Decodable, Identifiable {
   let options: [String]?
   let preferred: String?
   let skillScope, version: String?
+  let server: MCPInventory?
 }
 struct Quotas: Decodable {
   struct Limit: Decodable {

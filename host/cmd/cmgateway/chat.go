@@ -484,7 +484,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			fail(w, errDenied)
 			return
 		}
-		if r.URL.Path != "/v1/library" || r.URL.Query().Get("kind") != "skills" {
+		kind := r.URL.Query().Get("kind")
+		if r.URL.Path != "/v1/library" || (kind != "skills" && kind != "mcp") {
 			id = ""
 		}
 	} else if id == "" {
@@ -508,7 +509,9 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	var value any
 	if r.URL.Path == "/v1/library" {
-		if r.URL.Query().Get("kind") == "skills" {
+		if r.URL.Query().Get("kind") == "mcp" {
+			value, err = c.mcpList(id, a.MCPDetails)
+		} else if r.URL.Query().Get("kind") == "skills" {
 			value, err = c.skillList(id, a.SkillAdmin)
 		} else if r.URL.Query().Get("kind") == "scheduling" {
 			value, err = c.scheduling()
