@@ -23,6 +23,10 @@ import (
 
 //go:embed panel.html
 var page string
+
+//go:embed modex.png
+var logo []byte
+
 var panel = template.Must(template.New("gateway").Parse(page))
 
 var port = "47357"
@@ -80,9 +84,14 @@ func checkPeer(pid int, socket string) error {
 func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 	if !matches(r.URL.Path, "/"+g.admin) || r.Host != r.Context().Value(http.LocalAddrContextKey).(net.Addr).String() {
 		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Query().Has("logo") {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(logo)
 		return
 	}
 	if r.Method == "POST" {

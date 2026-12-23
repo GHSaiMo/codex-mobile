@@ -7,13 +7,17 @@
 	<key>CFBundleIdentifier</key>
 	<string>local.codexmobile.start</string>
 	<key>CFBundleName</key>
-	<string>Codex Mobile Gateway</string>
+	<string>Modex Gateway</string>
+	<key>CFBundleDisplayName</key>
+	<string>Modex Gateway</string>
+	<key>CFBundleIconFile</key>
+	<string>Modex.icns</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1</string>
+	<string>0.2.1</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>4</string>
 	<key>LSUIElement</key>
 	<true/>
 </dict>

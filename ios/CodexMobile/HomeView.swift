@@ -300,7 +300,7 @@ struct HomeView: View {
     .alert("需要 Mac 授权", isPresented: $accessHint) {
       Button("知道了", role: .cancel) {}
     } message: {
-      Text("在 Codex Mobile Gateway 的已配对设备中，选择允许控制的对话，保存权限后下拉刷新。")
+      Text("在 Modex Gateway 的已配对设备中，选择允许控制的对话，保存权限后下拉刷新。")
     }
     .sheet(isPresented: $limits) {
       NavigationStack {

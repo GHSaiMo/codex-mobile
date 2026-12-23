@@ -1,45 +1,39 @@
-// Run with swift Icon.swift from ios/ to regenerate the icon.
-import CoreGraphics
+// From ios/, run swift Icon.swift [square-master.png] to export the shared Modex artwork.
+// Without a new master, refresh the welcome logo from the checked-in app icon.
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-let cs = CGColorSpace(name: CGColorSpace.sRGB)!
-let context = CGContext(
-  data: nil, width: 1024, height: 1024, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
-  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-let colors =
-  [
-    CGColor(red: 0.39, green: 0.43, blue: 1, alpha: 1),
-    CGColor(red: 0.15, green: 0.16, blue: 0.66, alpha: 1),
-  ] as CFArray
-let gradient = CGGradient(colorsSpace: cs, colors: colors, locations: [0, 1])!
-context.drawLinearGradient(
-  gradient, start: CGPoint(x: 112, y: 1010), end: CGPoint(x: 864, y: 60),
-  options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-context.setLineCap(.round)
-context.setLineJoin(.round)
-context.setStrokeColor(CGColor(gray: 1, alpha: 1))
-context.setLineWidth(82)
-context.move(to: CGPoint(x: 246, y: 714))
-context.addLine(to: CGPoint(x: 453, y: 512))
-context.addLine(to: CGPoint(x: 246, y: 310))
-context.strokePath()
-context.setStrokeColor(CGColor(red: 0.58, green: 0.98, blue: 0.91, alpha: 1))
-context.move(to: CGPoint(x: 535, y: 310))
-context.addLine(to: CGPoint(x: 777, y: 310))
-context.strokePath()
-context.setLineWidth(40)
-for radius in [CGFloat(121), 216] {
-  context.addArc(
-    center: CGPoint(x: 582, y: 512), radius: radius, startAngle: 0.04, endAngle: 1.53,
-    clockwise: false)
-  context.strokePath()
+let assets = URL(fileURLWithPath: "CodexMobile/Assets.xcassets", isDirectory: true)
+let icon = assets.appendingPathComponent("AppIcon.appiconset/AppIcon.png")
+let logo = assets.appendingPathComponent("AppLogo.imageset/AppLogo.png")
+
+func export(_ source: URL, to target: URL, pixels: Int) throws {
+  guard let input = CGImageSourceCreateWithURL(source as CFURL, nil),
+    let image = CGImageSourceCreateImageAtIndex(input, 0, nil),
+    image.width == image.height, image.width >= pixels,
+    [.none, .noneSkipLast, .noneSkipFirst].contains(image.alphaInfo)
+  else {
+    throw CocoaError(.fileReadCorruptFile, userInfo: [
+      NSLocalizedDescriptionKey: "Expected a square opaque image at least \(pixels) pixels wide."
+    ])
+  }
+  let options: [CFString: Any] = [
+    kCGImageSourceCreateThumbnailFromImageAlways: true,
+    kCGImageSourceThumbnailMaxPixelSize: pixels,
+  ]
+  let data = NSMutableData()
+  guard let scaled = CGImageSourceCreateThumbnailAtIndex(input, 0, options as CFDictionary),
+    let output = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+  else { throw CocoaError(.fileWriteUnknown) }
+  CGImageDestinationAddImage(output, scaled, nil)
+  guard CGImageDestinationFinalize(output) else { throw CocoaError(.fileWriteUnknown) }
+  try data.write(to: target, options: .atomic)
 }
-context.setFillColor(CGColor(red: 0.58, green: 0.98, blue: 0.91, alpha: 1))
-context.fillEllipse(in: CGRect(x: 559, y: 486, width: 58, height: 58))
-let url = URL(fileURLWithPath: "CodexMobile/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
-let output = CGImageDestinationCreateWithURL(
-  url as CFURL, UTType.png.identifier as CFString, 1, nil)!
-CGImageDestinationAddImage(output, context.makeImage()!, nil)
-precondition(CGImageDestinationFinalize(output))
+
+if let path = CommandLine.arguments.dropFirst().first {
+  try export(URL(fileURLWithPath: path), to: icon, pixels: 1024)
+}
+try export(icon, to: logo, pixels: 68 * 3)
+let panelLogo = URL(fileURLWithPath: "../host/cmd/cmgateway/modex.png")
+try Data(contentsOf: logo).write(to: panelLogo, options: .atomic)

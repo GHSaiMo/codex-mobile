@@ -11,8 +11,9 @@ base="$HOME/.codex-mobile"
 label=local.codexmobile.gateway
 domain="gui/$(id -u)"
 config="$HOME/Library/LaunchAgents/$label.plist"
-app="$HOME/Applications/Codex Mobile Gateway.app"
-if [[ -e "$app" ]]; then
+app="$HOME/Applications/Modex Gateway.app"
+legacy="$HOME/Applications/Codex Mobile Gateway.app"
+if [[ -e "$app" || -L "$app" ]]; then
   [[ ! -L "$app" && "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" == local.codexmobile.start ]] || {
     echo "Unrecognized app at $app" >&2; exit 1;
   }
@@ -26,9 +27,18 @@ for d in "$base" "$base/bin" "$base/run"; do
 done
 stage=$(mktemp -d "$base/install.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-bundle="$stage/Codex Mobile Gateway.app"
-mkdir -p "$bundle/Contents/MacOS"
+bundle="$stage/Modex Gateway.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp macos/Info.plist "$bundle/Contents/"
+# Package the same cloud M used by the iPhone app for Finder and Spotlight.
+icon="../ios/CodexMobile/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+icons="$stage/Modex.iconset"
+mkdir "$icons"
+for size in 16 32 128 256 512; do
+  /usr/bin/sips -z "$size" "$size" "$icon" --out "$icons/icon_${size}x${size}.png" >/dev/null
+  /usr/bin/sips -z "$((size*2))" "$((size*2))" "$icon" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+done
+/usr/bin/iconutil -c icns "$icons" -o "$bundle/Contents/Resources/Modex.icns"
 cp "macos/$label.plist" "$stage/service.plist"
 plutil -replace ProgramArguments.0 -string "$base/bin/cmgateway" "$stage/service.plist"
 plutil -replace EnvironmentVariables.HOME -string "$HOME" "$stage/service.plist"
@@ -45,6 +55,12 @@ if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi
 if ! mv "$bundle" "$app"; then
   if [[ -e "$stage/previous.app" ]]; then mv "$stage/previous.app" "$app"; fi
   exit 1
+fi
+# Only retire a recognized earlier launcher after its replacement is in place.
+if [[ -d "$legacy" && ! -L "$legacy" && -O "$legacy" &&
+      -x "$legacy/Contents/MacOS/CodexMobileGateway" &&
+      "$(plutil -extract CFBundleIdentifier raw "$legacy/Contents/Info.plist" 2>/dev/null)" == local.codexmobile.start ]]; then
+  mv "$legacy" "$stage/previous-name.app"
 fi
 mv "$stage/service.plist" "$config"
 # Newly installed or upgraded gateways default to shared launches. Keep opt-outs.

@@ -30,7 +30,7 @@ struct MainView: View {
           welcome
         }
       }
-      .navigationTitle(peer == nil ? "" : "Codex Mobile")
+      .navigationTitle(peer == nil ? "" : "Modex")
       .navigationDestination(for: Snapshot.Chat.self) { chat in
         if let peer, chat.localDraft {
           DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
@@ -121,23 +121,23 @@ struct MainView: View {
   private var welcome: some View {
     ScrollView {
       VStack(spacing: 22) {
-        ZStack {
-          Circle().fill(.indigo.opacity(0.07)).frame(width: 202, height: 202)
-          Circle().stroke(.indigo.opacity(0.16), lineWidth: 1).frame(width: 164, height: 164)
-          Image(systemName: "macbook").font(.system(size: 96, weight: .light)).foregroundStyle(
-            .indigo)
-          Image(systemName: "terminal.fill").font(.title2).foregroundStyle(.indigo).offset(y: -5)
-          Image(systemName: "iphone").font(.system(size: 49, weight: .semibold))
-            .symbolRenderingMode(.palette).foregroundStyle(.indigo)
-            .background(.background, in: RoundedRectangle(cornerRadius: 7))
-            .offset(x: 55, y: 25)
-        }.accessibilityHidden(true)
         VStack(spacing: 10) {
-          Text("Codex Mobile").font(.largeTitle.bold())
-          Text("在 iPhone 上继续 Mac 的 Codex 对话").foregroundStyle(.secondary)
+          Image("AppLogo")
+            .resizable().scaledToFit()
+            .frame(width: 68, height: 68)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+              RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(.primary.opacity(0.08), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.15), radius: 10, y: 5)
+            .accessibilityHidden(true)
+          Text("欢迎使用 Modex").font(.system(size: 23, weight: .bold))
+          Text("用 iPhone 继续 Mac 上的 Codex 对话")
+            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         VStack(alignment: .leading, spacing: 15) {
-          Label("在 Mac 打开 Codex Mobile Gateway", systemImage: "laptopcomputer")
+          Label("在 Mac 上打开 Modex Gateway", systemImage: "laptopcomputer")
           Label("将两台设备连接到同一局域网", systemImage: "wifi")
           Label("在 Mac 生成配对码，用手机扫描", systemImage: "qrcode")
         }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)

@@ -6,10 +6,10 @@ TARGETED_DEVICE_FAMILY = 1
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY[sdk=iphoneos*] = Apple Development
 MARKETING_VERSION = 0.2.1
-CURRENT_PROJECT_VERSION = 3
+CURRENT_PROJECT_VERSION = 4
 GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_FILE = Info.plist
-INFOPLIST_KEY_CFBundleDisplayName = Codex Mobile
+INFOPLIST_KEY_CFBundleDisplayName = Modex
 INFOPLIST_KEY_UILaunchScreen_Generation = YES
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait

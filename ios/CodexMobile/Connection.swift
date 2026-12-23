@@ -10,7 +10,7 @@ enum LinkFailure: LocalizedError {
     case .changed: return "电脑端的任务已变化，请核对最新消息后再操作。"
     case .rejected: return "Codex 暂时无法完成操作，请检查电脑端的服务和权限。"
     case .unknown: return "没有收到回执。请先核对对话，避免重复发送。"
-    case .code: return "请扫描 Codex Mobile 网关生成的二维码。"
+    case .code: return "请扫描 Modex Gateway 生成的二维码。"
     case .expired: return "二维码已过期或已使用，请在 Mac 上重新生成。"
     case .revoked: return "这台 iPhone 的授权已撤销，请重新配对。"
     case .offline: return "无法连接 Mac。请确认手机和电脑在同一局域网，并允许本地网络访问。"

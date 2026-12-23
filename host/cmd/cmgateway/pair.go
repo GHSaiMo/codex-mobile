@@ -94,7 +94,7 @@ func cert(dir string) (tls.Certificate, error) {
 			return tls.Certificate{}, err
 		}
 		now := time.Now()
-		t := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "Codex Mobile LAN"}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, DNSNames: []string{"codex-mobile.local"}}
+		t := x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "Modex LAN"}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, DNSNames: []string{"codex-mobile.local"}}
 		for _, s := range addresses() {
 			t.IPAddresses = append(t.IPAddresses, net.ParseIP(s))
 		}
