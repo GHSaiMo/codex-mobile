@@ -41,6 +41,8 @@ select{max-width:255px;padding:9px;border-radius:9px;border:1px solid var(--line
 {{if $.Shared}}<label><input type=checkbox name=usage value=history {{if and (eq $scope "*") .Access.UsageHistory}}checked{{end}}>允许查看账号 Token 历史（仅全部对话）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=terminals value=commands {{if and $scope .Access.TerminalCommands}}checked{{end}}>允许查看后台命令（参数可能含敏感信息）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=terminate value=allow {{if and $scope .Access.TerminalCommands .Access.TerminalStop}}checked{{end}}>允许停止单个后台任务（需同时允许查看后台命令）</label>{{end}}
+{{if $.Shared}}<label><input type=checkbox name=schedules value=read {{if and (eq $scope "*") .Access.Schedules}}checked{{end}}>允许查看会话定时任务及提示词（仅全部对话）</label>{{end}}
+{{if $.Shared}}<label><input type=checkbox name=scheduleAdmin value=manage {{if and (eq $scope "*") .Access.Schedules .Access.ScheduleAdmin}}checked{{end}}>允许管理定时任务（需同时允许查看，启用后会自动执行并消耗用量）</label>{{end}}
 <button name=action value=access>保存权限</button></form>
 <form method=post><input type=hidden name=id value="{{.ID}}"><button name=action value=drop class=alt>撤销访问</button></form></div>{{else}}<p>还没有设备。二维码被使用后，此页会自动更新。</p>{{end}}</section>
 <section><div class=row><h2>Codex 服务</h2>{{if .Live}}<strong>已连接 · {{.Count}} 条对话</strong>{{end}}</div><p>{{.Diagnostics}}</p>{{if .Live}}<small>工具数量来自服务清单，每条对话可用的工具取决于自身设置。刷新此页可重新检查。</small>{{end}}<p>{{if .Note}}{{.Note}}{{else}}如需启动新版共享桌面，请先保存工作。网关不会强行关闭应用。{{end}}</p><form method=post>{{if .Waiting}}<button class=alt name=action value=cancel>取消等待</button>{{else}}<button class=alt name=action value=launch>启动新版共享桌面</button>{{end}}</form></section>

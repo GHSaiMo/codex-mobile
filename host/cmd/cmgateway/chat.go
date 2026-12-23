@@ -180,6 +180,9 @@ func (a action) validate() error {
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
 	}
+	if a.scheduleChange() || a.Kind == "schedule" || a.Schedule != nil {
+		return a.validateSchedule()
+	}
 	if a.Kind == "stopTerminal" {
 		if a.Thread == "" || len(a.Entry) != 64 || len(a.Version) != 64 || a.Turn != "" || a.Text != "" || a.Effort != "" || a.Project != "" || a.Model != "" || a.Schedule != nil || a.Reply != nil || a.Goal != nil || len(a.Skills) > 0 || len(a.Images) > 0 {
 			return errInput
@@ -238,12 +241,6 @@ func (a action) validate() error {
 				return errInput
 			}
 		}
-	}
-	if a.Schedule != nil || a.Kind == "schedule" {
-		if a.Schedule == nil || a.Kind != "schedule" || a.Thread == "" || a.Turn != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Schedule.rule() == "" || strings.TrimSpace(a.Schedule.Name) == "" || len(a.Schedule.Name) > 160 || strings.TrimSpace(a.Text) == "" || len(a.Text) > 16000 {
-			return errInput
-		}
-		return nil
 	}
 	if a.organize() {
 		if a.Thread == "" || a.Turn != "" || a.Project != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Effort != "" || len(a.Text) > 512 || (a.Kind == "rename") != (strings.TrimSpace(a.Text) != "") {
@@ -331,6 +328,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if req.pluginChange() && !req.pluginAllowed(a) {
 		return reply, errDenied
 	}
+	if req.scheduleChange() && (a.Scope != "*" || !a.ScheduleAdmin || !a.Schedules) {
+		return reply, errDenied
+	}
 	if req.Kind == "stopTerminal" && (!a.TerminalStop || !a.TerminalCommands) {
 		return reply, errDenied
 	}
@@ -380,6 +380,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	if req.Kind == "review" {
 		return g.answer(c, device, a, req)
+	}
+	if req.scheduleChange() {
+		return g.updateSchedule(c, device, a, req)
 	}
 	if req.Kind == "schedule" {
 		return g.propose(c, device, a, req)
@@ -536,7 +539,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			return
 		}
 		kind := r.URL.Query().Get("kind")
-		if r.URL.Path != "/v1/library" || (kind != "skills" && kind != "mcp" && kind != "terminals") {
+		if r.URL.Path != "/v1/library" || (kind != "skills" && kind != "mcp" && kind != "terminals" && kind != "scheduling") {
 			id = ""
 		}
 	} else if id == "" {
@@ -571,7 +574,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		} else if r.URL.Query().Get("kind") == "skills" {
 			value, err = c.skillList(id, a.SkillAdmin)
 		} else if r.URL.Query().Get("kind") == "scheduling" {
-			value, err = c.scheduling()
+			value, err = g.scheduleList(c, a, id)
 		} else {
 			value, err = c.library(r.URL.Query().Get("kind"))
 		}

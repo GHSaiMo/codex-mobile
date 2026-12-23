@@ -19,6 +19,8 @@ import (
 )
 
 type Overview struct {
+	Schedules        bool      `json:"schedules"`
+	ScheduleAdmin    bool      `json:"scheduleAdmin"`
 	TerminalCommands bool      `json:"terminalCommands"`
 	TerminalStop     bool      `json:"terminalStop"`
 	Host             string    `json:"host"`

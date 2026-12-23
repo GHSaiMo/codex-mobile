@@ -9,6 +9,7 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
+	Schedules, ScheduleAdmin                              bool
 	TerminalCommands, TerminalStop                        bool
 	Scope                                                 string
 	Review, Changes, Goals, Files, SkillAdmin, MCPDetails bool
@@ -38,7 +39,12 @@ func (g *gateway) grantAccess(id string, a access) error {
 	if !a.TerminalCommands {
 		a.TerminalStop = false
 	}
+	if !a.Schedules {
+		a.ScheduleAdmin = false
+	}
 	if scope != "*" {
+		a.Schedules = false
+		a.ScheduleAdmin = false
 		a.SkillAdmin = false
 		a.MCPDetails = false
 		a.UsageHistory = false

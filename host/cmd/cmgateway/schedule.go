@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// Send only a proposal for review on the desktop. This endpoint accepts no
-// free-form RRULEs, MCP methods, target threads, metadata or arbitrary tools.
+// Shared by desktop proposals and managed heartbeats. Generate recurrence
+// rules here so clients cannot supply an arbitrary RRULE.
 type suggestion struct {
 	Name      string `json:"name"`
 	Frequency string `json:"frequency"`
@@ -18,11 +18,13 @@ type suggestion struct {
 }
 
 func (s suggestion) rule() string {
-	if s.Hour < 0 || s.Hour > 23 || s.Minute < 0 || s.Minute > 59 || s.Weekday < 1 || s.Weekday > 7 || s.Interval < 1 || s.Interval > 24 {
+	if s.Hour < 0 || s.Hour > 23 || s.Minute < 0 || s.Minute > 59 || s.Weekday < 1 || s.Weekday > 7 || s.Interval < 1 || (s.Interval > 24 && s.Frequency != "minutes") || s.Interval > 1440 {
 		return ""
 	}
 	var days string
 	switch s.Frequency {
+	case "minutes":
+		return fmt.Sprintf("FREQ=MINUTELY;INTERVAL=%d", s.Interval)
 	case "hourly":
 		return fmt.Sprintf("FREQ=HOURLY;INTERVAL=%d;BYMINUTE=%d", s.Interval, s.Minute)
 	case "daily":
@@ -38,25 +40,6 @@ func (s suggestion) rule() string {
 }
 func (s suggestion) proposal(prompt string) wire {
 	return wire{"mode": "suggested_create", "name": strings.TrimSpace(s.Name), "kind": "heartbeat", "destination": "thread", "prompt": prompt, "rrule": s.rule(), "status": "PAUSED"}
-}
-func (c *rpc) supportsSuggestion() bool {
-	var result struct {
-		Data []struct {
-			Name  string
-			Tools map[string]struct{ InputSchema any }
-		}
-	}
-	if c.call("mcpServerStatus/list", wire{"detail": "toolsAndAuthOnly", "limit": 100}, &result) != nil {
-		return false
-	}
-	for _, s := range result.Data {
-		if s.Name != "codex_app" {
-			continue
-		}
-		info, ok := s.Tools["automation_update"]
-		return ok && schemaOption(info.InputSchema, "suggested_create") && schemaOption(info.InputSchema, "heartbeat")
-	}
-	return false
 }
 func schemaOption(v any, option string) bool {
 	switch val := v.(type) {
@@ -87,7 +70,7 @@ func schemaOption(v any, option string) bool {
 }
 func (g *gateway) propose(c *rpc, device string, grant access, req action) (response, error) {
 	var r response
-	if grant.Scope != "*" || !c.supportsSuggestion() {
+	if grant.Scope != "*" || !c.scheduleSupport(req.Thread).preview {
 		return r, errDenied
 	}
 	if g.access(device) != grant {
@@ -106,8 +89,5 @@ func (g *gateway) propose(c *rpc, device string, grant access, req action) (resp
 	}
 	r.Thread = req.Thread
 	return r, nil
-}
-func (c *rpc) scheduling() (wire, error) {
-	return wire{"available": c.supportsSuggestion(), "zone": time.Now().Location().String(), "offset": zoneOffset(time.Now())}, nil
 }
 func zoneOffset(t time.Time) int { _, offset := t.Zone(); return offset }

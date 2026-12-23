@@ -67,11 +67,6 @@ struct MainView: View {
         }
       }
     }
-    .environment(
-      \.pluginPermissions,
-      PluginPermissions(
-        admin: snapshot?.pluginAdmin == true, packages: snapshot?.pluginLifecycle == true)
-    )
     .id(accessEpoch)
     .task(id: phase) {
       guard phase == .active else { return }
@@ -114,6 +109,8 @@ struct MainView: View {
               LabeledContent("MCP 工具详情", value: snapshot?.mcpDetails == true ? "只读" : "仅名称")
               LabeledContent("查看后台命令", value: snapshot?.terminalCommands == true ? "已授权" : "仅电脑端")
               LabeledContent("停止后台任务", value: snapshot?.terminalStop == true ? "已授权" : "仅电脑端")
+              LabeledContent("查看会话定时任务", value: snapshot?.schedules == true ? "已授权" : "仅电脑端")
+              LabeledContent("管理定时任务", value: snapshot?.scheduleAdmin == true ? "已授权" : "仅电脑端")
               LabeledContent("账号 Token 历史", value: snapshot?.usageHistory == true ? "已授权" : "仅电脑端")
               LabeledContent("安装与卸载插件", value: snapshot?.pluginLifecycle == true ? "已授权" : "仅电脑端")
               LabeledContent("启停已安装插件", value: snapshot?.pluginAdmin == true ? "已授权" : "仅电脑端")
@@ -157,6 +154,15 @@ struct MainView: View {
           }
       }
     }
+    .environment(
+      \.pluginPermissions,
+      PluginPermissions(
+        admin: snapshot?.pluginAdmin == true, packages: snapshot?.pluginLifecycle == true)
+    )
+    .environment(
+      \.scheduleAccess,
+      ScheduleAccess(read: snapshot?.schedules == true, manage: snapshot?.scheduleAdmin == true)
+    )
   }
   private var welcome: some View {
     ScrollView {
@@ -248,6 +254,8 @@ struct MainView: View {
         || (snapshot?.mcpDetails == true && next.mcpDetails != true)
         || (snapshot?.terminalCommands == true && next.terminalCommands != true)
         || (snapshot?.terminalStop == true && next.terminalStop != true)
+        || (snapshot?.schedules == true && next.schedules != true)
+        || (snapshot?.scheduleAdmin == true && next.scheduleAdmin != true)
         || (snapshot?.usageHistory == true && next.usageHistory != true)
         || (snapshot?.pluginLifecycle == true && next.pluginLifecycle != true)
         || (snapshot?.pluginAdmin == true && next.pluginAdmin != true)

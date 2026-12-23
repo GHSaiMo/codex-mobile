@@ -244,6 +244,11 @@ struct ChatScreen: View {
             showSkills = false
             openTask(item)
           },
+          prepareSchedule: {
+            let prefix = "请先拟定本对话的定时任务，等我确认后再创建或启用。"
+            if !chat.draft.hasPrefix(prefix) { chat.draft = prefix + "\n" + chat.draft }
+            showSkills = false
+          },
           onDisabled: { id in chat.selectedSkills.removeAll { $0.id == id } },
           pick: { r in
             if !chat.selectedSkills.contains(where: { $0.id == r.id })

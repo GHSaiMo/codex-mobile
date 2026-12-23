@@ -46,6 +46,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 | Context usage and compaction | GET /v1/events, POST /v1/action | thread/tokenUsage/updated, thread/compact/start, turn/completed |
 | Enable or disable a personal skill | POST /v1/action | skills/list, skills/config/write, skills/list |
 | Tools and account | GET /v1/library | model/list, account/rateLimits/read, mcpServerStatus/list, skills/list, plugin/installed, memory/status |
+| Local conversation schedules | GET /v1/library?kind=scheduling, POST /v1/action | config/read, thread/list, mcpServerStatus/list, mcpServer/tool/call |
 | Schedule proposal | POST /v1/action | Fixed codex_app automation_update call in suggested_create mode |
 
 ## Consistency
@@ -86,8 +87,14 @@ Personal skill configuration requires both full control and a separate administr
 
 Goal management is independent of read access. The gateway compares the displayed goal, budget and lifecycle state with a fresh read before changing them. The comparison and write are separate operations. New goals start paused and activation requires explicit confirmation. The service may keep a goal in the budget-limited state after an edit until the user starts it again. A paused goal does not necessarily interrupt a running turn. The details endpoint reads an already open conversation without resuming it because resume can broadcast a goal update to every subscriber.
 
+## Local conversation schedules
+
+Full conversation access permits requesting a paused desktop proposal. Listing existing tasks and managing them require additional device grants. The gateway confirms the default user configuration directory, reads bounded local automation metadata, and filters heartbeat targets through the signed-in account's visible, unarchived threads. The mobile projection omits raw rules, paths, task IDs and unrelated metadata. Custom schedules remain read-only. Folder and record limits can result in a partial listing.
+
+Saving, pausing, enabling, editing and setting notification preferences require both grants and a compatible desktop tool. The phone sends a version and opaque key for existing tasks. The gateway checks the current file revision and binds the operation to the same visible thread. The desktop tool handles all writes. The gateway never edits the scheduler database or its files. A successful result requires matching local metadata after the call. This check does not verify future delivery. A desktop change may race the tool call because the desktop API has no conditional update. Check the computer after an unknown result before trying again. Only local heartbeat tasks have been exercised with an isolated test tool. Standalone project schedules, custom profiles and cloud automations are outside this interface.
+
 ## Version-specific behavior
 
 These interfaces are based on a locally installed build, including experimental capabilities. They may change independently of the mobile app. The host implementation currently targets macOS and the client targets iOS. Host launch, process identification, Unix socket transport and service registration are separate portability concerns.
 
-The gateway does not expose arbitrary shell commands, RPC forwarding, general tool arguments or full memory stores. Schedule proposals require the desktop to advertise support for the heartbeat and proposal schema. The mobile app cannot enumerate schedules or confirm that a desktop user saved a proposal. Unsupported attachments are represented as placeholders. Remote media embedded in Markdown is not fetched automatically.
+The gateway does not expose arbitrary shell commands, RPC forwarding, general tool arguments or full memory stores. Schedule proposals require the desktop to advertise support for the heartbeat and proposal schema. Submitting a proposal cannot confirm that a desktop user later saved it. Unsupported attachments are represented as placeholders. Remote media embedded in Markdown is not fetched automatically.

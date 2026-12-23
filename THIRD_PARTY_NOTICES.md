@@ -1,8 +1,35 @@
 # Third-party notices
 
-The SwiftUI interface, [input bar and expanded editor](ios/CodexMobile/Composer.swift), [text selection, Markdown copying and quote cards](ios/CodexMobile/TextSelection), [background terminal cards and task board](ios/CodexMobile/TerminalBoard.swift), [token history charts](ios/CodexMobile/TokenHistoryCharts.swift), [account history tab](ios/CodexMobile/TokenHistory.swift), [plugin board](ios/CodexMobile/PluginBoard.swift), [context meter and sheet](ios/CodexMobile/ContextSheet.swift), [queue controls](ios/CodexMobile/ConversationTools.swift), [MCP server and parameter views](ios/CodexMobile/MCPInventory.swift), [skill cards and details](ios/CodexMobile/SkillDetail.swift), [command picker and chips](ios/CodexMobile/ComposerPicker.swift), [plan cards](ios/CodexMobile/StepPlanCardView.swift), [file change cards](ios/CodexMobile/ChangesScreen.swift), [diff viewer](ios/CodexMobile/DiffViewerSheet.swift), [Markdown parsing, streaming stabilization and syntax highlighting](ios/CodexMobile/Markdown), [glass compatibility helpers](ios/CodexMobile/LiquidGlassCompat.swift) and [camera scanner](ios/CodexMobile/Scanner.swift) include work adapted from Multigravity. Its [original MIT notice](ios/Multigravity-LICENSE.txt) is included with the iOS sources.
+The SwiftUI interface, [input bar and expanded editor](ios/CodexMobile/Composer.swift), [text selection, Markdown copying and quote cards](ios/CodexMobile/TextSelection), [background terminal cards and task board](ios/CodexMobile/TerminalBoard.swift), [token history charts](ios/CodexMobile/TokenHistoryCharts.swift), [account history tab](ios/CodexMobile/TokenHistory.swift), [scheduled task board](ios/CodexMobile/ScheduleBoard.swift), [plugin board](ios/CodexMobile/PluginBoard.swift), [context meter and sheet](ios/CodexMobile/ContextSheet.swift), [queue controls](ios/CodexMobile/ConversationTools.swift), [MCP server and parameter views](ios/CodexMobile/MCPInventory.swift), [skill cards and details](ios/CodexMobile/SkillDetail.swift), [command picker and chips](ios/CodexMobile/ComposerPicker.swift), [plan cards](ios/CodexMobile/StepPlanCardView.swift), [file change cards](ios/CodexMobile/ChangesScreen.swift), [diff viewer](ios/CodexMobile/DiffViewerSheet.swift), [Markdown parsing, streaming stabilization and syntax highlighting](ios/CodexMobile/Markdown), [glass compatibility helpers](ios/CodexMobile/LiquidGlassCompat.swift) and [camera scanner](ios/CodexMobile/Scanner.swift) include work adapted from Multigravity. Its [original MIT notice](ios/Multigravity-LICENSE.txt) is included with the iOS sources.
 
 The following licenses correspond to the Go dependencies in [host/go.mod](host/go.mod).
+
+## github.com/pelletier/go-toml/v2
+
+```text
+The MIT License (MIT)
+
+go-toml v2
+Copyright (c) 2021 - 2023 Thomas Pelletier
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## github.com/gorilla/websocket
 
