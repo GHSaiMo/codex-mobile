@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 )
 
@@ -14,6 +16,7 @@ type queuedMessage struct {
 	Version  string `json:"version"`
 }
 type pending struct {
+	Order string          `json:"order,omitempty"`
 	Items []queuedMessage `json:"items"`
 	More  bool            `json:"more"`
 }
@@ -51,7 +54,51 @@ func (c *rpc) queue(thread string) (pending, error) {
 		item.Text = strings.Join(text, "\n")
 		q.Items = append(q.Items, item)
 	}
+	q.Order = q.orderVersion()
 	return q, nil
+}
+
+func (a action) queueMove() bool { return a.Kind == "moveQueuedUp" || a.Kind == "moveQueuedDown" }
+
+// Compare the entire ordered snapshot, including rich item versions. Never
+// ask a phone to supply a replacement array of opaque submission IDs.
+func (q pending) orderVersion() string {
+	if q.More || len(q.Items) < 2 {
+		return ""
+	}
+	var order [][2]string
+	seen := map[string]bool{}
+	for _, v := range q.Items {
+		if seen[v.ID] || v.ID == "" {
+			return ""
+		}
+		seen[v.ID] = true
+		order = append(order, [2]string{v.ID, v.Version})
+	}
+	b, _ := json.Marshal(order)
+	return digest(b)
+}
+func (q pending) move(a action) ([]string, error) {
+	if !a.queueMove() || a.Version == "" || q.orderVersion() != a.Version {
+		return nil, errChanged
+	}
+	ids := make([]string, len(q.Items))
+	index := -1
+	for i, v := range q.Items {
+		ids[i] = v.ID
+		if a.Entry == v.ID {
+			index = i
+		}
+	}
+	to := index - 1
+	if a.Kind == "moveQueuedDown" {
+		to = index + 1
+	}
+	if index < 0 || to < 0 || to >= len(ids) {
+		return nil, errChanged
+	}
+	ids[index], ids[to] = ids[to], ids[index]
+	return ids, nil
 }
 
 type objective struct {
@@ -107,13 +154,16 @@ func (c *rpc) details(thread string, grant access) (wire, error) {
 }
 func (a action) queueChange() bool {
 	switch a.Kind {
-	case "enqueue", "editQueued", "deleteQueued", "startQueued":
+	case "enqueue", "editQueued", "deleteQueued", "startQueued", "moveQueuedUp", "moveQueuedDown":
 		return true
 	}
 	return false
 }
 func (a action) validateQueue() error {
 	if a.Thread == "" || a.Project != "" || a.Model != "" || a.Effort != "" || len(a.Entry) > 200 {
+		return errInput
+	}
+	if a.queueMove() && a.Text != "" {
 		return errInput
 	}
 	if a.Kind == "enqueue" {
@@ -140,6 +190,28 @@ func (g *gateway) changeQueue(c *rpc, device string, grant access, a action, inp
 		q, err := c.queue(a.Thread)
 		if err != nil {
 			return r, err
+		}
+		if a.queueMove() {
+			ids, err := q.move(a)
+			if err != nil {
+				return r, err
+			}
+			if g.access(device) != grant {
+				return r, errDenied
+			}
+			params["queuedSubmissionIds"] = ids
+			if err = c.call("thread/queue/reorder", params, nil); err != nil {
+				return r, err
+			}
+			after, e := c.queue(a.Thread)
+			var got []string
+			for _, v := range after.Items {
+				got = append(got, v.ID)
+			}
+			if e != nil || after.More || !slices.Equal(ids, got) {
+				return r, errors.New("queue order unconfirmed")
+			}
+			return r, nil
 		}
 		if !q.matches(a) {
 			return r, errChanged

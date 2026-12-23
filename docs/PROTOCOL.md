@@ -36,7 +36,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 | New project conversation | POST /v1/action | project/list, thread/start, turn/start |
 | Fork through a selected turn | POST /v1/action | thread/read, thread/fork, thread/turns/list, thread/list |
 | Organize | POST /v1/action | thread/name/set, thread/archive, thread/unarchive |
-| Pending input | GET /v1/queue, POST /v1/action | thread/queue/list, add, update, delete, start |
+| Pending input | GET /v1/queue, POST /v1/action | thread/queue/list, add, update, delete, reorder, start |
 | Goal, selected memory and background task metrics | GET /v1/details | thread/goal/get, thread/memory/read, thread/backgroundTerminals/list |
 | Manage an authorized goal | POST /v1/action | thread/goal/get, thread/goal/set, thread/goal/clear |
 | Enable or disable a personal skill | POST /v1/action | skills/list, skills/config/write, skills/list |
@@ -47,7 +47,7 @@ A new or migrated device has overview access. A local user can grant one thread 
 
 The foreground iPhone opens a newline-delimited JSON stream. The gateway subscribes before it fetches the latest page of twelve turns. It filters notifications by thread and forwards visible messages, selected activity summaries, text deltas and token usage. The client batches completion events and reconciles finished turns from recent history without blocking incoming events. Reconnecting reloads a snapshot. Earlier pages are merged by turn ID.
 
-Mutations are serialized within a gateway process. The gateway checks the most recent turn before submitting a message and uses the expected turn ID for steering and the exact turn ID for interruption. Starting a new turn is a separate RPC after this check. Another client can still act in that interval. A queue submission may run immediately if the previous turn finishes in that interval. Queue edits compare the displayed entry with fresh data before submission. The server owns the queue.
+Mutations are serialized within a gateway process. The gateway checks the most recent turn before submitting a message and uses the expected turn ID for steering and the exact turn ID for interruption. Starting a new turn is a separate RPC after this check. Another client can still act in that interval. A queue submission may run immediately if the previous turn finishes in that interval. Queue edits compare the displayed entry with fresh data before submission. For a move, the gateway compares a digest of the entire ordered list of IDs and content versions. It swaps the chosen entry with one neighbor, submits the resulting IDs and reads the order back. A partial list cannot be reordered. A desktop write can still occur between the last read and the reorder call. Starting one queued item can let the server run the remaining entries automatically.
 
 Request IDs are retained in memory for 15 minutes to catch repeats. A restart clears that cache. This does not guarantee exactly-once delivery. The iPhone avoids automatically retrying a write with an uncertain result. Check desktop history before submitting again. Creating a thread and sending its first message are separate operations, so a failure can leave an empty thread.
 

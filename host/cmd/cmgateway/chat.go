@@ -270,7 +270,7 @@ func (a action) check(current rawTurn) error {
 	if current.ID != a.Turn {
 		return errChanged
 	}
-	if a.Kind == "editQueued" || a.Kind == "deleteQueued" {
+	if a.Kind == "editQueued" || a.Kind == "deleteQueued" || a.queueMove() {
 		return nil
 	}
 	live := current.Status == "inProgress"

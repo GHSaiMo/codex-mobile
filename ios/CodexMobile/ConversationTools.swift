@@ -5,6 +5,7 @@ struct QueueItem: Decodable, Identifiable {
   let editable: Bool
 }
 struct PendingQueue: Decodable {
+  let order: String?
   let items: [QueueItem]
   let more: Bool
 }
@@ -44,7 +45,10 @@ extension Conversation {
     }
   }
 
-  func changeQueue(_ kind: String, expected: String, entry: QueueItem? = nil, text: String = "")
+  func changeQueue(
+    _ kind: String, expected: String, entry: QueueItem? = nil, text: String = "",
+    order: String? = nil
+  )
     async
   {
     guard !busy, streaming, queue != nil else { return }
@@ -61,7 +65,8 @@ extension Conversation {
     do {
       let request = Mutation(
         kind: kind, thread: chat.id, turn: expected, text: text, entry: entry?.id ?? "",
-        version: entry?.version ?? "", skills: kind == "enqueue" ? selectedSkills.map(\.id) : [])
+        version: order ?? entry?.version ?? "",
+        skills: kind == "enqueue" ? selectedSkills.map(\.id) : [])
       let receipt = try await API.mutate(device, request)
       guard receipt.thread == chat.id else { throw LinkFailure.unknown }
       if kind == "enqueue", draft == text {
@@ -72,7 +77,9 @@ extension Conversation {
   }
 }
 
+// Queue rows adapted from Multigravity. See ../Multigravity-LICENSE.txt.
 struct QueueCard: View {
+  @State private var preview: QueueItem?
   @ObservedObject var chat: Conversation
   let queue: PendingQueue
   @State private var expanded = true
@@ -107,27 +114,59 @@ struct QueueCard: View {
           .accessibilityIdentifier("queue.start")
         }
       }.font(.subheadline)
+      if !chat.live && queue.items.count > 1 {
+        Text("发送后，其余消息可能按顺序自动运行。").font(.caption).foregroundStyle(.secondary)
+      }
       if expanded {
         ScrollView {
           VStack(spacing: 8) {
-            ForEach(queue.items) { item in
-              HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "clock").foregroundStyle(.secondary)
-                Text(item.text).font(.footnote).lineLimit(2).frame(
-                  maxWidth: .infinity, alignment: .leading)
+            ForEach(Array(queue.items.enumerated()), id: \.element.id) { index, item in
+              HStack(alignment: .center, spacing: 9) {
+                Text("\(index+1)").font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                  .foregroundColor(index == 0 ? .accentColor : .secondary)
+                  .frame(width: 18, height: 18)
+                  .background(
+                    Circle().fill(
+                      index == 0
+                        ? Color.accentColor.opacity(0.14) : Color(uiColor: .tertiarySystemFill)))
+                Button {
+                  preview = item
+                } label: {
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text(item.text).font(.system(size: 13.5)).lineSpacing(2).foregroundColor(
+                      .primary
+                    ).lineLimit(2).multilineTextAlignment(.leading)
+                    if index == 0 {
+                      Text("下一条").font(.system(size: 10, weight: .semibold)).foregroundColor(
+                        .accentColor
+                      )
+                      .padding(.horizontal, 5).padding(.vertical, 1).background(
+                        Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+                  }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.accessibilityHint("轻点预览消息并调整顺序").accessibilityIdentifier("queue.preview.\(index)")
+                if !chat.live && index != 0 {
+                  Button {
+                    Task { await chat.changeQueue("startQueued", expected: expected, entry: item) }
+                  } label: {
+                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(Color.accentColor)
+                  }.accessibilityLabel("立即发送第 \(index+1) 条")
+                }
                 if item.editable {
-                  Button("编辑", systemImage: "pencil") {
+                  Button("编辑", systemImage: "pencil.circle.fill") {
                     text = item.text
                     editing = item
-                  }
+                  }.foregroundStyle(.secondary)
                 }
-                Button("移除", systemImage: "xmark.circle", role: .destructive) { removing = item }
-              }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                Button("移除", systemImage: "trash.circle.fill", role: .destructive) {
+                  removing = item
+                }.foregroundStyle(Color.red.opacity(0.85))
+              }.font(.system(size: 20)).labelStyle(.iconOnly).buttonStyle(.plain)
                 .padding(9).background(
                   Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
             }
           }
-        }.frame(height: min(124, CGFloat(queue.items.count) * 54))
+        }.frame(height: min(180, CGFloat(queue.items.count) * 58))
       }
     }.padding(.horizontal, 14).padding(.vertical, 10)
       .background(
@@ -135,6 +174,9 @@ struct QueueCard: View {
       )
       .padding(.horizontal, 12)
       .disabled(chat.busy || !chat.streaming)
+      .sheet(item: $preview) { item in
+        QueuePreview(chat: chat, queue: queue, item: item, expected: expected)
+      }
       .alert(
         "编辑队列消息", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } }),
         presenting: editing
