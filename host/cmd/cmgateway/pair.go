@@ -37,6 +37,7 @@ type grant struct {
 	Until time.Time
 }
 type gateway struct {
+	scanning                  sync.Mutex
 	mu                        sync.Mutex
 	dir, hostname, pin, admin string
 	peers                     []device
@@ -240,6 +241,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.PatchApproval = a.canApproveFiles()
 			ov.Goals = a.Goals
 			ov.Files = a.Files
+			ov.Workspace = a.Files && a.Workspace
 			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin
 			ov.MCPAdmin = a.Scope == "*" && a.MCPAdmin
 			ov.MCPDetails = a.Scope == "*" && a.MCPDetails
@@ -258,7 +260,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOut(w, ov)
 		g.stamp(id)
-	case "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
+	case "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
 		g.conversations(w, r, id)
 	case "DELETE /v1/device":
 		if err := g.revoke(id); err != nil {

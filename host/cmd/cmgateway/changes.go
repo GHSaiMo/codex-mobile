@@ -20,6 +20,7 @@ type patchItem struct {
 	}
 }
 type patchFile struct {
+	Key       string `json:"key,omitempty"`
 	Name      string `json:"name"`
 	MoveTo    string `json:"moveTo,omitempty"`
 	Kind      string `json:"kind"`
@@ -96,6 +97,12 @@ func (p patchItem) projectChanges(item string, approval bool) (changeSet, error)
 			return r
 		}, f.Diff[:size])
 		remaining -= size
+		if !approval {
+			// Bind a summary selection to this server-reported change. The path is
+			// included in the digest only, never used to open a file.
+			key, _ := json.Marshal([]any{item, f.Path, f.Kind, f.Diff})
+			file.Key = digest(key)
+		}
 		out.Files = append(out.Files, file)
 	}
 	out.Omitted = len(p.Changes) - len(out.Files)

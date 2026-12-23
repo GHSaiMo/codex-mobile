@@ -9,6 +9,7 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
+	Workspace                                             bool
 	PatchApproval                                         bool
 	MCPAdmin                                              bool
 	MemoryAdmin                                           bool
@@ -39,6 +40,9 @@ func (g *gateway) access(id string) access {
 func (g *gateway) setAccess(id, scope string) error { return g.grantAccess(id, access{Scope: scope}) }
 func (g *gateway) grantAccess(id string, a access) error {
 	scope := a.Scope
+	if !a.Files {
+		a.Workspace = false
+	}
 	if !a.Changes {
 		a.PatchApproval = false
 	}

@@ -11,6 +11,7 @@ struct PatchLine: Sendable, Equatable {
 }
 struct PatchPreviewFile: Decodable, Identifiable, Sendable {
   let id = UUID()
+  let key: String?
   let name, kind: String
   let moveTo: String?
   let truncated: Bool
@@ -21,10 +22,11 @@ struct PatchPreviewFile: Decodable, Identifiable, Sendable {
     if let moveTo { return name + " → " + moveTo }
     return name
   }
-  var actionType: String { kind == "add" ? "CREATE" : kind.uppercased() }
-  enum CodingKeys: String, CodingKey { case name, moveTo, kind, truncated, diff }
+  var actionType: String { moveTo == nil ? (kind == "add" ? "CREATE" : kind.uppercased()) : "MOVE" }
+  enum CodingKeys: String, CodingKey { case key, name, moveTo, kind, truncated, diff }
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    key = try c.decodeIfPresent(String.self, forKey: .key)
     name = try c.decode(String.self, forKey: .name)
     kind = try c.decode(String.self, forKey: .kind)
     moveTo = try c.decodeIfPresent(String.self, forKey: .moveTo)
@@ -78,7 +80,7 @@ struct PatchPreviewFile: Decodable, Identifiable, Sendable {
     return rows
   }
 }
-private struct ChangeSet: Decodable, Sendable {
+struct ChangeSet: Decodable, Sendable {
   let status: String
   let files: [PatchPreviewFile]
   let omitted: Int
@@ -142,33 +144,46 @@ struct ChangesScreen: View {
     }
   }
   private func fileCard(_ file: PatchPreviewFile) -> some View {
-    Button {
-      viewingDiffFile = file
-    } label: {
+    FileChangeCard(
+      title: file.fileUri, action: file.actionType,
+      added: file.additions, removed: file.deletions, truncated: file.truncated
+    ) { viewingDiffFile = file }
+    .accessibilityIdentifier("review.showfile")
+  }
+}
+
+struct FileChangeCard: View {
+  let title, action: String
+  let added, removed: Int
+  let truncated: Bool
+  let open: () -> Void
+  var body: some View {
+    Button(action: open) {
       HStack(spacing: 10) {
         Image(systemName: "doc.text.fill")
           .font(.system(size: 16))
           .foregroundColor(.accentColor)
         VStack(alignment: .leading, spacing: 3) {
-          Text(verbatim: file.fileUri)
+          Text(verbatim: title)
             .font(.system(size: 14, weight: .medium))
             .foregroundColor(.primary)
             .lineLimit(1)
           HStack(spacing: 6) {
-            actionBadge(file.actionType)
+            actionBadge(action)
             HStack(spacing: 6) {
-              if file.additions > 0 {
-                Text(verbatim: "+\(file.additions)")
+              if added > 0 {
+                Text(verbatim: "+\(added)")
                   .font(.system(size: 11, weight: .bold, design: .monospaced))
                   .foregroundColor(.green)
               }
-              if file.deletions > 0 {
-                Text(verbatim: "-\(file.deletions)")
+              if removed > 0 {
+                Text(verbatim: "-\(removed)")
                   .font(.system(size: 11, weight: .bold, design: .monospaced))
                   .foregroundColor(.red)
               }
             }
             .environment(\.layoutDirection, .leftToRight)
+            if truncated { Text("部分内容").font(.caption2).foregroundColor(.secondary) }
           }
         }
         Spacer()
@@ -180,13 +195,14 @@ struct ChangesScreen: View {
       .background(Color(uiColor: .secondarySystemBackground))
       .clipShape(RoundedRectangle(cornerRadius: 10))
     }
-    .buttonStyle(.plain).accessibilityIdentifier("review.showfile")
+    .buttonStyle(.plain)
   }
 
   private func actionBadge(_ action: String) -> some View {
     let (color, text): (Color, String) = {
       switch action.uppercased() {
       case "CREATE": return (.green, String(localized: "新增"))
+      case "MOVE": return (.orange, String(localized: "移动"))
       case "DELETE": return (.red, String(localized: "删除"))
       default: return (.blue, String(localized: "修改"))
       }

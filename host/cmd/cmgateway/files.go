@@ -68,7 +68,7 @@ func safeRelative(path string) bool {
 			return false
 		}
 		switch strings.ToLower(s) {
-		case "node_modules", "vendor", "credentials", "credentials.json", "id_rsa", "id_ed25519", "auth.json", "secrets.json", "secrets.yaml", "secrets.yml":
+		case "node_modules", "vendor", "private-docs", "private_docs", "credentials", "credentials.json", "id_rsa", "id_ed25519", "auth.json", "secrets.json", "secrets.yaml", "secrets.yml":
 			return false
 		}
 		switch strings.ToLower(filepath.Ext(s)) {
@@ -112,18 +112,7 @@ func (c *rpc) searchFiles(thread, query string) ([]string, error) {
 	if query == "" || len(query) > 128 || !safeRelative(query) {
 		return nil, errInput
 	}
-	var t struct{ Thread threadSummary }
-	if err := c.call("thread/read", wire{"threadId": thread, "includeTurns": false}, &t); err != nil {
-		return nil, err
-	}
-	if t.Thread.ID != thread {
-		return nil, errDenied
-	}
-	var ps struct{ Data []projectRecord }
-	if err := c.call("project/list", wire{"limit": 80}, &ps); err != nil {
-		return nil, err
-	}
-	dir, err := searchRoot(t.Thread.Cwd, t.Thread.ProjectID, ps.Data)
+	dir, err := c.workspaceRoot(thread)
 	if err != nil {
 		return nil, err
 	}
@@ -132,4 +121,23 @@ func (c *rpc) searchFiles(thread, query string) ([]string, error) {
 		return nil, err
 	}
 	return visibleFiles(dir, results.Files)
+}
+
+func (c *rpc) workspaceRoot(thread string) (string, error) {
+	var t struct{ Thread threadSummary }
+	if err := c.call("thread/read", wire{"threadId": thread, "includeTurns": false}, &t); err != nil {
+		return "", err
+	}
+	if t.Thread.ID != thread {
+		return "", errDenied
+	}
+	var ps struct{ Data []projectRecord }
+	if err := c.call("project/list", wire{"limit": 80}, &ps); err != nil {
+		return "", err
+	}
+	dir, err := searchRoot(t.Thread.Cwd, t.Thread.ProjectID, ps.Data)
+	if err != nil {
+		return "", err
+	}
+	return dir, nil
 }

@@ -34,6 +34,7 @@ select{max-width:255px;padding:9px;border-radius:9px;border:1px solid var(--line
 {{if $.Shared}}<label><input type=checkbox name=patch value=once {{if and $scope .Access.Changes .Access.PatchApproval}}checked{{end}}>允许一次性文件审批（需同时允许预览，显示完整路径，可批准新增、修改、移动及删除文件）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=goals value=manage {{if and $scope .Access.Goals}}checked{{end}}>允许管理会话目标与预算</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=files value=search {{if and $scope .Access.Files}}checked{{end}}>允许搜索项目文件名</label>{{end}}
+{{if $.Shared}}<label><input type=checkbox name=workspace value=read {{if and $scope .Access.Files .Access.Workspace}}checked{{end}}>允许搜索代码和预览项目文件内容（需文件名搜索，含未提交的代码和文档，可能包含敏感信息）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=skills value=manage {{if and (eq $scope "*") .Access.SkillAdmin}}checked{{end}}>允许管理个人技能（仅全部对话）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=mcpAdmin value=manage {{if and (eq $scope "*") .Access.MCPAdmin}}checked{{end}}>允许启停个人 MCP 服务（启用后可能运行程序或访问网络，仅全部对话）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=mcp value=details {{if and (eq $scope "*") .Access.MCPDetails}}checked{{end}}>允许查看 MCP 工具详情（仅全部对话）</label>{{end}}

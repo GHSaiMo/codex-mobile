@@ -34,6 +34,7 @@ struct ChatEvent: Decodable {
   let tokens, window: Int?
   let review: ReviewPrompt?
   let reviewID: String?
+  let canReadWorkspace: Bool?
   let canReadChanges, canSearchFiles, canCompact: Bool?
   let input, cached, output, reasoning, total: Int?
 }
@@ -120,6 +121,7 @@ final class Conversation: ObservableObject {
   @Published var busy = false
   @Published var paging = false
   @Published var cursor = ""
+  @Published var canReadWorkspace = false
   @Published var canSearchFiles = false
   @Published var canReadChanges = false
   @Published var reviews: [ReviewPrompt] = []
@@ -197,6 +199,7 @@ final class Conversation: ObservableObject {
         reviews = []
         awaiting = []
         canCompact = event.canCompact == true
+        canReadWorkspace = event.canReadWorkspace == true
         canSearchFiles = event.canSearchFiles == true
         canReadChanges = event.canReadChanges == true
         canFork = event.canFork == true
@@ -348,6 +351,7 @@ final class Conversation: ObservableObject {
         steps = [:]
         settings = nil
         proposedMode = nil
+        canReadWorkspace = false
         canSearchFiles = false
         canReadChanges = false
         canFork = false

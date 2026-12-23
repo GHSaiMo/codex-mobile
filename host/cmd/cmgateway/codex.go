@@ -41,6 +41,7 @@ type Overview struct {
 	PluginAdmin     bool   `json:"pluginAdmin"`
 	Compact         bool   `json:"compact"`
 	Scope           string `json:"scope"`
+	Workspace       bool   `json:"workspace"`
 	Files           bool   `json:"files"`
 	Goals           bool   `json:"goals"`
 	PatchApproval   bool   `json:"patchApproval"`

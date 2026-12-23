@@ -12,6 +12,7 @@ struct ChatScreen: View {
   @State private var opened: ChatImageRef?
   @State private var selecting: ChatItem?
   @State private var patch: ChangeReference?
+  @State private var showWorkspace = false
   @State private var showContext = false
   @State private var showTasks = false
   @State private var jump = false
@@ -175,6 +176,7 @@ struct ChatScreen: View {
         .accessibilityHidden(expanded)
       ChatComposer(chat: chat, full: full, expanded: $expanded, follow: $follow) { action in
         switch action {
+        case .changes: showWorkspace = true
         case .model: chooseModel = true
         case .skills: showSkills = true
         case .compact: showContext = true
@@ -239,6 +241,7 @@ struct ChatScreen: View {
     }
     .sheet(item: $patch) { ref in ChangesScreen(chat: chat, ref: ref) }
     .onChange(of: chat.canReadChanges) { _, enabled in if !enabled { patch = nil } }
+    .sheet(isPresented: $showWorkspace) { WorkspaceSheet(chat: chat) }
     .sheet(isPresented: $showContext) { ContextSheet(chat: chat) }
     .sheet(isPresented: $showTasks) { ThreadTasks(chat: chat) }
     .sheet(isPresented: $chooseModel) {

@@ -543,7 +543,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		jsonOut(w, result)
 		return
 	}
-	if (r.URL.Path == "/v1/changes" && !a.Changes) || (r.URL.Path == "/v1/files" && !a.Files) {
+	if (r.URL.Path == "/v1/workspace" && (!a.Files || !a.Workspace)) || (r.URL.Path == "/v1/changes" && !a.Changes) || (r.URL.Path == "/v1/files" && !a.Files) {
 		fail(w, errDenied)
 		return
 	}
@@ -605,11 +605,15 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		value, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
 	} else if r.URL.Path == "/v1/changes" {
 		query := r.URL.Query()
-		if query.Has("review") {
+		if query.Get("scope") == "conversation" {
+			value, err = c.appliedChanges(id, query.Get("cursor"))
+		} else if query.Has("review") {
 			value, err = c.patchPreview(a, id, query.Get("turn"), query.Get("review"), query.Get("version"))
 		} else {
 			value, err = c.readChanges(id, query.Get("turn"), query.Get("item"))
 		}
+	} else if r.URL.Path == "/v1/workspace" {
+		value, err = g.workspaceRead(r.Context(), c, id, r.URL.Query())
 	} else if r.URL.Path == "/v1/files" {
 		value, err = c.searchFiles(id, r.URL.Query().Get("q"))
 	} else if r.URL.Path == "/v1/image" {
@@ -623,6 +627,11 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	// A paged traversal or local scan can span an account or thread change.
+	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/changes") && (c.accountKey() != a.Account || !c.visible(id)) {
+		fail(w, errDenied)
 		return
 	}
 	if g.access(device) != a {

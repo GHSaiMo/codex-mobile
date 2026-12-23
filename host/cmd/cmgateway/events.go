@@ -157,7 +157,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
 		return json.NewEncoder(w).Encode(event) == nil && controller.Flush() == nil
 	}
-	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes, "canSearchFiles": a.Files, "canCompact": a.Compact, "settings": settings.visible(), "canSwitchMode": supports, "canFork": a.Scope == "*", "isFork": settings.isFork}) {
+	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes, "canSearchFiles": a.Files, "canReadWorkspace": a.Workspace && a.Files, "canCompact": a.Compact, "settings": settings.visible(), "canSwitchMode": supports, "canFork": a.Scope == "*", "isFork": settings.isFork}) {
 		return
 	}
 	for _, e := range early {

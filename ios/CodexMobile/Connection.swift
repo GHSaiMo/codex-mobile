@@ -65,7 +65,7 @@ struct Snapshot: Codable {
   let projects: [Project]
   let chats: [Chat]
   let scope: String?
-  let patchApproval: Bool?
+  let workspace, patchApproval: Bool?
   let review, changes, goals, files, skillAdmin, mcpDetails: Bool?
   let terminalCommands, terminalStop: Bool?
   let mcpAdmin, memoryAdmin: Bool?

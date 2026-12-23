@@ -142,6 +142,12 @@ struct ChatComposer: View {
       Button("引用项目文件") { show("@") }
       Button("斜杠命令与技能") { show("/") }
       if !expanded { Button("长文本编辑") { expand() } }
+      if chat.canReadChanges || chat.canSearchFiles {
+        Button("工作区改动与搜索") {
+          writing = false
+          open(.changes)
+        }
+      }
       Button("上下文用量") { open(.compact) }
       Button("任务与记忆") { open(.tasks) }
       Button("对话导航") { open(.search) }
@@ -341,6 +347,24 @@ struct ChatComposer: View {
           }.font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
             .padding(.horizontal, 11).frame(height: 32).background(
               Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+        }
+        if chat.canReadChanges || chat.canSearchFiles {
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            writing = false
+            open(.changes)
+          } label: {
+            Text(chat.canReadChanges ? "Changes" : "搜索文件")
+              .font(.system(size: 13, weight: .medium)).foregroundColor(.primary)
+              .padding(.horizontal, 14).frame(height: 32)
+              .background(
+                Color(uiColor: .secondarySystemBackground),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
+                  Color.secondary.opacity(0.25), lineWidth: 1))
+          }.buttonStyle(.plain).accessibilityIdentifier("workspace.open")
         }
       }.padding(.horizontal, 16).padding(.top, 6)
     }

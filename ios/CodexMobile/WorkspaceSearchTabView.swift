@@ -1,0 +1,381 @@
+// Adapted from Multigravity's WorkspaceSearchTabView. See ../Multigravity-LICENSE.txt.
+import SwiftUI
+import UIKit
+
+private struct WorkspaceHit: Decodable, Identifiable {
+  let relativePath, uri: String
+  let lineNumber: Int?
+  let snippet: String?
+  var id: String { uri + ":" + String(lineNumber ?? 0) }
+}
+private struct WorkspacePage: Decodable {
+  let items: [WorkspaceHit]
+  let partial: Bool
+}
+private struct WorkspaceFile: Decodable {
+  let relativePath, content: String
+}
+
+struct WorkspaceSearchTabView: View {
+  enum Mode: String { case code, files }
+  @ObservedObject var chat: Conversation
+  let mode: Mode
+  @State private var request: UUID?
+  @State private var hits: [WorkspaceHit] = []
+  @State private var names: [String] = []
+  @State private var partial = false
+  @State private var searched = false
+  @State private var previewData: WorkspaceHit?
+  @State private var errorMessage: String?
+  @State private var query = ""
+  @State private var isRegex = false
+  @State private var caseSensitive = false
+  @State private var isSearching = false
+  private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var valid: Bool {
+    !isSearching && term.utf8.count <= 128
+      && (!term.isEmpty || (mode == .files && chat.canReadWorkspace))
+  }
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    VStack(spacing: 0) {
+      VStack(spacing: 8) {
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass")
+            .foregroundColor(.secondary)
+          TextField(
+            mode == .code ? String(localized: "搜索项目代码关键词...") : String(localized: "按路径或文件名搜索..."),
+            text: $query
+          )
+          .font(.system(size: 14))
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .submitLabel(.search).focused($focused).accessibilityIdentifier("workspace.query")
+          .onSubmit { runSearch() }
+          if !query.isEmpty {
+            Button {
+              query = ""
+
+            } label: {
+              Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
+            }
+          }
+          Button("搜索") { runSearch() }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(.indigo)
+            .disabled(!valid).accessibilityIdentifier("workspace.search")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        if mode == .code {
+          HStack(spacing: 12) {
+            Toggle("正则", isOn: $isRegex)
+              .toggleStyle(.button)
+              .controlSize(.mini)
+            Toggle("区分大小写", isOn: $caseSensitive)
+              .toggleStyle(.button)
+              .controlSize(.mini)
+            Spacer()
+            if !hits.isEmpty {
+              Text("\(hits.count) 条命中")
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+
+      Divider()
+      if partial {
+        Text("已达到检索上限，结果不完整。请缩小范围。").font(.footnote).foregroundStyle(.secondary).padding(8)
+      } else if term.utf8.count > 128 {
+        Text("关键词过长，请缩短后重试。").font(.footnote).foregroundStyle(.secondary).padding(8)
+      } else if !chat.canReadWorkspace {
+        Text("仅能搜索文件名。可长按选择路径，查看正文需在电脑上单独授权。").font(.footnote).foregroundStyle(.secondary).padding(
+          8)
+      }
+
+      if isSearching {
+        VStack(spacing: 10) {
+          ProgressView()
+          Text("正在检索工作区...")
+            .font(.system(size: 13))
+            .foregroundColor(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if let err = errorMessage {
+        VStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+          Text(err).font(.system(size: 13)).foregroundColor(.secondary).multilineTextAlignment(
+            .center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if mode == .code {
+        if hits.isEmpty {
+          emptyHint(!searched ? String(localized: "输入关键词检索工作区代码") : String(localized: "未找到匹配代码"))
+        } else {
+          List(hits) { hit in
+            Button {
+              previewData = hit
+            } label: {
+              VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                  Text(hit.relativePath)
+                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.indigo)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                  Spacer()
+                  Text("L\(hit.lineNumber ?? 0)")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundColor(.secondary)
+                }
+                Text((hit.snippet ?? "").trimmingCharacters(in: .whitespaces))
+                  .font(.system(size: 12, design: .monospaced))
+                  .foregroundColor(.primary)
+                  .lineLimit(2)
+              }
+              .padding(.vertical, 2)
+              .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("workspace.hit")
+          }
+          .listStyle(.plain)
+        }
+      } else {
+        if !chat.canReadWorkspace && !names.isEmpty {
+          List(names, id: \.self) { name in
+            Label {
+              Text(verbatim: name).font(.system(size: 13, design: .monospaced)).textSelection(
+                .enabled)
+            } icon: {
+              Image(systemName: "doc.text").foregroundStyle(.indigo)
+            }
+          }.listStyle(.plain)
+        } else if hits.isEmpty {
+          emptyHint(
+            !searched
+              ? (chat.canReadWorkspace ? "点击搜索浏览或按文件名定位" : "输入路径或文件名搜索")
+              : String(localized: "未找到匹配文件"))
+        } else {
+          List(hits) { hit in
+            Button {
+              previewData = hit
+            } label: {
+              HStack(spacing: 8) {
+                Image(systemName: "doc.text")
+                  .foregroundColor(.indigo)
+                Text(hit.relativePath)
+                  .font(.system(size: 13, design: .monospaced))
+                  .foregroundColor(.primary)
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+              }
+              .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading).contentShape(
+                Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("workspace.hit")
+          }
+          .listStyle(.plain)
+        }
+      }
+    }
+    .onChange(of: query) { reset() }
+    .onChange(of: isRegex) { reset() }
+    .onChange(of: caseSensitive) { reset() }
+    .task(id: request) {
+      guard let request else { return }
+      await search(request)
+    }
+    .sheet(item: $previewData) { item in
+      WorkspaceFilePreviewSheet(chat: chat, item: item)
+    }
+  }
+  private func emptyHint(_ text: String) -> some View {
+    VStack(spacing: 8) {
+      Image(systemName: mode == .code ? "doc.text.magnifyingglass" : "folder.badge.questionmark")
+        .font(.system(size: 28))
+        .foregroundColor(.secondary)
+      Text(text).font(.system(size: 13.5)).foregroundColor(.secondary)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private func reset() {
+    request = nil
+    isSearching = false
+    errorMessage = nil
+    hits = []
+    names = []
+    searched = false
+    partial = false
+  }
+  private func runSearch() {
+    guard valid else { return }
+    focused = false
+    reset()
+    isSearching = true
+    request = UUID()
+  }
+  private func search(_ id: UUID) async {
+    guard chat.canSearchFiles, !chat.denied else { return }
+    defer { if request == id { isSearching = false } }
+    do {
+      let path = ["thread": chat.chat.id, "q": term]
+      if !chat.canReadWorkspace {
+        guard mode == .files else { throw LinkFailure.denied }
+        let list = try await API.fetch([String].self, chat.device, API.path("files", path))
+        guard !Task.isCancelled, request == id else { return }
+        names = list
+      } else {
+        var fields = path
+        fields["kind"] = mode.rawValue
+        if mode == .code {
+          if isRegex { fields["regex"] = "1" }
+          if caseSensitive { fields["case"] = "1" }
+        }
+        let page = try await API.fetch(
+          WorkspacePage.self, chat.device, API.path("workspace", fields))
+        guard !Task.isCancelled, request == id, chat.canReadWorkspace else { return }
+        hits = page.items
+        partial = page.partial
+      }
+      searched = true
+    } catch {
+      guard !Task.isCancelled, request == id else { return }
+      switch error {
+      case LinkFailure.rejected where isRegex: errorMessage = "无法搜索，请检查正则表达式和 Git 工作区。"
+      case LinkFailure.rejected: errorMessage = "无法搜索，请在电脑上检查项目与 Git 工作区。"
+      case LinkFailure.changed: errorMessage = "工作区正在更新或检索中，请稍后重试。"
+      default: errorMessage = error.localizedDescription
+      }
+    }
+  }
+}
+
+private struct WorkspaceFilePreviewSheet: View {
+  @ObservedObject var chat: Conversation
+  let item: WorkspaceHit
+  @Environment(\.dismiss) private var dismiss
+  @State private var showRawSource: Bool
+  @State private var isLoading = true
+  @State private var error: String?
+  @State private var content = ""
+  private var title: String { (item.relativePath as NSString).lastPathComponent }
+  private var highlightLine: Int? { item.lineNumber }
+  private var isMarkdownFile: Bool {
+    ["md", "markdown", "rmd"].contains((title as NSString).pathExtension.lowercased())
+  }
+  init(chat: Conversation, item: WorkspaceHit) {
+    self.chat = chat
+    self.item = item
+    _showRawSource = State(initialValue: item.lineNumber != nil)
+  }
+
+  private func fetch() async {
+    defer { isLoading = false }
+    do {
+      guard chat.canReadWorkspace, !chat.denied else { throw LinkFailure.denied }
+      let page = try await API.fetch(
+        WorkspaceFile.self, chat.device,
+        API.path("workspace", ["thread": chat.chat.id, "kind": "preview", "entry": item.uri]))
+      guard !Task.isCancelled, chat.canReadWorkspace, !chat.denied else { return }
+      guard page.relativePath == item.relativePath else { throw LinkFailure.changed }
+      content = page.content
+    } catch LinkFailure.changed { error = "文件内容或路径已变化，请重新搜索。" } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if isLoading {
+          ProgressView("正在读取文件...")
+        } else if let err = error {
+          Text(err).font(.system(size: 13)).foregroundColor(.secondary).padding()
+        } else if isMarkdownFile && !showRawSource {
+          ScrollView(.vertical, showsIndicators: true) {
+            ChatMarkdown(source: content, streaming: false)
+              .textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal, 16)
+              .padding(.vertical, 14)
+          }
+        } else {
+          GeometryReader { geometry in
+            ScrollViewReader { reader in
+              ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                  let normalized =
+                    content.contains("\r")
+                    ? content.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(
+                      of: "\r", with: "\n")
+                    : content
+                  let lines = normalized.components(separatedBy: "\n")
+                  ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                    let lineNo = idx + 1
+                    let isTarget = highlightLine == lineNo
+                    HStack(alignment: .top, spacing: 10) {
+                      Text("\(lineNo)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(isTarget ? .orange : .secondary)
+                        .frame(width: 36, alignment: .trailing)
+                      Text(line.isEmpty ? " " : line)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(.primary)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .textSelection(.enabled)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 1)
+                    .frame(minWidth: geometry.size.width, alignment: .leading)
+                    .background(isTarget ? Color.orange.opacity(0.16) : Color.clear).id(lineNo)
+                  }
+                }
+                .padding(.vertical, 10)
+              }.task(id: highlightLine) {
+                if let highlightLine {
+                  await Task.yield()
+                  reader.scrollTo(highlightLine, anchor: UnitPoint(x: 0, y: 0.5))
+                }
+              }
+            }
+          }
+        }
+      }
+      .task { await fetch() }
+      .navigationTitle(title)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        if isMarkdownFile && !isLoading && error == nil {
+          ToolbarItem(placement: .topBarLeading) {
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              showRawSource.toggle()
+            } label: {
+              Image(
+                systemName: showRawSource
+                  ? "doc.richtext" : "chevron.left.forwardslash.chevron.right"
+              )
+              .font(.system(size: 15, weight: .semibold))
+            }
+            .accessibilityIdentifier("workspace.source").accessibilityLabel(
+              showRawSource ? String(localized: "文档详情") : String(localized: "查看源码"))
+          }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("关闭") { dismiss() }.accessibilityIdentifier("workspace.previewclose")
+        }
+      }
+    }
+  }
+}

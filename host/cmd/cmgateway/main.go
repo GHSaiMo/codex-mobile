@@ -108,6 +108,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 				Review:          r.PostFormValue("review") == "once",
 				Changes:         r.PostFormValue("changes") == "read",
 				Goals:           r.PostFormValue("goals") == "manage",
+				Workspace:       r.PostFormValue("workspace") == "read",
 				Files:           r.PostFormValue("files") == "search",
 				SkillAdmin:      r.PostFormValue("skills") == "manage",
 				MCPAdmin:        r.PostFormValue("mcpAdmin") == "manage",

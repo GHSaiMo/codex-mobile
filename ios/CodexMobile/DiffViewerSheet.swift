@@ -130,6 +130,8 @@ struct DiffViewerSheet: View {
       switch action.uppercased() {
       case "CREATE":
         return (.green, String(localized: "新增"))
+      case "MOVE":
+        return (.orange, String(localized: "移动"))
       case "DELETE":
         return (.red, String(localized: "删除"))
       default:
