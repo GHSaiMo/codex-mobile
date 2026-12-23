@@ -245,6 +245,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.PluginLifecycle = a.Scope == "*" && a.PluginLifecycle
 			ov.PluginAdmin = a.Scope == "*" && a.PluginAdmin
 			ov.Compact = a.Compact
+			ov.MemoryAdmin = a.Scope == "*" && a.MemoryAdmin
 			ov.Schedules = a.Scope == "*" && a.Schedules
 			ov.ScheduleAdmin = ov.Schedules && a.ScheduleAdmin
 			ov.TerminalCommands = a.TerminalCommands

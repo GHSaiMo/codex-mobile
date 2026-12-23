@@ -100,8 +100,9 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 			g.mu.Unlock()
 		case "access":
 			if g.grantAccess(r.PostFormValue("id"), access{
-				Scope:     r.PostFormValue("scope"),
-				Schedules: r.PostFormValue("schedules") == "read", ScheduleAdmin: r.PostFormValue("scheduleAdmin") == "manage",
+				Scope:       r.PostFormValue("scope"),
+				MemoryAdmin: r.PostFormValue("memory") == "manage",
+				Schedules:   r.PostFormValue("schedules") == "read", ScheduleAdmin: r.PostFormValue("scheduleAdmin") == "manage",
 				TerminalCommands: r.PostFormValue("terminals") == "commands", TerminalStop: r.PostFormValue("terminate") == "allow",
 				Review:          r.PostFormValue("review") == "once",
 				Changes:         r.PostFormValue("changes") == "read",

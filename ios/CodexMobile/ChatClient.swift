@@ -66,6 +66,7 @@ struct Resource: Decodable, Identifiable {
   let skillScope, version: String?
   let server: MCPInventory?
   let plugin: PluginInfo?
+  let memory: MemoryProfile?
 }
 struct Quotas: Decodable {
   struct Limit: Decodable {

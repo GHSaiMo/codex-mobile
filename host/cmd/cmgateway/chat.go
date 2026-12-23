@@ -180,6 +180,9 @@ func (a action) validate() error {
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
 	}
+	if a.memoryChange() {
+		return a.validateMemory()
+	}
 	if a.scheduleChange() || a.Kind == "schedule" || a.Schedule != nil {
 		return a.validateSchedule()
 	}
@@ -328,6 +331,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if req.pluginChange() && !req.pluginAllowed(a) {
 		return reply, errDenied
 	}
+	if req.memoryChange() && (a.Scope != "*" || !a.MemoryAdmin) {
+		return reply, errDenied
+	}
 	if req.scheduleChange() && (a.Scope != "*" || !a.ScheduleAdmin || !a.Schedules) {
 		return reply, errDenied
 	}
@@ -380,6 +386,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	if req.Kind == "review" {
 		return g.answer(c, device, a, req)
+	}
+	if req.memoryChange() {
+		return g.updateMemory(c, device, a, req)
 	}
 	if req.scheduleChange() {
 		return g.updateSchedule(c, device, a, req)
@@ -565,6 +574,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	if r.URL.Path == "/v1/library" {
 		if kind := r.URL.Query().Get("kind"); kind == "usage" {
 			value, err = c.usageHistory(a)
+		} else if kind == "memory" {
+			value, err = c.memoryRows(a)
 		} else if kind == "terminals" {
 			value, err = c.taskBoard(a, id)
 		} else if kind == "plugins" || kind == "market" {

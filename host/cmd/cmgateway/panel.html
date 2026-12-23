@@ -41,6 +41,7 @@ select{max-width:255px;padding:9px;border-radius:9px;border:1px solid var(--line
 {{if $.Shared}}<label><input type=checkbox name=usage value=history {{if and (eq $scope "*") .Access.UsageHistory}}checked{{end}}>允许查看账号 Token 历史（仅全部对话）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=terminals value=commands {{if and $scope .Access.TerminalCommands}}checked{{end}}>允许查看后台命令（参数可能含敏感信息）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=terminate value=allow {{if and $scope .Access.TerminalCommands .Access.TerminalStop}}checked{{end}}>允许停止单个后台任务（需同时允许查看后台命令）</label>{{end}}
+{{if $.Shared}}<label><input type=checkbox name=memory value=manage {{if and (eq $scope "*") .Access.MemoryAdmin}}checked{{end}}>允许修改全局记忆设置（影响此电脑的 Codex 用户配置，仅全部对话）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=schedules value=read {{if and (eq $scope "*") .Access.Schedules}}checked{{end}}>允许查看会话定时任务及提示词（仅全部对话）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=scheduleAdmin value=manage {{if and (eq $scope "*") .Access.Schedules .Access.ScheduleAdmin}}checked{{end}}>允许管理定时任务（需同时允许查看，启用后会自动执行并消耗用量）</label>{{end}}
 <button name=action value=access>保存权限</button></form>

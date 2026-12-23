@@ -1,20 +1,17 @@
 package main
 
-import (
-	"fmt"
-)
-
 type resource struct {
-	Plugin     *pluginInfo   `json:"plugin,omitempty"`
-	Server     *mcpInventory `json:"server,omitempty"`
-	SkillScope string        `json:"skillScope,omitempty"`
-	Version    string        `json:"version,omitempty"`
-	ID         string        `json:"id"`
-	Name       string        `json:"name"`
-	Detail     string        `json:"detail"`
-	Enabled    bool          `json:"enabled"`
-	Options    []string      `json:"options,omitempty"`
-	Default    string        `json:"preferred,omitempty"`
+	Memory     *memoryProfile `json:"memory,omitempty"`
+	Plugin     *pluginInfo    `json:"plugin,omitempty"`
+	Server     *mcpInventory  `json:"server,omitempty"`
+	SkillScope string         `json:"skillScope,omitempty"`
+	Version    string         `json:"version,omitempty"`
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	Detail     string         `json:"detail"`
+	Enabled    bool           `json:"enabled"`
+	Options    []string       `json:"options,omitempty"`
+	Default    string         `json:"preferred,omitempty"`
 }
 type window struct {
 	Used     int   `json:"usedPercent"`
@@ -65,15 +62,6 @@ func (c *rpc) library(kind string) (any, error) {
 			}
 			list = append(list, v)
 		}
-	case "memory":
-		var out struct {
-			V2Ready               bool
-			V2ConsolidatedThreads int
-		}
-		if err := c.call("memory/status", wire{}, &out); err != nil {
-			return nil, err
-		}
-		list = append(list, resource{ID: "memory", Name: "全局记忆", Detail: fmt.Sprintf("已整合 %d 条对话", out.V2ConsolidatedThreads), Enabled: out.V2Ready})
 	case "limits":
 		var out struct {
 			RateLimits struct{ Primary, Secondary *window }

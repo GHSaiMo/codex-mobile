@@ -16,7 +16,7 @@ struct LibraryLinks: View {
         Label("已安装插件", systemImage: "puzzlepiece.extension")
       }
       NavigationLink {
-        LibraryScreen(device: device, kind: "memory")
+        MemorySettings(device: device)
       } label: {
         Label("全局记忆", systemImage: "brain.head.profile")
       }
@@ -50,7 +50,6 @@ struct LibraryScreen: View {
     switch kind {
     case "mcp": return "MCP"
     case "skills": return "技能"
-    case "memory": return "全局记忆"
     case "tasks": return "运行中的对话"
     case "models": return "模型"
     default: return "已安装插件"
@@ -84,6 +83,7 @@ struct LibraryScreen: View {
           prepare: prepareSchedule)
       } else {
         List {
+          if kind == "skills" && search.isEmpty { MemoryLink(device: device) }
           if let error {
             Text(error).foregroundStyle(.secondary)
           } else if kind == "tasks", let taskReport {
