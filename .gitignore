@@ -1,6 +1,5 @@
 # Internal notes, release assets and machine-specific test runs
 private-docs/
-AGENTS.md
 Agent.md
 .codex/
 .agents/

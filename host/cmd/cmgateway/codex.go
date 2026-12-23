@@ -26,6 +26,8 @@ type Overview struct {
 	pid      int
 	endpoint string
 	desktop  bool
+	account  string
+	Scope    string `json:"scope"`
 }
 type Project struct {
 	ID   string `json:"id"`
@@ -36,6 +38,8 @@ type Chat struct {
 	Title   string `json:"title"`
 	Project string `json:"project"`
 	Active  bool   `json:"active"`
+	Updated int64  `json:"updated"`
+	Model   string `json:"model"`
 }
 type rpc struct {
 	ws  *websocket.Conn
@@ -45,7 +49,11 @@ type rpc struct {
 
 func (c *rpc) call(method string, params, result any) error {
 	c.n++
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(8 * time.Second)
+	if method == "plugin/list" {
+		c.ws.SetReadLimit(100 << 20)
+		deadline = time.Now().Add(18 * time.Second)
+	}
 	c.ws.SetWriteDeadline(deadline)
 	c.ws.SetReadDeadline(deadline)
 	if err := c.ws.WriteJSON(map[string]any{"id": c.n, "method": method, "params": params}); err != nil {
@@ -95,7 +103,7 @@ func dial(path string) (*rpc, error) {
 	}
 	ws.SetReadLimit(32 << 20)
 	c := &rpc{ws: ws}
-	e = c.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "codex_mobile", "version": "0.1.0"}, "capabilities": map[string]bool{"experimentalApi": true}}, nil)
+	e = c.call("initialize", map[string]any{"clientInfo": map[string]string{"name": "codex_mobile", "version": "0.2.0"}, "capabilities": map[string]bool{"experimentalApi": true}}, nil)
 	if e == nil {
 		e = ws.WriteJSON(map[string]string{"method": "initialized"})
 	}
@@ -135,22 +143,27 @@ func (g *gateway) overview() Overview {
 			continue
 		}
 		defer c.ws.Close()
-		var projects struct{ Data []Project }
+		var projects struct{ Data []projectRecord }
 		if c.call("project/list", map[string]int{"limit": 80}, &projects) != nil {
 			continue
 		}
 		var threads struct {
 			Data []struct {
-				ID, Name, ProjectID, Preview string
-				Status                       struct{ Type string }
+				ID, Name, ProjectID, Preview, Cwd string
+				UpdatedAt                         int64
+				Model                             string
+				Status                            struct{ Type string }
 			}
 		}
 		if c.call("thread/list", map[string]any{"limit": 40, "currentAccountOnly": true, "archived": false}, &threads) != nil {
 			continue
 		}
+		result.account = c.accountKey()
 		result.Connected = true
 		result.pid, result.endpoint, result.desktop = c.pid, path, path != control
-		result.Projects = append(result.Projects, projects.Data...)
+		for _, p := range projects.Data {
+			result.Projects = append(result.Projects, p.Project)
+		}
 		for _, t := range threads.Data {
 			title := strings.TrimSpace(t.Name)
 			if title == "" {
@@ -162,7 +175,7 @@ func (g *gateway) overview() Overview {
 			if runes := []rune(title); len(runes) > 54 {
 				title = string(runes[:54]) + "…"
 			}
-			result.Chats = append(result.Chats, Chat{t.ID, title, t.ProjectID, t.Status.Type == "active"})
+			result.Chats = append(result.Chats, Chat{t.ID, title, projectID(t.ProjectID, t.Cwd, projects.Data), t.Status.Type == "active", t.UpdatedAt, t.Model})
 		}
 		break
 	}

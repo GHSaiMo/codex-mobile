@@ -1,6 +1,6 @@
 # Third-party notices
 
-The camera scanner in [Scanner.swift](ios/CodexMobile/Scanner.swift) includes work from Multigravity. Its [original MIT notice](ios/Multigravity-LICENSE.txt) is included with the iOS sources.
+The SwiftUI interface, [glass compatibility helpers](ios/CodexMobile/LiquidGlassCompat.swift) and [camera scanner](ios/CodexMobile/Scanner.swift) include work adapted from Multigravity. Its [original MIT notice](ios/Multigravity-LICENSE.txt) is included with the iOS sources.
 
 The following licenses correspond to the Go dependencies in [host/go.mod](host/go.mod).
 

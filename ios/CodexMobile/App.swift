@@ -4,7 +4,7 @@ import SwiftUI
 import Vision
 
 @main struct MobileApp: App {
-  var body: some Scene { WindowGroup { MainView().tint(.indigo) } }
+  var body: some Scene { WindowGroup { MainView().tint(.accentColor) } }
 }
 
 struct MainView: View {
@@ -16,22 +16,39 @@ struct MainView: View {
   @State private var scanning = false
   @State private var settings = false
   @State private var disconnect = false
-  @State private var selected: String?
+  @State private var path: [Snapshot.Chat] = []
+  @State private var create = false
   @Environment(\.scenePhase) var phase
   var body: some View {
-    NavigationStack {
+    NavigationStack(path: $path) {
       Group {
-        if let peer { dashboard(peer) } else { welcome }
+        if let peer {
+          HomeView(
+            device: peer, snapshot: snapshot, error: message, open: { path.append($0) },
+            refresh: refresh)
+        } else {
+          welcome
+        }
       }
-      .navigationTitle(peer == nil ? "" : "对话")
+      .navigationTitle(peer == nil ? "" : "Codex Mobile")
+      .navigationDestination(for: Snapshot.Chat.self) { chat in
+        if let peer { ChatScreen(peer, chat, full: snapshot?.full == true) }
+      }
       .toolbar {
         if peer != nil {
-          ToolbarItem(placement: .topBarTrailing) {
+          ToolbarItem(placement: .topBarLeading) {
             Button {
               settings = true
             } label: {
-              Image(systemName: "gearshape")
+              Image(systemName: "gearshape").foregroundStyle(Color.indigo)
             }.accessibilityLabel("连接设置")
+          }
+          ToolbarItem(placement: .topBarTrailing) {
+            Button {
+              create = true
+            } label: {
+              Image(systemName: "plus").foregroundStyle(Color.indigo)
+            }.accessibilityLabel("新建对话")
           }
         }
       }
@@ -40,7 +57,7 @@ struct MainView: View {
       guard phase == .active else { return }
       while !Task.isCancelled {
         await refresh()
-        try? await Task.sleep(for: .seconds(12))
+        try? await Task.sleep(for: .seconds(6))
       }
     }
     .fullScreenCover(isPresented: $scanning) {
@@ -49,14 +66,27 @@ struct MainView: View {
         Task { await pair(text) }
       }
     }
+    .sheet(isPresented: $create) {
+      if let peer, let snapshot {
+        NewChat(device: peer, snapshot: snapshot) { item in
+          create = false
+          path.append(item)
+          Task { await refresh() }
+        }
+      }
+    }
     .sheet(isPresented: $settings) {
       NavigationStack {
         Form {
           if let peer {
+            if snapshot?.full == true { LibraryLinks(device: peer) }
             Section("已配对的 Mac") {
               LabeledContent("主机", value: peer.name)
               LabeledContent("地址", value: peer.host.addresses.first ?? "")
-              LabeledContent("访问范围", value: "只读")
+              LabeledContent(
+                "访问范围",
+                value: snapshot?.full == true
+                  ? "全部对话" : (snapshot?.scope ?? "").isEmpty ? "仅概览" : "指定对话")
             }
             Section("证书指纹") {
               Text(peer.host.pin).font(.caption.monospaced()).textSelection(.enabled)
@@ -81,7 +111,7 @@ struct MainView: View {
               peer = nil
               snapshot = nil
               stamp = nil
-              selected = nil
+              path = []
               message = nil
             }
           }
@@ -104,7 +134,7 @@ struct MainView: View {
         }.accessibilityHidden(true)
         VStack(spacing: 10) {
           Text("Codex Mobile").font(.largeTitle.bold())
-          Text("在 iPhone 上查看 Mac 的项目和对话").foregroundStyle(.secondary)
+          Text("在 iPhone 上继续 Mac 的 Codex 对话").foregroundStyle(.secondary)
         }
         VStack(alignment: .leading, spacing: 15) {
           Label("在 Mac 打开 Codex Mobile Gateway", systemImage: "laptopcomputer")
@@ -132,77 +162,6 @@ struct MainView: View {
         Text("一次性配对码 · 设备授权保存在钥匙串").font(.footnote).foregroundStyle(.secondary)
       }.padding(24).padding(.top, 12)
     }.background(Color(uiColor: .systemGroupedBackground))
-  }
-  private func dashboard(_ device: Device) -> some View {
-    let online = snapshot?.connected == true && message == nil
-    let rows = snapshot?.chats.filter { selected == nil || $0.project == selected } ?? []
-    return List {
-      Section {
-        HStack(spacing: 14) {
-          Image(systemName: "desktopcomputer").font(.title2).foregroundStyle(.indigo)
-          VStack(alignment: .leading, spacing: 3) {
-            Text(device.name).font(.headline)
-            HStack(spacing: 6) {
-              Circle().fill(online ? Color.green : .orange).frame(width: 7, height: 7)
-              Text(
-                message != nil ? "网关离线" : snapshot == nil ? "连接中" : online ? "已连接共享服务" : "等待共享桌面"
-              )
-              .font(.caption).foregroundStyle(.secondary)
-            }
-          }
-          Spacer()
-          Button {
-            Task { await refresh() }
-          } label: {
-            Image(systemName: "arrow.clockwise")
-          }.buttonStyle(.borderless).accessibilityLabel("刷新")
-        }.padding(.vertical, 6)
-        if let message {
-          Text(message).font(.footnote).foregroundStyle(.orange)
-        } else if let snapshot, !snapshot.connected {
-          Text("网关已在线，请在 Mac 上启动共享桌面。").font(.footnote).foregroundStyle(.secondary)
-        }
-      }
-      if let snapshot {
-        Section("项目") {
-          filterRow(nil, "全部对话", snapshot.chats.count)
-          ForEach(snapshot.projects) { p in
-            filterRow(p.id, p.name, snapshot.chats.filter { $0.project == p.id }.count)
-          }
-        }
-        Section {
-          if rows.isEmpty { Text("暂无可显示的对话").foregroundStyle(.secondary) }
-          ForEach(rows) { item in
-            HStack(spacing: 11) {
-              Image(systemName: "bubble.left").foregroundStyle(.secondary)
-              Text(item.title).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-              if item.active && online {
-                Text("工作中").font(.caption.weight(.medium)).foregroundStyle(.blue).padding(
-                  .horizontal, 8
-                ).padding(.vertical, 4).background(.blue.opacity(0.1), in: Capsule())
-              }
-            }.padding(.vertical, 5)
-          }
-        } header: {
-          Text("最近对话")
-        } footer: {
-          if let stamp { Text("只读预览 · 更新于 \(stamp.formatted(date:.omitted,time:.standard))") }
-        }
-      }
-    }.refreshable { await refresh() }
-  }
-  private func filterRow(_ id: String?, _ title: String, _ n: Int) -> some View {
-    Button {
-      selected = id
-    } label: {
-      HStack {
-        Image(systemName: id == nil ? "tray.full" : "folder").foregroundStyle(.indigo)
-        Text(title).foregroundStyle(.primary)
-        Spacer()
-        Text("\(n)").foregroundStyle(.secondary).monospacedDigit()
-        if selected == id { Image(systemName: "checkmark").foregroundStyle(.indigo) }
-      }
-    }.tint(.primary)
   }
   @MainActor private func pair(_ text: String) async {
     guard !pairing else { return }
@@ -242,7 +201,7 @@ struct MainView: View {
         Keychain.clear()
         peer = nil
         snapshot = nil
-        selected = nil
+        path = []
       }
       message = error.localizedDescription
     }

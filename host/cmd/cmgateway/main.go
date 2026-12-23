@@ -25,7 +25,7 @@ import (
 var page string
 var panel = template.Must(template.New("gateway").Parse(page))
 
-const port = "47357"
+var port = "47357"
 
 type localNets struct{ net.Listener }
 
@@ -98,6 +98,11 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 			g.mu.Lock()
 			g.offer = grant{}
 			g.mu.Unlock()
+		case "access":
+			if g.setAccess(r.PostFormValue("id"), r.PostFormValue("scope")) != nil {
+				http.Error(w, "请刷新后重新选择已连接的桌面对话", 409)
+				return
+			}
 		case "drop":
 			if g.revoke(r.PostFormValue("id")) != nil {
 				w.WriteHeader(500)
@@ -130,7 +135,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "Note": g.note, "Waiting": g.switching})
+	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Chats": ov.Chats, "Shared": ov.desktop && ov.account != "", "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "Note": g.note, "Waiting": g.switching})
 }
 func server(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 28 * time.Second, MaxHeaderBytes: 4096}

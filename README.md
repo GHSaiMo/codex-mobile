@@ -4,7 +4,7 @@
 
 An experimental, unofficial iPhone companion for Codex on macOS. Pair with your Mac over a trusted local network to see projects, recent conversations and which conversations are running.
 
-**Version 0.1 is read-only.** The iPhone app shows a title or short preview. Full transcripts, message sending, interruption, and approvals are outside this version.
+**Version 0.2** adds paged conversation history, live output, sending, steering an active turn and interrupting it. Pairing grants overview access by default. A separate permission on the Mac enables chat control. Approvals stay on the desktop.
 
 ## How it works
 
@@ -44,10 +44,25 @@ open ios/CodexMobile.xcodeproj
 
 Run the `CodexMobile` scheme. Put both devices on the same private IPv4 subnet. In the Mac panel choose **生成配对码** and on the iPhone choose **扫码配对**. Allow local network access. Use the camera or select the image from Photos. The invitation expires after five minutes or the first successful pairing.
 
+### 4. Grant conversation access
+
+Open **已配对设备** in the local panel. Select the device’s permission and choose **保存权限**. Refresh the phone.
+
+| Permission | Access |
+| --- | --- |
+| 仅概览 | Project and chat metadata, including titles or short previews. This is also the default for previous pairings. |
+| 仅控制 · … | Overview plus history and control of the selected conversation in the signed-in account. |
+| 对话控制 · 全部 | All accessible conversations in the account, new project chats, model selection, quota, MCP tools, skills, local plugins and memory status. |
+
+**Only grant control to a trusted device.** A message can cause Codex to run commands, call tools or edit files under the conversation’s current permissions. Restricting control to one chat does not sandbox its tools. The phone can see sensitive content in messages. Choose **仅概览** to withdraw control, or **撤销访问** to unpair.
+
+Open a conversation and use the arrow to send. While it is running, enter text to steer the active turn or tap the red square to interrupt. Both operations target the turn displayed on the device. If delivery is uncertain, check the latest messages before sending again. Tap the title for the outline and search or scroll to the top to load earlier turns.
+
 ## Privacy and limitations
 
 - A paired device can read project names, conversation titles or the first line of a preview, and activity status. Keep the QR code, panel URL and `~/.codex-mobile` private. Revoke a device with **撤销访问** in the panel.
-- The app refreshes approximately every 12 seconds in the foreground. A conversation without a project ID may appear only under **全部对话**.
+- The foreground list refreshes about every six seconds. The open chat uses a separate event stream and refreshes its recent history on reconnect. The initial list contains up to 40 recent chats and 80 projects. If the desktop omits a project ID, the gateway uses the longest unambiguous matching project root.
+- History includes text, attachment placeholders and selected activity summaries. Raw tool outputs, internal reasoning, approvals and scheduling controls are excluded. Memory status does not expose memory contents.
 - The gateway targets local networks. There is no internet relay. Address or certificate changes may require re-pairing.
 - Desktop launch behavior depends on the installed ChatGPT build. The panel distinguishes a shared desktop endpoint from a standalone daemon. The latter alone cannot establish which process owns an active conversation.
 
@@ -62,4 +77,4 @@ This preserves local pairing data. To enable it again, run `launchctl enable "gu
 
 ## License
 
-[MIT](LICENSE). The scanner adapts code from [Multigravity](ios/Multigravity-LICENSE.txt). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licenses.
+[MIT](LICENSE). The native interface and scanner adapt code from [Multigravity](ios/Multigravity-LICENSE.txt). See [third-party notices](THIRD_PARTY_NOTICES.md) for dependency licenses.

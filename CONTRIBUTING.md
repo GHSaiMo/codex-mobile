@@ -2,10 +2,12 @@
 
 ## Layout
 
-- [host/cmd/cmgateway](host/cmd/cmgateway) provides pairing, the local management page and read-only Codex queries.
+- [host/cmd/cmgateway](host/cmd/cmgateway) provides pairing, the local management page, scoped App Server requests and live events.
 - [host/cmd/desktop](host/cmd/desktop) bridges the desktop's standard I/O to a user-only Unix socket.
 - [host/cmd/panel](host/cmd/panel) opens the local control page.
 - [ios/CodexMobile](ios/CodexMobile) contains the SwiftUI app, QR scanner, pinned network client and Keychain storage.
+
+Read the [native interface and testing guidelines](AGENTS.md) before changing the client.
 
 ## Local checks
 
@@ -25,6 +27,8 @@ xcodebuild -project ios/CodexMobile.xcodeproj -scheme CodexMobile \
 ```
 
 For a device, use [local signing overrides](ios/Local.xcconfig.example). The optional signed-in profile test is skipped by default. Setting `CM_TEST_SIGNED_IN_GUI=yes` launches a second desktop profile that uses the current account. It requires an installed gateway and a compatible desktop app.
+
+To check same-turn operation on a compatible desktop, use a disposable conversation and a paired test simulator. Grant access to that conversation only. Start a harmless wait from the desktop, steer it from the phone and compare the turn ID and final answer. In a separate turn check reconnect and interrupt. Also verify pagination, incremental text and withdrawal of access. Keep the evidence local.
 
 ## Before sharing
 

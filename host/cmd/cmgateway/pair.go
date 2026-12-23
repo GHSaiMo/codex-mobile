@@ -29,6 +29,7 @@ import (
 
 type device struct {
 	ID, Name, Digest string
+	Access           access
 	Created          time.Time
 }
 type grant struct {
@@ -45,6 +46,8 @@ type gateway struct {
 	launchID                  uint64
 	note                      string
 	counter                   sync.Mutex
+	actions                   sync.Mutex
+	requests                  map[string]time.Time
 	cached                    Overview
 	updated                   time.Time
 }
@@ -158,7 +161,7 @@ func (g *gateway) pair(code, name string) (string, string, error) {
 		return "", "", errors.New("invalid name")
 	}
 	tok := random(32)
-	peer := device{random(12), name, digest([]byte(tok)), time.Now()}
+	peer := device{ID: random(12), Name: name, Digest: digest([]byte(tok)), Created: time.Now()}
 	if e := g.persist(append(g.peers, peer)); e != nil {
 		return "", "", e
 	}
@@ -229,10 +232,14 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(401)
 			return
 		}
+		a := g.access(id)
+		if ov.desktop && ov.account == a.Account {
+			ov.Scope = a.Scope
+		}
 		jsonOut(w, ov)
-		g.mu.Lock()
-		g.last[id] = time.Now()
-		g.mu.Unlock()
+		g.stamp(id)
+	case "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library":
+		g.conversations(w, r, id)
 	case "DELETE /v1/device":
 		if err := g.revoke(id); err != nil {
 			w.WriteHeader(500)

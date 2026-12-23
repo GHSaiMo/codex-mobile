@@ -1,0 +1,357 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type wire map[string]any
+type entry struct {
+	ID     string `json:"id"`
+	Role   string `json:"role"`
+	Text   string `json:"text"`
+	Status string `json:"status,omitempty"`
+}
+type turn struct {
+	ID        string  `json:"id"`
+	Status    string  `json:"status"`
+	StartedAt int64   `json:"startedAt"`
+	Items     []entry `json:"items"`
+}
+type history struct {
+	Turns  []turn `json:"turns"`
+	Cursor string `json:"cursor"`
+}
+type rawTurn struct {
+	ID, Status string
+	StartedAt  int64
+	Items      []json.RawMessage
+	Error      *struct{ Message string }
+}
+
+func display(raw json.RawMessage) (entry, bool) {
+	var it struct {
+		ID, Type, Text, Status, Tool, Server, Name, Query, Phase string
+		Content                                                  json.RawMessage
+		Changes                                                  []json.RawMessage
+	}
+	if json.Unmarshal(raw, &it) != nil || it.ID == "" {
+		return entry{}, false
+	}
+	e := entry{ID: it.ID, Role: "activity", Status: it.Status}
+	switch it.Type {
+	case "userMessage":
+		var parts []struct{ Type, Text, Name string }
+		if json.Unmarshal(it.Content, &parts) != nil {
+			return entry{}, false
+		}
+		var lines []string
+		for _, p := range parts {
+			switch p.Type {
+			case "text":
+				lines = append(lines, p.Text)
+			case "skill", "mention":
+				lines = append(lines, p.Name)
+			case "image", "localImage":
+				lines = append(lines, "[图片]")
+			case "audio", "localAudio":
+				lines = append(lines, "[音频]")
+			}
+		}
+		e.Role = "user"
+		e.Text = strings.Join(lines, "\n")
+	case "agentMessage":
+		e.Role = "assistant"
+		e.Text = it.Text
+	case "plan":
+		e.Role = "plan"
+		e.Text = it.Text
+	case "commandExecution":
+		e.Text = "运行命令"
+	case "webSearch":
+		e.Text = "搜索网页"
+	case "fileChange":
+		e.Text = fmt.Sprintf("修改 %d 个文件", len(it.Changes))
+	case "mcpToolCall":
+		e.Text = it.Server + " · " + it.Tool
+	case "dynamicToolCall":
+		e.Text = it.Tool
+	case "contextCompaction":
+		e.Text = "压缩上下文"
+	case "collabAgentToolCall", "subAgentActivity":
+		e.Text = "子代理任务"
+	default:
+		return entry{}, false
+	}
+	return e, e.Text != ""
+}
+func (t rawTurn) view() turn {
+	v := turn{ID: t.ID, Status: t.Status, StartedAt: t.StartedAt, Items: []entry{}}
+	for _, it := range t.Items {
+		if e, ok := display(it); ok {
+			v.Items = append(v.Items, e)
+		}
+	}
+	if t.Error != nil {
+		v.Items = append(v.Items, entry{ID: t.ID + "-error", Role: "error", Text: "本轮执行失败，请在电脑上查看详情。"})
+	}
+	return v
+}
+func (c *rpc) history(id, cursor string) (history, error) {
+	if len(cursor) > 4096 {
+		return history{}, errInput
+	}
+	p := wire{"threadId": id, "limit": 12, "itemsView": "full", "sortDirection": "desc", "deferImages": true}
+	if cursor != "" {
+		p["cursor"] = cursor
+	}
+	var page struct {
+		Data       []rawTurn
+		NextCursor string
+	}
+	if err := c.call("thread/turns/list", p, &page); err != nil {
+		return history{}, err
+	}
+	h := history{Turns: []turn{}, Cursor: page.NextCursor}
+	for i := len(page.Data) - 1; i >= 0; i-- {
+		h.Turns = append(h.Turns, page.Data[i].view())
+	}
+	return h, nil
+}
+func (c *rpc) resume(tid string) error {
+	var res struct{ Thread struct{ ID string } }
+	if err := c.call("thread/resume", wire{"threadId": tid, "excludeTurns": true}, &res); err != nil {
+		return err
+	}
+	if res.Thread.ID != tid {
+		return errChanged
+	}
+	return nil
+}
+
+type action struct {
+	Kind, Thread, Turn, RequestID, Text, Model, Effort, Project string
+}
+type response struct {
+	Thread string `json:"thread"`
+	Turn   string `json:"turn"`
+}
+
+func (a action) validate() error {
+	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
+		return errInput
+	}
+	switch a.Kind {
+	case "interrupt", "steer":
+		if a.Turn == "" || a.Thread == "" || a.Model != "" || a.Effort != "" {
+			return errInput
+		}
+	case "start":
+		if a.Thread == "" {
+			return errInput
+		}
+	case "create":
+		if a.Thread != "" || a.Turn != "" || a.Project == "" {
+			return errInput
+		}
+	default:
+		return errInput
+	}
+	if a.Kind != "interrupt" && strings.TrimSpace(a.Text) == "" {
+		return errInput
+	}
+	switch a.Effort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+	default:
+		return errInput
+	}
+	return nil
+}
+func (a action) check(current rawTurn) error {
+	if current.ID != a.Turn {
+		return errChanged
+	}
+	live := current.Status == "inProgress"
+	if live != (a.Kind == "steer" || a.Kind == "interrupt") {
+		return errChanged
+	}
+	return nil
+}
+
+// Do not retry a mutation after a timeout. A client-generated ID also guards
+// against a second submission of the same request during connection recovery.
+func (g *gateway) claim(key string) bool {
+	now := time.Now()
+	if g.requests == nil {
+		g.requests = map[string]time.Time{}
+	}
+	for id, t := range g.requests {
+		if now.After(t) {
+			delete(g.requests, id)
+		}
+	}
+	if _, seen := g.requests[key]; seen || len(g.requests) > 4096 {
+		return false
+	}
+	g.requests[key] = now.Add(15 * time.Minute)
+	return true
+}
+func (g *gateway) mutate(device string, a access, req action) (response, error) {
+	var reply response
+	if err := req.validate(); err != nil {
+		return reply, err
+	}
+	g.actions.Lock()
+	defer g.actions.Unlock()
+	if g.access(device) != a || !a.permits(req.Thread) {
+		return reply, errDenied
+	}
+	c, err := g.connected(a, req.Thread)
+	if err != nil {
+		return reply, err
+	}
+	defer c.ws.Close()
+	if !g.claim(req.RequestID) {
+		return reply, errChanged
+	}
+	if req.Kind == "create" {
+		var ps struct{ Data []projectRecord }
+		if err = c.call("project/list", wire{"limit": 80}, &ps); err != nil {
+			return reply, err
+		}
+		var cwd string
+		for _, p := range ps.Data {
+			if p.ID == req.Project && len(p.Roots) > 0 {
+				cwd = p.Roots[0].Path
+			}
+		}
+		if cwd == "" || g.access(device) != a {
+			return reply, errDenied
+		}
+		var created struct{ Thread struct{ ID string } }
+		if err = c.call("thread/start", wire{"projectId": req.Project, "cwd": cwd}, &created); err != nil {
+			return reply, err
+		}
+		if created.Thread.ID == "" {
+			return reply, errChanged
+		}
+		req.Thread = created.Thread.ID
+	} else {
+		if err = c.resume(req.Thread); err != nil {
+			return reply, err
+		}
+		var latest struct{ Data []rawTurn }
+		if err = c.call("thread/turns/list", wire{"threadId": req.Thread, "itemsView": "notLoaded", "limit": 1, "sortDirection": "desc"}, &latest); err != nil {
+			return reply, err
+		}
+		var current rawTurn
+		if len(latest.Data) > 0 {
+			current = latest.Data[0]
+		}
+		if err = req.check(current); err != nil {
+			return reply, err
+		}
+	}
+	if g.access(device) != a {
+		return reply, errDenied
+	}
+	reply.Thread = req.Thread
+	defer g.invalidate()
+	if req.Kind == "interrupt" {
+		reply.Turn = req.Turn
+		return reply, c.call("turn/interrupt", wire{"threadId": req.Thread, "turnId": req.Turn}, nil)
+	}
+	params := wire{"threadId": req.Thread, "clientUserMessageId": req.RequestID, "input": []wire{{"type": "text", "text": req.Text}}}
+	if req.Kind == "steer" {
+		params["expectedTurnId"] = req.Turn
+		var confirmation struct{ TurnID string }
+		if err = c.call("turn/steer", params, &confirmation); err != nil {
+			return reply, err
+		}
+		if confirmation.TurnID != req.Turn {
+			return reply, errChanged
+		}
+		reply.Turn = confirmation.TurnID
+		return reply, nil
+	}
+	if req.Model != "" {
+		params["model"] = req.Model
+	}
+	if req.Effort != "" {
+		params["effort"] = req.Effort
+	}
+	var started struct{ Turn struct{ ID string } }
+	if err = c.call("turn/start", params, &started); err != nil {
+		return reply, err
+	}
+	reply.Turn = started.Turn.ID
+	if reply.Turn == "" {
+		return reply, errors.New("missing turn receipt")
+	}
+	return reply, nil
+}
+func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device string) {
+	a := g.access(device)
+	if a.Scope == "" {
+		fail(w, errDenied)
+		return
+	}
+	if r.URL.Path == "/v1/action" {
+		var act action
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96<<10))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&act) != nil {
+			fail(w, errInput)
+			return
+		}
+		result, err := g.mutate(device, a, act)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		g.stamp(device)
+		jsonOut(w, result)
+		return
+	}
+	id := r.URL.Query().Get("thread")
+	if r.URL.Path == "/v1/library" {
+		id = ""
+	} else if id == "" {
+		fail(w, errInput)
+		return
+	}
+	c, err := g.connected(a, id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer c.ws.Close()
+	if g.access(device) != a {
+		fail(w, errDenied)
+		return
+	}
+	g.stamp(device)
+	if r.URL.Path == "/v1/events" {
+		g.events(w, r, c, device, a, id)
+		return
+	}
+	var value any
+	if r.URL.Path == "/v1/library" {
+		value, err = c.library(r.URL.Query().Get("kind"))
+	} else {
+		value, err = c.history(id, r.URL.Query().Get("cursor"))
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if g.access(device) != a {
+		fail(w, errDenied)
+		return
+	}
+	jsonOut(w, value)
+}

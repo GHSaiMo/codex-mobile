@@ -3,9 +3,13 @@ import Foundation
 import Security
 
 enum LinkFailure: LocalizedError {
-  case code, expired, revoked, offline, keychain, certificate
+  case code, expired, revoked, offline, keychain, certificate, denied, changed, rejected, unknown
   var errorDescription: String? {
     switch self {
+    case .denied: return "请在 Mac 网关的已配对设备中授权此对话。"
+    case .changed: return "电脑端的任务已变化，请核对最新消息后再操作。"
+    case .rejected: return "Codex 暂时无法完成操作，请检查电脑端的服务和权限。"
+    case .unknown: return "没有收到回执。请先核对对话，避免重复发送。"
     case .code: return "请扫描 Codex Mobile 网关生成的二维码。"
     case .expired: return "二维码已过期或已使用，请在 Mac 上重新生成。"
     case .revoked: return "这台 iPhone 的授权已撤销，请重新配对。"
@@ -50,14 +54,19 @@ struct Device: Codable {
 }
 struct Snapshot: Codable {
   struct Project: Codable, Identifiable { let id, name: String }
-  struct Chat: Codable, Identifiable {
+  struct Chat: Codable, Identifiable, Hashable {
     let id, title, project: String
     let active: Bool
+    let updated: Int?
+    let model: String?
   }
   let host: String
   let connected: Bool
   let projects: [Project]
   let chats: [Chat]
+  let scope: String?
+  var full: Bool { scope == "*" }
+  func permits(_ chat: Chat) -> Bool { full || scope == chat.id }
 }
 enum Keychain {
   private static let query: [CFString: Any] = [
@@ -110,6 +119,13 @@ private final class PinnedSession: NSObject, URLSessionTaskDelegate, @unchecked 
   }
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
+    didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    urlSession(session, didReceive: challenge, completionHandler: completionHandler)
+  }
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
     willPerformHTTPRedirection response: HTTPURLResponse,
     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
   ) {
@@ -124,8 +140,8 @@ enum API {
     for address in mac.addresses where Host.lan(address) {
       try Task.checkCancellation()
       let config = URLSessionConfiguration.ephemeral
-      config.timeoutIntervalForRequest = 7
-      config.timeoutIntervalForResource = 16
+      config.timeoutIntervalForRequest = 20
+      config.timeoutIntervalForResource = 25
       config.urlCache = nil
       config.httpShouldSetCookies = false
       config.urlCredentialStorage = nil
@@ -141,13 +157,18 @@ enum API {
       if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
       do {
         let (data, response) = try await session.data(for: req)
-        switch (response as? HTTPURLResponse)?.statusCode {
+        switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
         case 200, 204: return (data, address)
         case 410: throw LinkFailure.expired
         case 401: throw LinkFailure.revoked
-        default: continue
+        case 403: throw LinkFailure.denied
+        case 409: throw LinkFailure.changed
+        case 400, 404, 422: throw LinkFailure.rejected
+        case 500...599: throw method == "POST" ? LinkFailure.unknown : LinkFailure.rejected
+        default: throw LinkFailure.rejected
         }
       } catch let err as URLError {
+        if method == "POST" && path == "action" { throw LinkFailure.unknown }
         if [.serverCertificateUntrusted, .secureConnectionFailed, .cancelled].contains(err.code) {
           certError = true
         }
@@ -170,5 +191,45 @@ enum API {
   }
   static func remove(_ peer: Device) async throws {
     _ = try await call(peer.host, path: "device", method: "DELETE", token: peer.token)
+  }
+}
+
+extension API {
+  @MainActor static func events(_ device: Device, _ id: String, receive: (ChatEvent) async -> Void)
+    async throws
+  {
+    let endpoint = path("events", ["thread": id])
+    let mac = device.host
+    for address in mac.addresses where Host.lan(address) {
+      try Task.checkCancellation()
+      let config = URLSessionConfiguration.ephemeral
+      config.timeoutIntervalForRequest = 28
+      config.timeoutIntervalForResource = 300
+      config.urlCache = nil
+      config.httpShouldSetCookies = false
+      config.urlCredentialStorage = nil
+      config.tlsMinimumSupportedProtocolVersion = .TLSv13
+      let pinDelegate = PinnedSession(mac.pin)
+      let session = URLSession(configuration: config, delegate: pinDelegate, delegateQueue: nil)
+      defer { session.invalidateAndCancel() }
+      guard let u = URL(string: "https://\(address):\(mac.port)/v1/\(endpoint)") else { continue }
+      var req = URLRequest(url: u)
+      req.setValue("Bearer " + device.token, forHTTPHeaderField: "Authorization")
+      do {
+        let (bytes, res) = try await session.bytes(for: req, delegate: pinDelegate)
+        switch (res as? HTTPURLResponse)?.statusCode {
+        case 200: break
+        case 401: throw LinkFailure.revoked
+        case 403: throw LinkFailure.denied
+        default: throw LinkFailure.rejected
+        }
+        for try await line in bytes.lines {
+          try Task.checkCancellation()
+          await receive(try JSONDecoder().decode(ChatEvent.self, from: Data(line.utf8)))
+        }
+        return
+      } catch is URLError { continue }
+    }
+    throw LinkFailure.offline
   }
 }

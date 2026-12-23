@@ -94,3 +94,24 @@ func TestSignedInProfile(t *testing.T) {
 		t.Error("desktop tools unavailable")
 	}
 }
+
+func TestCurrentProjectReadOnly(t *testing.T) {
+	if os.Getenv("CM_TEST_CURRENT_PROJECT") != "yes" || os.Getenv("CODEX_THREAD_ID") == "" {
+		t.Skip("requires a current desktop project")
+	}
+	home, _ := os.UserHomeDir()
+	cwd, _ := os.Getwd()
+	g := gateway{dir: filepath.Join(home, ".codex-mobile")}
+	ov := g.overview()
+	for _, chat := range ov.Chats {
+		if chat.ID != os.Getenv("CODEX_THREAD_ID") {
+			continue
+		}
+		for _, p := range ov.Projects {
+			if p.ID == chat.Project && p.Name == filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(cwd)))) {
+				return
+			}
+		}
+	}
+	t.Fatal("current thread is not attached to the expected project")
+}
