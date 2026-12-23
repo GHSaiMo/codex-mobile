@@ -134,7 +134,10 @@ func (c *rpc) resume(tid string) error {
 }
 
 type action struct {
+	Skills                                                      []string
+	Schedule                                                    *suggestion
 	Kind, Thread, Turn, RequestID, Text, Model, Effort, Project string
+	Entry, Version                                              string
 }
 type response struct {
 	Thread string `json:"thread"`
@@ -143,6 +146,34 @@ type response struct {
 
 func (a action) validate() error {
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
+		return errInput
+	}
+	if len(a.Skills) > 0 {
+		if len(a.Skills) > 8 || (a.Kind != "start" && a.Kind != "steer" && a.Kind != "enqueue") {
+			return errInput
+		}
+		for _, key := range a.Skills {
+			if len(key) != 64 {
+				return errInput
+			}
+		}
+	}
+	if a.Schedule != nil || a.Kind == "schedule" {
+		if a.Schedule == nil || a.Kind != "schedule" || a.Thread == "" || a.Turn != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Schedule.rule() == "" || strings.TrimSpace(a.Schedule.Name) == "" || len(a.Schedule.Name) > 160 || strings.TrimSpace(a.Text) == "" || len(a.Text) > 16000 {
+			return errInput
+		}
+		return nil
+	}
+	if a.organize() {
+		if a.Thread == "" || a.Turn != "" || a.Project != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Effort != "" || len(a.Text) > 512 || (a.Kind == "rename") != (strings.TrimSpace(a.Text) != "") {
+			return errInput
+		}
+		return nil
+	}
+	if a.queueChange() {
+		return a.validateQueue()
+	}
+	if a.Entry != "" || a.Version != "" {
 		return errInput
 	}
 	switch a.Kind {
@@ -175,8 +206,11 @@ func (a action) check(current rawTurn) error {
 	if current.ID != a.Turn {
 		return errChanged
 	}
+	if a.Kind == "editQueued" || a.Kind == "deleteQueued" {
+		return nil
+	}
 	live := current.Status == "inProgress"
-	if live != (a.Kind == "steer" || a.Kind == "interrupt") {
+	if live != (a.Kind == "steer" || a.Kind == "interrupt" || a.Kind == "enqueue") {
 		return errChanged
 	}
 	return nil
@@ -210,6 +244,12 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if g.access(device) != a || !a.permits(req.Thread) {
 		return reply, errDenied
 	}
+	if len(req.Skills) > 0 && a.Scope != "*" {
+		return reply, errDenied
+	}
+	if req.organize() {
+		return g.organizeChat(device, a, req)
+	}
 	c, err := g.connected(a, req.Thread)
 	if err != nil {
 		return reply, err
@@ -217,6 +257,19 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	defer c.ws.Close()
 	if !g.claim(req.RequestID) {
 		return reply, errChanged
+	}
+	if req.Kind == "schedule" {
+		return g.propose(c, device, a, req)
+	}
+	var catalog []skill
+	if len(req.Skills) > 0 {
+		if catalog, err = c.skills(req.Thread); err != nil {
+			return reply, err
+		}
+	}
+	input, err := req.input(catalog)
+	if err != nil {
+		return reply, err
 	}
 	if req.Kind == "create" {
 		var ps struct{ Data []projectRecord }
@@ -261,11 +314,14 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	reply.Thread = req.Thread
 	defer g.invalidate()
+	if req.queueChange() {
+		return g.changeQueue(c, device, a, req, input)
+	}
 	if req.Kind == "interrupt" {
 		reply.Turn = req.Turn
 		return reply, c.call("turn/interrupt", wire{"threadId": req.Thread, "turnId": req.Turn}, nil)
 	}
-	params := wire{"threadId": req.Thread, "clientUserMessageId": req.RequestID, "input": []wire{{"type": "text", "text": req.Text}}}
+	params := wire{"threadId": req.Thread, "clientUserMessageId": req.RequestID, "input": input}
 	if req.Kind == "steer" {
 		params["expectedTurnId"] = req.Turn
 		var confirmation struct{ TurnID string }
@@ -318,8 +374,14 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	id := r.URL.Query().Get("thread")
-	if r.URL.Path == "/v1/library" {
-		id = ""
+	if r.URL.Path == "/v1/library" || r.URL.Path == "/v1/threads" {
+		if a.Scope != "*" {
+			fail(w, errDenied)
+			return
+		}
+		if r.URL.Path != "/v1/library" || r.URL.Query().Get("kind") != "skills" {
+			id = ""
+		}
 	} else if id == "" {
 		fail(w, errInput)
 		return
@@ -341,7 +403,25 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	var value any
 	if r.URL.Path == "/v1/library" {
-		value, err = c.library(r.URL.Query().Get("kind"))
+		if id != "" {
+			value, err = c.skillList(id)
+		} else if r.URL.Query().Get("kind") == "scheduling" {
+			value, err = c.scheduling()
+		} else {
+			value, err = c.library(r.URL.Query().Get("kind"))
+		}
+	} else if r.URL.Path == "/v1/threads" {
+		query := r.URL.Query()
+		ov := g.overview()
+		if ov.pid != c.pid || ov.account != a.Account {
+			fail(w, errDenied)
+			return
+		}
+		value, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
+	} else if r.URL.Path == "/v1/queue" {
+		value, err = c.queue(id)
+	} else if r.URL.Path == "/v1/details" {
+		value, err = c.details(id, a.Scope == "*")
 	} else {
 		value, err = c.history(id, r.URL.Query().Get("cursor"))
 	}

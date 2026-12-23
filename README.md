@@ -52,17 +52,26 @@ Open **已配对设备** in the local panel. Select the device’s permission an
 | --- | --- |
 | 仅概览 | Project and chat metadata, including titles or short previews. This is also the default for previous pairings. |
 | 仅控制 · … | Overview plus history and control of the selected conversation in the signed-in account. |
-| 对话控制 · 全部 | All accessible conversations in the account, new project chats, model selection, quota, MCP tools, skills, local plugins and memory status. |
+| 对话控制 · 全部 | All accessible conversations in the account, new project chats, full-text search, renaming, archiving, restore, model selection, quota, MCP tools, skills, installed plugins, selected memory summaries and scheduling proposals. |
 
 **Only grant control to a trusted device.** A message can cause Codex to run commands, call tools or edit files under the conversation’s current permissions. Restricting control to one chat does not sandbox its tools. The phone can see sensitive content in messages. Choose **仅概览** to withdraw control, or **撤销访问** to unpair.
 
 Open a conversation and use the arrow to send. While it is running, enter text to steer the active turn or tap the red square to interrupt. Both operations target the turn displayed on the device. If delivery is uncertain, check the latest messages before sending again. Tap the title for the outline and search or scroll to the top to load earlier turns.
 
+### 5. Work with an active conversation
+
+- The curved arrow steers the running turn. **加入队列** submits a separate message for a later turn. The desktop can automatically run it when the current turn ends. Edit a plain-text entry with the pencil or remove it with the cross. Rich entries keep their original attachments and references.
+- Open **更多操作 → 任务与记忆** for the conversation goal and background task counts. With full access, this page can include a memory summary selected for the thread.
+- With full access, tap **技能** to open the tools board. A selected skill appears as a removable chip. The Mac resolves it against the current workspace before sending. The **定时** tab prepares a paused proposal for desktop review on builds that support it. Saving and activation happen on the computer.
+- Search from the conversation list. With full access, the gateway also searches conversation text. Long-press a card to pin it locally or manage it on the desktop. Choose **已归档** from the filter menu to restore a conversation.
+
+See [Gateway and desktop protocol](docs/PROTOCOL.md) for the request map and compatibility boundaries.
+
 ## Privacy and limitations
 
 - A paired device can read project names, conversation titles or the first line of a preview, and activity status. Keep the QR code, panel URL and `~/.codex-mobile` private. Revoke a device with **撤销访问** in the panel.
 - The foreground list refreshes about every six seconds. The open chat uses a separate event stream and refreshes its recent history on reconnect. The initial list contains up to 40 recent chats and 80 projects. If the desktop omits a project ID, the gateway uses the longest unambiguous matching project root.
-- History includes text, attachment placeholders and selected activity summaries. Raw tool outputs, internal reasoning, approvals and scheduling controls are excluded. Memory status does not expose memory contents.
+- History includes text, attachment placeholders and selected activity summaries. The gateway filters out raw tool outputs and internal reasoning. The desktop handles approvals and manages existing schedules. The global memory page displays status only.
 - The gateway targets local networks. There is no internet relay. Address or certificate changes may require re-pairing.
 - Desktop launch behavior depends on the installed ChatGPT build. The panel distinguishes a shared desktop endpoint from a standalone daemon. The latter alone cannot establish which process owns an active conversation.
 

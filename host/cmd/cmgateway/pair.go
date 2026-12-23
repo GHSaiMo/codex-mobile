@@ -236,9 +236,12 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		if ov.desktop && ov.account == a.Account {
 			ov.Scope = a.Scope
 		}
+		if ov.Scope != "*" {
+			ov.Cursor = ""
+		}
 		jsonOut(w, ov)
 		g.stamp(id)
-	case "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library":
+	case "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/queue", "GET /v1/details":
 		g.conversations(w, r, id)
 	case "DELETE /v1/device":
 		if err := g.revoke(id); err != nil {

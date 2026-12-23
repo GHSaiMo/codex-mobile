@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatScreen: View {
   @StateObject private var chat: Conversation
   let full: Bool
+  @State private var showTasks = false
   @State private var jump = false
   @State private var chooseModel = false
   @State private var showSkills = false
@@ -101,14 +102,37 @@ struct ChatScreen: View {
         }.accessibilityLabel("对话导航")
       }
     }
+    .onDisappear {
+      MarkdownBlockCache.shared.clearAll()
+      CodeSyntaxHighlighter.clearCache()
+    }
+    .onChange(of: chat.denied) { _, denied in
+      if denied {
+        jump = false
+        chooseModel = false
+        showTasks = false
+        showSkills = false
+        MarkdownBlockCache.shared.clearAll()
+        CodeSyntaxHighlighter.clearCache()
+      }
+    }
     .task(id: phase) { if phase == .active { await chat.subscribe() } }
+    .task(id: chat.queueRevision) { await chat.refreshQueue() }
+    .sheet(isPresented: $showTasks) { ThreadTasks(chat: chat) }
     .sheet(isPresented: $chooseModel) {
       ModelSelector(device: chat.device, model: $chat.model, effort: $chat.effort)
     }
     .sheet(isPresented: $showSkills) {
       NavigationStack {
-        LibraryScreen(device: chat.device, kind: "skills") { r in chat.draft += "$" + r.name + " " }
-          .toolbar { Button("完成") { showSkills = false } }
+        LibraryScreen(device: chat.device, kind: "skills", thread: chat.chat) { r in
+          if !chat.selectedSkills.contains(where: { $0.id == r.id })
+            && chat.selectedSkills.count < 8
+          {
+            chat.selectedSkills.append(r)
+          }
+          showSkills = false
+        }
+        .toolbar { Button("完成") { showSkills = false } }
       }
     }
   }
@@ -184,12 +208,22 @@ struct ChatScreen: View {
   private var composer: some View {
     VStack(alignment: .leading, spacing: 9) {
       Divider()
+      if let q = chat.queue, !q.items.isEmpty { QueueCard(chat: chat, queue: q) }
       if let error = chat.error {
         Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal)
+      }
+      if chat.live && !chat.draft.isEmpty && chat.queue != nil {
+        HStack(spacing: 14) {
+          Label("排队至下一轮", systemImage: "text.badge.plus")
+          Label("追加到本轮", systemImage: "arrow.turn.up.right")
+        }.font(.caption2).foregroundStyle(.secondary).frame(
+          maxWidth: .infinity, alignment: .trailing
+        ).padding(.horizontal, 18)
       }
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 9) {
           Menu {
+            Button("任务与记忆", systemImage: "list.bullet.clipboard") { showTasks = true }
             Button("对话导航", systemImage: "list.bullet") { jump = true }
             if full { Button("技能", systemImage: "wand.and.stars") { showSkills = true } }
             Button("粘贴", systemImage: "doc.on.clipboard") {
@@ -215,6 +249,15 @@ struct ChatScreen: View {
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(.blue.opacity(0.25)))
           }.disabled(!full || chat.live).accessibilityLabel("选择模型")
           if full {
+            ForEach(chat.selectedSkills) { skill in
+              Button {
+                chat.selectedSkills.removeAll { $0.id == skill.id }
+              } label: {
+                Label(skill.name, systemImage: "xmark.circle.fill").font(.footnote.weight(.medium))
+                  .padding(.horizontal, 10).frame(height: 34).background(
+                    Color.indigo.opacity(0.1), in: Capsule())
+              }.disabled(chat.busy).accessibilityLabel("移除技能 " + skill.name)
+            }
             Button("技能") { showSkills = true }.font(.subheadline.weight(.medium)).foregroundStyle(
               .primary
             ).padding(.horizontal, 12).frame(height: 34).background(
@@ -234,6 +277,20 @@ struct ChatScreen: View {
           )
           .accessibilityIdentifier("chat.composer")
         let expected = chat.current
+        if chat.live && chat.queue != nil
+          && !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+          let draft = chat.draft
+          Button {
+            writing = false
+            Task { await chat.changeQueue("enqueue", expected: expected, text: draft) }
+          } label: {
+            Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(Color.indigo)
+              .frame(width: 42, height: 46).background(
+                Color(uiColor: .secondarySystemBackground), in: Capsule())
+          }.disabled(!chat.streaming || chat.busy).accessibilityLabel("加入队列")
+            .accessibilityHint("当前轮结束后自动发送").accessibilityIdentifier("chat.enqueue")
+        }
         if !chat.live || !chat.draft.isEmpty {
           let kind = chat.live ? "steer" : "start"
           let ready =
@@ -285,7 +342,8 @@ struct TurnBlock: View, Equatable {
             Spacer()
           }.font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
         } else {
-          MessageBubble(item: item)
+          MessageBubble(
+            item: item, streaming: turn.status == "inProgress" && turn.items.last?.id == item.id)
         }
       }
       if turn.status == "inProgress" {
@@ -303,6 +361,7 @@ struct TurnBlock: View, Equatable {
 }
 struct MessageBubble: View {
   let item: ChatItem
+  let streaming: Bool
   var isUser: Bool { item.role == "user" }
   var body: some View {
     HStack(alignment: .bottom, spacing: 0) {
@@ -311,11 +370,7 @@ struct MessageBubble: View {
         if isUser {
           Text(verbatim: item.text)
         } else {
-          Text(
-            (try? AttributedString(
-              markdown: item.text,
-              options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-              ?? AttributedString(item.text))
+          ChatMarkdown(source: item.text, streaming: streaming)
         }
       }.font(isUser ? .system(size: 15.5) : .body).textSelection(.enabled).lineSpacing(3)
         .foregroundStyle(

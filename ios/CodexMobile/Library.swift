@@ -7,12 +7,12 @@ struct LibraryLinks: View {
       NavigationLink {
         LibraryScreen(device: device)
       } label: {
-        Label("MCP 与技能", systemImage: "square.grid.2x2")
+        Label("MCP 与技能 · 工具与任务看板", systemImage: "square.grid.2x2")
       }
       NavigationLink {
         LibraryScreen(device: device, kind: "plugins")
       } label: {
-        Label("本地插件", systemImage: "puzzlepiece.extension")
+        Label("已安装插件", systemImage: "puzzlepiece.extension")
       }
       NavigationLink {
         LibraryScreen(device: device, kind: "memory")
@@ -30,6 +30,7 @@ struct LibraryLinks: View {
 struct LibraryScreen: View {
   let device: Device
   @State var kind = "mcp"
+  var thread: Snapshot.Chat?
   var pick: ((Resource) -> Void)?
   @State private var resources: [Resource]?
   @State private var error: String?
@@ -40,26 +41,47 @@ struct LibraryScreen: View {
     case "mcp": return "MCP"
     case "skills": return "技能"
     case "memory": return "全局记忆"
+    case "tasks": return "运行中的对话"
     case "models": return "模型"
-    default: return "本地插件"
+    default: return "已安装插件"
+    }
+  }
+  var board: Bool { ["mcp", "skills", "plugins", "tasks", "schedule"].contains(kind) }
+  var prompt: String {
+    switch kind {
+    case "mcp": return "搜索 MCP 服务或工具名称"
+    case "skills": return "搜索技能名称或描述"
+    case "plugins": return "搜索插件名称或描述"
+    case "tasks": return "搜索运行中的对话"
+    default: return "搜索"
     }
   }
   var body: some View {
     List {
-      if kind == "mcp" || kind == "skills" {
+      if board {
         Picker("能力", selection: $kind) {
           Text("MCP").tag("mcp")
           Text("技能").tag("skills")
+          Text("插件").tag("plugins")
+          if thread != nil { Text("定时").tag("schedule") }
+          Text("任务").tag("tasks")
         }.pickerStyle(.segmented).listRowBackground(Color.clear)
       }
-      if let error {
+      if kind == "schedule", let thread {
+        ScheduleProposal(device: device, thread: thread)
+      } else if let error {
         Text(error).foregroundStyle(.secondary)
       } else if let resources {
         let matches = resources.filter {
           search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
             || $0.detail.localizedCaseInsensitiveContains(search)
+            || ($0.options?.contains(where: { $0.localizedCaseInsensitiveContains(search) }) == true)
         }
         Section("\(title) · \(matches.count)") {
+          if matches.isEmpty {
+            Text(search.isEmpty && kind == "tasks" ? "最近的对话中没有运行中的任务" : "没有匹配的内容").foregroundStyle(
+              .secondary)
+          }
           ForEach(matches) { r in
             if let pick, kind == "skills", r.enabled {
               Button {
@@ -85,17 +107,27 @@ struct LibraryScreen: View {
         ProgressView()
       }
     }
-    .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-    .searchable(text: $search, prompt: "搜索")
-    .task(id: kind) {
-      let key = kind
-      error = nil
-      resources = nil
-      do {
-        let result = try await API.library(device, key)
-        if !Task.isCancelled { resources = result }
-      } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-    }
+    .navigationTitle(board ? "工具与任务看板" : title).navigationBarTitleDisplayMode(.inline)
+    .modifier(BoardSearch(enabled: kind != "schedule", search: $search, prompt: prompt))
+    .onChange(of: kind) { _, _ in search = "" }
+    .refreshable { await load() }
+    .task(id: kind) { await load() }
+  }
+  private func load() async {
+    let key = kind
+    if key == "schedule" { return }
+    error = nil
+    resources = nil
+    do {
+      let result: [Resource]
+      if let thread, key == "skills" {
+        result = try await API.fetch(
+          [Resource].self, device, API.path("library", ["kind": "skills", "thread": thread.id]))
+      } else {
+        result = try await API.library(device, key)
+      }
+      if !Task.isCancelled && key == kind { resources = result }
+    } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
   }
   func row(_ r: Resource) -> some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -103,7 +135,9 @@ struct LibraryScreen: View {
         Text(r.name).font(.headline)
         Spacer()
         if kind != "models" || r.enabled {
-          Text(kind == "models" ? "默认" : r.enabled ? "可用" : "未启用").font(.caption).foregroundStyle(
+          Text(kind == "models" ? "默认" : kind == "tasks" ? "运行中" : r.enabled ? "可用" : "未启用").font(
+            .caption
+          ).foregroundStyle(
             r.enabled ? Color.green : .secondary)
         }
       }
@@ -233,5 +267,19 @@ struct NewChat: View {
           id: receipt.thread, title: String(text.prefix(48)), project: project, active: true,
           updated: Int(Date().timeIntervalSince1970), model: model))
     } catch { self.error = error.localizedDescription }
+  }
+}
+
+struct BoardSearch: ViewModifier {
+  let enabled: Bool
+  @Binding var search: String
+  let prompt: String
+  func body(content: Content) -> some View {
+    if enabled {
+      content.searchable(
+        text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+    } else {
+      content
+    }
   }
 }

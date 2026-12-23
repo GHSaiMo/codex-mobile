@@ -20,8 +20,9 @@ select{max-width:255px;padding:9px;border-radius:9px;border:1px solid var(--line
 <form method=post><button name=action value=offer>{{if .Code}}换一张二维码{{else}}生成配对码{{end}}</button>
 {{if .Code}}<button class=alt name=action value=stop>收起</button>{{end}}</form></div>
 <div class=q>{{if .Code}}<img alt="一次性配对码" src="{{.Code}}"><small>单次有效 · {{.Expires}} 到期</small>{{else if .IPs}}<h2>{{if .Peers}}已配对 {{len .Peers}} 台设备{{else}}等待生成配对码{{end}}</h2><p>配对码有效期为 5 分钟，请勿分享。</p>{{else}}请连接局域网{{end}}</div></section>
-<section><div class=row><h2>已配对设备</h2><small>{{.IPs}}</small></div><p>「对话控制」允许阅读正文、提交任务、追加和中断。任务沿用电脑的权限，可能操作本机文件或调用工具。请只授权可信设备。选择「全部」还可新建对话和查看工具列表。</p>{{range .Peers}}<hr><div class=row><span>{{.Name}} · <small>{{.Created.Format "01-02 15:04"}} 配对{{with index $.Last .ID}}{{if not .IsZero}} · 最近同步 {{.Format "15:04:05"}}{{end}}{{end}}</small></span>
+<section><div class=row><h2>已配对设备</h2><small>{{.IPs}}</small></div><p>「对话控制」允许阅读正文、提交任务、追加和中断。任务沿用电脑的权限，可能操作本机文件或调用工具。请只授权可信设备。选择「全部」还可搜索正文、新建、重命名和归档对话，查看插件和记忆摘要，选择技能以及向电脑提交定时任务草稿。</p>{{range .Peers}}<hr><div class=row><span>{{.Name}} · <small>{{.Created.Format "01-02 15:04"}} 配对{{with index $.Last .ID}}{{if not .IsZero}} · 最近同步 {{.Format "15:04:05"}}{{end}}{{end}}</small></span>
 {{$scope:=.Access.Scope}}
+{{if and $scope (ne .Access.Account $.Account)}}<small>原授权绑定了其他账号或当前桌面不可用，该授权暂停生效。</small>{{$scope = ""}}{{end}}
 <form method=post><input type=hidden name=id value="{{.ID}}">
 <select name=scope aria-label="设备访问权限">
 <option value="">仅概览</option>

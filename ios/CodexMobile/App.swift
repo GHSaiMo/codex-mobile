@@ -10,7 +10,8 @@ import Vision
 struct MainView: View {
   @State private var peer = Keychain.read()
   @State private var snapshot: Snapshot?
-  @State private var stamp: Date?
+  @State private var requestNumber = 0
+  @State private var accessEpoch = 0
   @State private var message: String?
   @State private var pairing = false
   @State private var scanning = false
@@ -53,6 +54,7 @@ struct MainView: View {
         }
       }
     }
+    .id(accessEpoch)
     .task(id: phase) {
       guard phase == .active else { return }
       while !Task.isCancelled {
@@ -110,8 +112,7 @@ struct MainView: View {
               Keychain.clear()
               peer = nil
               snapshot = nil
-              stamp = nil
-              path = []
+              clearPrivateViews()
               message = nil
             }
           }
@@ -187,21 +188,35 @@ struct MainView: View {
       await refresh()
     } catch { message = error.localizedDescription }
   }
+  @MainActor private func clearPrivateViews() {
+    path = []
+    settings = false
+    create = false
+    disconnect = false
+    accessEpoch += 1
+    MarkdownBlockCache.shared.clearAll()
+    CodeSyntaxHighlighter.clearCache()
+  }
   @MainActor private func refresh() async {
     guard let device = peer else { return }
+    requestNumber += 1
+    let ticket = requestNumber
     do {
       let next = try await API.snapshot(device)
-      guard peer?.id == device.id && !Task.isCancelled else { return }
+      guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
+      if let old = snapshot?.scope, !old.isEmpty, old != next.scope && next.scope != "*" {
+        clearPrivateViews()
+      }
       snapshot = next
       message = nil
-      stamp = Date()
+
     } catch {
-      guard peer?.id == device.id && !Task.isCancelled else { return }
+      guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
       if case LinkFailure.revoked = error {
         Keychain.clear()
         peer = nil
         snapshot = nil
-        path = []
+        clearPrivateViews()
       }
       message = error.localizedDescription
     }

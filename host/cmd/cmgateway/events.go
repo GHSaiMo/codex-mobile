@@ -44,6 +44,10 @@ func (n notification) event(thread string) wire {
 		return wire{"kind": "delta", "turnId": p.TurnID, "item": entry{ID: p.ItemID, Role: role, Text: p.Delta}}
 	case "thread/tokenUsage/updated":
 		return wire{"kind": "usage", "tokens": p.TokenUsage.Last.TotalTokens, "window": p.TokenUsage.ModelContextWindow}
+	case "thread/queue/changed":
+		return wire{"kind": "queue"}
+	case "thread/goal/cleared", "thread/goal/updated":
+		return wire{"kind": "goal"}
 	case "thread/status/changed", "thread/name/updated":
 		return wire{"kind": "changed"}
 	}

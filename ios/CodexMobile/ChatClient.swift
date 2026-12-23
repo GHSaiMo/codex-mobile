@@ -31,6 +31,10 @@ struct Mutation: Encodable {
   var model = ""
   var effort = ""
   var project = ""
+  var entry = ""
+  var version = ""
+  var schedule: ScheduleDraft? = nil
+  var skills: [String] = []
   let requestId = UUID().uuidString
 }
 struct Receipt: Decodable { let thread, turn: String }
@@ -90,9 +94,13 @@ final class Conversation: ObservableObject {
   @Published var busy = false
   @Published var paging = false
   @Published var cursor = ""
+  @Published var selectedSkills: [Resource] = []
   @Published var model = ""
   @Published var effort = ""
   @Published var usage: Int?
+  @Published var queue: PendingQueue?
+  @Published var queueRevision = 0
+  @Published var detailsRevision = 0
   @Published var revision = 0
   let device: Device
   let chat: Snapshot.Chat
@@ -133,6 +141,8 @@ final class Conversation: ObservableObject {
         apply(history)
         streaming = true
         denied = false
+        queueRevision += 1
+        detailsRevision += 1
       }
     case "turn":
       guard let t = event.turn else { return }
@@ -168,6 +178,8 @@ final class Conversation: ObservableObject {
         turns[turn].items.append(item)
       }
       revision += 1
+    case "queue": queueRevision += 1
+    case "goal": detailsRevision += 1
     case "usage":
       if let used = event.tokens, let max = event.window, max > 0 {
         usage = min(100, 100 * used / max)
@@ -205,6 +217,8 @@ final class Conversation: ObservableObject {
         turns = []
         cursor = ""
         usage = nil
+        queue = nil
+        selectedSkills = []
         return
       } catch {
         if Task.isCancelled { return }
@@ -226,7 +240,8 @@ final class Conversation: ObservableObject {
     let msg = draft
     let request = Mutation(
       kind: kind, thread: chat.id, turn: prev, text: kind == "interrupt" ? "" : text,
-      model: kind == "start" ? model : "", effort: kind == "start" ? effort : "")
+      model: kind == "start" ? model : "", effort: kind == "start" ? effort : "",
+      skills: kind == "interrupt" ? [] : selectedSkills.map(\.id))
     busy = true
     error = nil
     defer { busy = false }
@@ -235,7 +250,10 @@ final class Conversation: ObservableObject {
       guard ok.thread == chat.id, kind == "start" || ok.turn == prev else {
         throw LinkFailure.changed
       }
-      if kind != "interrupt" && draft == msg { draft = "" }
+      if kind != "interrupt" && draft == msg {
+        draft = ""
+        selectedSkills.removeAll { request.skills.contains($0.id) }
+      }
       if kind == "start" && current == prev {
         turns.append(
           ChatTurn(

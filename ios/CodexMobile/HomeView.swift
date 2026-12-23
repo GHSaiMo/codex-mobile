@@ -7,6 +7,7 @@ struct HomeView: View {
   let error: String?
   let open: (Snapshot.Chat) -> Void
   let refresh: () async -> Void
+  @StateObject private var browser = ChatBrowser()
   @State private var search = ""
   @State private var project: String?
   @State private var runningOnly = false
@@ -15,11 +16,31 @@ struct HomeView: View {
   @State private var limits = false
   @FocusState private var focused: Bool
   private var filtered: [Snapshot.Chat] {
-    (snapshot?.chats ?? []).filter { chat in
-      (project == nil || project == chat.project) && (!runningOnly || chat.active)
-        && (search.isEmpty || chat.title.localizedCaseInsensitiveContains(search)
-          || projectName(chat).localizedCaseInsensitiveContains(search))
+    var seen = Set<String>()
+    var items =
+      browser.archived
+      ? []
+      : (snapshot?.chats ?? []).filter { chat in
+        (project == nil || project == chat.project) && (!runningOnly || chat.active)
+          && (search.isEmpty || chat.title.localizedCaseInsensitiveContains(search)
+            || projectName(chat).localizedCaseInsensitiveContains(search))
+      }
+    if snapshot?.full == true {
+      items += browser.pages.filter {
+        (project == nil || project == $0.project) && (!runningOnly || $0.active)
+      }
     }
+    items = items.filter { seen.insert($0.id).inserted }
+    return items.filter { browser.isPinned($0) } + items.filter { !browser.isPinned($0) }
+  }
+  private var query: ChatQuery {
+    .init(
+      term: search.trimmingCharacters(in: .whitespacesAndNewlines), archived: browser.archived,
+      full: snapshot?.full == true)
+  }
+  private func reload() async {
+    await refresh()
+    await browser.begin(query, device)
   }
   private func projectName(_ c: Snapshot.Chat) -> String {
     snapshot?.projects.first { $0.id == c.project }?.name ?? "未归属项目"
@@ -31,7 +52,12 @@ struct HomeView: View {
           status.id("top")
           if let snapshot {
             if let error { Text(error).foregroundStyle(.orange).font(.footnote) }
-            let count = snapshot.chats.filter(\.active).count
+            if browser.archived {
+              Button("已归档 · 返回全部对话", systemImage: "archivebox") { browser.archived = false }.font(
+                .subheadline)
+            }
+            if let error = browser.error { Text(error).font(.footnote).foregroundStyle(.orange) }
+            let count = browser.archived ? 0 : snapshot.chats.filter(\.active).count
             if count > 0 || runningOnly {
               Button {
                 runningOnly.toggle()
@@ -59,13 +85,37 @@ struct HomeView: View {
             }
             ForEach(filtered) { chat in
               Button {
-                if snapshot.permits(chat) { open(chat) } else { accessHint = true }
+                if browser.archived {
+                  browser.organizing = chat
+                } else if snapshot.permits(chat) {
+                  open(chat)
+                } else {
+                  accessHint = true
+                }
               } label: {
                 ConversationCard(
-                  item: chat, project: projectName(chat), locked: !snapshot.permits(chat))
+                  item: chat, project: projectName(chat), locked: !snapshot.permits(chat),
+                  pinned: browser.isPinned(chat))
               }.buttonStyle(.plain).accessibilityIdentifier("chat." + chat.id)
                 .contextMenu {
-                  if snapshot.permits(chat) {
+                  Button(
+                    browser.isPinned(chat) ? "取消置顶" : "在此设备置顶",
+                    systemImage: browser.isPinned(chat) ? "pin.slash" : "pin"
+                  ) { browser.pin(chat) }
+                  if snapshot.full && !browser.busy {
+                    if !browser.archived {
+                      Button("重命名", systemImage: "pencil") {
+                        browser.name = chat.title
+                        browser.renaming = chat
+                      }
+                    }
+                    if !chat.active || browser.archived {
+                      Button(browser.archived ? "取消归档" : "归档", systemImage: "archivebox") {
+                        browser.organizing = chat
+                      }
+                    }
+                  }
+                  if snapshot.permits(chat) && !browser.archived {
                     Button("打开对话", systemImage: "bubble.left") { open(chat) }
                   }
                   if !chat.project.isEmpty {
@@ -76,7 +126,17 @@ struct HomeView: View {
                   }
                 }
             }
-            if filtered.isEmpty {
+            if browser.loading || browser.busy {
+              ProgressView()
+            } else if snapshot.full,
+              let cursor = browser.cursor
+                ?? (query.term.isEmpty && !browser.archived ? snapshot.cursor : nil),
+              !cursor.isEmpty
+            {
+              Button("加载更多对话") { Task { await browser.fetch(device, query, cursor: cursor) } }
+                .padding(.vertical, 8)
+            }
+            if filtered.isEmpty && !browser.loading {
               ContentUnavailableView(
                 search.isEmpty ? "暂无对话" : "没有匹配的对话", systemImage: "bubble.left.and.bubble.right",
                 description: Text("下拉刷新或更改筛选条件"))
@@ -90,7 +150,7 @@ struct HomeView: View {
         }.padding(.horizontal, 17).padding(.bottom, 18)
       }
       .scrollDismissesKeyboard(.immediately)
-      .refreshable { await refresh() }
+      .refreshable { await reload() }
       .safeAreaInset(edge: .bottom) {
         HStack(spacing: 9) {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -106,7 +166,15 @@ struct HomeView: View {
           Menu {
             Button("全部对话", systemImage: "tray.full") {
               project = nil
+              browser.archived = false
               runningOnly = false
+            }
+            if snapshot?.full == true {
+              Button("已归档", systemImage: "archivebox") {
+                runningOnly = false
+                project = nil
+                browser.archived = true
+              }
             }
             ForEach(snapshot?.projects ?? []) { p in
               let number = snapshot?.chats.filter { $0.project == p.id }.count ?? 0
@@ -130,6 +198,8 @@ struct HomeView: View {
         }
       }
     }
+    .task(id: query) { await browser.begin(query, device) }
+    .modifier(ChatManagement(browser: browser, device: device, refresh: refresh))
     .task(id: snapshot?.full) {
       guard snapshot?.full == true else {
         quota = nil
@@ -209,9 +279,11 @@ struct ConversationCard: View {
   let item: Snapshot.Chat
   let project: String
   let locked: Bool
+  let pinned: Bool
   var body: some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack(spacing: 8) {
+        if pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.orange) }
         Text(item.title).font(.body.weight(.semibold)).lineLimit(1).frame(
           maxWidth: .infinity, alignment: .leading)
         if item.active {

@@ -24,6 +24,17 @@ type window struct {
 func (c *rpc) library(kind string) (any, error) {
 	list := []resource{}
 	switch kind {
+	case "tasks":
+		var out struct{ Data []threadSummary }
+		if err := c.call("thread/list", wire{"limit": 100, "currentAccountOnly": true, "archived": false, "sortKey": "updated_at"}, &out); err != nil {
+			return nil, err
+		}
+		for _, t := range out.Data {
+			if t.Status.Type != "active" {
+				continue
+			}
+			list = append(list, resource{ID: t.ID, Name: t.card(nil).Title, Enabled: true, Detail: t.Model})
+		}
 	case "models":
 		var out struct {
 			Data []struct {
@@ -70,30 +81,7 @@ func (c *rpc) library(kind string) (any, error) {
 			list = append(list, v)
 		}
 	case "skills":
-		var out struct {
-			Data []struct {
-				Skills []struct {
-					Name, Description, ShortDescription string
-					Enabled                             bool
-				}
-			}
-		}
-		if err := c.call("skills/list", wire{}, &out); err != nil {
-			return nil, err
-		}
-		seen := map[string]bool{}
-		for _, row := range out.Data {
-			for _, s := range row.Skills {
-				if seen[s.Name] {
-					continue
-				}
-				seen[s.Name] = true
-				if s.ShortDescription == "" {
-					s.ShortDescription = s.Description
-				}
-				list = append(list, resource{ID: s.Name, Name: s.Name, Detail: s.ShortDescription, Enabled: s.Enabled})
-			}
-		}
+		return c.skillList("")
 	case "plugins":
 		var out struct {
 			Marketplaces []struct {
@@ -104,7 +92,7 @@ func (c *rpc) library(kind string) (any, error) {
 				}
 			}
 		}
-		if err := c.call("plugin/list", wire{"forceRefetch": false, "marketplaceKinds": []string{"local"}}, &out); err != nil {
+		if err := c.call("plugin/installed", wire{}, &out); err != nil {
 			return nil, err
 		}
 		for _, market := range out.Marketplaces {

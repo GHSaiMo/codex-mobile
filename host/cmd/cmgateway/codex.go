@@ -28,6 +28,8 @@ type Overview struct {
 	desktop  bool
 	account  string
 	Scope    string `json:"scope"`
+	Cursor   string `json:"cursor,omitempty"`
+	roots    []projectRecord
 }
 type Project struct {
 	ID   string `json:"id"`
@@ -50,7 +52,7 @@ type rpc struct {
 func (c *rpc) call(method string, params, result any) error {
 	c.n++
 	deadline := time.Now().Add(8 * time.Second)
-	if method == "plugin/list" {
+	if method == "plugin/installed" {
 		c.ws.SetReadLimit(100 << 20)
 		deadline = time.Now().Add(18 * time.Second)
 	}
@@ -147,36 +149,19 @@ func (g *gateway) overview() Overview {
 		if c.call("project/list", map[string]int{"limit": 80}, &projects) != nil {
 			continue
 		}
-		var threads struct {
-			Data []struct {
-				ID, Name, ProjectID, Preview, Cwd string
-				UpdatedAt                         int64
-				Model                             string
-				Status                            struct{ Type string }
-			}
-		}
-		if c.call("thread/list", map[string]any{"limit": 40, "currentAccountOnly": true, "archived": false}, &threads) != nil {
+		threads, err := c.browse("", "", false, projects.Data)
+		if err != nil {
 			continue
 		}
+		result.roots = projects.Data
+		result.Cursor = threads.Cursor
 		result.account = c.accountKey()
 		result.Connected = true
 		result.pid, result.endpoint, result.desktop = c.pid, path, path != control
 		for _, p := range projects.Data {
 			result.Projects = append(result.Projects, p.Project)
 		}
-		for _, t := range threads.Data {
-			title := strings.TrimSpace(t.Name)
-			if title == "" {
-				title = strings.SplitN(strings.TrimSpace(t.Preview), "\n", 2)[0]
-			}
-			if title == "" {
-				title = "未命名对话"
-			}
-			if runes := []rune(title); len(runes) > 54 {
-				title = string(runes[:54]) + "…"
-			}
-			result.Chats = append(result.Chats, Chat{t.ID, title, projectID(t.ProjectID, t.Cwd, projects.Data), t.Status.Type == "active", t.UpdatedAt, t.Model})
-		}
+		result.Chats = threads.Chats
 		break
 	}
 	return result
