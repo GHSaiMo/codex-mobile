@@ -548,7 +548,9 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	var value any
 	if r.URL.Path == "/v1/library" {
-		if kind := r.URL.Query().Get("kind"); kind == "plugins" || kind == "market" {
+		if kind := r.URL.Query().Get("kind"); kind == "usage" {
+			value, err = c.usageHistory(a)
+		} else if kind == "plugins" || kind == "market" {
 			value, err = c.pluginRows(a, kind == "market")
 		} else if kind == "mcp" {
 			value, err = c.mcpList(id, a.MCPDetails)

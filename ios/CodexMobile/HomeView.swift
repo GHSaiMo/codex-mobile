@@ -15,6 +15,7 @@ struct HomeView: View {
   @State private var accessHint = false
   @State private var quota: Quotas?
   @State private var limits = false
+  @State private var showHistory = false
   @FocusState private var focused: Bool
   private var filtered: [Snapshot.Chat] {
     var seen = Set<String>()
@@ -222,35 +223,53 @@ struct HomeView: View {
     }
     .sheet(isPresented: $limits) {
       NavigationStack {
-        List {
-          Section(device.name) {
-            Label(online ? "已连接共享服务" : "未连接共享服务", systemImage: "desktopcomputer")
+        VStack(spacing: 0) {
+          if snapshot?.usageHistory == true {
+            Picker("用量", selection: $showHistory) {
+              Text("实时配额").tag(false)
+              Text("Token 历史").tag(true)
+            }.pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 10)
           }
-          if let quota {
-            ForEach([quota.primary, quota.secondary].compactMap { $0 }, id: \.windowDurationMins) {
-              l in
-              VStack(alignment: .leading, spacing: 10) {
-                Text("\(l.interval) · 剩余 \(l.remaining)%").font(.headline)
-                ProgressView(value: Double(l.remaining), total: 100).tint(.green)
-                if l.resetsAt > 0 {
-                  Text("重置于 \(Date(timeIntervalSince1970:Double(l.resetsAt)).formatted())").font(
-                    .caption
-                  ).foregroundStyle(.secondary)
-                }
-              }.padding(.vertical, 6)
-            }
+          if snapshot?.usageHistory == true && showHistory {
+            TokenHistoryPage(device: device)
+          } else {
+            quotaContent
           }
-          if snapshot?.full == true { LibraryLinks(device: device) }
-          Button("刷新", systemImage: "arrow.clockwise") {
-            limits = false
-            Task { await refresh() }
-          }
-        }.navigationTitle("主机与用量").navigationBarTitleDisplayMode(.inline).toolbar {
-          Button("完成") { limits = false }
         }
-      }.presentationDetents([.medium, .large])
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("账户与配额").navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("完成") { limits = false } }
+      }.presentationDetents(snapshot?.usageHistory == true ? [.large] : [.medium, .large])
+        .presentationDragIndicator(.visible)
     }
   }
+  private var quotaContent: some View {
+    List {
+      Section(device.name) {
+        Label(online ? "已连接共享服务" : "未连接共享服务", systemImage: "desktopcomputer")
+      }
+      if let quota {
+        ForEach([quota.primary, quota.secondary].compactMap { $0 }, id: \.windowDurationMins) {
+          l in
+          VStack(alignment: .leading, spacing: 10) {
+            Text("\(l.interval) · 剩余 \(l.remaining)%").font(.headline)
+            ProgressView(value: Double(l.remaining), total: 100).tint(.green)
+            if l.resetsAt > 0 {
+              Text("重置于 \(Date(timeIntervalSince1970:Double(l.resetsAt)).formatted())").font(
+                .caption
+              ).foregroundStyle(.secondary)
+            }
+          }.padding(.vertical, 6)
+        }
+      }
+      if snapshot?.full == true { LibraryLinks(device: device) }
+      Button("刷新", systemImage: "arrow.clockwise") {
+        limits = false
+        Task { await refresh() }
+      }
+    }
+  }
+
   var online: Bool { snapshot?.connected == true && error == nil }
   var status: some View {
     Button {

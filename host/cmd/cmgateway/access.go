@@ -11,6 +11,7 @@ import (
 type access struct {
 	Scope                                                 string
 	Review, Changes, Goals, Files, SkillAdmin, MCPDetails bool
+	UsageHistory                                          bool
 	PluginLifecycle                                       bool
 	PluginAdmin                                           bool
 	Compact                                               bool
@@ -36,6 +37,7 @@ func (g *gateway) grantAccess(id string, a access) error {
 	if scope != "*" {
 		a.SkillAdmin = false
 		a.MCPDetails = false
+		a.UsageHistory = false
 		a.PluginLifecycle = false
 		a.PluginAdmin = false
 	}

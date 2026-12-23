@@ -241,6 +241,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.Files = a.Files
 			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin
 			ov.MCPDetails = a.Scope == "*" && a.MCPDetails
+			ov.UsageHistory = a.Scope == "*" && a.UsageHistory
 			ov.PluginLifecycle = a.Scope == "*" && a.PluginLifecycle
 			ov.PluginAdmin = a.Scope == "*" && a.PluginAdmin
 			ov.Compact = a.Compact

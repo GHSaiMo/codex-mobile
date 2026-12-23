@@ -30,6 +30,7 @@ type Overview struct {
 	account         string
 	SkillAdmin      bool   `json:"skillAdmin"`
 	MCPDetails      bool   `json:"mcpDetails"`
+	UsageHistory    bool   `json:"usageHistory"`
 	PluginLifecycle bool   `json:"pluginLifecycle"`
 	PluginAdmin     bool   `json:"pluginAdmin"`
 	Compact         bool   `json:"compact"`
@@ -63,6 +64,9 @@ type rpc struct {
 func (c *rpc) call(method string, params, result any) error {
 	c.n++
 	deadline := time.Now().Add(8 * time.Second)
+	if method == "account/usage/read" {
+		deadline = time.Now().Add(15 * time.Second)
+	}
 	if method == "plugin/installed" || method == "plugin/list" {
 		c.ws.SetReadLimit(100 << 20)
 		deadline = time.Now().Add(18 * time.Second)

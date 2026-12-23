@@ -107,6 +107,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 				Files:           r.PostFormValue("files") == "search",
 				SkillAdmin:      r.PostFormValue("skills") == "manage",
 				MCPDetails:      r.PostFormValue("mcp") == "details",
+				UsageHistory:    r.PostFormValue("usage") == "history",
 				PluginLifecycle: r.PostFormValue("packages") == "manage",
 				PluginAdmin:     r.PostFormValue("plugins") == "manage",
 				Compact:         r.PostFormValue("compact") == "allow",
