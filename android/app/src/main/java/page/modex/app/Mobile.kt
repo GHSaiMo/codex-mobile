@@ -126,7 +126,33 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        ModexE2EE.setPersistHandler { deviceId, state ->
+            viewModelScope.launch { persistRelayState(deviceId, state) }
+        }
         unlock()
+    }
+
+    private suspend fun persistRelayState(deviceId: String, state: ModexE2EE.RuntimeRelayState) {
+        if (!ready) return
+        lock.withLock {
+            val before = hosts
+            var changed = false
+            val updated =
+                before.devices.map { d ->
+                    if (d.id == deviceId && d.host.pin == state.pin) {
+                        val next = d.withRelayState(state)
+                        if (next.encode() != d.encode()) changed = true
+                        next
+                    } else d
+                }
+            if (!changed) return
+            val after = before.copy(devices = updated)
+            try {
+                withContext(Dispatchers.IO) { vault.replace(before, after) }
+                hosts = after
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun unlock() {
@@ -268,6 +294,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                         if (e.fault != Fault.REVOKED) throw e
                     }
                 }
+                ModexE2EE.forgetDevice(device.id)
                 h.remove(device.id)
             },
             { prefs.clearHost(device.id) },

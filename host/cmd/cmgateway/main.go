@@ -131,14 +131,15 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var png template.URL
-	if time.Now().Before(g.offer.Until) && len(addresses()) > 0 {
+	relayURL := g.activeRelayURL()
+	if time.Now().Before(g.offer.Until) && (len(addresses()) > 0 || relayURL != "") {
 		data, err := qr.Encode(g.uri(), qr.Medium, 540)
 		if err == nil {
 			png = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(data))
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Chats": ov.Chats, "Shared": ov.desktop && ov.account != "", "Account": ov.account, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "Note": g.note, "Waiting": g.switching, "Launch": profile, "Windows": windowsHost})
+	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Chats": ov.Chats, "Shared": ov.desktop && ov.account != "", "Account": ov.account, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "RelayURL": relayURL, "Note": g.note, "Waiting": g.switching, "Launch": profile, "Windows": windowsHost})
 }
 func server(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 28 * time.Second, MaxHeaderBytes: 4096}
@@ -220,6 +221,7 @@ func main() {
 		}
 	}
 	go g.watchDesktop(context.Background())
+	go g.startRelay(context.Background())
 	go func() { log.Fatal(server(http.HandlerFunc(g.control)).Serve(local)) }()
 	tlsLAN := tls.NewListener(localNets{Listener: lan, g: g}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}})
 	log.Fatal(server(http.HandlerFunc(g.mobile)).Serve(tlsLAN))

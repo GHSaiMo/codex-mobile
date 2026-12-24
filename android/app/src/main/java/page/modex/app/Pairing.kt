@@ -289,7 +289,10 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                         }
                     }
                     if (target != null) {
-                        Foot("电脑地址 ${target.addresses.joinToString("、")} · 端口 ${target.port}")
+                        Foot(
+                            if (target.addresses.isEmpty()) "E2EE 中继 ${target.relayHost.orEmpty()}"
+                            else "电脑地址 ${target.addresses.joinToString("、")} · 端口 ${target.port}"
+                        )
                     } else if (text.isNotEmpty()) {
                         Label(
                             "请只粘贴一条完整的 Modex 配对链接。",

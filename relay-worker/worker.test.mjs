@@ -1,0 +1,274 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import worker, {
+  computeOwnerHash,
+  generateStableShortId,
+  normalizeRateLimitIP,
+  resetIsolateCachesForTest,
+} from "./worker.mjs";
+
+function makeMemoryKV() {
+  const store = new Map();
+  return {
+    store,
+    async get(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    async put(k, v) {
+      store.set(k, String(v));
+    },
+  };
+}
+
+function makePoolEnv(overrides = {}) {
+  const pool = [
+    {
+      id: "hk1-direct",
+      region: "ap",
+      priority: 5,
+      endpoint: "wss://ctl.hk1.modex.page/_modex_tunnel",
+      health_url: "https://ctl.hk1.modex.page/healthz",
+      host_template: "r-{sid}.hk1.modex.page",
+      secret_env: "MODEX_RELAY_SECRET_HK1",
+      enabled: true,
+    },
+    {
+      id: "usw1-direct",
+      region: "us",
+      priority: 10,
+      endpoint: "wss://ctl.usw1.modex.page/_modex_tunnel",
+      health_url: "https://ctl.usw1.modex.page/healthz",
+      host_template: "r-{sid}.usw1.modex.page",
+      secret_env: "MODEX_RELAY_SECRET_USW1",
+      enabled: true,
+    },
+    {
+      id: "eu1-direct",
+      region: "eu",
+      priority: 10,
+      endpoint: "wss://ctl.eu1.modex.page/_modex_tunnel",
+      health_url: "https://ctl.eu1.modex.page/healthz",
+      host_template: "r-{sid}.eu1.modex.page",
+      secret_env: "MODEX_RELAY_SECRET_EU1",
+      enabled: true,
+    },
+    {
+      id: "disabled-node",
+      region: "ap",
+      priority: 1,
+      endpoint: "wss://ctl.off.modex.page/_modex_tunnel",
+      host_template: "r-{sid}.off.modex.page",
+      secret_env: "MODEX_RELAY_SECRET_HK1",
+      enabled: false,
+    },
+    {
+      id: "sg1-cf",
+      region: "global",
+      priority: 999,
+      endpoint: "wss://relay.modex.page/_modex_tunnel",
+      health_url: "https://relay.modex.page/healthz",
+      host_template: "r-{sid}.modex.page",
+      secret_env: "MODEX_RELAY_SECRET_SG1",
+      enabled: true,
+    },
+  ];
+  return {
+    BASE_DOMAIN: "modex.page",
+    RELAY_POLICY: "prefer",
+    RELAY_POOL: JSON.stringify(pool),
+    MODEX_RELAY_SECRET_HK1: "secret-hk1-111111111111111111111111",
+    MODEX_RELAY_SECRET_USW1: "secret-usw1-222222222222222222222222",
+    MODEX_RELAY_SECRET_EU1: "secret-eu1-333333333333333333333333",
+    MODEX_RELAY_SECRET_SG1: "secret-sg1-444444444444444444444444",
+    RELAY_OWNERS: makeMemoryKV(),
+    ...overrides,
+  };
+}
+
+function makeReq(path, { method = "GET", host = "dispatcher.modex.page", ip = "198.51.100.10", continent = "AS", body, headers = {} } = {}) {
+  const req = new Request(`https://${host}${path}`, {
+    method,
+    headers: {
+      "CF-Connecting-IP": ip,
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+    },
+    body: body !== undefined ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
+  });
+  Object.defineProperty(req, "cf", { value: { continent }, configurable: true });
+  return req;
+}
+
+function verifyNodeHmacToken(token, secret) {
+  const parts = token.split(".");
+  assert.equal(parts.length, 3);
+  assert.equal(parts[0], "mdxr1");
+  const expectedSig = crypto
+    .createHmac("sha256", secret)
+    .update(parts[1])
+    .digest("base64url");
+  assert.equal(parts[2], expectedSig);
+  return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+}
+
+test("GET /healthz and /api/relay/pool region ordering and disabled filtering", async () => {
+  resetIsolateCachesForTest();
+  const env = makePoolEnv();
+
+  const hzRes = await worker.fetch(makeReq("/healthz"), env);
+  assert.equal(hzRes.status, 200);
+  const hz = await hzRes.json();
+  assert.equal(hz.status, "ok");
+  assert.equal(hz.token_prefix, "mdxr1");
+  assert.equal(hz.relay_nodes_count, 4);
+
+  const usPoolRes = await worker.fetch(makeReq("/api/relay/pool", { continent: "NA" }), env);
+  assert.equal(usPoolRes.status, 200);
+  const usPool = await usPoolRes.json();
+  assert.equal(usPool.region, "us");
+  assert.deepEqual(
+    usPool.nodes.map((n) => n.id),
+    ["usw1-direct", "hk1-direct", "eu1-direct", "sg1-cf"]
+  );
+  assert.equal(usPool.nodes[0].host_template, "r-{sid}.usw1.modex.page");
+
+  const euPoolRes = await worker.fetch(makeReq("/api/relay/pool", { continent: "EU" }), env);
+  const euPool = await euPoolRes.json();
+  assert.equal(euPool.nodes[0].id, "eu1-direct");
+});
+
+test("POST /api/tunnel/register signs per-node mdxr1 tokens with isolated secrets and enforces KV ownership", async () => {
+  resetIsolateCachesForTest();
+  const kv = makeMemoryKV();
+  const env = makePoolEnv({ RELAY_OWNERS: kv });
+  const machineId = "modex-machine-id-0123456789abcdef";
+
+  const res = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      continent: "AS",
+      body: { machine_id: machineId },
+    }),
+    env
+  );
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.success, true);
+  assert.equal(data.mode, "relay_v1");
+  assert.equal(data.relay_nodes.length, 4);
+
+  const sid = await generateStableShortId(machineId);
+  const oh = await computeOwnerHash(machineId);
+  assert.equal(kv.store.get(`modex-owner:${sid}`), oh);
+
+  const byId = Object.fromEntries(data.relay_nodes.map((n) => [n.id, n]));
+  const hkClaims = verifyNodeHmacToken(byId["hk1-direct"].token, env.MODEX_RELAY_SECRET_HK1);
+  assert.equal(hkClaims.v, 1);
+  assert.equal(hkClaims.sid, sid);
+  assert.equal(hkClaims.oh, oh.slice(0, 32));
+  assert.equal(hkClaims.dom, `r-${sid}.hk1.modex.page`);
+
+  const usClaims = verifyNodeHmacToken(byId["usw1-direct"].token, env.MODEX_RELAY_SECRET_USW1);
+  assert.equal(usClaims.dom, `r-${sid}.usw1.modex.page`);
+
+  // Verify HK1 token does NOT verify with USW1 secret
+  assert.throws(() => verifyNodeHmacToken(byId["hk1-direct"].token, env.MODEX_RELAY_SECRET_USW1));
+
+  // Simulate 32-bit shortId collision hijack attempt from a different machineId
+  kv.store.set(`modex-owner:${sid}`, "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+  const hijackRes = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      ip: "198.51.100.11",
+      body: { machine_id: machineId },
+    }),
+    env
+  );
+  assert.equal(hijackRes.status, 403);
+});
+
+test("fail-closed without RELAY_OWNERS KV on public dispatcher, allows with invite code", async () => {
+  resetIsolateCachesForTest();
+  const envNoKV = makePoolEnv({ RELAY_OWNERS: undefined });
+  const res = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      body: { machine_id: "modex-machine-id-no-kv-test-0001" },
+    }),
+    envNoKV
+  );
+  assert.equal(res.status, 503);
+
+  const envInvite = makePoolEnv({ RELAY_OWNERS: undefined, INVITE_CODE: "alpha-secret-code" });
+  const badInvite = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      ip: "198.51.100.12",
+      body: { machine_id: "modex-machine-id-no-kv-test-0001", invite_code: "wrong" },
+    }),
+    envInvite
+  );
+  assert.equal(badInvite.status, 403);
+
+  const okInvite = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      ip: "198.51.100.13",
+      body: { machine_id: "modex-machine-id-no-kv-test-0001", invite_code: "alpha-secret-code" },
+    }),
+    envInvite
+  );
+  assert.equal(okInvite.status, 200);
+});
+
+test("rejects unknown hosts, oversized bodies, invalid machine_id, and rate limits IPv6 /64", async () => {
+  resetIsolateCachesForTest();
+  const env = makePoolEnv();
+
+  const wrongHost = await worker.fetch(makeReq("/healthz", { host: "r-abcd1234.modex.page" }), env);
+  assert.equal(wrongHost.status, 404);
+
+  const tooBig = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      ip: "198.51.100.20",
+      body: "a".repeat(5000),
+    }),
+    env
+  );
+  assert.equal(tooBig.status, 413);
+
+  const shortIdErr = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      ip: "198.51.100.21",
+      body: { machine_id: "too-short" },
+    }),
+    env
+  );
+  assert.equal(shortIdErr.status, 400);
+
+  // IPv6 /64 grouping: two hosts in same /64 share one rate limit bucket
+  assert.equal(normalizeRateLimitIP("2001:db8:1:2::1"), normalizeRateLimitIP("2001:db8:1:2::9999"));
+  for (let i = 0; i < 10; i++) {
+    const r = await worker.fetch(
+      makeReq("/api/tunnel/register", {
+        method: "POST",
+        ip: `2001:db8:1:2::${i + 1}`,
+        body: { machine_id: "modex-machine-id-ipv6-rate-0001" },
+      }),
+      env
+    );
+    assert.equal(r.status, 200);
+  }
+  const limited = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      ip: "2001:db8:1:2::ff",
+      body: { machine_id: "modex-machine-id-ipv6-rate-0001" },
+    }),
+    env
+  );
+  assert.equal(limited.status, 429);
+});

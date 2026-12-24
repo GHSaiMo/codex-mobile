@@ -57,7 +57,7 @@ enum class Fault(val note: String) {
     MODEL("当前模型或选项已不可用，请重新选择。"),
     GIT("网关未找到 Git，请在电脑检查 Git 的安装位置。"),
     CERTIFICATE("无法验证电脑身份。请检查主机地址、时间和证书。"),
-    OFFLINE("无法连接网关，请检查局域网或 Tailscale。"),
+    OFFLINE("无法连接网关，请检查局域网、Tailscale 或远程中继。"),
     SERVICE("电脑上的 Codex 暂不可用，正在等待共享桌面恢复。"),
     UNKNOWN("未确认操作结果，请先在电脑核对，避免重复操作。"),
     PAIR_UNKNOWN("未收到配对回执，请先在电脑核对已配对设备。"),
@@ -72,12 +72,36 @@ fun fail(fault: Fault): Nothing = throw GatewayException(fault)
 
 fun Throwable.notice() = (this as? GatewayException)?.fault?.note ?: Fault.REJECTED.note
 
-data class Host(val addresses: List<String>, val port: Int, val pin: String) {
-    fun valid() =
-        addresses.size in 1..6 &&
-            addresses.all(::lan) &&
-            port in 1024..65535 &&
-            pin.matches(Regex("[0-9a-f]{64}"))
+data class Host(
+    val addresses: List<String>,
+    val port: Int,
+    val pin: String,
+    val relayUrl: String? = null,
+    val e2eePub: String? = null,
+    val gatewayId: String? = null,
+) {
+    val relayHost: String?
+        get() = relayUrl?.let { runCatching { URI(it).host }.getOrNull() }?.takeIf { it.isNotBlank() }
+
+    val displayEndpoint: String
+        get() = addresses.firstOrNull() ?: relayHost.orEmpty()
+
+    val expectedGatewayId: String?
+        get() = gatewayId?.takeIf { it.isNotBlank() } ?: e2eePub?.let { ModexE2EE.deriveGatewayId(it) }
+
+    fun valid(): Boolean {
+        if (port !in 1024..65535 || !pin.matches(Regex("[0-9a-f]{64}"))) return false
+        if (addresses.size > 6 || !addresses.all(::lan)) return false
+        val hasLan = addresses.isNotEmpty()
+        val hasRelay =
+            !relayUrl.isNullOrBlank() &&
+                RelayPoolResolver.isValidRelayUrl(relayUrl) &&
+                !e2eePub.isNullOrBlank() &&
+                ModexE2EE.isValidPublicKeyB64(e2eePub)
+        if (!relayUrl.isNullOrBlank() && !RelayPoolResolver.isValidRelayUrl(relayUrl)) return false
+        if (!e2eePub.isNullOrBlank() && !ModexE2EE.isValidPublicKeyB64(e2eePub)) return false
+        return hasLan || hasRelay
+    }
 
     companion object {
         fun lan(ip: String): Boolean {
@@ -119,25 +143,38 @@ class Invitation(val host: Host, val code: String) {
                     fail(Fault.LINK)
                 }
             val map = pairs.toMap()
-            if (
-                map.size != pairs.size ||
-                    map.keys != setOf("v", "h", "fp", "p", "k") ||
-                    map["v"] != "1"
-            )
+            if (map.size != pairs.size) fail(Fault.LINK)
+            val version = map["v"] ?: fail(Fault.LINK)
+            val portRaw = map["p"] ?: fail(Fault.LINK)
+            val port = portRaw.toIntOrNull() ?: fail(Fault.LINK)
+            val fp = map["fp"] ?: fail(Fault.LINK)
+            val key = map["k"] ?: fail(Fault.LINK)
+            if (port.toString() != portRaw || !key.matches(Regex("[A-Za-z0-9_-]{43}")))
                 fail(Fault.LINK)
             val host =
-                Host(
-                    map.getValue("h").split(','),
-                    map.getValue("p").toIntOrNull() ?: 0,
-                    map.getValue("fp"),
-                )
-            val key = map.getValue("k")
-            if (
-                !host.valid() ||
-                    host.port.toString() != map["p"] ||
-                    !key.matches(Regex("[A-Za-z0-9_-]{43}"))
-            )
-                fail(Fault.LINK)
+                when (version) {
+                    "1" -> {
+                        if (map.keys != setOf("v", "h", "fp", "p", "k")) fail(Fault.LINK)
+                        val addrs = map.getValue("h").split(',')
+                        if (addrs.isEmpty()) fail(Fault.LINK)
+                        Host(addrs, port, fp)
+                    }
+                    "2" -> {
+                        val allowed = setOf("v", "h", "fp", "p", "k", "r", "pk")
+                        val required = setOf("v", "fp", "p", "k", "r", "pk")
+                        if (!allowed.containsAll(map.keys) || !map.keys.containsAll(required))
+                            fail(Fault.LINK)
+                        val rawH = map["h"].orEmpty()
+                        val addrs = if (rawH.isEmpty()) emptyList() else rawH.split(',')
+                        val relay = map.getValue("r").trim().trimEnd('/')
+                        val pk = map.getValue("pk").trim()
+                        if (!RelayPoolResolver.isValidRelayUrl(relay) || !ModexE2EE.isValidPublicKeyB64(pk))
+                            fail(Fault.LINK)
+                        Host(addrs, port, fp, relay, pk, ModexE2EE.deriveGatewayId(pk))
+                    }
+                    else -> fail(Fault.LINK)
+                }
+            if (!host.valid()) fail(Fault.LINK)
             return Invitation(host, key)
         }
     }
@@ -150,11 +187,27 @@ class Device(
     val token: String,
     val name: String,
     val alias: String = "",
+    val e2eeKey: String? = null,
 ) {
     val label
         get() = alias.ifBlank { name }
 
-    fun rename(text: String) = Device(id, host, token, name, text.trim().take(48))
+    fun rename(text: String) = Device(id, host, token, name, text.trim().take(48), e2eeKey)
+
+    fun withRelayState(state: ModexE2EE.RuntimeRelayState): Device =
+        Device(
+            id = id,
+            host =
+                host.copy(
+                    relayUrl = state.relayUrl?.takeIf { it.isNotBlank() } ?: host.relayUrl,
+                    e2eePub = state.e2eePub?.takeIf { it.isNotBlank() } ?: host.e2eePub,
+                    gatewayId = state.gatewayId?.takeIf { it.isNotBlank() } ?: host.gatewayId,
+                ),
+            token = token,
+            name = name,
+            alias = alias,
+            e2eeKey = state.e2eeKey?.takeIf { it.isNotBlank() } ?: e2eeKey,
+        )
 
     fun encode() =
         fields(
@@ -165,6 +218,10 @@ class Device(
             "port" to host.port,
             "pin" to host.pin,
             "token" to token,
+            "relayUrl" to host.relayUrl?.takeIf { it.isNotBlank() },
+            "e2eePub" to host.e2eePub?.takeIf { it.isNotBlank() },
+            "gatewayId" to host.gatewayId?.takeIf { it.isNotBlank() },
+            "e2eeKey" to e2eeKey?.takeIf { it.isNotBlank() },
         )
 
     init {
@@ -206,10 +263,18 @@ data class Hosts(val devices: List<Device> = emptyList(), val active: String = "
                     val d = v.jsonObject
                     Device(
                         d.id,
-                        Host(d.strings("addresses"), d.int("port")?.toInt() ?: 0, d.str("pin")),
+                        Host(
+                            d.strings("addresses"),
+                            d.int("port")?.toInt() ?: 0,
+                            d.str("pin"),
+                            d.str("relayUrl").ifBlank { null },
+                            d.str("e2eePub").ifBlank { null },
+                            d.str("gatewayId").ifBlank { null },
+                        ),
                         d.str("token"),
                         d.str("name"),
                         d.str("alias"),
+                        d.str("e2eeKey").ifBlank { null },
                     )
                 },
                 root.str("active"),

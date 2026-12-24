@@ -1,0 +1,308 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"codex-mobile/host/internal/e2ee"
+	"codex-mobile/host/internal/relay"
+)
+
+func (g *gateway) activeRelayURL() string {
+	g.relayMu.RLock()
+	override := g.relayURLOverride
+	pool := g.relayPool
+	g.relayMu.RUnlock()
+	if override != "" {
+		return override
+	}
+	if pool != nil && pool.Connected() {
+		return strings.TrimRight(strings.TrimSpace(pool.PublicURL()), "/")
+	}
+	return ""
+}
+
+func (g *gateway) e2eeKeyByDevice(deviceID string) ([]byte, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.peers {
+		if p.ID == deviceID && p.E2EEKey != "" {
+			raw, err := e2ee.DecodeBase64Flexible(p.E2EEKey)
+			if err == nil && len(raw) == e2ee.KeySize {
+				return raw, true
+			}
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func (g *gateway) validateBearerToken(rawToken string) (string, bool) {
+	if len(rawToken) != 43 {
+		return "", false
+	}
+	hash := digest([]byte(rawToken))
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.peers {
+		if matches(p.Digest, hash) {
+			return p.ID, true
+		}
+	}
+	return "", false
+}
+
+func (g *gateway) pairWithE2EE(code, name, clientPub string) (tok, id, saltB64 string, err error) {
+	clientPub = strings.TrimSpace(clientPub)
+	if clientPub == "" {
+		tok, id, err = g.pair(code, name)
+		return tok, id, "", err
+	}
+	if g.e2eeID == nil {
+		return "", "", "", errors.New("e2ee unavailable")
+	}
+	shared, err := g.e2eeID.ECDH(clientPub)
+	if err != nil {
+		return "", "", "", err
+	}
+	salt, err := e2ee.RandomBytes(16)
+	if err != nil {
+		return "", "", "", err
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !matches(g.offer.Code, code) || !time.Now().Before(g.offer.Until) || len(g.peers) >= 12 {
+		return "", "", "", errors.New("invalid offer")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 48 || strings.ContainsAny(name, "\x00\r\n") {
+		return "", "", "", errors.New("invalid name")
+	}
+	tok = random(32)
+	id = random(12)
+	devKey := e2ee.DeriveDeviceKey(shared, salt, id)
+	peer := device{
+		ID:      id,
+		Name:    name,
+		Digest:  digest([]byte(tok)),
+		E2EEKey: base64.RawURLEncoding.EncodeToString(devKey),
+		Created: time.Now(),
+	}
+	if err = g.persist(append(g.peers, peer)); err != nil {
+		return "", "", "", err
+	}
+	g.offer = grant{}
+	return tok, id, base64.RawURLEncoding.EncodeToString(salt), nil
+}
+
+func (g *gateway) upgradeDeviceE2EE(id, clientPub string) (string, error) {
+	if g.e2eeID == nil {
+		return "", errors.New("e2ee unavailable")
+	}
+	shared, err := g.e2eeID.ECDH(strings.TrimSpace(clientPub))
+	if err != nil {
+		return "", err
+	}
+	salt, err := e2ee.RandomBytes(16)
+	if err != nil {
+		return "", err
+	}
+	devKey := e2ee.DeriveDeviceKey(shared, salt, id)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	idx := -1
+	for i, p := range g.peers {
+		if p.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return "", errors.New("unknown device")
+	}
+	next := append([]device(nil), g.peers...)
+	next[idx].E2EEKey = base64.RawURLEncoding.EncodeToString(devKey)
+	if err := g.persist(next); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(salt), nil
+}
+
+func (g *gateway) handleE2EEUpgrade(w http.ResponseWriter, r *http.Request, id string) {
+	if e2ee.IsRelayTransport(r.Context()) || e2ee.IsE2EEDecrypted(r.Context()) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if g.e2eeID == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	var req struct {
+		ClientPub string `json:"client_pub"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&req) != nil || strings.TrimSpace(req.ClientPub) == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	saltB64, err := g.upgradeDeviceE2EE(id, req.ClientPub)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	resp := map[string]string{
+		"device_id":   id,
+		"gateway_pub": g.e2eeID.PublicKeyB64(),
+		"gateway_id":  g.e2eeID.GatewayID(),
+		"e2ee_salt":   saltB64,
+	}
+	if relayURL := g.activeRelayURL(); relayURL != "" {
+		resp["relay_url"] = relayURL
+	}
+	jsonOut(w, resp)
+}
+
+func (g *gateway) newE2EEHandler() *e2ee.Handler {
+	return &e2ee.Handler{
+		Identity:      g.e2eeID,
+		LookupKey:     g.e2eeKeyByDevice,
+		ValidateToken: g.validateBearerToken,
+		InnerHandler:  http.HandlerFunc(g.mobile),
+		CloudURL:      g.activeRelayURL,
+		StrictReplay:  true,
+		PairDispatcher: func(rawPairBody []byte, clientPubB64 string, _ *http.Request) ([]byte, string, int, error) {
+			var req struct {
+				Code string `json:"code"`
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal(rawPairBody, &req); err != nil {
+				return []byte(`{"error":"invalid_request"}`), "", http.StatusBadRequest, nil
+			}
+			tok, id, saltB64, err := g.pairWithE2EE(req.Code, req.Name, clientPubB64)
+			if err != nil {
+				return []byte(`{"error":"invalid_offer"}`), "", http.StatusGone, nil
+			}
+			reply := map[string]string{
+				"token":     tok,
+				"id":        id,
+				"host":      g.hostname,
+				"e2ee_salt": saltB64,
+			}
+			if g.e2eeID != nil {
+				reply["gateway_id"] = g.e2eeID.GatewayID()
+			}
+			if relayURL := g.activeRelayURL(); relayURL != "" {
+				reply["relay_url"] = relayURL
+			}
+			out, err := json.Marshal(reply)
+			return out, id, http.StatusOK, err
+		},
+	}
+}
+
+func (g *gateway) newRelayHTTPServer() *http.Server {
+	return &http.Server{
+		Handler:           e2ee.RelayGuardMiddleware(g.newE2EEHandler()),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       0,
+		WriteTimeout:      0,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    8192,
+		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
+			return e2ee.WithRelayTransport(ctx)
+		},
+	}
+}
+
+func (g *gateway) startRelay(ctx context.Context) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("MODEX_RELAY_DISABLE")), "1") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("MODEX_RELAY_DISABLE")), "true") {
+		return
+	}
+	if g.e2eeID == nil {
+		return
+	}
+	dispatcher := strings.TrimSpace(os.Getenv("MODEX_RELAY_DISPATCHER"))
+	if dispatcher == "" {
+		dispatcher = relay.DefaultDispatcherURL
+	}
+	machineID, err := relay.LoadOrCreateMachineID(stateDir(g.dir))
+	if err != nil {
+		log.Printf("relay: machine id unavailable: %v", err)
+		return
+	}
+
+	listener := relay.NewStreamListener()
+	srv := g.newRelayHTTPServer()
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			log.Printf("relay http server stopped: %v", err)
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+		_ = listener.Close()
+	}()
+
+	backoff := 3 * time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		regCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		nodes, err := relay.RegisterNodes(regCtx, dispatcher, machineID, nil)
+		cancel()
+		if err != nil {
+			log.Printf("relay: register failed (retrying in %s): %v", backoff, err)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			if backoff < time.Minute {
+				backoff *= 2
+				if backoff > time.Minute {
+					backoff = time.Minute
+				}
+			}
+			continue
+		}
+
+		pool, err := relay.NewPoolProvider(relay.PoolConfig{
+			Nodes:    nodes,
+			Listener: listener,
+			RefreshFunc: func(rctx context.Context) ([]relay.NodeConfig, error) {
+				return relay.RegisterNodes(rctx, dispatcher, machineID, nil)
+			},
+			OnConnected: func(node relay.NodeConfig) {
+				log.Printf("relay: connected (%s) %s", node.ID, node.URL)
+			},
+			OnEndpointChanged: func(node relay.NodeConfig) {
+				log.Printf("relay: active node -> %s (%s)", node.ID, node.URL)
+			},
+		})
+		if err != nil {
+			log.Printf("relay: init pool failed: %v", err)
+			return
+		}
+		g.relayMu.Lock()
+		g.relayPool = pool
+		g.relayMu.Unlock()
+		if err := pool.Start(ctx); err != nil {
+			log.Printf("relay: start pool failed: %v", err)
+		}
+		return
+	}
+}

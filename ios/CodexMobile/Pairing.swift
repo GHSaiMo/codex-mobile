@@ -16,7 +16,7 @@ enum LinkFailure: LocalizedError {
     case .code: return "请扫描 Modex 网关生成的二维码。"
     case .expired: return "二维码已过期或已使用，请在电脑上重新生成。"
     case .revoked: return "这台 iPhone 的授权已撤销，请重新配对。"
-    case .offline: return "无法连接网关。请检查局域网或 Tailscale 连接，并允许本地网络访问。"
+    case .offline: return "无法连接网关。请检查局域网、Tailscale 或远程中继连接。"
     case .keychain: return "无法保存设备授权，请先解锁手机再试。"
     case .certificate: return "未能验证这台电脑的身份。请检查网关并重新扫码。"
     }
@@ -26,6 +26,23 @@ struct Host: Codable, Equatable {
   var addresses: [String]
   let port: Int
   let pin: String
+  var relayURL: String? = nil
+  var e2eePub: String? = nil
+  var gatewayID: String? = nil
+
+  var relayHost: String? {
+    guard let relayURL, let host = URL(string: relayURL)?.host, !host.isEmpty else { return nil }
+    return host
+  }
+  var displayEndpoint: String {
+    addresses.first ?? relayHost ?? ""
+  }
+  var expectedGatewayID: String? {
+    if let gatewayID, !gatewayID.isEmpty { return gatewayID }
+    if let e2eePub { return ModexE2EE.deriveGatewayID(fromPubKeyB64: e2eePub) }
+    return nil
+  }
+
   static func lan(_ text: String) -> Bool {
     let octets = text.components(separatedBy: ".").compactMap(UInt8.init)
     guard octets.count == 4, octets.map({ String($0) }).joined(separator: ".") == text else {
@@ -41,14 +58,38 @@ struct Host: Codable, Equatable {
       let url = URLComponents(string: line), url.fragment == nil,
       let items = url.queryItems, Set(items.map(\.name)).count == items.count
     else { throw LinkFailure.code }
+    let keys = Set(items.map(\.name))
     func get(_ key: String) -> String { items.first(where: { $0.name == key })?.value ?? "" }
-    let addresses = get("h").components(separatedBy: ",")
-    guard get("v") == "1", (1...6).contains(addresses.count), addresses.allSatisfy(lan),
-      let port = Int(get("p")), (1024...65535).contains(port),
+    let version = get("v")
+    guard let port = Int(get("p")), (1024...65535).contains(port),
       get("k").range(of: #"^[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) != nil,
       get("fp").range(of: #"^[0-9a-f]{64}\z"#, options: .regularExpression) != nil
     else { throw LinkFailure.code }
-    return (Host(addresses: addresses, port: port, pin: get("fp")), get("k"))
+    if version == "1" {
+      let addresses = get("h").components(separatedBy: ",")
+      guard keys == Set(["v", "h", "fp", "p", "k"]),
+        (1...6).contains(addresses.count), addresses.allSatisfy(lan)
+      else { throw LinkFailure.code }
+      return (Host(addresses: addresses, port: port, pin: get("fp")), get("k"))
+    }
+    guard version == "2",
+      keys.isSubset(of: Set(["v", "h", "fp", "p", "k", "r", "pk"])),
+      keys.isSuperset(of: Set(["v", "fp", "p", "k", "r", "pk"]))
+    else { throw LinkFailure.code }
+    let rawH = get("h")
+    let addresses = rawH.isEmpty ? [] : rawH.components(separatedBy: ",")
+    guard addresses.count <= 6, addresses.allSatisfy(lan) else { throw LinkFailure.code }
+    let relay = get("r").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let pk = get("pk")
+    guard RelayPoolResolver.isValidRelayURL(relay), ModexE2EE.isValidPublicKeyB64(pk) else {
+      throw LinkFailure.code
+    }
+    return (
+      Host(
+        addresses: addresses, port: port, pin: get("fp"),
+        relayURL: relay, e2eePub: pk, gatewayID: ModexE2EE.deriveGatewayID(fromPubKeyB64: pk)),
+      get("k")
+    )
   }
   // Terminal output contains a warning on the preceding line. Import only one
   // unambiguous, complete invitation. Leave the connection to the user.
@@ -62,15 +103,22 @@ struct Host: Codable, Equatable {
   }
 }
 struct Device: Codable, Equatable, Identifiable {
-  let host: Host
+  var host: Host
   let token: String
   let name: String
   let id: String
-  var alias: String?
+  var alias: String? = nil
+  var e2eeKey: String? = nil
   // Only the active view's copy has a version. Keep this out of Keychain.
-  var grantVersion: String?
-  enum CodingKeys: String, CodingKey { case host, token, name, id, alias }
+  var grantVersion: String? = nil
+  enum CodingKeys: String, CodingKey { case host, token, name, id, alias, e2eeKey }
   var displayName: String { alias ?? name }
+  var e2eeKeyData: Data? {
+    guard let e2eeKey, let raw = ModexE2EE.decodeBase64Flexible(e2eeKey), raw.count == 32 else {
+      return nil
+    }
+    return raw
+  }
 }
 
 // Keep the selected ID and credentials in one atomic Keychain update. The

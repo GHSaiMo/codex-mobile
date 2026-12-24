@@ -361,7 +361,9 @@ struct OnboardingGuide: View {
           }
         if let target {
           Label(
-            "电脑地址 \(target.addresses.joined(separator: "、")) · 端口 \(String(target.port))",
+            target.addresses.isEmpty
+              ? "E2EE 中继 \(target.relayHost ?? "")"
+              : "电脑地址 \(target.addresses.joined(separator: "、")) · 端口 \(String(target.port))",
             systemImage: "desktopcomputer"
           )
           .font(.footnote).foregroundStyle(.secondary).privacySensitive()

@@ -27,7 +27,7 @@ struct PairedHostsView: View {
                   .foregroundStyle(current ? Color.green : .secondary).frame(width: 24)
                 VStack(alignment: .leading, spacing: 4) {
                   Text(device.displayName).font(.body.weight(.medium)).lineLimit(1)
-                  Text(device.host.addresses.first ?? device.name).font(.caption.monospaced())
+                  Text(device.host.displayEndpoint.isEmpty ? device.name : device.host.displayEndpoint).font(.caption.monospaced())
                     .foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()

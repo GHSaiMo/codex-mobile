@@ -29,8 +29,49 @@ struct PairingChecks {
     }
     try profiles(host)
     try await addresses(host)
+    try e2eeAndV2Checks()
     pictures()
     print("Pairing checks passed")
+  }
+
+  static func e2eeAndV2Checks() throws {
+    let (gwPriv, gwPub) = ModexE2EE.generateEphemeralKeyPair()
+    let relayURL = "https://r-a1b2c3d4.hk1.modex.page"
+    let encodedRelay = "https%3A%2F%2Fr-a1b2c3d4.hk1.modex.page"
+    let v2WithLan =
+      "codexmobile://pair?v=2&h=10.0.0.1&p=47357&fp=\(fingerprint)&k=\(key)&r=\(encodedRelay)&pk=\(gwPub)"
+    let (h2, c2) = try Host.parse(v2WithLan)
+    precondition(c2 == key && h2.addresses == ["10.0.0.1"] && h2.relayURL == relayURL && h2.e2eePub == gwPub)
+    precondition(h2.expectedGatewayID?.hasPrefix("gw_") == true)
+
+    let v2RemoteOnly =
+      "codexmobile://pair?v=2&p=47357&fp=\(fingerprint)&k=\(key)&r=\(encodedRelay)&pk=\(gwPub)"
+    let (hRemote, _) = try Host.parse(v2RemoteOnly)
+    precondition(hRemote.addresses.isEmpty && hRemote.displayEndpoint == "r-a1b2c3d4.hk1.modex.page")
+
+    // Reject private/non-https relay URL or bad pk on v=2
+    let badRelay = v2RemoteOnly.replacingOccurrences(of: encodedRelay, with: "http%3A%2F%2F10.0.0.1")
+    precondition((try? Host.parse(badRelay)) == nil)
+    let badPK = v2RemoteOnly.replacingOccurrences(of: gwPub, with: "not-a-pubkey")
+    precondition((try? Host.parse(badPK)) == nil)
+
+    // ECDH + PairKey + DeviceKey + AES-GCM round-trip
+    let (cliPriv, cliPub, envData) = try ModexE2EE.encryptPairEnvelope(
+      code: key, name: "iPhone", gatewayPubB64: gwPub)
+    let gwShared = try ModexE2EE.sharedSecret(privateKey: gwPriv, peerPubB64: cliPub)
+    let cliShared = try ModexE2EE.sharedSecret(privateKey: cliPriv, peerPubB64: gwPub)
+    precondition(gwShared == cliShared)
+    let salt = Data(repeating: 0x42, count: 16)
+    let devKey = ModexE2EE.deriveDeviceKey(sharedSecret: cliShared, salt: salt, deviceID: "dev1")
+    precondition(devKey.count == 32 && !envData.isEmpty)
+    let plain = Data("hello-modex-stream".utf8)
+    let enc = try ModexE2EE.encrypt(
+      key: devKey, plaintext: Data([0x00]) + plain,
+      aad: ModexE2EE.frameSeqAAD(deviceID: "dev1", direction: "stream-s2c", seq: 0))
+    let dec = try ModexE2EE.decryptStreamEventLine(
+      b64Frame: ModexE2EE.base64URLEncode(enc), deviceID: "dev1", key: devKey, seq: 0)
+    precondition(dec == plain)
+    precondition(RelayPoolResolver.extractSID(from: relayURL) == "a1b2c3d4")
   }
 
   static func profiles(_ host: Host) throws {

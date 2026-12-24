@@ -27,7 +27,7 @@ func (g *gateway) terminalInvite(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if len(addresses()) == 0 {
+	if len(addresses()) == 0 && g.activeRelayURL() == "" {
 		http.Error(w, "no LAN", http.StatusServiceUnavailable)
 		return
 	}

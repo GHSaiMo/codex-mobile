@@ -157,9 +157,8 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	c.ws.SetReadDeadline(time.Time{})
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	controller := http.NewResponseController(w)
-	src := sourceIP(r)
 	send := func(event wire) bool {
-		if g.access(device) != a || !g.routeAllows(src, device) {
+		if g.access(device) != a || !g.routeAllowsReq(r, device) {
 			return false
 		}
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
