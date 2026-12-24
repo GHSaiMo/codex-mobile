@@ -84,7 +84,7 @@ struct ComposerSuggestions: View {
     matches = []
     if token.files {
       guard chat.canSearchFiles else {
-        error = "请先在 Mac 网关允许这台设备搜索项目文件名。"
+        error = "请先在 Modex 网关允许这台设备搜索项目文件名。"
         return
       }
       guard !token.term.isEmpty else {

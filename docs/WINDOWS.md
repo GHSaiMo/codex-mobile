@@ -15,7 +15,7 @@ winget install --id 9PLM9XGG6VKS --source msstore --exact
 
 默认安装在 `$HOME\.codex-mobile\bin`。安装器会启动网关、打开管理页，并配置两项互相独立的用户设置。
 
-- **登录启动**。在当前用户的 [Run 注册表项](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) 登记 `Modex Gateway`。`modex-agent.exe` 管理一个网关进程。网关异常结束时，等待 1 至 60 秒后重新启动。Windows 可能延迟执行登录项，用户注销后网关停止。
+- **登录启动**。在当前用户的 [Run 注册表项](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) 登记网关登录项 `Modex Gateway`。`modex-agent.exe` 管理一个网关进程。网关异常结束时，等待 1 至 60 秒后重新启动。Windows 可能延迟执行登录项，用户注销后网关停止。
 - **默认共享**。将当前用户的 `CODEX_CLI_PATH` 指向 `cm-desktop.exe`，然后[通知 Windows 桌面环境刷新](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange)。其他新进程也能继承该变量。安装器会保留冲突的自定义 CLI、WebSocket 和 daemon 配置，不会修改官方安装包、系统级变量、现有 CLI 或防火墙。
 
 `-BuildOnly` 只编译。`-NoOpen` 跳过打开管理页。`-NoStart` 只安装文件，保留原设置。首次用 `-NoStart` 部署后，如需启用两项功能，请在交互式桌面执行下方的启用命令。
@@ -66,7 +66,7 @@ $bin = Join-Path $HOME '.codex-mobile\bin'
 | 现象 | 检查方法 |
 | --- | --- |
 | `connected=true`，但 `sharedDesktop=false` | 当前连接尚未确认属于官方 GUI。检查是否仍有旧桌面进程、启动器是否覆盖用户变量，以及商店安装位置是否为标准 WindowsApps 目录。 |
-| 登录后管理页打不开 | 检查 Windows 的「设置 → 应用 → 启动」是否允许 Modex Gateway。手动运行启动脚本查看报错。 |
+| 登录后管理页打不开 | 检查 Windows 的「设置 → 应用 → 启动」是否允许网关登录项 `Modex Gateway`。手动运行启动脚本查看报错。 |
 | `accountReady=false` | 在 Windows 桌面完成登录并等待项目加载，然后刷新管理页。 |
 | 管理页可用，手机连接超时 | 查看 Windows 防火墙有无针对 `cmgateway.exe` 的显式阻止规则。仅在可信专用网络中按程序、网卡、来源子网和 TCP 47357 限定访问。管理页仅监听回环地址。请勿开放公网、转发端口或关闭防火墙。 |
 | 无局域网地址 | 检查实体以太网或 Wi-Fi 适配器上的私网 IPv4 地址。虚拟网卡不会作为默认扫码地址。 |

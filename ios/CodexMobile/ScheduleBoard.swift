@@ -125,7 +125,7 @@ struct ScheduleBoard: View {
         ).foregroundStyle(.secondary)
       }
     } else {
-      Section { Text("查看已有定时任务需要在 Mac 网关中单独授权。").font(.footnote).foregroundStyle(.secondary) }
+      Section { Text("查看已有定时任务需要在 Modex 网关中单独授权。").font(.footnote).foregroundStyle(.secondary) }
     }
     if thread == nil {
       Text("打开要绑定的对话，在「技能 → 定时」中新建任务。").font(.footnote).foregroundStyle(.secondary)

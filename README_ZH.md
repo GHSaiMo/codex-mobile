@@ -42,7 +42,23 @@ Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓
 
 ## 快速开始
 
-### 1. 在 Mac 上安装 Modex Gateway
+### 推荐用 AI 安装网关
+
+支持 macOS 和 Windows 11 x64（预览版）。请先在官方桌面端登录 Codex。iPhone 客户端需另用 Mac 上的 Xcode 编译签名。
+
+在运行官方 Codex 桌面端的电脑上，把这句话发给能在本机执行命令的 AI 助手，例如 Codex、Claude Code 或 Antigravity。
+
+> 请阅读 https://modex.page/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。
+
+AI 会从 GitHub Releases 下载对应的网关，校验 SHA-256，设置登录后自动运行，并检查共享桌面。无需安装 Go，也不用手动运行 PowerShell。
+
+如果已连接共享桌面，直接继续。若仍是私有模式，等任务结束并保存后，完全退出 ChatGPT 一次再重开（Mac 用 ⌘Q，Windows 用 Ctrl+Q）。打开 iPhone 上的 Modex，扫描电脑上显示的二维码。配对码五分钟内仅能使用一次。新设备默认仅能看概览，请在电脑的「已配对设备」里自行授权。
+
+[install.md](https://modex.page/install.md) · [GitHub Releases](https://github.com/GHSaiMo/codex-mobile/releases/tag/v0.2.1)
+
+## 手动从源码安装（Mac）
+
+### 1. 在 Mac 上安装 Modex 网关
 
 先在桌面端登录 Codex。准备好 Git、Go 1.26.9 或更新版本以及 Xcode。[安装脚本](host/install-macos.sh)会检查 ChatGPT 随附的 Codex CLI。请用当前登录的 macOS 用户执行，无需 `sudo`。
 
@@ -98,7 +114,7 @@ open ios/CodexMobile.xcodeproj
 
 ### 在外使用 Tailscale
 
-先在家里完成配对。外出后，手机仍会连接配对时保存的 Mac 局域网地址。已有 [Tailscale 子网路由](https://tailscale.com/docs/features/subnet-routers)覆盖该地址，且访问策略允许手机连接 TCP `47357` 时，只需更新 Gateway。无需给 Mac 安装 Tailscale、重新扫码或配置公网端口。
+先在家里完成配对。外出后，手机仍会连接配对时保存的 Mac 局域网地址。已有 [Tailscale 子网路由](https://tailscale.com/docs/features/subnet-routers)覆盖该地址，且访问策略允许手机连接 TCP `47357` 时，只需更新网关。无需给 Mac 安装 Tailscale、重新扫码或配置公网端口。
 
 - **默认的源地址转换（SNAT）**　直接打开 Modex。网关看到的是同一局域网内的路由器地址。
 - **子网路由器保留手机源地址**　在 Mac 运行 `modex open`，找到「已配对设备」中的这部手机，展开「Tailscale 子网路由」，填入 **iPhone 自己的 Tailscale IPv4 地址** 并点「保存地址」。在 Modex 下拉刷新，再刷新管理页，确认「最近同步」旁显示「Tailscale 子网」。清空地址并保存可取消绑定，原有局域网配对继续有效。
@@ -120,7 +136,7 @@ open ios/CodexMobile.xcodeproj
 flowchart LR
   phone["Modex · iPhone"]
   subgraph mac["你的 Mac"]
-    gateway["Modex Gateway"]
+    gateway["Modex 网关"]
     desktop["Codex 桌面端"] <--> adapter["桌面适配器"]
     adapter <--> server["Codex App Server"]
     gateway <--> server
@@ -150,7 +166,7 @@ flowchart LR
 
 ### 升级与回退
 
-更新仓库后，重新运行安装脚本并编译客户端。安装脚本会重启网关，手机连接将短暂中断。从 **Codex Mobile** 升级时请沿用原签名团队和包标识。工程名、配对协议和数据目录保持兼容。安装脚本会将识别到的旧版启动入口替换为 **Modex Gateway.app**。网关重启后，请重新打开管理页。
+更新仓库后，重新运行安装脚本并编译客户端。安装脚本会重启网关，手机连接将短暂中断。从 **Codex Mobile** 升级时请沿用原签名团队和包标识。工程名、配对协议和数据目录保持兼容。安装脚本会将识别到的旧版启动入口替换为 Modex 网关启动程序（`Modex Gateway.app`）。网关重启后，请重新打开管理页。
 
 默认共享启动在当前用户的 macOS 图形登录环境中设置 `CODEX_CLI_PATH`，之后启动的其他应用也能看到这个变量。适配器只为官方桌面的默认本地服务切换传输方式。安装器会保留已有的自定义 CLI 或 WebSocket 配置，不改写官方应用、Dock 或 shell 配置。
 

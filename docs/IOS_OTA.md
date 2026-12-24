@@ -2,7 +2,7 @@
 
 [English](#english)
 
-在 Mac 上使用 [serve-ios.sh](../host/serve-ios.sh) 为一部 iPhone 临时提供一个签名包。它独立于 Modex Gateway，运行期间不改路由器、系统 DNS、配对或对话权限。
+在 Mac 上使用 [serve-ios.sh](../host/serve-ios.sh) 为一部 iPhone 临时提供一个签名包。它独立于 Modex 网关，运行期间不改路由器、系统 DNS、配对或对话权限。
 
 ## 准备
 

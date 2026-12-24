@@ -41,7 +41,7 @@ func (g *gateway) terminalInvite(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(ticket)
 }
 
-var errOffline = errors.New("请先安装或重新启动 Modex Gateway。如刚安装，请稍后再试")
+var errOffline = errors.New("请先安装或重新启动 Modex 网关。如刚安装，请稍后再试")
 
 func localPanel(dir string) (string, error) {
 	path := filepath.Join(dir, "panel-url")
@@ -131,7 +131,7 @@ func runModex(dir string, args []string) error {
 		fmt.Println("请在本机管理页的「已配对设备」中选择对话并保存权限。")
 	}
 	if openPanel(panel) != nil {
-		return errors.New("请从应用程序打开 Modex Gateway")
+		return errors.New("请从应用程序打开 Modex 网关")
 	}
 	return nil
 }

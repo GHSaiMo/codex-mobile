@@ -9,7 +9,7 @@
 	<key>CFBundleName</key>
 	<string>Modex Gateway</string>
 	<key>CFBundleDisplayName</key>
-	<string>Modex Gateway</string>
+	<string>Modex 网关</string>
 	<key>CFBundleIconFile</key>
 	<string>Modex.icns</string>
 	<key>CFBundlePackageType</key>

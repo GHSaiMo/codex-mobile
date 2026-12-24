@@ -80,7 +80,7 @@ struct LinkedDocumentSheet: View {
           if !chat.canReadDocuments || chat.denied {
             ContentUnavailableView(
               "暂时无法预览", systemImage: "doc",
-              description: Text(chat.denied ? "已失去此对话的访问权限。" : "请更新 Mac 上的 Modex Gateway，再重新打开此对话。")
+              description: Text(chat.denied ? "已失去此对话的访问权限。" : "请更新电脑上的 Modex 网关，再重新打开此对话。")
             )
           } else if let file {
             if ref.ext == "pdf" {

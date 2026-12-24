@@ -11,7 +11,7 @@ struct OnboardingGuide: View {
   @State private var link = ""
   @State private var copied: String?
   private let prompt =
-    "请从 https://github.com/GHSaiMo/codex-mobile 安装 Modex Gateway，在这台 Mac 上运行 modex 让我扫码。请保留现有的 Codex 会话和设备授权。"
+    "请阅读 https://modex.page/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。"
   private let command =
     "git clone https://github.com/GHSaiMo/codex-mobile.git && cd codex-mobile && ./host/install-macos.sh && export PATH=\"$HOME/.local/bin:$PATH\" && modex"
 
@@ -27,16 +27,16 @@ struct OnboardingGuide: View {
             )
             .shadow(color: .black.opacity(0.15), radius: 10, y: 5).accessibilityHidden(true)
           Text("欢迎使用 Modex").font(.system(size: 23, weight: .bold))
-          Text("Codex 的原生移动伴侣\n在 iPhone 上继续 Mac 的对话，查看并分享结果")
+          Text("Codex 的原生移动伴侣\n在 iPhone 上继续电脑上的对话，查看并分享结果")
             .font(.system(size: 13.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
             .lineSpacing(4)
         }.padding(.top, 4)
-        step(1, "在 Mac 上启动网关服务", .blue) {
-          hint("先在 Mac 上登录 Codex。首次安装需要 Git 和 Go 1.26.9 或更新版本，安装后网关会随登录自动启动。")
+        step(1, "在电脑上启动网关", .blue) {
+          hint("先在电脑上登录 Codex，再把下面的指令发给本机 AI 助手。支持 macOS 和 Windows 11 x64（预览版），无需安装 Go。")
           VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 5) {
               Image(systemName: "sparkles").foregroundStyle(.indigo)
-              Text("发给电脑上的 AI Agent")
+              Text("发给电脑上的 AI 助手")
               Text("推荐").font(.system(size: 10, weight: .semibold)).foregroundStyle(.indigo)
                 .padding(.horizontal, 5).padding(.vertical, 2).background(
                   .indigo.opacity(0.1), in: Capsule())
@@ -57,7 +57,7 @@ struct OnboardingGuide: View {
               withAnimation(.easeInOut(duration: 0.22)) { manual.toggle() }
             } label: {
               HStack {
-                Label("手动终端安装命令", systemImage: "terminal")
+                Label("Mac 手动安装命令", systemImage: "terminal")
                 Spacer()
                 Image(systemName: manual ? "chevron.up" : "chevron.down").font(.caption2)
               }.contentShape(Rectangle())
@@ -65,7 +65,7 @@ struct OnboardingGuide: View {
               .accessibilityIdentifier("setup.manual")
             if manual {
               HStack {
-                Text("macOS · 首次安装").font(.caption.weight(.medium))
+                Text("源码安装 · 需要 Git 和 Go 1.26.9+").font(.caption.weight(.medium))
                 Spacer()
                 copyButton(command)
               }
@@ -77,7 +77,7 @@ struct OnboardingGuide: View {
               hint("已有源码时，在仓库根目录执行 ./host/install-macos.sh。若提示找不到命令，请运行 ~/.local/bin/modex。")
             }
             HStack(spacing: 6) {
-              Text("已安装？在终端运行").foregroundStyle(.secondary)
+              Text("Mac 已安装？在终端运行").foregroundStyle(.secondary)
               Button {
                 copy("modex")
               } label: {
@@ -96,7 +96,7 @@ struct OnboardingGuide: View {
           )
         }
         step(2, "扫码配对", .indigo) {
-          hint("两台设备连接同一局域网，扫描终端或管理页的二维码。在 Mac 上选择对话并保存权限，再回到手机下拉刷新。")
+          hint("让手机和电脑连入同一局域网，扫描网关生成的二维码。在电脑上选择对话并保存权限，再回到手机下拉刷新。")
           if let message {
             Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(
               .orange)
@@ -166,7 +166,7 @@ struct OnboardingGuide: View {
             link = ""
             accept(input)
           } label: {
-            Text("配对这台 Mac").frame(maxWidth: .infinity)
+            Text("配对这台电脑").frame(maxWidth: .infinity)
           }
           .buttonStyle(.borderedProminent).controlSize(.large).disabled(
             (try? Host.parse(link)) == nil || pairing)

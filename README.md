@@ -42,6 +42,22 @@ Some features depend on your desktop build and require separate permission on th
 
 ## Quick start
 
+### Recommended gateway setup with AI
+
+For macOS and Windows 11 x64 (preview). Sign in to the official Codex desktop first. The iPhone client needs a separate Xcode build on a Mac.
+
+On the computer running Codex, send this to an AI agent with local terminal access, such as Codex, Claude Code or Antigravity.
+
+> Read https://modex.page/install.md and install Modex Gateway on this computer. Start it at sign-in, verify the shared Codex desktop connection, then show the pairing QR code locally.
+
+The agent downloads the matching gateway from GitHub Releases, checks SHA-256, sets up automatic startup at sign-in and verifies the shared desktop. No Go installation or manual PowerShell commands are needed.
+
+If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on iPhone. It works once within five minutes. New devices start with overview access. Choose conversation access on the computer under 已配对设备.
+
+[install.md](https://modex.page/install.md) · [GitHub Releases](https://github.com/GHSaiMo/codex-mobile/releases/tag/v0.2.1)
+
+## Manual source installation on Mac
+
 ### 1. Install Modex Gateway on the Mac
 
 Sign in to Codex on the desktop first. You need Git, Go 1.26.9 or later and Xcode. The [installer](host/install-macos.sh) checks for the CLI bundled with ChatGPT. Run it as the signed-in macOS user, without `sudo`.

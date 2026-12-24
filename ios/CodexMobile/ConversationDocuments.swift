@@ -122,7 +122,7 @@ struct ArtifactPreviewCard: View {
           canRead
             ? "预览并分享原件"
             : (reference.binary || reference.textDocument
-              ? "请更新 Mac 上的 Modex Gateway" : "需在 Mac 上开启项目内容预览")
+              ? "请更新电脑上的 Modex 网关" : "需在电脑上开启项目内容预览")
         )
         .font(.system(size: 12.5)).foregroundStyle(.secondary)
       }.padding(12).frame(maxWidth: .infinity, alignment: .leading)

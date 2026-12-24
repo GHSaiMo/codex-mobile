@@ -44,7 +44,7 @@ struct ContextMeter: View {
 extension Conversation {
   var compactUnavailable: String? {
     if !streaming || denied { return "请先连接共享桌面。" }
-    if !canCompact { return "如需压缩，请在 Mac 网关允许这台设备压缩会话上下文。" }
+    if !canCompact { return "如需压缩，请在 Modex 网关允许这台设备压缩会话上下文。" }
     if busy || live { return "请等待当前任务结束。" }
     guard let latest = turns.last else { return "发送第一条消息后可以压缩上下文。" }
     if latest.status == "completed" && latest.items.contains(where: { $0.role == "compaction" }) {

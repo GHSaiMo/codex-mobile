@@ -88,7 +88,7 @@ struct HomeView: View {
               } label: {
                 HStack(spacing: 8) {
                   Image(systemName: "lock").foregroundStyle(.indigo)
-                  Text("仅概览 · 在 Mac 上授权后即可操作对话")
+                  Text("仅概览 · 在电脑上授权后即可操作对话")
                   Spacer()
                   Image(systemName: "chevron.right").font(.caption2)
                 }.font(.caption.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 36)
@@ -310,10 +310,10 @@ struct HomeView: View {
         try? await Task.sleep(for: .seconds(120))
       }
     }
-    .alert("需要 Mac 授权", isPresented: $accessHint) {
+    .alert("需要电脑端授权", isPresented: $accessHint) {
       Button("知道了", role: .cancel) {}
     } message: {
-      Text("在 Modex Gateway 的已配对设备中，选择允许控制的对话，保存权限后下拉刷新。")
+      Text("在 Modex 网关的「已配对设备」中，选择允许控制的对话，保存权限后下拉刷新。")
     }
     .sheet(isPresented: $limits) {
       NavigationStack {

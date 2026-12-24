@@ -239,7 +239,7 @@ struct Scanner: View {
         }
         Spacer()
         VStack(spacing: 18) {
-          Text(hint ?? "对准 Mac 网关上的二维码").font(.subheadline)
+          Text(hint ?? "对准 Modex 网关上的二维码").font(.subheadline)
           PhotosPicker(selection: $photo, matching: .images) {
             Label("从相册选择", systemImage: "photo")
           }.buttonStyle(.bordered)

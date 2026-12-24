@@ -143,7 +143,7 @@ struct MobileSettings: View {
       } header: {
         Text("设备权限")
       } footer: {
-        Text("在 Mac 网关的「已配对设备」中修改权限。")
+        Text("在 Modex 网关的「已配对设备」中修改权限。")
       }
       Section {
         Button("解除配对", role: .destructive) { disconnect = true }

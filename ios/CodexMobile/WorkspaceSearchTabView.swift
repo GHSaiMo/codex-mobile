@@ -360,11 +360,11 @@ struct WorkspaceFilePreviewSheet: View {
         } else if !canRead && link?.textDocument == true {
           ContentUnavailableView(
             "暂时无法预览", systemImage: "doc",
-            description: Text("请更新 Mac 上的 Modex Gateway，再重新打开此对话。"))
+            description: Text("请更新电脑上的 Modex 网关，再重新打开此对话。"))
         } else if !canRead {
           ContentUnavailableView(
             "需要项目内容预览权限", systemImage: "lock",
-            description: Text("请在 Mac 的 Modex Gateway 中为此设备勾选文件名搜索、搜索代码和预览项目文件内容，保存后刷新。"))
+            description: Text("请在 Modex 网关中为此设备勾选文件名搜索、搜索代码和预览项目文件内容，保存后刷新。"))
         } else if isLoading {
           ProgressView("正在读取文件...")
         } else if let err = error {

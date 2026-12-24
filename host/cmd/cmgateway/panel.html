@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh"><head><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
-<title>Modex Gateway · 设备配对</title>
+<title>Modex 网关 · 设备配对</title>
 <link rel="icon" type="image/png" href="?logo">
 {{if or .Code .Waiting (and .Launch.Active (not .Live))}}<meta http-equiv="refresh" content="6">{{end}}
 <style>
@@ -15,7 +15,7 @@ select,.route input[type=text]{max-width:255px;padding:9px;border-radius:9px;bor
 .route{flex-basis:100%;font-size:14px}.route summary{cursor:pointer;color:var(--secondary)}.route form{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0 6px}.route input[type=text]{width:150px}
 @media(max-width:650px){.top{grid-template-columns:1fr;padding:22px}main{margin:22px auto;padding:0 12px}h1{font-size:24px}}
 </style></head><body><main>
-<header><div class=brand><i aria-hidden=true></i>Modex Gateway</div><strong>● 网关在线</strong></header>
+<header><div class=brand><i aria-hidden=true></i>Modex 网关</div><strong>● 网关在线</strong></header>
 <section class=top><div><small>{{.Host}}　/　局域网</small><h1>连接你的 iPhone</h1>
 <p>在手机上打开 Modex，轻点「扫码配对」，扫描右侧二维码。请允许相机和本地网络访问。</p>
 <p>配对后可读取项目名称、对话标题或首行摘要及运行状态。默认只读概览。要使用聊天功能，请在下方按设备授权。</p>

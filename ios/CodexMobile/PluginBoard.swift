@@ -167,7 +167,7 @@ struct PluginBoard: View {
       warning = true
       switch error as? LinkFailure {
       case .changed: notice = "主机上的插件或配置已变化。请核对刷新后的状态。"
-      case .denied: notice = "请在 Mac 网关核对这台设备的插件权限。"
+      case .denied: notice = "请在 Modex 网关核对这台设备的插件权限。"
       default: notice = "无法确认更改结果。请先核对电脑上的插件状态，避免重复操作。"
       }
     }

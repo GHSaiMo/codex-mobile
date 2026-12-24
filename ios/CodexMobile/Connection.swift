@@ -6,16 +6,16 @@ enum LinkFailure: LocalizedError {
   case code, expired, revoked, offline, keychain, certificate, denied, changed, rejected, unknown
   var errorDescription: String? {
     switch self {
-    case .denied: return "请在 Mac 网关的已配对设备中授权此对话。"
+    case .denied: return "请在 Modex 网关的「已配对设备」中授权此对话。"
     case .changed: return "电脑端的任务已变化，请核对最新消息后再操作。"
     case .rejected: return "Codex 暂时无法完成操作，请检查电脑端的服务和权限。"
     case .unknown: return "没有收到回执。请先核对对话，避免重复发送。"
-    case .code: return "请扫描 Modex Gateway 生成的二维码。"
-    case .expired: return "二维码已过期或已使用，请在 Mac 上重新生成。"
+    case .code: return "请扫描 Modex 网关生成的二维码。"
+    case .expired: return "二维码已过期或已使用，请在电脑上重新生成。"
     case .revoked: return "这台 iPhone 的授权已撤销，请重新配对。"
-    case .offline: return "无法连接 Mac。请确认手机和电脑在同一局域网，并允许本地网络访问。"
+    case .offline: return "无法连接网关。请确认手机和电脑在同一局域网，并允许本地网络访问。"
     case .keychain: return "无法保存设备授权，请先解锁手机再试。"
-    case .certificate: return "未能验证这台 Mac 的身份。请检查网关并重新扫码。"
+    case .certificate: return "未能验证这台电脑的身份。请检查网关并重新扫码。"
     }
   }
 }
