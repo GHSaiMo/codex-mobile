@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+
+	"codex-mobile/host/internal/e2ee"
 )
 
 // Tailscale shares RFC 6598 space with other networks. An address only
@@ -90,6 +92,13 @@ func localSource(src netip.Addr) bool {
 
 func (g *gateway) routeAllows(src netip.Addr, id string) bool {
 	return localSource(src) || (id != "" && g.tailscalePeer(src) == id)
+}
+
+func (g *gateway) routeAllowsReq(r *http.Request, id string) bool {
+	if id != "" && e2ee.DecryptedDeviceID(r.Context()) == id {
+		return true
+	}
+	return g.routeAllows(sourceIP(r), id)
 }
 
 // Use the same set of physical interfaces for pairing and admission.

@@ -1,0 +1,271 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"codex-mobile/host/internal/e2ee"
+	"codex-mobile/host/internal/relay"
+)
+
+func TestGatewayRelayE2EEFullFlow(t *testing.T) {
+	dir := t.TempDir()
+	g, _, err := load(dir)
+	if err != nil {
+		t.Fatalf("load gateway: %v", err)
+	}
+	g.updated = time.Now()
+	g.cached = Overview{Host: "TestMac", Connected: true, Projects: []Project{}, Chats: []Chat{}}
+
+	// 1. Without relay URL, uri() emits v=1 (strict v0.3.0 compatibility)
+	g.issue()
+	v1URI := g.uri()
+	u1, err := url.Parse(v1URI)
+	if err != nil || u1.Query().Get("v") != "1" || u1.Query().Get("r") != "" || u1.Query().Get("pk") != "" {
+		t.Fatalf("expected strict v=1 URI when relay inactive, got %q", v1URI)
+	}
+
+	// 2. With active relay URL, uri() emits v=2 with &r= and &pk=
+	const fakeRelayURL = "https://r-deadbeef.hk1.modex.page"
+	g.relayMu.Lock()
+	g.relayURLOverride = fakeRelayURL
+	g.relayMu.Unlock()
+
+	v2URI := g.uri()
+	u2, err := url.Parse(v2URI)
+	if err != nil || u2.Query().Get("v") != "2" || u2.Query().Get("r") != fakeRelayURL || u2.Query().Get("pk") != g.e2eeID.PublicKeyB64() {
+		t.Fatalf("expected v=2 URI with relay & pubkey, got %q", v2URI)
+	}
+	offerCode := u2.Query().Get("k")
+
+	// Mount relay HTTP server onto in-process StreamListener
+	ln := relay.NewStreamListener()
+	srv := g.newRelayHTTPServer()
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		_ = srv.Close()
+		_ = ln.Close()
+	}()
+
+	dialRelay := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				c1, c2 := net.Pipe()
+				ln.EnqueueContext(ctx, c2)
+				return c1, nil
+			},
+		},
+	}
+
+	// 3. Plaintext API calls over StreamListener must return HTTP 426 e2ee_required
+	for _, path := range []string{"/v1/state", "/v1/pair", "/v1/e2ee/upgrade"} {
+		resp, err := dialRelay.Get("http://relay.local" + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUpgradeRequired {
+			t.Fatalf("plaintext %s over relay got %d, want 426", path, resp.StatusCode)
+		}
+	}
+
+	// 4. GET /healthz returns e2ee_pub and gateway_id
+	hResp, err := dialRelay.Get("http://relay.local/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var health struct {
+		Status    string `json:"status"`
+		E2EE      bool   `json:"e2ee"`
+		E2EEPub   string `json:"e2ee_pub"`
+		GatewayID string `json:"gateway_id"`
+	}
+	if err := json.NewDecoder(hResp.Body).Decode(&health); err != nil {
+		t.Fatal(err)
+	}
+	hResp.Body.Close()
+	if !health.E2EE || health.E2EEPub != g.e2eeID.PublicKeyB64() || health.GatewayID != g.e2eeID.GatewayID() {
+		t.Fatalf("unexpected /healthz: %+v", health)
+	}
+
+	// 5. Remote encrypted pairing via POST /v1/e2ee/pair
+	clientID, err := e2ee.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := clientID.ECDH(health.E2EEPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairKey := e2ee.DerivePairKey(shared, clientID.PublicKeyB64(), health.E2EEPub)
+	pairPlain, _ := json.Marshal(map[string]string{"code": offerCode, "name": "Remote iPhone"})
+	pairCipher, err := e2ee.Encrypt(pairKey, pairPlain, e2ee.PairFrameAAD(clientID.PublicKeyB64(), "c2s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envBody, _ := json.Marshal(e2ee.EncryptedPairEnvelope{
+		ClientPub:  clientID.PublicKeyB64(),
+		Ciphertext: base64.StdEncoding.EncodeToString(pairCipher),
+	})
+	pResp, err := dialRelay.Post("http://relay.local/v1/e2ee/pair", "application/json", bytes.NewReader(envBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outerPair struct {
+		Ciphertext string `json:"ciphertext"`
+	}
+	_ = json.NewDecoder(pResp.Body).Decode(&outerPair)
+	pResp.Body.Close()
+	if pResp.StatusCode != 200 || outerPair.Ciphertext == "" {
+		t.Fatalf("pair HTTP %d", pResp.StatusCode)
+	}
+	respEnc, _ := e2ee.DecodeBase64Flexible(outerPair.Ciphertext)
+	respPlain, err := e2ee.Decrypt(pairKey, respEnc, e2ee.PairFrameAAD(clientID.PublicKeyB64(), "s2c"))
+	if err != nil {
+		t.Fatalf("decrypt pair response: %v", err)
+	}
+	var pairWrapped struct {
+		Status int `json:"status"`
+		Body   struct {
+			Token     string `json:"token"`
+			ID        string `json:"id"`
+			Host      string `json:"host"`
+			E2EESalt  string `json:"e2ee_salt"`
+			GatewayID string `json:"gateway_id"`
+			RelayURL  string `json:"relay_url"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(respPlain, &pairWrapped); err != nil {
+		t.Fatal(err)
+	}
+	if pairWrapped.Status != 200 || pairWrapped.Body.Token == "" || pairWrapped.Body.E2EESalt == "" || pairWrapped.Body.RelayURL != fakeRelayURL {
+		t.Fatalf("unexpected pair reply: %+v", pairWrapped)
+	}
+	salt, _ := e2ee.DecodeBase64Flexible(pairWrapped.Body.E2EESalt)
+	devID := pairWrapped.Body.ID
+	devKey := e2ee.DeriveDeviceKey(shared, salt, devID)
+
+	// 6. Authenticated encrypted GET /v1/state via POST /v1/e2ee/rpc
+	rpcMeta := e2ee.InnerHTTPReqMeta{
+		Method:  "GET",
+		Path:    "/v1/state",
+		Headers: map[string]string{"Authorization": "Bearer " + pairWrapped.Body.Token},
+		TSMs:    time.Now().UnixMilli(),
+		ReqID:   "state-req-0001",
+	}
+	rpcPlain, _ := e2ee.EncodeBinaryHTTPRequest(rpcMeta, nil, false)
+	rpcEnc, _ := e2ee.Encrypt(devKey, rpcPlain, e2ee.FrameAAD(devID, "c2s"))
+	req, _ := http.NewRequest(http.MethodPost, "http://relay.local/v1/e2ee/rpc", bytes.NewReader(rpcEnc))
+	req.Header.Set(e2ee.HeaderDeviceID, devID)
+	req.Header.Set(e2ee.HeaderAcceptEnc, "bin2,flate")
+	sResp, err := dialRelay.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sEnc, _ := io.ReadAll(sResp.Body)
+	sResp.Body.Close()
+	if sResp.StatusCode != 200 {
+		t.Fatalf("rpc /v1/state HTTP %d: %s", sResp.StatusCode, string(sEnc))
+	}
+	sPlain, err := e2ee.Decrypt(devKey, sEnc, e2ee.FrameAAD(devID, "s2c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, hdrs, body, err := e2ee.DecodeBinaryHTTPResponse(sPlain)
+	if err != nil || status != 200 || hdrs[e2ee.HeaderCloudURL] != fakeRelayURL {
+		t.Fatalf("inner state status=%d hdrs=%v err=%v", status, hdrs, err)
+	}
+	var ov Overview
+	if err := json.Unmarshal(body, &ov); err != nil || !ov.Connected || ov.Host != "TestMac" {
+		t.Fatalf("unexpected overview: %+v (err=%v)", ov, err)
+	}
+	if !g.last[devID].Relay {
+		t.Fatalf("expected lastSync.Relay=true after relay state fetch")
+	}
+
+	// 7. Silent upgrade for legacy v0.3.0 LAN device via POST /v1/e2ee/upgrade
+	g.issue()
+	legacyTok, legacyID, err := g.pair(g.offer.Code, "Legacy v0.3.0 Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legClient, _ := e2ee.GenerateIdentity()
+	upBody, _ := json.Marshal(map[string]string{"client_pub": legClient.PublicKeyB64()})
+	upReq := httptest.NewRequest(http.MethodPost, "https://127.0.0.1:47357/v1/e2ee/upgrade", bytes.NewReader(upBody))
+	upReq.RemoteAddr = "127.0.0.1:54321"
+	upReq.TLS = &tls.ConnectionState{}
+	upReq.Header.Set("Authorization", "Bearer "+legacyTok)
+	upRec := httptest.NewRecorder()
+	g.mobile(upRec, upReq)
+	if upRec.Code != 200 {
+		t.Fatalf("LAN /v1/e2ee/upgrade got %d: %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct {
+		DeviceID   string `json:"device_id"`
+		GatewayPub string `json:"gateway_pub"`
+		E2EESalt   string `json:"e2ee_salt"`
+		RelayURL   string `json:"relay_url"`
+	}
+	if err := json.Unmarshal(upRec.Body.Bytes(), &upResp); err != nil {
+		t.Fatal(err)
+	}
+	if upResp.DeviceID != legacyID || upResp.RelayURL != fakeRelayURL || upResp.E2EESalt == "" {
+		t.Fatalf("unexpected upgrade reply: %+v", upResp)
+	}
+	legShared, _ := legClient.ECDH(upResp.GatewayPub)
+	legSalt, _ := e2ee.DecodeBase64Flexible(upResp.E2EESalt)
+	legKey := e2ee.DeriveDeviceKey(legShared, legSalt, legacyID)
+
+	// Legacy device can now immediately call GET /v1/state over relay!
+	legMeta := e2ee.InnerHTTPReqMeta{
+		Method:  "GET",
+		Path:    "/v1/state",
+		Headers: map[string]string{"Authorization": "Bearer " + legacyTok},
+		TSMs:    time.Now().UnixMilli(),
+		ReqID:   "legacy-upgrade-state-1",
+	}
+	legPlain, _ := e2ee.EncodeBinaryHTTPRequest(legMeta, nil, false)
+	legEnc, _ := e2ee.Encrypt(legKey, legPlain, e2ee.FrameAAD(legacyID, "c2s"))
+	legRPCReq, _ := http.NewRequest(http.MethodPost, "http://relay.local/v1/e2ee/rpc", bytes.NewReader(legEnc))
+	legRPCReq.Header.Set(e2ee.HeaderDeviceID, legacyID)
+	legRPCReq.Header.Set(e2ee.HeaderAcceptEnc, "bin2,flate")
+	legRPCResp, err := dialRelay.Do(legRPCReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legRPCResp.Body.Close()
+	if legRPCResp.StatusCode != 200 {
+		t.Fatalf("upgraded legacy device relay RPC got %d, want 200", legRPCResp.StatusCode)
+	}
+
+	// Verify /v1/e2ee/upgrade cannot be smuggled inside /v1/e2ee/rpc
+	badMeta := e2ee.InnerHTTPReqMeta{
+		Method:  "POST",
+		Path:    "/v1/e2ee/upgrade",
+		Headers: map[string]string{"Authorization": "Bearer " + legacyTok},
+		TSMs:    time.Now().UnixMilli(),
+		ReqID:   "smuggle-upgrade-1",
+	}
+	badPlain, _ := e2ee.EncodeBinaryHTTPRequest(badMeta, upBody, false)
+	badEnc, _ := e2ee.Encrypt(legKey, badPlain, e2ee.FrameAAD(legacyID, "c2s"))
+	badReq, _ := http.NewRequest(http.MethodPost, "http://relay.local/v1/e2ee/rpc", bytes.NewReader(badEnc))
+	badReq.Header.Set(e2ee.HeaderDeviceID, legacyID)
+	badResp, err := dialRelay.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("smuggled /v1/e2ee/upgrade got %d, want 400", badResp.StatusCode)
+	}
+}

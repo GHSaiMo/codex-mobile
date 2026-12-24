@@ -24,11 +24,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codex-mobile/host/internal/e2ee"
+	"codex-mobile/host/internal/relay"
 )
 
 type device struct {
 	ID, Name, Digest string
 	TailscaleIP      string `json:",omitempty"`
+	E2EEKey          string `json:",omitempty"`
 	Access           access
 	Created          time.Time
 }
@@ -52,6 +56,10 @@ type gateway struct {
 	requests                  map[string]time.Time
 	cached                    Overview
 	updated                   time.Time
+	e2eeID                    *e2ee.Identity
+	relayMu                   sync.RWMutex
+	relayPool                 *relay.PoolProvider
+	relayURLOverride          string
 }
 
 func random(size int) string {
@@ -129,7 +137,23 @@ func (g *gateway) issue() {
 	g.offer = grant{random(32), time.Now().Add(5 * time.Minute)}
 }
 func (g *gateway) uri() string {
-	q := url.Values{"v": {"1"}, "h": {strings.Join(addresses(), ",")}, "p": {port}, "fp": {g.pin}, "k": {g.offer.Code}}
+	ips := strings.Join(addresses(), ",")
+	relayURL := g.activeRelayURL()
+	if relayURL != "" && g.e2eeID != nil {
+		q := url.Values{
+			"v":  {"2"},
+			"p":  {port},
+			"fp": {g.pin},
+			"k":  {g.offer.Code},
+			"r":  {relayURL},
+			"pk": {g.e2eeID.PublicKeyB64()},
+		}
+		if ips != "" {
+			q.Set("h", ips)
+		}
+		return "codexmobile://pair?" + q.Encode()
+	}
+	q := url.Values{"v": {"1"}, "h": {ips}, "p": {port}, "fp": {g.pin}, "k": {g.offer.Code}}
 	return "codexmobile://pair?" + q.Encode()
 }
 func (g *gateway) persist(peers []device) error {
@@ -195,19 +219,46 @@ func jsonOut(w http.ResponseWriter, msg any) {
 }
 func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	decDevID := e2ee.DecryptedDeviceID(r.Context())
 	src := sourceIP(r)
-	if r.TLS == nil || r.Header.Get("Origin") != "" || (!localSource(src) && g.tailscalePeer(src) == "") {
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
-	if r.URL.Path == "/v1/pair" && r.Method == "POST" {
-		if !localSource(src) {
+	if decDevID == "" {
+		if r.TLS == nil || r.Header.Get("Origin") != "" || (!localSource(src) && g.tailscalePeer(src) == "") {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		var req struct{ Code, Name string }
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req) != nil {
+	}
+	if r.URL.Path == "/v1/pair" && r.Method == "POST" {
+		if decDevID != "" || !localSource(src) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Code      string `json:"code"`
+			Name      string `json:"name"`
+			ClientPub string `json:"client_pub"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&req) != nil {
 			w.WriteHeader(400)
+			return
+		}
+		if strings.TrimSpace(req.ClientPub) != "" && g.e2eeID != nil {
+			token, id, saltB64, err := g.pairWithE2EE(req.Code, req.Name, req.ClientPub)
+			if err != nil {
+				w.WriteHeader(410)
+				return
+			}
+			reply := map[string]string{
+				"token":       token,
+				"id":          id,
+				"host":        g.hostname,
+				"e2ee_salt":   saltB64,
+				"gateway_pub": g.e2eeID.PublicKeyB64(),
+				"gateway_id":  g.e2eeID.GatewayID(),
+			}
+			if relayURL := g.activeRelayURL(); relayURL != "" {
+				reply["relay_url"] = relayURL
+			}
+			jsonOut(w, reply)
 			return
 		}
 		token, id, err := g.pair(req.Code, req.Name)
@@ -219,24 +270,31 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := g.authorize(r)
-	if id == "" {
+	if id == "" || (decDevID != "" && decDevID != id) {
 		w.WriteHeader(401)
 		return
 	}
-	if !g.routeAllows(src, id) {
+	if !g.routeAllowsReq(r, id) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	switch r.Method + " " + r.URL.Path {
+	case "POST /v1/e2ee/upgrade":
+		g.handleE2EEUpgrade(w, r, id)
 	case "GET /v1/state":
 		ov := g.overview()
 		if g.authorize(r) != id {
 			w.WriteHeader(401)
 			return
 		}
-		if !g.routeAllows(src, id) {
+		if !g.routeAllowsReq(r, id) {
 			w.WriteHeader(http.StatusForbidden)
 			return
+		}
+		if decDevID == "" {
+			if relayURL := g.activeRelayURL(); relayURL != "" {
+				w.Header().Set(e2ee.HeaderCloudURL, relayURL)
+			}
 		}
 		a := g.access(id)
 		// An empty scope resets the client navigation stack. A restarting
@@ -311,6 +369,11 @@ func load(dir string) (*gateway, tls.Certificate, error) {
 		return nil, pair, e
 	}
 	g.pin = digest(pair.Certificate[0])
+	e2eeID, e := e2ee.LoadOrCreateIdentity(stateDir(dir))
+	if e != nil {
+		return nil, pair, fmt.Errorf("e2ee identity: %w", e)
+	}
+	g.e2eeID = e2eeID
 	data, e := os.ReadFile(filepath.Join(stateDir(dir), "peers.json"))
 	if e == nil {
 		e = json.Unmarshal(data, &g.peers)

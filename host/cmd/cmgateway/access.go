@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"codex-mobile/host/internal/e2ee"
 )
 
 // Existing pairings stay at overview-only. Only the local panel can authorize
@@ -234,11 +236,16 @@ func (g *gateway) checkOwner(c *rpc, device string, grant access) error {
 type lastSync struct {
 	time.Time
 	Tailscale bool
+	Relay     bool
 }
 
 func (g *gateway) stamp(id string, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if e2ee.IsRelayTransport(r.Context()) {
+		g.last[id] = lastSync{Time: time.Now(), Relay: true}
+		return
+	}
 	g.last[id] = lastSync{Time: time.Now(), Tailscale: tailIP(sourceIP(r))}
 }
 

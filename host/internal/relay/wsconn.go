@@ -1,0 +1,471 @@
+package relay
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/hashicorp/yamux"
+)
+
+var relayClientWSWriteBufferPool = &sync.Pool{}
+
+const (
+	wsPingInterval            = 25 * time.Second
+	wsPongWait                = 75 * time.Second
+	wsWriteWait               = 15 * time.Second
+	wsWakeCheckInterval       = 5 * time.Second
+	wsWakeJumpThreshold       = 25 * time.Second
+	wsWakeProbeTimeout        = 4 * time.Second
+	wsDeadlineRefreshInterval = time.Second
+	yamuxHeaderSize           = 12
+	yamuxProtoVersion         = 0
+	yamuxTypeData             = 0
+	yamuxMaxValidFlags        = 0x0F
+	yamuxMaxCoalesceBodyLen   = 4 << 20
+	yamuxPendingHdrFlushDelay = 5 * time.Millisecond
+	wsMaxWriteFrameBytes      = 64 << 10
+	wsMaxReadMessageBytes     = yamuxMaxCoalesceBodyLen + yamuxHeaderSize
+)
+
+func defaultYamuxConfig() *yamux.Config {
+	cfg := yamux.DefaultConfig()
+	cfg.EnableKeepAlive = true
+	cfg.KeepAliveInterval = 25 * time.Second
+	cfg.ConnectionWriteTimeout = 20 * time.Second
+	cfg.MaxStreamWindowSize = 1 << 20
+	cfg.LogOutput = io.Discard
+	return cfg
+}
+
+type wsConnOptions struct {
+	enableWakeDetect  bool
+	pingInterval      time.Duration
+	pongWait          time.Duration
+	writeWait         time.Duration
+	wakeCheckInterval time.Duration
+	wakeJumpThreshold time.Duration
+	wakeProbeTimeout  time.Duration
+	nowFunc           func() time.Time
+	onWake            func(gap time.Duration)
+}
+
+func detectSleepWakeJump(lastWall, lastMono, now time.Time, tickInterval, threshold time.Duration) (time.Duration, bool) {
+	if threshold <= 0 {
+		return 0, false
+	}
+	wallGap := now.Round(0).Sub(lastWall)
+	monoGap := now.Sub(lastMono)
+	gap := wallGap
+	if monoGap > gap {
+		gap = monoGap
+	}
+	if gap >= tickInterval+threshold {
+		return gap, true
+	}
+	return 0, false
+}
+
+type wsNetConn struct {
+	ws   *websocket.Conn
+	opts wsConnOptions
+
+	readMu sync.Mutex
+	reader io.Reader
+
+	writeStreamMu sync.Mutex
+	writeMu       sync.Mutex
+	pendingHdr    [yamuxHeaderSize]byte
+	hasPendingHdr bool
+	pendingHdrAt  time.Time
+	yamuxBodyRem  uint32
+	hdrFlushTimer *time.Timer
+	closed        atomic.Bool
+	done          chan struct{}
+	once          sync.Once
+
+	readRefreshInterval  time.Duration
+	writeRefreshInterval time.Duration
+	lastReadDeadlineNs   atomic.Int64
+	lastWriteDeadlineNs  atomic.Int64
+}
+
+func deadlineThrottleInterval(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return wsDeadlineRefreshInterval
+	}
+	quarter := timeout / 4
+	if quarter < wsDeadlineRefreshInterval {
+		if quarter <= 0 {
+			return 0
+		}
+		return quarter
+	}
+	return wsDeadlineRefreshInterval
+}
+
+func (c *wsNetConn) refreshReadDeadline(now time.Time) {
+	nowNs := now.UnixNano()
+	prev := c.lastReadDeadlineNs.Load()
+	if c.readRefreshInterval > 0 && prev != 0 && nowNs-prev < int64(c.readRefreshInterval) {
+		return
+	}
+	if c.lastReadDeadlineNs.CompareAndSwap(prev, nowNs) {
+		_ = c.ws.SetReadDeadline(now.Add(c.opts.pongWait))
+	}
+}
+
+func (c *wsNetConn) forceReadDeadline(deadline time.Time) error {
+	c.lastReadDeadlineNs.Store(0)
+	return c.ws.SetReadDeadline(deadline)
+}
+
+func (c *wsNetConn) refreshWriteDeadlineLocked(now time.Time, timeout time.Duration, force bool) {
+	nowNs := now.UnixNano()
+	prev := c.lastWriteDeadlineNs.Load()
+	if !force && c.writeRefreshInterval > 0 && prev != 0 && nowNs-prev < int64(c.writeRefreshInterval) {
+		return
+	}
+	if force {
+		c.lastWriteDeadlineNs.Store(0)
+	} else {
+		c.lastWriteDeadlineNs.Store(nowNs)
+	}
+	_ = c.ws.SetWriteDeadline(now.Add(timeout))
+}
+
+func newWSNetConnWithOptions(ws *websocket.Conn, opts wsConnOptions) *wsNetConn {
+	if opts.pingInterval <= 0 {
+		opts.pingInterval = wsPingInterval
+	}
+	if opts.pongWait <= 0 {
+		opts.pongWait = wsPongWait
+	}
+	if opts.writeWait <= 0 {
+		opts.writeWait = wsWriteWait
+	}
+	if opts.wakeCheckInterval <= 0 {
+		opts.wakeCheckInterval = wsWakeCheckInterval
+	}
+	if opts.wakeJumpThreshold <= 0 {
+		opts.wakeJumpThreshold = wsWakeJumpThreshold
+	}
+	if opts.wakeProbeTimeout <= 0 {
+		opts.wakeProbeTimeout = wsWakeProbeTimeout
+	}
+	if opts.nowFunc == nil {
+		opts.nowFunc = time.Now
+	}
+
+	c := &wsNetConn{
+		ws:                   ws,
+		opts:                 opts,
+		done:                 make(chan struct{}),
+		readRefreshInterval:  deadlineThrottleInterval(opts.pongWait),
+		writeRefreshInterval: deadlineThrottleInterval(opts.writeWait),
+	}
+	now := time.Now()
+	c.lastReadDeadlineNs.Store(now.UnixNano())
+	ws.SetReadLimit(wsMaxReadMessageBytes)
+	_ = ws.SetReadDeadline(now.Add(opts.pongWait))
+	ws.SetPongHandler(func(string) error {
+		c.refreshReadDeadline(time.Now())
+		return nil
+	})
+	ws.SetPingHandler(func(appData string) error {
+		now := time.Now()
+		c.refreshReadDeadline(now)
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		if c.closed.Load() {
+			return net.ErrClosed
+		}
+		c.refreshWriteDeadlineLocked(now, opts.writeWait, false)
+		return ws.WriteMessage(websocket.PongMessage, []byte(appData))
+	})
+	go c.pingLoop(opts.nowFunc())
+	return c
+}
+
+func (c *wsNetConn) armPendingHdrFlushLocked() {
+	if c.hdrFlushTimer == nil {
+		c.hdrFlushTimer = time.AfterFunc(yamuxPendingHdrFlushDelay, c.flushPendingHdrAsync)
+		return
+	}
+	c.hdrFlushTimer.Reset(yamuxPendingHdrFlushDelay)
+}
+
+func (c *wsNetConn) stopPendingHdrFlushLocked() {
+	if c.hdrFlushTimer != nil {
+		c.hdrFlushTimer.Stop()
+	}
+}
+
+func (c *wsNetConn) flushPendingHdrAsync() {
+	if c.closed.Load() {
+		return
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() || !c.hasPendingHdr {
+		return
+	}
+	now := time.Now()
+	if rem := yamuxPendingHdrFlushDelay - now.Sub(c.pendingHdrAt); rem > 0 {
+		if c.hdrFlushTimer == nil {
+			c.hdrFlushTimer = time.AfterFunc(rem, c.flushPendingHdrAsync)
+		} else {
+			c.hdrFlushTimer.Reset(rem)
+		}
+		return
+	}
+	if err := c.flushPendingHdrLocked(now); err != nil {
+		go func() { _ = c.Close() }()
+	}
+}
+
+func (c *wsNetConn) flushPendingHdrLocked(now time.Time) error {
+	if !c.hasPendingHdr {
+		return nil
+	}
+	c.hasPendingHdr = false
+	c.yamuxBodyRem = 0
+	c.stopPendingHdrFlushLocked()
+	c.refreshWriteDeadlineLocked(now, c.opts.writeWait, false)
+	return c.ws.WriteMessage(websocket.BinaryMessage, c.pendingHdr[:])
+}
+
+func (c *wsNetConn) sendPing(writeTimeout time.Duration) error {
+	c.writeMu.Lock()
+	if c.closed.Load() {
+		c.writeMu.Unlock()
+		return net.ErrClosed
+	}
+	now := time.Now()
+	if c.hasPendingHdr && now.Sub(c.pendingHdrAt) > 50*time.Millisecond {
+		if err := c.flushPendingHdrLocked(now); err != nil {
+			c.writeMu.Unlock()
+			return err
+		}
+	}
+	forceDeadline := writeTimeout != c.opts.writeWait
+	c.refreshWriteDeadlineLocked(now, writeTimeout, forceDeadline)
+	err := c.ws.WriteMessage(websocket.PingMessage, nil)
+	c.writeMu.Unlock()
+	return err
+}
+
+func (c *wsNetConn) pingLoop(initialNow time.Time) {
+	if !c.opts.enableWakeDetect {
+		ticker := time.NewTicker(c.opts.pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.done:
+				return
+			case <-ticker.C:
+				if err := c.sendPing(c.opts.writeWait); err != nil {
+					_ = c.Close()
+					return
+				}
+			}
+		}
+	}
+
+	checkInterval := c.opts.wakeCheckInterval
+	if checkInterval > c.opts.pingInterval {
+		checkInterval = c.opts.pingInterval
+	}
+	ticker := time.NewTicker(checkInterval)
+	defer ticker.Stop()
+
+	lastMono := initialNow
+	lastWall := initialNow.Round(0)
+	lastPingAt := initialNow
+
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+			now := c.opts.nowFunc()
+			if gap, jumped := detectSleepWakeJump(lastWall, lastMono, now, checkInterval, c.opts.wakeJumpThreshold); jumped {
+				lastMono = now
+				lastWall = now.Round(0)
+				lastPingAt = now
+				if c.opts.onWake != nil {
+					c.opts.onWake(gap)
+				}
+				_ = c.forceReadDeadline(time.Now().Add(c.opts.wakeProbeTimeout))
+				if err := c.sendPing(c.opts.wakeProbeTimeout); err != nil {
+					_ = c.Close()
+					return
+				}
+				continue
+			}
+
+			lastMono = now
+			lastWall = now.Round(0)
+			if now.Sub(lastPingAt) >= c.opts.pingInterval {
+				lastPingAt = now
+				if err := c.sendPing(c.opts.writeWait); err != nil {
+					_ = c.Close()
+					return
+				}
+			}
+		}
+	}
+}
+
+func (c *wsNetConn) Read(p []byte) (int, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
+	for {
+		if c.reader == nil {
+			msgType, r, err := c.ws.NextReader()
+			if err != nil {
+				return 0, err
+			}
+			if msgType != websocket.BinaryMessage {
+				return 0, fmt.Errorf("unexpected non-binary websocket frame type %d", msgType)
+			}
+			c.refreshReadDeadline(time.Now())
+			c.reader = r
+		}
+		n, err := c.reader.Read(p)
+		if err == io.EOF {
+			c.reader = nil
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		return n, err
+	}
+}
+
+func yamuxDataHeaderBodyLen(p []byte) (uint32, bool) {
+	if len(p) != yamuxHeaderSize || p[0] != yamuxProtoVersion || p[1] != yamuxTypeData {
+		return 0, false
+	}
+	if binary.BigEndian.Uint16(p[2:4]) > yamuxMaxValidFlags {
+		return 0, false
+	}
+	bodyLen := binary.BigEndian.Uint32(p[8:12])
+	if bodyLen == 0 || bodyLen > yamuxMaxCoalesceBodyLen {
+		return 0, false
+	}
+	return bodyLen, true
+}
+
+func (c *wsNetConn) writeSingleChunk(p []byte, allowHeaderCoalesce bool) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	if c.closed.Load() {
+		return 0, net.ErrClosed
+	}
+	now := time.Now()
+	if c.hasPendingHdr {
+		c.hasPendingHdr = false
+		c.stopPendingHdrFlushLocked()
+		if uint64(len(p)) >= uint64(c.yamuxBodyRem) {
+			c.yamuxBodyRem = 0
+		} else {
+			c.yamuxBodyRem -= uint32(len(p))
+		}
+		c.refreshWriteDeadlineLocked(now, c.opts.writeWait, false)
+		w, err := c.ws.NextWriter(websocket.BinaryMessage)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := w.Write(c.pendingHdr[:]); err != nil {
+			_ = w.Close()
+			return 0, err
+		}
+		if len(p) > 0 {
+			if _, err := w.Write(p); err != nil {
+				_ = w.Close()
+				return 0, err
+			}
+		}
+		if err := w.Close(); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
+
+	if c.yamuxBodyRem > 0 {
+		if uint64(len(p)) >= uint64(c.yamuxBodyRem) {
+			c.yamuxBodyRem = 0
+		} else {
+			c.yamuxBodyRem -= uint32(len(p))
+		}
+		c.refreshWriteDeadlineLocked(now, c.opts.writeWait, false)
+		if err := c.ws.WriteMessage(websocket.BinaryMessage, p); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
+
+	if allowHeaderCoalesce {
+		if bodyLen, ok := yamuxDataHeaderBodyLen(p); ok {
+			copy(c.pendingHdr[:], p)
+			c.hasPendingHdr = true
+			c.pendingHdrAt = now
+			c.yamuxBodyRem = bodyLen
+			c.armPendingHdrFlushLocked()
+			return len(p), nil
+		}
+	}
+
+	c.refreshWriteDeadlineLocked(now, c.opts.writeWait, false)
+	if err := c.ws.WriteMessage(websocket.BinaryMessage, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (c *wsNetConn) Write(p []byte) (int, error) {
+	c.writeStreamMu.Lock()
+	defer c.writeStreamMu.Unlock()
+
+	if len(p) <= wsMaxWriteFrameBytes {
+		return c.writeSingleChunk(p, true)
+	}
+	written := 0
+	for written < len(p) {
+		end := written + wsMaxWriteFrameBytes
+		if end > len(p) {
+			end = len(p)
+		}
+		n, err := c.writeSingleChunk(p[written:end], false)
+		written += n
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, nil
+}
+
+func (c *wsNetConn) Close() error {
+	var err error
+	c.once.Do(func() {
+		c.closed.Store(true)
+		close(c.done)
+		err = c.ws.Close()
+	})
+	return err
+}
+
+func (c *wsNetConn) LocalAddr() net.Addr              { return c.ws.LocalAddr() }
+func (c *wsNetConn) RemoteAddr() net.Addr             { return c.ws.RemoteAddr() }
+func (c *wsNetConn) SetDeadline(time.Time) error      { return nil }
+func (c *wsNetConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *wsNetConn) SetWriteDeadline(time.Time) error { return nil }

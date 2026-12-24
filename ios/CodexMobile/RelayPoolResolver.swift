@@ -1,0 +1,213 @@
+import Foundation
+import os
+
+/// Stateless auto-discovery for Modex's multi-VPS relay pool (`dispatcher.modex.page`).
+/// When a paired host migrates to another node and the cached URL returns 502/503 (`gateway_offline`),
+/// this resolver fetches `/api/relay/pool`, expands `r-{sid}.*`, concurrently probes `/healthz`,
+/// and verifies `gateway_id` matches the pinned E2EE public key before switching.
+final class RelayPoolResolver: Sendable {
+  static let shared = RelayPoolResolver()
+  static let poolURL = URL(string: "https://dispatcher.modex.page/api/relay/pool")!
+  private static let cacheTTL: TimeInterval = 15 * 60
+  private static let forceRefreshCooldown: TimeInterval = 5 * 60
+
+  struct PoolNode: Decodable, Sendable {
+    let id: String
+    let region: String
+    let priority: Int?
+    let host_template: String
+  }
+
+  private struct PoolManifest: Decodable {
+    let nodes: [PoolNode]?
+  }
+
+  private struct HealthReply: Decodable {
+    let status: String?
+    let e2ee: Bool?
+    let gateway_id: String?
+  }
+
+  private struct CacheState {
+    var nodes: [PoolNode] = []
+    var fetchedAt: Date = .distantPast
+  }
+
+  private let cache = OSAllocatedUnfairLock(initialState: CacheState())
+  private let inFlight = OSAllocatedUnfairLock<[String: Task<String?, Never>]>(initialState: [:])
+
+  private init() {}
+
+  static func extractSID(from relayURL: String?) -> String? {
+    guard let raw = relayURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !raw.isEmpty,
+      let url = URL(string: raw),
+      let host = url.host?.lowercased(),
+      let firstLabel = host.split(separator: ".").first.map(String.init)
+    else { return nil }
+    let candidate = firstLabel.hasPrefix("r-") ? String(firstLabel.dropFirst(2)) : firstLabel
+    guard candidate.count >= 6, candidate.count <= 16, candidate.allSatisfy(\.isHexDigit) else {
+      return nil
+    }
+    return candidate
+  }
+
+  static func isOfficialRelayHost(_ hostOrURL: String) -> Bool {
+    let host: String
+    if hostOrURL.contains("://"), let u = URL(string: hostOrURL), let h = u.host {
+      host = h.lowercased()
+    } else {
+      host = hostOrURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+    return host.hasSuffix(".modex.page") || host == "modex.page"
+  }
+
+  static func isValidRelayURL(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.utf8.count <= 256,
+      let comps = URLComponents(string: trimmed),
+      comps.scheme?.lowercased() == "https",
+      comps.user == nil, comps.password == nil,
+      comps.query == nil, comps.fragment == nil,
+      comps.path.isEmpty || comps.path == "/",
+      let host = comps.host?.lowercased(),
+      !host.isEmpty, !Host.lan(host), host != "localhost", !host.hasSuffix(".local")
+    else { return false }
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard labels.count >= 2 else { return false }
+    return labels.allSatisfy { label in
+      !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
+        && label.unicodeScalars.allSatisfy { v in
+          (v.value >= 97 && v.value <= 122) || (v.value >= 48 && v.value <= 57) || v.value == 45
+        }
+    }
+  }
+
+  func fetchPoolNodes(forceRefresh: Bool = false) async -> [PoolNode] {
+    let ttl = forceRefresh ? Self.forceRefreshCooldown : Self.cacheTTL
+    if let cached = cache.withLock({ state -> [PoolNode]? in
+      (!state.nodes.isEmpty && Date().timeIntervalSince(state.fetchedAt) < ttl) ? state.nodes : nil
+    }) {
+      return cached
+    }
+    var req = URLRequest(url: Self.poolURL)
+    req.timeoutInterval = 4
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.urlCache = nil
+    cfg.httpShouldSetCookies = false
+    let session = URLSession(configuration: cfg)
+    defer { session.finishTasksAndInvalidate() }
+    do {
+      let (data, resp) = try await session.data(for: req)
+      guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+        return cache.withLock { $0.nodes }
+      }
+      let manifest = try JSONDecoder().decode(PoolManifest.self, from: data)
+      let valid = (manifest.nodes ?? []).filter { Self.isValidHostTemplate($0.host_template) }
+      if !valid.isEmpty {
+        cache.withLock {
+          $0.nodes = valid
+          $0.fetchedAt = Date()
+        }
+        return valid
+      }
+    } catch {}
+    return cache.withLock { $0.nodes }
+  }
+
+  /// Concurrently probes sibling Modex relay nodes for the same `sid` and returns the fastest
+  /// node whose `/healthz` matches `expectedGatewayID` (preventing cross-host mixups).
+  func resolveActiveRelayURL(failedURL: String, expectedGatewayID: String?) async -> String? {
+    guard Self.isOfficialRelayHost(failedURL),
+      let sid = Self.extractSID(from: failedURL)
+    else { return nil }
+
+    let key = failedURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+      + "|" + (expectedGatewayID ?? "")
+    let task: Task<String?, Never> = inFlight.withLock { map in
+      if let existing = map[key] { return existing }
+      let created = Task<String?, Never> { [self] in
+        await self.performResolve(failedURL: failedURL, sid: sid, expectedGatewayID: expectedGatewayID)
+      }
+      map[key] = created
+      return created
+    }
+    let res = await task.value
+    inFlight.withLock { map in
+      if map[key] == task { map.removeValue(forKey: key) }
+    }
+    return res
+  }
+
+  private func performResolve(failedURL: String, sid: String, expectedGatewayID: String?) async -> String? {
+    let failedClean = failedURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+    var seen: Set<String> = [failedClean]
+
+    let nodes = await fetchPoolNodes(forceRefresh: false)
+    let firstWave = Self.expand(nodes: nodes, sid: sid, seen: &seen)
+    if let best = await Self.probeFastest(candidates: firstWave, expectedGatewayID: expectedGatewayID) {
+      return best
+    }
+    let refreshed = await fetchPoolNodes(forceRefresh: true)
+    let secondWave = Self.expand(nodes: refreshed, sid: sid, seen: &seen)
+    return await Self.probeFastest(candidates: secondWave, expectedGatewayID: expectedGatewayID)
+  }
+
+  private static func isValidHostTemplate(_ raw: String) -> Bool {
+    let t = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard t.contains("{sid}"), !t.contains("/"), !t.contains("@"), !t.contains(":"),
+      !t.contains("?"), !t.contains("#")
+    else { return false }
+    let sample = t.replacingOccurrences(of: "{sid}", with: "a1b2c3d4")
+    return isValidRelayURL("https://" + sample)
+  }
+
+  private static func expand(nodes: [PoolNode], sid: String, seen: inout Set<String>) -> [String] {
+    var out: [String] = []
+    for n in nodes where isValidHostTemplate(n.host_template) {
+      let host = n.host_template.replacingOccurrences(of: "{sid}", with: sid).lowercased()
+      let candidate = "https://" + host
+      if isValidRelayURL(candidate), seen.insert(candidate).inserted {
+        out.append(candidate)
+      }
+    }
+    return out
+  }
+
+  private static func probeFastest(candidates: [String], expectedGatewayID: String?) async -> String? {
+    guard !candidates.isEmpty else { return nil }
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.timeoutIntervalForRequest = 3.5
+    cfg.timeoutIntervalForResource = 4.0
+    cfg.urlCache = nil
+    cfg.httpShouldSetCookies = false
+    let session = URLSession(configuration: cfg)
+    defer { session.finishTasksAndInvalidate() }
+
+    var winners: [(String, TimeInterval)] = []
+    await withTaskGroup(of: (String, TimeInterval)?.self) { group in
+      for base in candidates {
+        group.addTask {
+          guard let url = URL(string: base + "/healthz") else { return nil }
+          let start = Date()
+          do {
+            let (data, resp) = try await session.data(from: url)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let health = try JSONDecoder().decode(HealthReply.self, from: data)
+            guard health.status == "ok", health.e2ee == true else { return nil }
+            if let expected = expectedGatewayID, !expected.isEmpty, health.gateway_id != expected {
+              return nil
+            }
+            return (base, Date().timeIntervalSince(start))
+          } catch {
+            return nil
+          }
+        }
+      }
+      for await hit in group {
+        if let hit { winners.append(hit) }
+      }
+    }
+    return winners.min(by: { $0.1 < $1.1 })?.0
+  }
+}

@@ -122,6 +122,9 @@ struct MainView: View {
     .id(accessEpoch)
     .preferredColorScheme(theme.scheme)
     .task(id: phase == .active ? (peer?.id ?? "welcome") : nil) {
+      ModexE2EE.shared.setPersistHandler { updated in
+        Task { @MainActor in persistRelayUpdate(updated) }
+      }
       guard phase == .active else { return }
       if catalog == nil { catalog = try? Keychain.read() }
       guard peer != nil else { return }
@@ -234,8 +237,35 @@ struct MainView: View {
     next.devices[index].alias = alias.isEmpty ? nil : alias
     do { try replace(next) } catch { hostError = error.localizedDescription }
   }
+  @MainActor private func persistRelayUpdate(_ updated: Device) {
+    guard var next = catalog,
+      let idx = next.devices.firstIndex(where: { $0.id == updated.id && $0.host.pin == updated.host.pin })
+    else { return }
+    var target = next.devices[idx]
+    var changed = false
+    if let k = updated.e2eeKey, target.e2eeKey != k {
+      target.e2eeKey = k
+      changed = true
+    }
+    if let r = updated.host.relayURL, target.host.relayURL != r {
+      target.host.relayURL = r
+      changed = true
+    }
+    if let pk = updated.host.e2eePub, target.host.e2eePub != pk {
+      target.host.e2eePub = pk
+      changed = true
+    }
+    if let gw = updated.host.gatewayID, target.host.gatewayID != gw {
+      target.host.gatewayID = gw
+      changed = true
+    }
+    guard changed else { return }
+    next.devices[idx] = target
+    try? replace(next)
+  }
   @MainActor private func remove(_ device: Device, notify: Bool) {
     guard var next = catalog, next.devices.contains(where: { $0.id == device.id }) else { return }
+    ModexE2EE.shared.forgetDevice(device.id)
     next.remove(device.id)
     do {
       try replace(next)

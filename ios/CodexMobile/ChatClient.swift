@@ -83,8 +83,7 @@ extension API {
   static func fetch<T: Decodable>(_ type: T.Type, _ device: Device, _ path: String) async throws
     -> T
   {
-    let (data, _) = try await call(
-      device.host, path: path, token: device.token, grantVersion: device.grantVersion)
+    let (data, _) = try await call(device, path: path, grantVersion: device.grantVersion)
     return try JSONDecoder().decode(type, from: data)
   }
   static func history(_ device: Device, _ id: String, cursor: String = "") async throws -> ChatPage
@@ -96,8 +95,8 @@ extension API {
   }
   static func mutate(_ device: Device, _ request: Mutation) async throws -> Receipt {
     let (data, _) = try await call(
-      device.host, path: "action", method: "POST", body: JSONEncoder().encode(request),
-      token: device.token, grantVersion: device.grantVersion)
+      device, path: "action", method: "POST", body: JSONEncoder().encode(request),
+      grantVersion: device.grantVersion)
     guard let result = try? JSONDecoder().decode(Receipt.self, from: data) else {
       throw LinkFailure.unknown
     }

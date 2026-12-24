@@ -1,0 +1,37 @@
+{
+  // Modex Zero-Knowledge E2EE Relay Pool Dispatcher
+  // Deploy ONLY on dispatcher.modex.page — NEVER bind `*.modex.page/*` to this Worker.
+  "name": "modex-tunnel",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-24",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  "routes": [
+    {
+      "pattern": "dispatcher.modex.page",
+      "custom_domain": true
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "RELAY_OWNERS",
+      "id": "3a71c64af9754d36b00b5a0e52e68ad4"
+    }
+  ],
+  // Upload per-node 256-bit HMAC secrets via `wrangler secret put` (never commit secrets):
+  //   MODEX_RELAY_SECRET_HK1   (shared physical host: vps-hk4)
+  //   MODEX_RELAY_SECRET_HK2   (shared physical host: vps-hk5)
+  //   MODEX_RELAY_SECRET_JP1   (shared physical host: vps-jp3)
+  //   MODEX_RELAY_SECRET_SG1   (shared physical host: vps-sg4, also serves sg1-cf)
+  //   MODEX_RELAY_SECRET_USW1  (shared physical host: vps-la2)
+  //   MODEX_RELAY_SECRET_EU1   (shared physical host: vps-eu2)
+  "vars": {
+    "BASE_DOMAIN": "modex.page",
+    "RELAY_POLICY": "prefer",
+    "RELAY_SUBDOMAIN_PREFIX": "r-",
+    "RELAY_POOL": "[{\"id\":\"hk1-direct\",\"region\":\"ap\",\"priority\":5,\"endpoint\":\"wss://ctl.hk1.modex.page/_modex_tunnel\",\"health_url\":\"https://ctl.hk1.modex.page/healthz\",\"host_template\":\"r-{sid}.hk1.modex.page\",\"secret_env\":\"MODEX_RELAY_SECRET_HK1\",\"enabled\":true},{\"id\":\"hk2-direct\",\"region\":\"ap\",\"priority\":8,\"endpoint\":\"wss://ctl.hk2.modex.page/_modex_tunnel\",\"health_url\":\"https://ctl.hk2.modex.page/healthz\",\"host_template\":\"r-{sid}.hk2.modex.page\",\"secret_env\":\"MODEX_RELAY_SECRET_HK2\",\"enabled\":true},{\"id\":\"jp1-direct\",\"region\":\"ap\",\"priority\":10,\"endpoint\":\"wss://ctl.jp1.modex.page/_modex_tunnel\",\"health_url\":\"https://ctl.jp1.modex.page/healthz\",\"host_template\":\"r-{sid}.jp1.modex.page\",\"secret_env\":\"MODEX_RELAY_SECRET_JP1\",\"enabled\":true},{\"id\":\"sg1-direct\",\"region\":\"ap\",\"priority\":12,\"endpoint\":\"wss://ctl.sg1.modex.page/_modex_tunnel\",\"health_url\":\"https://ctl.sg1.modex.page/healthz\",\"host_template\":\"r-{sid}.sg1.modex.page\",\"secret_env\":\"MODEX_RELAY_SECRET_SG1\",\"enabled\":true},{\"id\":\"usw1-direct\",\"region\":\"us\",\"priority\":10,\"endpoint\":\"wss://ctl.usw1.modex.page/_modex_tunnel\",\"health_url\":\"https://ctl.usw1.modex.page/healthz\",\"host_template\":\"r-{sid}.usw1.modex.page\",\"secret_env\":\"MODEX_RELAY_SECRET_USW1\",\"enabled\":true},{\"id\":\"eu1-direct\",\"region\":\"eu\",\"priority\":10,\"endpoint\":\"wss://ctl.eu1.modex.page/_modex_tunnel\",\"health_url\":\"https://ctl.eu1.modex.page/healthz\",\"host_template\":\"r-{sid}.eu1.modex.page\",\"secret_env\":\"MODEX_RELAY_SECRET_EU1\",\"enabled\":true},{\"id\":\"sg1-cf\",\"region\":\"global\",\"priority\":999,\"endpoint\":\"wss://relay.modex.page/_modex_tunnel\",\"health_url\":\"https://relay.modex.page/healthz\",\"host_template\":\"r-{sid}.modex.page\",\"secret_env\":\"MODEX_RELAY_SECRET_SG1\",\"enabled\":true}]"
+  }
+}

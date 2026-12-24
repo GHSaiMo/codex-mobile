@@ -590,7 +590,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		}
 		g.actions.Lock()
 		defer g.actions.Unlock()
-		if !g.routeAllows(sourceIP(r), device) {
+		if !g.routeAllowsReq(r, device) {
 			fail(w, errDenied)
 			return
 		}
@@ -629,7 +629,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	defer c.ws.Close()
-	if g.access(device) != a || !g.routeAllows(sourceIP(r), device) {
+	if g.access(device) != a || !g.routeAllowsReq(r, device) {
 		fail(w, errDenied)
 		return
 	}
@@ -705,7 +705,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		fail(w, errDenied)
 		return
 	}
-	if g.access(device) != a || !g.routeAllows(sourceIP(r), device) {
+	if g.access(device) != a || !g.routeAllowsReq(r, device) {
 		fail(w, errDenied)
 		return
 	}

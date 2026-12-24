@@ -122,7 +122,7 @@ fun HostsSheet(m: Mobile, close: () -> Unit) {
                     Line(
                         device.label,
                         icon = RI.Computer,
-                        sub = device.host.addresses.first(),
+                        sub = device.host.displayEndpoint.ifBlank { device.name },
                         end = {
                             if (selected)
                                 Glyph(
