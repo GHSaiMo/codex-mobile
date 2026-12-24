@@ -34,7 +34,9 @@ jobs:
       - name: Check and build Android without signing credentials
         working-directory: android
         run: |
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          fi
           ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -84,6 +86,11 @@ jobs:
         with:
           name: unsigned-android
           path: input
+      - name: Ensure Android signing tools
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
       - name: Sign Android release APK
         shell: bash
         env:
@@ -127,6 +134,11 @@ jobs:
         with:
           name: ios-and-gateways
           path: dist/release
+      - name: Ensure Android verification tools
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          fi
       - name: Verify all packages, check remote draft and publish
         env:
           GH_TOKEN: ${{ github.token }}
