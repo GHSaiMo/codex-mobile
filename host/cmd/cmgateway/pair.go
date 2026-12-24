@@ -18,7 +18,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,6 +28,7 @@ import (
 
 type device struct {
 	ID, Name, Digest string
+	TailscaleIP      string `json:",omitempty"`
 	Access           access
 	Created          time.Time
 }
@@ -42,7 +42,7 @@ type gateway struct {
 	dir, hostname, pin, admin string
 	peers                     []device
 	offer                     grant
-	last                      map[string]time.Time
+	last                      map[string]lastSync
 	switching                 bool
 	launchID                  uint64
 	note                      string
@@ -117,18 +117,8 @@ func cert(dir string) (tls.Certificate, error) {
 }
 func addresses() []string {
 	var ips []string
-	interfaces, _ := net.Interfaces()
-	for _, it := range interfaces {
-		if it.Flags&net.FlagUp == 0 || !strings.HasPrefix(it.Name, "en") {
-			continue
-		}
-		addrs, _ := it.Addrs()
-		for _, a := range addrs {
-			p, e := netip.ParsePrefix(a.String())
-			if e == nil && p.Addr().Is4() && p.Addr().IsPrivate() {
-				ips = append(ips, p.Addr().String())
-			}
-		}
+	for _, lan := range lanNetworks() {
+		ips = append(ips, lan.Addr().String())
 	}
 	return ips
 }
@@ -146,7 +136,10 @@ func (g *gateway) persist(peers []device) error {
 	if e != nil {
 		return e
 	}
-	if e = save(filepath.Join(g.dir, "peers.json"), b); e == nil {
+	if e = prepareState(g.dir); e != nil {
+		return e
+	}
+	if e = save(filepath.Join(stateDir(g.dir), "peers.json"), b); e == nil {
 		g.peers = peers
 	}
 	return e
@@ -201,13 +194,16 @@ func jsonOut(w http.ResponseWriter, msg any) {
 }
 func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	remote, _, _ := net.SplitHostPort(r.RemoteAddr)
-	ip := net.ParseIP(remote)
-	if r.TLS == nil || !(ip.IsPrivate() || ip.IsLoopback()) || r.Header.Get("Origin") != "" {
-		w.WriteHeader(403)
+	src := sourceIP(r)
+	if r.TLS == nil || r.Header.Get("Origin") != "" || (!localSource(src) && g.tailscalePeer(src) == "") {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	if r.URL.Path == "/v1/pair" && r.Method == "POST" {
+		if !localSource(src) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		var req struct{ Code, Name string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req) != nil {
 			w.WriteHeader(400)
@@ -226,11 +222,19 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		return
 	}
+	if !g.routeAllows(src, id) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "GET /v1/state":
 		ov := g.overview()
 		if g.authorize(r) != id {
 			w.WriteHeader(401)
+			return
+		}
+		if !g.routeAllows(src, id) {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		a := g.access(id)
@@ -242,6 +246,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.Goals = a.Goals
 			ov.Files = a.Files
 			ov.Workspace = a.Files && a.Workspace
+			ov.Documents = a.Scope != "" && a.Account != ""
 			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin
 			ov.MCPAdmin = a.Scope == "*" && a.MCPAdmin
 			ov.MCPDetails = a.Scope == "*" && a.MCPDetails
@@ -259,7 +264,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.Cursor = ""
 		}
 		jsonOut(w, ov)
-		g.stamp(id)
+		g.stamp(id, r)
 	case "GET /v1/outline", "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
 		g.conversations(w, r, id)
 	case "DELETE /v1/device":
@@ -273,15 +278,18 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func load(dir string) (*gateway, tls.Certificate, error) {
+	if err := prepareState(dir); err != nil {
+		return nil, tls.Certificate{}, err
+	}
 	h, _ := os.Hostname()
 	h = strings.TrimSuffix(h, ".local")
-	g := &gateway{dir: dir, hostname: h, admin: random(32), last: make(map[string]time.Time)}
-	pair, e := cert(dir)
+	g := &gateway{dir: dir, hostname: h, admin: random(32), last: make(map[string]lastSync)}
+	pair, e := cert(stateDir(dir))
 	if e != nil {
 		return nil, pair, e
 	}
 	g.pin = digest(pair.Certificate[0])
-	data, e := os.ReadFile(filepath.Join(dir, "peers.json"))
+	data, e := os.ReadFile(filepath.Join(stateDir(dir), "peers.json"))
 	if e == nil {
 		e = json.Unmarshal(data, &g.peers)
 	} else if os.IsNotExist(e) {

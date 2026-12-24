@@ -8,6 +8,12 @@ cd "$(dirname "$0")"
   echo "Bundled Codex CLI missing. Check the installed ChatGPT.app version." >&2; exit 1;
 }
 base="$HOME/.codex-mobile"
+cli="$HOME/.local/bin/modex"
+if [[ -e "$cli" || -L "$cli" ]]; then
+  [[ -L "$cli" && "$(readlink "$cli")" == "$base/bin/cmgateway" ]] || {
+    echo "已有其他程序占用 $cli，未覆盖。" >&2; exit 1;
+  }
+fi
 label=local.codexmobile.gateway
 domain="gui/$(id -u)"
 config="$HOME/Library/LaunchAgents/$label.plist"
@@ -25,6 +31,7 @@ for d in "$base" "$base/bin" "$base/run"; do
     echo "Expected a private directory owned by this user: $d" >&2; exit 1;
   }
 done
+mkdir -p "$HOME/.local/bin"
 stage=$(mktemp -d "$base/install.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/Modex Gateway.app"
@@ -51,6 +58,7 @@ codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 mv "$stage/cmgateway" "$base/bin/cmgateway"
 mv "$stage/cm-desktop" "$base/bin/cm-desktop"
+if [[ ! -L "$cli" ]]; then ln -s "$base/bin/cmgateway" "$cli"; fi
 if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi
 if ! mv "$bundle" "$app"; then
   if [[ -e "$stage/previous.app" ]]; then mv "$stage/previous.app" "$app"; fi
@@ -76,6 +84,11 @@ fi
 for i in {1..40}; do
   if [[ -s "$base/panel-url" ]] && /usr/sbin/lsof -nP -a -c cmgateway -iTCP:47357 -sTCP:LISTEN -t >/dev/null 2>&1; then
     echo "Gateway online. Open $app to pair or launch the shared desktop."
+    if [[ "$(command -v modex || true)" == "$cli" ]]; then
+      echo "运行 modex 开始配对。"
+    else
+      echo '运行 ~/.local/bin/modex 开始配对。如需短命令，请将 ~/.local/bin 放在 PATH 前面。'
+    fi
     "$base/bin/cmgateway" shared-launch status || echo "Check the default launch setting in the local panel." >&2
     exit 0
   fi

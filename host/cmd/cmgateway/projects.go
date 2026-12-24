@@ -42,7 +42,7 @@ func projectID(explicit, cwd string, projects []projectRecord) string {
 				continue
 			}
 			root := filepath.Clean(r.Path)
-			if root == "/" || (root != cwd && !strings.HasPrefix(cwd, root+string(filepath.Separator))) {
+			if filepath.Dir(root) == root || !hostContains(root, cwd) {
 				continue
 			}
 			if len(root) > depth {
@@ -56,4 +56,15 @@ func projectID(explicit, cwd string, projects []projectRecord) string {
 		return ""
 	}
 	return best
+}
+
+func sameHostPath(a, b string) bool {
+	if windowsHost {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+func hostContains(root, name string) bool {
+	rel, err := filepath.Rel(root, name)
+	return err == nil && filepath.IsLocal(rel)
 }

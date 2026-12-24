@@ -2,18 +2,10 @@ package main
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 )
-
-func desktopRunning() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	out, e := exec.CommandContext(ctx, "/bin/ps", "-ax", "-o", "comm=").Output()
-	return e == nil && strings.Contains("\n"+string(out), "\n"+gui+"\n")
-}
 
 // Each desktop launch gets a new private directory. Detect replacement even
 // when the application closes and reopens between consecutive checks.

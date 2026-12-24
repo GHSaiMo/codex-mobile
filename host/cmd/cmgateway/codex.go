@@ -7,15 +7,11 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
-
-	"codex-mobile/host/internal/maclaunch"
 
 	"github.com/gorilla/websocket"
 )
@@ -44,6 +40,7 @@ type Overview struct {
 	Compact         bool   `json:"compact"`
 	Scope           string `json:"scope"`
 	Workspace       bool   `json:"workspace"`
+	Documents       bool   `json:"documents"`
 	Files           bool   `json:"files"`
 	Goals           bool   `json:"goals"`
 	PatchApproval   bool   `json:"patchApproval"`
@@ -130,14 +127,6 @@ func (c *rpc) call(method string, params, result any) error {
 		return nil
 	}
 }
-func private(path string, mode os.FileMode) bool {
-	info, e := os.Stat(path)
-	if e != nil || info.Mode()&os.ModeType != mode || info.Mode().Perm()&0077 != 0 {
-		return false
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == uint32(os.Getuid())
-}
 
 // Some CLI builds publish rpc.sock as a symlink into a user-private
 // temporary directory. Discovery and dialing must agree on eligible sockets.
@@ -171,7 +160,7 @@ func dial(path string) (*rpc, error) {
 		e = c.call("server/diagnostics", map[string]any{}, &diag)
 	}
 	if e == nil {
-		e = checkPeer(diag.Process.ID, real)
+		e = checkPeer(diag.Process.ID, real, ws.UnderlyingConn())
 		c.pid = diag.Process.ID
 	}
 	if e != nil {
@@ -218,7 +207,7 @@ func (g *gateway) overview() Overview {
 		result.Cursor = threads.Cursor
 		result.account = c.accountKey()
 		result.Connected = true
-		result.pid, result.endpoint, result.desktop = c.pid, path, path != control
+		result.pid, result.endpoint, result.desktop = c.pid, path, path != control && desktopPeer(c.pid, g.dir)
 		for _, p := range projects.Data {
 			result.Projects = append(result.Projects, p.Project)
 		}
@@ -234,7 +223,7 @@ func (ov Overview) describe() string {
 		return "未连接共享服务"
 	}
 	if !ov.desktop {
-		return "已连接默认 daemon，尚未确认桌面是否使用它"
+		return unconfirmedBackend
 	}
 	label := fmt.Sprintf("共享桌面 · App Server PID %d", ov.pid)
 	c, err := dial(ov.endpoint)
@@ -264,85 +253,4 @@ func (ov Overview) describe() string {
 		}
 	}
 	return label
-}
-
-const gui = maclaunch.GUI
-const cli = maclaunch.CLI
-
-func (g *gateway) launch() {
-	g.mu.Lock()
-	if g.switching {
-		g.mu.Unlock()
-		return
-	}
-	g.switching = true
-	g.launchID++
-	attempt := g.launchID
-	g.note = "请保存工作并用 ⌘Q 退出原桌面，网关将在 15 分钟内等候。"
-	g.mu.Unlock()
-	go func() {
-		msg := "已超过 15 分钟，未启动桌面"
-		defer func() {
-			g.mu.Lock()
-			defer g.mu.Unlock()
-			if attempt == g.launchID && g.switching {
-				g.switching = false
-				g.note = msg
-			}
-		}()
-		clear := 0
-		for i := 0; i < 900; i++ {
-			g.mu.Lock()
-			active := g.switching && attempt == g.launchID
-			g.mu.Unlock()
-			if !active {
-				return
-			}
-			out, e := exec.Command("/bin/ps", "-ax", "-o", "comm=").Output()
-			if e != nil {
-				msg = "无法确认原桌面是否已退出，已取消启动"
-				return
-			}
-			if strings.Contains(string(out), gui+"\n") {
-				clear = 0
-			} else {
-				clear++
-			}
-			if clear < 3 {
-				time.Sleep(time.Second)
-				continue
-			}
-			cmd := desktopCommand(g.dir)
-			g.mu.Lock()
-			if !g.switching || g.launchID != attempt {
-				g.mu.Unlock()
-				return
-			}
-			err := cmd.Start()
-			g.mu.Unlock()
-			if err != nil {
-				msg = "桌面未能启动"
-				return
-			}
-			go cmd.Wait()
-			msg = "已发起启动。请稍后刷新，确认已连接共享桌面及工具数量。"
-			return
-		}
-	}()
-}
-
-func desktopCommand(dir string) *exec.Cmd {
-	cmd := exec.Command(gui)
-	cmd.Dir = filepath.Dir(dir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "CODEX_APP_SERVER_WS_URL", "CODEX_APP_SERVER_USE_LOCAL_DAEMON", "CODEX_CLI_PATH", "CM_REAL_CODEX", "CM_RUNTIME_DIR":
-			continue
-		}
-		cmd.Env = append(cmd.Env, entry)
-	}
-	cmd.Env = append(cmd.Env, "CODEX_APP_SERVER_USE_LOCAL_DAEMON=1", "CODEX_CLI_PATH="+maclaunch.Adapter(dir), "CM_REAL_CODEX="+cli, "CM_RUNTIME_DIR="+filepath.Join(dir, "run"))
-	return cmd
 }

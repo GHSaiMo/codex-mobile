@@ -10,11 +10,9 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"time"
 
@@ -31,56 +29,6 @@ var panel = template.Must(template.New("gateway").Parse(page))
 
 var port = "47357"
 
-type localNets struct{ net.Listener }
-
-func (l localNets) Accept() (net.Conn, error) {
-	for {
-		c, e := l.Listener.Accept()
-		if e != nil {
-			return nil, e
-		}
-		src := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-		dst := c.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-		if src.IsLoopback() && dst.IsLoopback() {
-			return c, nil
-		}
-		if src.IsPrivate() && dst.IsPrivate() {
-			ifaces, _ := net.Interfaces()
-			for _, it := range ifaces {
-				if !strings.HasPrefix(it.Name, "en") {
-					continue
-				}
-				addrs, _ := it.Addrs()
-				for _, a := range addrs {
-					if prefix, err := netip.ParsePrefix(a.String()); err == nil && prefix.Addr() == dst && prefix.Contains(src) {
-						return c, nil
-					}
-				}
-			}
-		}
-		c.Close()
-	}
-}
-
-func checkPeer(pid int, socket string) error {
-	if pid <= 1 {
-		return fmt.Errorf("invalid pid")
-	}
-	p := strconv.Itoa(pid)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*2)
-	defer cancel()
-	out, e := exec.CommandContext(ctx, "/bin/ps", "-p", p, "-o", "comm=").Output()
-	path := strings.TrimSpace(string(out))
-	home, _ := os.UserHomeDir()
-	if e != nil || !(path == cli || strings.HasPrefix(filepath.Clean(path), home+"/.codex/packages/app-server-daemon/releases/") && strings.HasSuffix(path, "/MacOS/codex")) {
-		return fmt.Errorf("unexpected backend")
-	}
-	out, e = exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", p, "-U", "-Fn").Output()
-	if e != nil || !strings.Contains(string(out), "\nn"+socket+"\n") {
-		return fmt.Errorf("unverified socket")
-	}
-	return nil
-}
 func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -101,12 +49,24 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
 		switch r.PostFormValue("action") {
+		case "terminal":
+			g.terminalInvite(w, r)
+			return
 		case "offer":
 			g.issue()
 		case "stop":
 			g.mu.Lock()
 			g.offer = grant{}
 			g.mu.Unlock()
+		case "tailscale":
+			if len(r.PostForm["ip"]) != 1 || len(r.PostForm["id"]) != 1 {
+				http.Error(w, "缺少设备地址", http.StatusBadRequest)
+				return
+			}
+			if err := g.setTailscaleIP(r.PostFormValue("id"), r.PostFormValue("ip")); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 		case "access":
 			if g.grantAccess(r.PostFormValue("id"), access{
 				Scope:       r.PostFormValue("scope"),
@@ -164,7 +124,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	diagnostics := ov.describe()
 	profile := g.launchProfile("status")
 	if !ov.desktop && profile.Active && desktopRunning() {
-		diagnostics += "。检测到运行中的桌面，若启动完成后仍未连接，请在任务结束后用 ⌘Q 完全退出并重开。"
+		diagnostics += restartHint
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -176,7 +136,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Chats": ov.Chats, "Shared": ov.desktop && ov.account != "", "Account": ov.account, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "Note": g.note, "Waiting": g.switching, "Launch": profile})
+	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Chats": ov.Chats, "Shared": ov.desktop && ov.account != "", "Account": ov.account, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "Note": g.note, "Waiting": g.switching, "Launch": profile, "Windows": windowsHost})
 }
 func server(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 28 * time.Second, MaxHeaderBytes: 4096}
@@ -187,8 +147,25 @@ func main() {
 		log.Fatal(e)
 	}
 	dir := filepath.Join(home, ".codex-mobile")
-	if err := os.MkdirAll(filepath.Join(dir, "run"), 0700); err != nil || !private(dir, os.ModeDir) {
+	if strings.EqualFold(strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"), "modex") {
+		if err := runModex(stateDir(dir), os.Args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if err := prepareGateway(dir); err != nil {
 		log.Fatal("need private gateway directory")
+	}
+	if len(os.Args) == 2 && os.Args[1] == "diagnose" {
+		ov := (&gateway{dir: dir}).overview()
+		fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t pid=%d projects=%d threads=%d\n", ov.Connected, ov.desktop, ov.account != "", ov.pid, len(ov.Projects), len(ov.Chats))
+		return
+	}
+	if runtime.GOOS == "windows" && len(os.Args) == 2 && (os.Args[1] == "prepare" || os.Args[1] == "launch") {
+		if err := windowsCommand(dir, os.Args[1]); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "shared-launch" {
 		if len(os.Args) != 3 {
@@ -199,13 +176,13 @@ func main() {
 		}
 		return
 	}
-	urlFile := filepath.Join(dir, "panel-url")
+	urlFile := filepath.Join(stateDir(dir), "panel-url")
 	if len(os.Args) == 2 && os.Args[1] == "open" {
-		data, e := os.ReadFile(urlFile)
-		if e != nil || !strings.HasPrefix(string(data), "http://127.0.0.1:") {
+		panelURL, e := localPanel(stateDir(dir))
+		if e != nil {
 			log.Fatal("gateway not ready")
 		}
-		if e = exec.Command("/usr/bin/open", string(data)).Run(); e != nil {
+		if e = openPanel(panelURL); e != nil {
 			log.Fatal(e)
 		}
 		return
@@ -233,6 +210,6 @@ func main() {
 	}
 	go g.watchDesktop(context.Background())
 	go func() { log.Fatal(server(http.HandlerFunc(g.control)).Serve(local)) }()
-	tlsLAN := tls.NewListener(localNets{lan}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}})
+	tlsLAN := tls.NewListener(localNets{Listener: lan, g: g}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}})
 	log.Fatal(server(http.HandlerFunc(g.mobile)).Serve(tlsLAN))
 }

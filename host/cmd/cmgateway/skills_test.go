@@ -10,7 +10,7 @@ import (
 )
 
 func TestPersonalSkillPermissions(t *testing.T) {
-	user := skill{Name: "build", Path: "/workspace/personal/build/SKILL.md", Scope: "user", Enabled: true}
+	user := skill{Name: "build", Path: fixturePath("/workspace/personal/build/SKILL.md"), Scope: "user", Enabled: true}
 	req := action{Kind: "disableSkill", RequestID: random(16), Thread: "one", Entry: user.key(), Version: user.revision()}
 	if req.validate() != nil {
 		t.Fatal("invalid request")
@@ -43,7 +43,7 @@ func TestPersonalSkillPermissions(t *testing.T) {
 func TestSkillConfigurationReadback(t *testing.T) {
 	for _, tc := range []string{"ok", "stale", "lostGrant", "unconfirmed"} {
 		t.Run(tc, func(t *testing.T) {
-			s := skill{Name: "build", Path: "/workspace/personal/build/SKILL.md", Scope: "user", Enabled: true}
+			s := skill{Name: "build", Path: fixturePath("/workspace/personal/build/SKILL.md"), Scope: "user", Enabled: true}
 			input := action{Kind: "disableSkill", RequestID: random(16), Entry: s.key(), Version: s.revision()}
 			a := access{Account: digest([]byte("\x00user@example.org\x00\x00")), Scope: "*", SkillAdmin: true}
 			g := gateway{peers: []device{{ID: "mobile", Access: a}}}

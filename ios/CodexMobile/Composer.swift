@@ -1,6 +1,7 @@
 // Classic toolbar and expanded editor adapted from Multigravity.
 // See ../Multigravity-LICENSE.txt.
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ChatComposer: View {
   @ObservedObject var chat: Conversation
@@ -11,6 +12,9 @@ struct ChatComposer: View {
   @State private var selection = DraftSelection()
   @State private var writing = false
   @State private var more = false
+  @State private var pendingAttachment: (() -> Void)?
+  @State private var importText = false
+  @State private var stopGuard = false
   @State private var previewQuote: QuotedText?
   @State private var dismissed: DraftSelection.Trigger?
   @State private var multiline = false
@@ -133,30 +137,87 @@ struct ChatComposer: View {
         previewQuote = nil
         writing = false
         expanded = false
+        pendingAttachment = nil
+        importText = false
         more = false
       }
     }
-    .confirmationDialog("更多操作", isPresented: $more) {
-      Button("从相册选择") { open(.photos) }.disabled(
-        chat.importing || chat.busy || chat.photos.count >= 3)
-      if !chat.chat.localDraft { Button("引用项目文件") { show("@") } }
-      Button("斜杠命令与技能") { show("/") }
-      if !expanded { Button("长文本编辑") { expand() } }
-      if chat.canReadChanges || chat.canSearchFiles {
-        Button("工作区改动与搜索") {
-          writing = false
-          open(.changes)
+    .fileImporter(
+      isPresented: $importText,
+      allowedContentTypes: [
+        .plainText, .sourceCode, .json, .commaSeparatedText,
+        UTType(filenameExtension: "md") ?? .plainText,
+      ]
+    ) { result in
+      guard case .success(let url) = result, !chat.denied, !chat.importing, !chat.busy else {
+        return
+      }
+      chat.importing = true
+      Task {
+        defer { chat.importing = false }
+        let text = await Task.detached { Self.readDraft(url) }.value
+        guard !chat.denied, !Task.isCancelled else { return }
+        guard let text, text.utf8.count + chat.draft.utf8.count < 64000 else {
+          chat.error = "请选择非空的 UTF-8 文本或代码文件，含草稿需小于 64 KB。"
+          return
         }
+        insert(text, separate: true)
       }
-      if !chat.chat.localDraft {
-        Button("上下文用量") { open(.compact) }
-        Button("任务与记忆") { open(.tasks) }
-        Button("对话导航") { open(.search) }
-        if full { Button("技能") { open(.skills) } }
-      }
-      Button("粘贴") { if let text = UIPasteboard.general.string { insert(text) } }
-      Button("取消", role: .cancel) {}
     }
+    .task(id: stopGuard) {
+      guard stopGuard else { return }
+      try? await Task.sleep(for: .milliseconds(650))
+      if !Task.isCancelled { stopGuard = false }
+    }
+  }
+  nonisolated private static func readDraft(_ url: URL) -> String? {
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+      let file = try? FileHandle(forReadingFrom: url)
+    else { return nil }
+    defer { try? file.close() }
+    guard let data = try? file.read(upToCount: 64000), data.count < 64000, !data.contains(0),
+      let text = String(data: data, encoding: .utf8),
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return nil }
+    return text
+  }
+  private func attachment(_ title: String, _ icon: String, action: @escaping () -> Void)
+    -> some View
+  {
+    Button {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      pendingAttachment = action
+      more = false
+    } label: {
+      HStack(spacing: 12) {
+        Image(systemName: icon).font(.system(size: 16, weight: .medium)).frame(
+          width: 38, height: 38
+        )
+        .background(Color.primary.opacity(0.07), in: Circle())
+        Text(title).font(.system(size: 15.5, weight: .medium))
+        Spacer(minLength: 0)
+      }.foregroundStyle(.primary).frame(minHeight: 48).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
+  private var attachments: some View {
+    VStack(spacing: 4) {
+      attachment("从相册选择", "photo") { open(.photos) }.disabled(chat.photos.count >= 3)
+      attachment("导入文本与代码", "doc.text") { importText = true }
+      if chat.canSearchFiles { attachment("引用项目文件", "at") { show("@") } }
+      attachment("粘贴文本", "doc.on.clipboard") {
+        if let text = UIPasteboard.general.string { insert(text) }
+      }
+      if !expanded { attachment("长文本编辑", "arrow.up.left.and.arrow.down.right") { expand() } }
+    }.padding(12).frame(width: 268)
+      .disabled(chat.denied || chat.busy || chat.importing)
+      .presentationCompactAdaptation(.popover)
+      .onDisappear {
+        let action = pendingAttachment
+        pendingAttachment = nil
+        if !chat.denied { action?() }
+      }
   }
   @ViewBuilder private var popup: some View {
     if let token = trigger, token != dismissed {
@@ -245,16 +306,18 @@ struct ChatComposer: View {
       writing = false
       more = true
     } label: {
-      Image(systemName: "plus").font(.system(size: expanded ? 14.5 : 13, weight: .semibold))
-        .foregroundStyle(expanded ? Color.primary : .indigo)
-        .frame(width: expanded ? 28 : 34, height: expanded ? 28 : 32)
-        .background(
-          Color(uiColor: expanded ? .tertiarySystemFill : .secondarySystemBackground),
-          in: RoundedRectangle(cornerRadius: expanded ? 14 : 10)
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: expanded ? 14 : 10).stroke(
-            Color.secondary.opacity(expanded ? 0 : 0.25)))
+      Image(systemName: more ? "xmark" : "plus").font(
+        .system(size: expanded ? 14.5 : 13, weight: .semibold)
+      )
+      .foregroundStyle(expanded ? Color.primary : .indigo)
+      .frame(width: expanded ? 28 : 34, height: expanded ? 28 : 32)
+      .background(
+        Color(uiColor: expanded ? .tertiarySystemFill : .secondarySystemBackground),
+        in: RoundedRectangle(cornerRadius: expanded ? 14 : 10)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: expanded ? 14 : 10).stroke(
+          Color.secondary.opacity(expanded ? 0 : 0.25)))
     }.buttonStyle(.plain)
       .simultaneousGesture(
         LongPressGesture(minimumDuration: 0.45).onEnded { _ in
@@ -265,6 +328,9 @@ struct ChatComposer: View {
         }
       )
       .accessibilityLabel("更多操作").accessibilityHint("长按引用项目文件")
+      .popover(isPresented: $more, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+        attachments
+      }
   }
   @ViewBuilder private var quickTools: some View {
     plus
@@ -415,6 +481,7 @@ struct ChatComposer: View {
         writing = false
         expanded = false
         follow = true
+        stopGuard = true
         Task { await chat.submit(kind, expected: expected) }
       } label: {
         Image(systemName: chat.live ? "arrow.turn.up.right" : "arrow.up").font(.title3.bold())
@@ -431,7 +498,7 @@ struct ChatComposer: View {
         Image(systemName: "stop.fill").foregroundStyle(.red).frame(width: 44, height: 44)
           .background(Color(uiColor: .secondarySystemBackground), in: Circle())
       }.accessibilityLabel("停止").accessibilityIdentifier("chat.stop").disabled(
-        !chat.streaming || chat.busy)
+        !chat.streaming || chat.busy || stopGuard)
     }
 
   }

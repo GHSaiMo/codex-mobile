@@ -16,11 +16,11 @@ import (
 
 func TestWorkspaceReadGrants(t *testing.T) {
 	for _, scope := range []string{"one", "*"} {
-		for _, a := range []access{{Changes: true, Files: true}, {Workspace: true}, {Review: true, PatchApproval: true, Changes: true}} {
+		for _, a := range []access{{}, {Changes: true, Files: true}, {Workspace: true}, {Review: true, PatchApproval: true, Changes: true}} {
 			a.Scope = scope
 			a.Account = "acct"
 			g := gateway{peers: []device{{ID: "phone", Access: a}}}
-			for _, kind := range []string{"files", "code", "preview"} {
+			for _, kind := range []string{"files", "code", "preview", "resolve"} {
 				w := httptest.NewRecorder()
 				g.conversations(w, httptest.NewRequest("GET", "/v1/workspace?thread=one&kind="+kind, nil), "phone")
 				if w.Code != 403 {
@@ -48,9 +48,9 @@ func TestWorkspaceSources(t *testing.T) {
 	dir := t.TempDir()
 	run := func(args ...string) {
 		t.Helper()
-		cmd := exec.Command("/usr/bin/git", args...)
+		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
-		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "PATH=/usr/bin:/bin"}
+		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "PATH=" + os.Getenv("PATH")}
 		if err := cmd.Run(); err != nil {
 			t.Fatal(err)
 		}
@@ -91,6 +91,20 @@ func TestWorkspaceSources(t *testing.T) {
 	write("long.go", strings.Repeat("x", 8193))
 	write("large.go", strings.Repeat("xxxxx\n", 24000))
 	write("many.md", strings.Repeat("\n", 3001))
+	for _, ref := range []string{"文档.md", filepath.Join(dir, "文档.md"), "main.go", "/outside/src/main.go", "ignored.go", "link.go", "hard.go", "private-docs/notes.md", "control.md", "binary.txt", "../文档.md"} {
+		page, err := scanWorkspace(t.Context(), "one", dir, url.Values{"kind": {"resolve"}, "q": {ref}})
+		if err != nil {
+			t.Fatalf("resolve %q: %v", ref, err)
+		}
+		hits := page.(workspaceResult).Items
+		if ref == "文档.md" || ref == filepath.Join(dir, "文档.md") {
+			if len(hits) != 1 || hits[0].Path != "文档.md" || len(hits[0].ID) != 128 {
+				t.Fatal("document match", hits)
+			}
+		} else if len(hits) != 0 {
+			t.Fatal("unexpected match", ref)
+		}
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -147,8 +161,8 @@ func TestWorkspaceSources(t *testing.T) {
 
 func TestWorkspaceMovedDuringScan(t *testing.T) {
 	dir := t.TempDir()
-	run := exec.Command("/usr/bin/git", "init", "-q", dir)
-	run.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "PATH=/usr/bin:/bin"}
+	run := exec.Command("git", "init", "-q", dir)
+	run.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "PATH=" + os.Getenv("PATH")}
 	if err := run.Run(); err != nil {
 		t.Fatal(err)
 	}

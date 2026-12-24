@@ -15,6 +15,7 @@ import (
 func TestIndependentChat(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	a := action{Kind: "standalone", Text: "Hello", RequestID: random(16)}
 	for _, bad := range []action{
 		{Kind: "create", Text: "go"}, {Kind: "standalone", Project: "../../x", Text: "go"},
@@ -29,7 +30,7 @@ func TestIndependentChat(t *testing.T) {
 	if a.validate() != nil {
 		t.Fatal("first turn")
 	}
-	root := filepath.Join(canonicalIfPresent(home), "Library", "Application Support", "Codex Mobile", "Conversations")
+	root := standalonePath(canonicalIfPresent(home))
 	seen := map[string]bool{}
 	for range 2 {
 		args, err := new(rpc).newThreadArgs(a)
@@ -38,7 +39,7 @@ func TestIndependentChat(t *testing.T) {
 		}
 		path := args["cwd"].(string)
 		info, err := os.Stat(path)
-		if err != nil || len(args) != 1 || seen[path] || filepath.Dir(path) != root || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		if err != nil || len(args) != 1 || seen[path] || filepath.Dir(path) != root || !info.IsDir() || !private(path, os.ModeDir) {
 			t.Fatal("unisolated chat directory", err)
 		}
 		seen[path] = true

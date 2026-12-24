@@ -34,7 +34,7 @@ func searchRoot(cwd, explicit string, projects []projectRecord) (string, error) 
 		return "", errDenied
 	}
 	home = canonicalIfPresent(home)
-	if home == dir || strings.HasPrefix(home, dir+string(filepath.Separator)) || filepath.Dir(dir) == dir {
+	if hostContains(dir, home) || filepath.Dir(dir) == dir {
 		return "", errDenied
 	}
 	normalizeRoots(projects)
@@ -47,11 +47,11 @@ func searchRoot(cwd, explicit string, projects []projectRecord) (string, error) 
 			continue
 		}
 		for _, r := range p.Roots {
-			if !filepath.IsAbs(r.Path) || filepath.Dir(r.Path) == r.Path || home == r.Path || strings.HasPrefix(home, r.Path+string(filepath.Separator)) {
+			if !filepath.IsAbs(r.Path) || filepath.Dir(r.Path) == r.Path || hostContains(r.Path, home) {
 				continue
 			}
 			rel, e := filepath.Rel(r.Path, dir)
-			if e == nil && (rel == "." || safeRelative(rel)) {
+			if e == nil && (rel == "." || safeRelative(filepath.ToSlash(rel))) {
 				return dir, nil
 			}
 		}
@@ -60,10 +60,10 @@ func searchRoot(cwd, explicit string, projects []projectRecord) (string, error) 
 }
 
 func safeRelative(path string) bool {
-	if len(path) > 512 || !filepath.IsLocal(path) || filepath.Clean(path) != path || !validFileText(path) {
+	if len(path) > 512 || !filepath.IsLocal(path) || filepath.ToSlash(filepath.Clean(path)) != path || !validFileText(path) {
 		return false
 	}
-	for _, s := range strings.Split(path, string(filepath.Separator)) {
+	for _, s := range strings.Split(path, "/") {
 		if strings.HasPrefix(s, ".") || strings.TrimSpace(s) != s {
 			return false
 		}
@@ -89,7 +89,8 @@ func visibleFiles(dir string, hits []fileHit) ([]string, error) {
 	seen := map[string]bool{}
 hits:
 	for _, h := range hits {
-		if h.Root != dir || h.MatchType != "file" || !safeRelative(h.Path) || seen[h.Path] {
+		h.Path = filepath.ToSlash(h.Path)
+		if !sameHostPath(h.Root, dir) || h.MatchType != "file" || !safeRelative(h.Path) || seen[h.Path] {
 			continue
 		}
 		seen[h.Path] = true

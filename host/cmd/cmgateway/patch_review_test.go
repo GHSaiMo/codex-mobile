@@ -77,18 +77,18 @@ func TestPatchReviewProjection(t *testing.T) {
 		p.observe(n)
 		return p.forReview(r)
 	}
-	base := patchStarted("/a/file", "hello\n")
+	base := patchStarted(fixturePath("/a/file"), "hello\n")
 	expected, err := get(base)
-	if err != nil || expected.Files[0].Name != "/a/file" || expected.Files[0].Diff != "hello\n" {
+	if err != nil || expected.Files[0].Name != fixturePath("/a/file") || expected.Files[0].Diff != "hello\n" {
 		t.Fatal(expected, err)
 	}
-	for _, n := range []notification{patchStarted("/b/file", "hello\n"), patchStarted("/a/file", "HELLO\n")} {
+	for _, n := range []notification{patchStarted(fixturePath("/b/file"), "hello\n"), patchStarted(fixturePath("/a/file"), "HELLO\n")} {
 		next, e := get(n)
 		if e != nil || next.Version == expected.Version {
 			t.Fatal("wrong patch binding")
 		}
 	}
-	for _, n := range []notification{patchStarted("/a/file", ""), patchStarted("/a/../file", "safe"), patchStarted("file", "safe"), patchStarted("/a/\tfile", "safe"), patchStarted("/a/file", "a\u202eb"), patchStarted("/a/file", strings.Repeat("a", 8193)), patchStarted("/a/file", strings.Repeat("a\n", 2501)), patchStarted("/a/file", strings.Repeat("a\x00", 8))} {
+	for _, n := range []notification{patchStarted(fixturePath("/a/file"), ""), patchStarted(fixturePath("/a/../file"), "safe"), patchStarted("file", "safe"), patchStarted(fixturePath("/a/\tfile"), "safe"), patchStarted(fixturePath("/a/file"), "a\u202eb"), patchStarted(fixturePath("/a/file"), strings.Repeat("a", 8193)), patchStarted(fixturePath("/a/file"), strings.Repeat("a\n", 2501)), patchStarted(fixturePath("/a/file"), strings.Repeat("a\x00", 8))} {
 		if _, e := get(n); e != errChanged {
 			t.Fatal("incomplete or misleading patch")
 		}
@@ -101,6 +101,9 @@ func TestPatchReviewProjection(t *testing.T) {
 	}
 	var item patchItem
 	raw := `{"type":"fileChange","status":"inProgress","id":"patch","startedAtMs":25,"changes":[{"path":"/secret/a","kind":{"type":"update","move_path":"/secret/b"},"diff":"@@ -1 +1 @@\n-old\n+new\n\nMoved to: /secret/b"}]}`
+	if windowsHost {
+		raw = strings.ReplaceAll(raw, "/secret/", `C:\\secret\\`)
+	}
 	if json.Unmarshal([]byte(raw), &item) != nil {
 		t.Fatal("fixture")
 	}
@@ -111,7 +114,7 @@ func TestPatchReviewProjection(t *testing.T) {
 	}
 	base.Params.Item = json.RawMessage(raw)
 	result, e := get(base)
-	if e != nil || result.Files[0].MoveTo != "/secret/b" || result.Files[0].Name != "/secret/a" {
+	if e != nil || result.Files[0].MoveTo != fixturePath("/secret/b") || result.Files[0].Name != fixturePath("/secret/a") {
 		t.Fatal("missing paths")
 	}
 	base.Params.Item = json.RawMessage(strings.Replace(raw, `"type":"update"`, `"type":"update","unexpected":1`, 1))
@@ -126,7 +129,7 @@ func TestFileReviewReplay(t *testing.T) {
 			grant := access{Changes: true, PatchApproval: true, Account: digest([]byte("test\x00example\x00\x00")), Scope: "chat"}
 			g := gateway{peers: []device{{ID: "phone", Access: grant}}}
 			ask := pendingFile()
-			item := patchStarted("/project/receipt", "yes")
+			item := patchStarted(fixturePath("/project/receipt"), "yes")
 			header, _ := ask.prompt("chat", grant, 42)
 			var p patchReplay
 			p.observe(item)
@@ -142,9 +145,9 @@ func TestFileReviewReplay(t *testing.T) {
 			req := action{Kind: "review", Thread: "chat", Turn: "turn", RequestID: random(16), Reply: &reviewReply{ID: header.ID, Version: header.Version, Decision: decision, PatchVersion: preview.Version}}
 			switch scenario {
 			case "wrongPath":
-				item = patchStarted("/elsewhere/receipt", "yes")
+				item = patchStarted(fixturePath("/elsewhere/receipt"), "yes")
 			case "stale":
-				item = patchStarted("/project/receipt", "no")
+				item = patchStarted(fixturePath("/project/receipt"), "no")
 			case "otherThread":
 				item.Params.ThreadID = "elsewhere"
 			case "otherTurn":

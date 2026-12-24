@@ -13,6 +13,7 @@ struct ReviewPrompt: Decodable, Identifiable, Equatable {
   let command, directory, reason: String?
   let choices: [String]?
   let questions: [Question]?
+  let sourceItem: String?
 }
 struct ReviewReply: Encodable {
   let id, version, decision: String
@@ -75,16 +76,16 @@ struct ReviewCard: View {
             ? "desktopcomputer"
             : patch
               ? "doc.badge.ellipsis"
-              : command ? "shield.lefthalf.filled" : "questionmark.bubble.fill"
+              : "shield.lefthalf.filled"
         )
         .font(.title3).foregroundStyle(Color.indigo)
-        Text(desktop ? "请在电脑上处理" : patch ? "文件改动审批" : command ? "命令执行审批" : "需要你的回答").font(
+        Text(desktop ? "请在电脑上处理" : patch ? "文件改动审批" : "命令执行审批").font(
           .subheadline.weight(.semibold))
         Spacer()
         if pending {
           ProgressView().controlSize(.small)
         } else {
-          Text(command || patch ? "安全确认" : desktop ? "等待中" : "待回答").font(
+          Text(desktop ? "等待中" : "安全确认").font(
             .caption2.weight(.semibold)
           )
           .foregroundStyle(Color.indigo)
@@ -118,11 +119,6 @@ struct ReviewCard: View {
             .borderedProminent
           ).tint(.indigo).accessibilityIdentifier("review.approve")
         }.font(.subheadline)
-      } else {
-        Text(verbatim: prompt.questions?.first?.question ?? "").font(.subheadline).lineLimit(3)
-        Button("回答问题", systemImage: "text.bubble") { showSheet = true }.buttonStyle(
-          .borderedProminent
-        ).tint(.indigo).accessibilityIdentifier("review.answer")
       }
     }.padding(14).background(
       Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18)
@@ -152,8 +148,6 @@ struct ReviewCard: View {
 private struct ReviewSheet: View {
   @ObservedObject var chat: Conversation
   let prompt: ReviewPrompt
-  @State private var answers: [String: String] = [:]
-  @State private var custom: Set<String> = []
   @State private var confirm = false
   @Environment(\.dismiss) private var dismiss
   private var active: Bool {
@@ -184,60 +178,10 @@ private struct ReviewSheet: View {
               Text("命令可能在电脑的沙箱外执行。请核对完整命令与工作目录。此决定不会创建长期规则。")
             }
           }
-        } else if let questions = prompt.questions {
-          ForEach(questions) { q in
-            Section(q.header) {
-              Text(verbatim: q.question).font(.headline)
-              ForEach(Array((q.options ?? []).enumerated()), id: \.offset) { i, o in
-                Button {
-                  custom.remove(q.id)
-                  answers[q.id] = o.label
-                } label: {
-                  HStack {
-                    Image(
-                      systemName: answers[q.id] == o.label && !custom.contains(q.id)
-                        ? "checkmark.circle.fill" : "circle"
-                    ).foregroundStyle(Color.indigo)
-                    VStack(alignment: .leading, spacing: 5) {
-                      Text(verbatim: o.label).foregroundStyle(.primary)
-                      if !o.description.isEmpty {
-                        Text(verbatim: o.description).font(.footnote).foregroundStyle(.secondary)
-                      }
-                    }
-                    Spacer(minLength: 0)
-                  }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("option." + q.id + "." + String(i))
-              }
-              if q.isOther || q.options?.isEmpty != false {
-                if custom.contains(q.id) || q.options?.isEmpty != false {
-                  TextField(
-                    "输入回答",
-                    text: Binding(get: { answers[q.id] ?? "" }, set: { answers[q.id] = $0 }),
-                    axis: .vertical
-                  ).lineLimit(2...8)
-                } else {
-                  Button("其他回答") {
-                    custom.insert(q.id)
-                    answers[q.id] = ""
-                  }
-                }
-              }
-            }
-          }
-          Button("提交回答") {
-            let copy = answers
-            Task { await chat.respond(prompt, "answer", answers: copy) }
-          }.disabled(
-            questions.contains { q in
-              let a = answers[q.id] ?? ""
-              return a.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || a.utf8.count > 4000
-            }
-          ).accessibilityIdentifier("review.reply")
         }
         if let error = chat.error { Text(error).foregroundStyle(.orange) }
       }.disabled(!active || chat.busy || chat.awaiting.contains(prompt.id))
-        .navigationTitle(prompt.kind == "command" ? "命令执行审批" : "回答问题")
+        .navigationTitle("命令执行审批")
         .navigationBarTitleDisplayMode(.inline)
         .presentationDragIndicator(.visible)
         .confirmationDialog("允许在电脑上执行此命令？", isPresented: $confirm, titleVisibility: .visible) {
@@ -246,5 +190,203 @@ private struct ReviewSheet: View {
         }
         .onChange(of: active) { _, valid in if !valid { dismiss() } }
     }
+  }
+}
+
+// Keep ordinary questions above the composer while the transcript continues
+// to stream. Only the user can submit a choice. Folding never sends a reply.
+struct QuestionPanel: View {
+  @ObservedObject var chat: Conversation
+  @State private var selection = ""
+  @State private var collapsed = false
+  @State private var choices: [String: [String: String]] = [:]
+  @State private var writeIns: [String: [String: String]] = [:]
+  @State private var contentHeight: CGFloat = 144
+  @FocusState private var focus: String?
+  @Environment(\.verticalSizeClass) private var vertical
+  private var prompts: [ReviewPrompt] { chat.reviews.filter { $0.kind == "questions" } }
+  private var current: ReviewPrompt? { prompts.first { $0.version == selection } ?? prompts.first }
+  private func key(_ p: ReviewPrompt, _ q: ReviewPrompt.Question) -> String { p.version + q.id }
+  private func custom(_ p: ReviewPrompt, _ q: ReviewPrompt.Question) -> Bool {
+    q.options?.isEmpty != false || choices[p.version]?[q.id] == ""
+  }
+  private func answers(_ p: ReviewPrompt) -> [String: String]? {
+    guard let questions = p.questions, !questions.isEmpty else { return nil }
+    var result = [String: String]()
+    for q in questions {
+      let selected = custom(p, q) ? writeIns[p.version]?[q.id] : choices[p.version]?[q.id]
+      guard let answer = selected?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !answer.isEmpty, answer.utf8.count <= 4000
+      else { return nil }
+      result[q.id] = answer
+    }
+    return result
+  }
+  var body: some View {
+    if let p = current, let questions = p.questions {
+      let sending = chat.awaiting.contains(p.id)
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 8) {
+          Button {
+            focus = nil
+            withAnimation(.easeInOut(duration: 0.18)) { collapsed.toggle() }
+          } label: {
+            HStack(spacing: 8) {
+              Image(systemName: "questionmark.bubble.fill").foregroundStyle(.orange)
+              Text(questions.count == 1 ? "询问用户" : "需要确认 \(questions.count) 个问题")
+                .font(.system(size: 14, weight: .semibold))
+              Spacer()
+              Image(systemName: collapsed ? "chevron.down" : "chevron.up")
+                .font(.caption.bold()).foregroundStyle(.secondary)
+                .frame(width: 26, height: 26).background(
+                  Color(uiColor: .tertiarySystemFill), in: Circle())
+            }.contentShape(Rectangle())
+          }.buttonStyle(.plain).accessibilityIdentifier("question.toggle")
+          if prompts.count > 1 {
+            Button {
+              focus = nil
+              let i = prompts.firstIndex(of: p) ?? 0
+              selection = prompts[(i + 1) % prompts.count].version
+              collapsed = false
+            } label: {
+              Text("\((prompts.firstIndex(of: p) ?? 0) + 1)/\(prompts.count)  下一组").font(.caption)
+            }.accessibilityIdentifier("question.next")
+          }
+        }
+        if !collapsed {
+          ScrollViewReader { proxy in
+            ScrollView {
+              VStack(alignment: .leading, spacing: 14) {
+                ForEach(Array(questions.enumerated()), id: \.element.id) { index, q in
+                  form(p, q, index: index, count: questions.count)
+                }
+              }.frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) {
+                  $0.size.height
+                } action: {
+                  contentHeight = $0
+                }
+            }
+            .frame(
+              height: min(contentHeight, vertical == .compact ? 100 : focus == nil ? 286 : 174)
+            )
+            .scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
+            .id(p.version)
+            .onChange(of: focus) { _, id in
+              if let id {
+                Task { @MainActor in
+                  try? await Task.sleep(for: .milliseconds(230))
+                  if focus == id { proxy.scrollTo(id, anchor: .bottom) }
+                }
+              }
+            }
+          }.disabled(sending)
+          HStack(spacing: 8) {
+            Button {
+              focus = nil
+              collapsed = true
+            } label: {
+              Text("稍后回答").frame(maxWidth: .infinity).padding(.vertical, 9)
+                .background(
+                  Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+            }.foregroundStyle(.secondary)
+            Button {
+              guard let values = answers(p) else { return }
+              focus = nil
+              Task { await chat.respond(p, "answer", answers: values) }
+            } label: {
+              Text(sending ? "等待确认" : "提交").frame(maxWidth: .infinity).padding(.vertical, 9)
+                .foregroundStyle(.white)
+                .background(Color.blue, in: RoundedRectangle(cornerRadius: 8))
+            }.disabled(
+              !chat.streaming || !chat.live || chat.current != p.turn || chat.busy || sending
+                || answers(p) == nil
+            )
+            .opacity(answers(p) == nil || sending ? 0.55 : 1).accessibilityIdentifier(
+              "review.reply")
+          }.buttonStyle(.plain).font(.system(size: 14, weight: .medium))
+        }
+      }.padding(12)
+        .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).stroke(.orange.opacity(0.43)))
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.06), radius: 5, y: 2)
+        .padding(.horizontal, 12).padding(.vertical, 5)
+        .onChange(of: prompts.map(\.version)) { old, next in
+          choices = choices.filter { next.contains($0.key) }
+          writeIns = writeIns.filter { next.contains($0.key) }
+          if !next.contains(selection) { selection = "" }
+          if next.contains(where: { !old.contains($0) }) { collapsed = false }
+        }
+    }
+  }
+
+  private func form(_ p: ReviewPrompt, _ q: ReviewPrompt.Question, index: Int, count: Int)
+    -> some View
+  {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .top, spacing: 6) {
+        if count > 1 {
+          Text("Q\(index + 1)").font(.caption2.bold()).foregroundStyle(.white)
+            .padding(.horizontal, 4).padding(.vertical, 2).background(
+              .orange, in: RoundedRectangle(cornerRadius: 4))
+        }
+        Text(verbatim: q.question).font(.subheadline.weight(.semibold)).fixedSize(
+          horizontal: false, vertical: true)
+      }
+      ForEach(Array((q.options ?? []).enumerated()), id: \.offset) { i, o in
+        row(o.label, detail: o.description, selected: choices[p.version]?[q.id] == o.label) {
+          focus = nil
+          choices[p.version, default: [:]][q.id] = o.label
+        }.accessibilityIdentifier("option." + q.id + "." + String(i))
+      }
+      if q.isOther && q.options?.isEmpty == false {
+        row("自定义输入", detail: "", selected: custom(p, q), pencil: true) {
+          choices[p.version, default: [:]][q.id] = ""
+          focus = key(p, q)
+        }.accessibilityIdentifier("custom." + q.id)
+      }
+      if custom(p, q) {
+        TextField(
+          "输入自定义回答…",
+          text: Binding(
+            get: { writeIns[p.version]?[q.id] ?? "" },
+            set: { writeIns[p.version, default: [:]][q.id] = $0 }), axis: .vertical
+        )
+        .textFieldStyle(.roundedBorder).lineLimit(1...4).focused($focus, equals: key(p, q))
+        .accessibilityIdentifier("answer." + q.id).id(key(p, q))
+      }
+    }
+  }
+
+  private func row(
+    _ label: String, detail: String, selected: Bool, pencil: Bool = false,
+    choose: @escaping () -> Void
+  ) -> some View {
+    Button(action: choose) {
+      HStack(alignment: .top, spacing: 8) {
+        Image(systemName: pencil ? "pencil" : "text.bubble.fill").font(.caption2)
+          .foregroundStyle(selected ? Color.white : .secondary)
+          .frame(width: 20, height: 20)
+          .background(
+            selected ? Color.blue : Color(uiColor: .tertiarySystemFill),
+            in: RoundedRectangle(cornerRadius: 5))
+        VStack(alignment: .leading, spacing: 3) {
+          Text(verbatim: label).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+          if !detail.isEmpty { Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary) }
+        }
+        Spacer(minLength: 0)
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.system(size: 15))
+          .foregroundStyle(selected ? Color.blue : Color(uiColor: .tertiaryLabel))
+      }.padding(.horizontal, 10).padding(.vertical, 8)
+        .background(
+          selected ? Color.blue.opacity(0.08) : Color(uiColor: .secondarySystemBackground),
+          in: RoundedRectangle(cornerRadius: 9)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 9).stroke(selected ? Color.blue.opacity(0.4) : .clear)
+        )
+        .contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
   }
 }

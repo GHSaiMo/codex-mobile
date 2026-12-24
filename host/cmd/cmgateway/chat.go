@@ -11,12 +11,14 @@ import (
 
 type wire map[string]any
 type entry struct {
-	Changes bool       `json:"changes,omitempty"`
-	Images  []imageRef `json:"images,omitempty"`
-	ID      string     `json:"id"`
-	Role    string     `json:"role"`
-	Text    string     `json:"text"`
-	Status  string     `json:"status,omitempty"`
+	ask      []asyncQuestion
+	answered []questionAnswer
+	Changes  bool       `json:"changes,omitempty"`
+	Images   []imageRef `json:"images,omitempty"`
+	ID       string     `json:"id"`
+	Role     string     `json:"role"`
+	Text     string     `json:"text"`
+	Status   string     `json:"status,omitempty"`
 }
 type turn struct {
 	ID        string  `json:"id"`
@@ -37,6 +39,8 @@ type rawTurn struct {
 
 func display(raw json.RawMessage, turnID string) (entry, bool) {
 	var it struct {
+		Delivery                                                 string
+		Questions                                                []asyncQuestion
 		ID, Type, Text, Status, Tool, Server, Name, Query, Phase string
 		Content                                                  json.RawMessage
 		Changes                                                  []json.RawMessage
@@ -82,9 +86,30 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		}
 		e.Role = "user"
 		e.Text = strings.Join(lines, "\n")
+		if e.answered = parseAnswers(e.Text); len(e.answered) > 0 {
+			var answers []string
+			for _, a := range e.answered {
+				answers = append(answers, a.Answer)
+			}
+			e.Text = strings.Join(answers, "\n")
+		}
 	case "agentMessage":
 		e.Role = "assistant"
 		e.Text = it.Text
+		if it.Delivery == "async" && len(it.Questions) > 0 {
+			e.ask = it.Questions
+			var lines []string
+			for _, q := range it.Questions {
+				if q.IsSecret {
+					return entry{}, false
+				}
+				lines = append(lines, q.Title)
+				for _, o := range q.Options {
+					lines = append(lines, "- "+o)
+				}
+			}
+			e.Text = strings.Join(lines, "\n")
+		}
 	case "plan":
 		e.Role = "plan"
 		e.Text = it.Text
@@ -327,8 +352,6 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if err := req.validate(); err != nil {
 		return reply, err
 	}
-	g.actions.Lock()
-	defer g.actions.Unlock()
 	if g.access(device) != a || !a.permits(req.Thread) {
 		return reply, errDenied
 	}
@@ -359,7 +382,7 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if req.Kind == "goal" && !a.Goals {
 		return reply, errDenied
 	}
-	if req.Kind == "review" && !a.canReply(req.Reply) {
+	if req.Kind == "review" && !req.Reply.async() && !a.canReply(req.Reply) {
 		return reply, errDenied
 	}
 	if len(req.Skills) > 0 && a.Scope != "*" {
@@ -392,6 +415,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		return g.updateObjective(c, device, a, req)
 	}
 	if req.Kind == "review" {
+		if req.Reply.async() {
+			return g.answerAsync(c, device, a, req)
+		}
 		return g.answer(c, device, a, req)
 	}
 	if req.mcpChange() {
@@ -532,20 +558,28 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			fail(w, errInput)
 			return
 		}
+		g.actions.Lock()
+		defer g.actions.Unlock()
+		if !g.routeAllows(sourceIP(r), device) {
+			fail(w, errDenied)
+			return
+		}
 		result, err := g.mutate(device, a, act)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		g.stamp(device)
+		g.stamp(device, r)
 		jsonOut(w, result)
 		return
 	}
-	if (r.URL.Path == "/v1/workspace" && (!a.Files || !a.Workspace)) || (r.URL.Path == "/v1/changes" && !a.Changes) || (r.URL.Path == "/v1/files" && !a.Files) {
+	query := r.URL.Query()
+	id := query.Get("thread")
+	if (r.URL.Path == "/v1/workspace" && !a.permitsWorkspace(id, query.Get("kind"))) ||
+		(r.URL.Path == "/v1/changes" && !a.Changes) || (r.URL.Path == "/v1/files" && !a.Files) {
 		fail(w, errDenied)
 		return
 	}
-	id := r.URL.Query().Get("thread")
 	if r.URL.Path == "/v1/library" || r.URL.Path == "/v1/threads" {
 		if a.Scope != "*" {
 			fail(w, errDenied)
@@ -565,11 +599,11 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	defer c.ws.Close()
-	if g.access(device) != a {
+	if g.access(device) != a || !g.routeAllows(sourceIP(r), device) {
 		fail(w, errDenied)
 		return
 	}
-	g.stamp(device)
+	g.stamp(device, r)
 	if r.URL.Path == "/v1/events" {
 		g.events(w, r, c, device, a, id)
 		return
@@ -596,7 +630,6 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	} else if r.URL.Path == "/v1/outline" {
 		value, err = c.outline(id, r.URL.Query().Get("cursor"))
 	} else if r.URL.Path == "/v1/threads" {
-		query := r.URL.Query()
 		ov := g.overview()
 		if ov.pid != c.pid || ov.account != a.Account {
 			fail(w, errDenied)
@@ -604,7 +637,6 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		}
 		value, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
 	} else if r.URL.Path == "/v1/changes" {
-		query := r.URL.Query()
 		if query.Get("scope") == "conversation" {
 			value, err = c.appliedChanges(id, query.Get("cursor"))
 		} else if query.Has("review") {
@@ -613,7 +645,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			value, err = c.readChanges(id, query.Get("turn"), query.Get("item"))
 		}
 	} else if r.URL.Path == "/v1/workspace" {
-		value, err = g.workspaceRead(r.Context(), c, id, r.URL.Query())
+		value, err = g.workspaceRead(r.Context(), c, id, query)
 	} else if r.URL.Path == "/v1/files" {
 		value, err = c.searchFiles(id, r.URL.Query().Get("q"))
 	} else if r.URL.Path == "/v1/image" {
@@ -634,7 +666,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		fail(w, errDenied)
 		return
 	}
-	if g.access(device) != a {
+	if g.access(device) != a || !g.routeAllows(sourceIP(r), device) {
 		fail(w, errDenied)
 		return
 	}

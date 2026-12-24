@@ -13,12 +13,12 @@ func independentDirectory() (string, error) {
 	if err != nil || !filepath.IsAbs(home) {
 		return "", errDenied
 	}
-	base := filepath.Join(home, "Library", "Application Support", "Codex Mobile", "Conversations")
-	if err = os.MkdirAll(base, 0700); err != nil {
+	base := standalonePath(home)
+	if err = createChatBase(base); err != nil {
 		return "", err
 	}
 	actual, err := filepath.EvalSymlinks(base)
-	if err != nil || actual != filepath.Join(canonicalIfPresent(home), "Library", "Application Support", "Codex Mobile", "Conversations") {
+	if err != nil || actual != standalonePath(canonicalIfPresent(home)) {
 		return "", errDenied
 	}
 	return os.MkdirTemp(actual, "chat-")

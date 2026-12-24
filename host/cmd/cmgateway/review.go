@@ -48,6 +48,7 @@ type review struct {
 	Questions   []question `json:"questions,omitempty"`
 	rawID       json.RawMessage
 	patchItemID string
+	SourceItem  string `json:"sourceItem,omitempty"`
 }
 type reviewReply struct {
 	PatchVersion string            `json:"patchVersion,omitempty"`

@@ -108,6 +108,9 @@ struct MobileSettings: View {
         LabeledContent("主机", value: device.name)
         LabeledContent("地址", value: device.host.addresses.first ?? "")
         LabeledContent("访问范围", value: scope)
+        if snapshot?.documents == true {
+          LabeledContent("对话文档与图片", value: "随对话开放")
+        }
         DisclosureGroup("证书指纹") {
           Text(device.host.pin).font(.caption.monospaced()).textSelection(.enabled)
         }
@@ -123,7 +126,7 @@ struct MobileSettings: View {
         }
         DisclosureGroup("文件与工作区") {
           access("搜索项目文件名", snapshot?.files)
-          access("搜索代码和预览内容", snapshot?.workspace)
+          access("搜索代码和预览项目文件", snapshot?.workspace)
           access("文件改动预览", snapshot?.changes)
           access("一次性文件审批", snapshot?.patchApproval)
         }

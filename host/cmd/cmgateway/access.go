@@ -27,6 +27,13 @@ type access struct {
 func (a access) permits(thread string) bool {
 	return a.Account != "" && (a.Scope == "*" || (thread != "" && a.Scope == thread))
 }
+
+// Only kind=document proves its link against a saved assistant message.
+// Every other operation can inspect files beyond the conversation.
+func (a access) permitsWorkspace(thread, kind string) bool {
+	return thread != "" && a.permits(thread) && (kind == "document" || (a.Files && a.Workspace))
+}
+
 func (g *gateway) access(id string) access {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -128,10 +135,16 @@ func (g *gateway) invalidate() {
 	g.updated = time.Time{}
 	g.counter.Unlock()
 }
-func (g *gateway) stamp(id string) {
+
+type lastSync struct {
+	time.Time
+	Tailscale bool
+}
+
+func (g *gateway) stamp(id string, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.last[id] = time.Now()
+	g.last[id] = lastSync{Time: time.Now(), Tailscale: tailIP(sourceIP(r))}
 }
 
 var errDenied = errors.New("access denied")

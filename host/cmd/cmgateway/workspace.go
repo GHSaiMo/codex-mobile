@@ -7,11 +7,9 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -32,7 +30,7 @@ type fileView struct {
 	Content string `json:"content"`
 }
 
-func sourcePath(path string) bool {
+func eligiblePath(path string) bool {
 	if !safeRelative(path) {
 		return false
 	}
@@ -46,6 +44,13 @@ func sourcePath(path string) bool {
 	if strings.Contains(name, "secret") || strings.Contains(name, "credential") || strings.HasPrefix(name, "id_") || strings.HasPrefix(name, "auth.") || strings.HasSuffix(name, ".min.js") {
 		return false
 	}
+	return true
+}
+func sourcePath(path string) bool {
+	if !eligiblePath(path) {
+		return false
+	}
+	name := strings.ToLower(filepath.Base(path))
 	switch name {
 	case "readme", "license", "dockerfile", "makefile", "go.mod":
 		return true
@@ -57,13 +62,14 @@ func sourcePath(path string) bool {
 	return false
 }
 
-func sourceList(ctx context.Context, dir string) ([]string, error) {
+func indexedFiles(ctx context.Context, dir string, include func(string) bool) ([]string, error) {
 	// Fixed local, read-only Git invocation. Device input only filters the
 	// resulting list. Do not execute repository fsmonitor hooks or descend
 	// into submodules. Git excludes ignored untracked files.
-	cmd := exec.CommandContext(ctx, "/usr/bin/git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
-	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=", "LC_ALL=C"}
+	cmd, err := gitIndexCommand(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -84,7 +90,7 @@ func sourceList(ctx context.Context, dir string) ([]string, error) {
 	var names []string
 	seen := map[string]bool{}
 	for name := range strings.SplitSeq(string(raw), "\x00") {
-		if !seen[name] && sourcePath(name) {
+		if !seen[name] && include(name) {
 			names = append(names, name)
 			seen[name] = true
 		}
@@ -93,9 +99,9 @@ func sourceList(ctx context.Context, dir string) ([]string, error) {
 }
 
 // Never open a caller-supplied path. Reject symlinks and hard links even
-// within the root, non-regular files and content unsafe to render as text.
-func sourceText(root *os.Root, path string) ([]byte, bool) {
-	if !sourcePath(path) {
+// within the root and non-regular files.
+func indexedData(root *os.Root, path string, maxSize int64) ([]byte, bool) {
+	if !eligiblePath(path) {
 		return nil, false
 	}
 	for parent := filepath.Dir(path); parent != "."; parent = filepath.Dir(parent) {
@@ -105,11 +111,11 @@ func sourceText(root *os.Root, path string) ([]byte, bool) {
 		}
 	}
 	before, err := root.Lstat(path)
-	const maxSize = 128 << 10
+
 	if err != nil || !before.Mode().IsRegular() || before.Size() > maxSize {
 		return nil, false
 	}
-	f, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openIndexed(root, path)
 	if err != nil {
 		return nil, false
 	}
@@ -118,11 +124,25 @@ func sourceText(root *os.Root, path string) ([]byte, bool) {
 	if err != nil || !os.SameFile(st, before) || !st.Mode().IsRegular() {
 		return nil, false
 	}
-	if stat, ok := st.Sys().(*syscall.Stat_t); !ok || stat.Nlink != 1 {
+	if !singleLink(f, st) {
 		return nil, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
-	if err != nil || len(data) > maxSize || !utf8.Valid(data) || bytes.Count(data, []byte{'\n'})+bytes.Count(data, []byte{'\r'})-bytes.Count(data, []byte("\r\n")) > 3000 {
+	if err != nil || int64(len(data)) > maxSize {
+		return nil, false
+	}
+	return data, true
+}
+func sourceText(root *os.Root, path string) ([]byte, bool) {
+	if !sourcePath(path) {
+		return nil, false
+	}
+	return indexedText(root, path)
+}
+
+func indexedText(root *os.Root, path string) ([]byte, bool) {
+	data, ok := indexedData(root, path, 128<<10)
+	if !ok || !utf8.Valid(data) || bytes.Count(data, []byte{'\n'})+bytes.Count(data, []byte{'\r'})-bytes.Count(data, []byte("\r\n")) > 3000 {
 		return nil, false
 	}
 	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
@@ -139,6 +159,13 @@ func sourceText(root *os.Root, path string) ([]byte, bool) {
 }
 
 func workspacePattern(q url.Values) (*regexp.Regexp, error) {
+	if q.Get("kind") == "resolve" {
+		ref := q.Get("q")
+		if ref == "" || len(ref) > 1024 || !validReference(ref) || q.Get("regex") != "" {
+			return nil, errInput
+		}
+		return nil, nil
+	}
 	pattern := strings.TrimSpace(q.Get("q"))
 	if len(pattern) > 128 || !utf8.ValidString(pattern) || strings.ContainsAny(pattern, "\n\r\x00") {
 		return nil, errInput
@@ -178,7 +205,7 @@ func scanWorkspace(ctx context.Context, thread, dir string, q url.Values) (any, 
 	if err != nil {
 		return nil, err
 	}
-	names, err := sourceList(ctx, dir)
+	names, err := indexedFiles(ctx, dir, sourcePath)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +226,11 @@ func scanWorkspace(ctx context.Context, thread, dir string, q url.Values) (any, 
 		if kind == "files" && !expr.MatchString(path) {
 			continue
 		}
+		// A Markdown link is untrusted. Only compare it to the exact names in
+		// the filtered Git index. Never use the supplied string to open a file.
+		if kind == "resolve" && !matchesReference(q.Get("q"), dir, path) {
+			continue
+		}
 		id := digest([]byte(thread + "\x00" + dir + "\x00" + path))
 		if kind == "preview" && id != target[:64] {
 			continue
@@ -215,7 +247,7 @@ func scanWorkspace(ctx context.Context, thread, dir string, q url.Values) (any, 
 				return nil, errChanged
 			}
 			return fileView{Path: path, Content: string(data)}, nil
-		case "files":
+		case "files", "resolve":
 			result.Items = append(result.Items, workspaceHit{Path: path, ID: key})
 		case "code":
 			line := 0
@@ -271,7 +303,12 @@ func (g *gateway) workspaceRead(ctx context.Context, c *rpc, thread string, q ur
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	result, err := scanWorkspace(ctx, thread, dir, q)
+	var result any
+	if q.Get("kind") == "document" {
+		result, err = c.readDocument(ctx, thread, dir, q)
+	} else {
+		result, err = scanWorkspace(ctx, thread, dir, q)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -34,7 +34,7 @@ struct ChatEvent: Decodable {
   let tokens, window: Int?
   let review: ReviewPrompt?
   let reviewID: String?
-  let canReadWorkspace: Bool?
+  let canReadWorkspace, canReadDocuments: Bool?
   let canReadChanges, canSearchFiles, canCompact: Bool?
   let input, cached, output, reasoning, total: Int?
 }
@@ -125,6 +125,7 @@ final class Conversation: ObservableObject {
   @Published var cursor = ""
   @Published var earlier: [OutlineRow]?
   @Published var canReadWorkspace = false
+  @Published var canReadDocuments = false
   @Published var canSearchFiles = false
   @Published var canReadChanges = false
   @Published var reviews: [ReviewPrompt] = []
@@ -213,6 +214,7 @@ final class Conversation: ObservableObject {
         awaiting = []
         canCompact = event.canCompact == true
         canReadWorkspace = event.canReadWorkspace == true
+        canReadDocuments = event.canReadDocuments == true
         canSearchFiles = event.canSearchFiles == true
         canReadChanges = event.canReadChanges == true
         canFork = event.canFork == true
@@ -365,6 +367,7 @@ final class Conversation: ObservableObject {
         settings = nil
         proposedMode = nil
         canReadWorkspace = false
+        canReadDocuments = false
         canSearchFiles = false
         canReadChanges = false
         canFork = false

@@ -81,10 +81,10 @@ func (p *patchReplay) observe(n notification) {
 }
 
 func approvalPath(path string) bool {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !printable(path) || path == "/" || strings.ContainsAny(path, "\r\n\t") {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !printable(path) || filepath.Dir(path) == path || strings.ContainsAny(path, "\r\n\t") {
 		return false
 	}
-	for _, part := range strings.Split(path, "/") {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
 		if part != strings.TrimSpace(part) {
 			return false
 		}

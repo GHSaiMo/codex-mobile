@@ -33,6 +33,7 @@ Modex is an independent, experimental project. It has no affiliation with OpenAI
 | Follow a long task | Watch streamed replies and plan steps. Tap the turn count under the title to search the outline and jump to an earlier exchange. |
 | Change direction | Steer the active turn, queue a follow-up or interrupt. The gateway checks the turn ID before steering or stopping. |
 | Start the next task | Pick a project or an independent chat. Switch between two favorite models, or hold and slide to change reasoning effort. |
+| Share a result | Hold a reply to share Markdown or a long image. Tap a linked document or image in an authorized chat to preview or save the original. |
 | Review code | Inspect patches across turns, search a Git working directory and preview source or Markdown. Approve eligible commands and file changes once. |
 | Manage ongoing work | Check context and token usage, goals, budgets, schedules and background commands. Inspect skills, MCP servers, plugins and memory settings. |
 
@@ -48,10 +49,13 @@ Sign in to Codex on the desktop first. You need Git, Go 1.26.9 or later and Xcod
 git clone https://github.com/GHSaiMo/codex-mobile.git
 cd codex-mobile
 ./host/install-macos.sh
-open "$HOME/Applications/Modex Gateway.app"
+export PATH="$HOME/.local/bin:$PATH"
+modex
 ```
 
-The app opens a local management page. The installer places the gateway, desktop adapter and panel launcher in `~/.codex-mobile/bin`. It registers `~/Library/LaunchAgents/local.codexmobile.gateway.plist` to start the gateway at login. You can close the page after pairing.
+`modex` displays the pairing QR in your terminal and opens the local management page. The installer creates `~/.local/bin/modex` and leaves shell profiles alone. The `export` above lasts for this terminal session. In a new shell you can also run `~/.local/bin/modex` directly.
+
+ The installer places the gateway, desktop adapter and panel launcher in `~/.codex-mobile/bin`. It registers `~/Library/LaunchAgents/local.codexmobile.gateway.plist` to start the gateway at login. You can close the page after pairing.
 
 ### 2. Connect the official desktop
 
@@ -70,22 +74,35 @@ open ios/CodexMobile.xcodeproj
 
 Set `DEVELOPMENT_TEAM` and a unique `PRODUCT_BUNDLE_IDENTIFIER` in `ios/Local.xcconfig`. Select the **CodexMobile** scheme and your iPhone in Xcode, then press **⌘R**. The app appears as **Modex**. For a simulator build you can skip the signing override.
 
+For remote updates on a registered iPhone, see [Private installation over Tailscale](docs/IOS_OTA.md#english). The optional installer serves one signed build for up to 30 minutes. You confirm the update in Safari.
+
 ### 4. Pair and choose access
 
-1. On the Mac, click **生成配对码** (generate pairing code).
-2. On the iPhone, tap **扫码配对** (scan to pair). Allow local network access. Scan with the camera or select the QR image from Photos.
+1. On the Mac, run `modex` or click **生成配对码** (generate pairing code) on the panel. Use `modex open` for the panel alone and `modex status` to check the default launch setting.
+2. On the iPhone, tap **扫描电脑端配对二维码** (scan to pair). Allow local network access. Scan with the camera or select the QR image from Photos. For manual pairing, run `modex link` on the Mac and tap **粘贴配对链接或手动输入**. Keep the single-use link as private as the QR code.
 3. In **已配对设备** (paired devices), choose what this phone can do, click **保存权限** (save permissions) and pull down to refresh on the phone.
 
 | Mac setting | What the phone can access |
 | --- | --- |
 | **仅概览** · Overview, the default | Project names, conversation titles or short previews, and activity status |
-| **仅控制 · …** · One chat | Overview plus history, sending, steering and interruption in the selected chat |
+| **仅控制 · …** · One chat | History, linked document and image previews, sharing, sending, steering and interruption in the selected chat |
 | **对话控制 · 全部** · All chats | Visible conversations for the signed-in account, new chats, search, organization, models and the tools board |
+
+One-chat and all-chat access both include [linked document and image previews](docs/GUIDE.md#from-a-prompt-to-a-shared-file) by default. Existing pairings pick this up when you update the gateway and app. No need to pair again.
 
 **For a first test, grant control of one disposable chat.** Start a task on the Mac, open the same chat on your iPhone and watch the reply stream. While it is running, use the curved arrow to add a short instruction. The new instruction should appear in the same turn on both screens.
 
 > [!IMPORTANT]
-> A message can cause Codex to run tools and change files with the desktop conversation’s permissions. Limiting the phone to one chat does not limit those tools. Command approvals, file previews, file approvals and management controls each require additional grants, even with all-chat access.
+> A message can cause Codex to run tools and change files with the desktop conversation’s permissions. Limiting the phone to one chat does not limit those tools. Command approvals, project search, source previews, file approvals and management controls still require separate grants.
+
+### Away from home with Tailscale
+
+Pair on the LAN first. Modex still uses the Mac’s saved LAN address when you travel. If a [Tailscale subnet router](https://tailscale.com/docs/features/subnet-routers) already covers that address and your policy permits TCP `47357`, upgrade the gateway alone. Keep the current iPhone pairing. The Mac can remain off the tailnet.
+
+- **Default source NAT (SNAT)** · Open Modex as usual. The gateway sees the router’s LAN address.
+- **Preserved source address** · Run `modex open` on the Mac. Under **已配对设备**, expand **Tailscale 子网路由** for the paired phone. Enter the **iPhone’s own Tailscale IPv4 address** and click **保存地址**. Pull to refresh in Modex, then reload the panel. Look for **Tailscale 子网** beside the latest sync time. Clear the address and save to remove the binding and keep LAN access.
+
+The phone needs a route to the Mac’s LAN address. Direct connections to the Mac’s `100.x` address or MagicDNS name require client support that this iPhone build lacks.
 
 ## Everyday controls
 
@@ -107,7 +124,7 @@ flowchart LR
     adapter <--> server["Codex App Server"]
     gateway <--> server
   end
-  phone <-->|TLS over LAN| gateway
+  phone <-->|TLS over LAN or Tailscale subnet| gateway
 ```
 
 The official desktop and the gateway connect to the same App Server through a private Unix socket. The adapter translates the desktop’s standard I/O. The Mac runs the tools and keeps the signed-in session. The phone receives scoped data from the gateway. The [protocol notes](docs/PROTOCOL.md) describe the checks on processes, accounts and turn IDs.
@@ -125,6 +142,7 @@ The official desktop and the gateway connect to the same App Server through a pr
 | --- | --- |
 | The gateway is online but the desktop is missing | Check **共享桌面**. If macOS restored the desktop before the agent, choose **重新应用** if offered, then quit and reopen after work finishes. For a custom CLI or WebSocket configuration, try **单次启动共享桌面** and quit within 15 minutes. |
 | The camera works but pairing fails | Generate a fresh code. Check Local Network permission, the Mac firewall and Wi-Fi client isolation. Both devices need the same private IPv4 subnet. |
+| Modex works at home but fails over Tailscale | Check the [subnet route and phone address binding](#away-from-home-with-tailscale). If the Wi-Fi subnet overlaps your home network, try cellular with Tailscale connected. |
 | Titles appear but a chat will not open | Check the selected conversation, account and permission on the Mac. Overview access only shows metadata. Save and refresh. |
 | A reply stopped updating | Bring Modex to the foreground. The list refreshes about every six seconds. The transcript uses a separate event stream and reloads recent turns after reconnecting. |
 | A send or approval has no receipt | Check the latest desktop activity first. Retrying an uncertain write could repeat an action. |

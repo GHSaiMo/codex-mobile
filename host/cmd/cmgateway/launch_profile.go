@@ -1,9 +1,10 @@
+//go:build !windows
+
 package main
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,12 +22,6 @@ import (
 const cliVariable = "CODEX_CLI_PATH"
 
 type launchControl func(...string) (string, error)
-type launchReport struct {
-	Enabled bool
-	Active  bool
-	Ready   bool
-	Message string
-}
 
 func macControl(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -135,18 +130,4 @@ func applyProfile(dir, action string, control launchControl) launchReport {
 	result.Ready = true
 	result.Active = true
 	return describe("默认共享启动已就绪。完全退出后，可从 Dock 或 Spotlight 直接打开 Codex。")
-}
-
-func (g *gateway) launchCommand(action string) error {
-	switch action {
-	case "enable", "disable", "status":
-		report := g.launchProfile(action)
-		fmt.Println(report.Message)
-		if report.Ready {
-			return nil
-		}
-		return errors.New("shared launch is not ready")
-	default:
-		return errors.New("usage: cmgateway shared-launch enable|disable|status")
-	}
 }

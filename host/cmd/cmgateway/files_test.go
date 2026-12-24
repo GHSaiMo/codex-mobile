@@ -36,6 +36,7 @@ func TestProjectAliasesAndSearchScope(t *testing.T) {
 		}
 	}
 	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 	if _, e := searchRoot(dir, "", projects); e != errDenied {
 		t.Error("accepted home folder")
 	}

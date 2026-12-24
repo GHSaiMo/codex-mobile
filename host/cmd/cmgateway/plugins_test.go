@@ -8,7 +8,7 @@ import (
 
 func examplePlugin() pluginRecord {
 	p := pluginRecord{
-		ID: "local-release@approved", Name: "local-release", Market: "approved", Path: "/private/fixture/marketplace.json",
+		ID: "local-release@approved", Name: "local-release", Market: "approved", Path: fixturePath("/private/fixture/marketplace.json"),
 		Installed: true, Enabled: true, Availability: "AVAILABLE", InstallPolicy: "AVAILABLE", LocalVersion: "1.0.0",
 		Source: json.RawMessage(`{"type":"local","path":"/private/fixture/plugin"}`),
 	}
@@ -58,7 +58,7 @@ func TestPluginGrantsAndSelector(t *testing.T) {
 		t.Fatal("toggle not offered")
 	}
 	encoded, _ := json.Marshal(r)
-	if strings.Contains(string(encoded), "/private") || strings.Contains(string(encoded), "config-version") {
+	if strings.Contains(string(encoded), "private") || strings.Contains(string(encoded), "config-version") {
 		t.Fatal("metadata leak")
 	}
 	enabled = false

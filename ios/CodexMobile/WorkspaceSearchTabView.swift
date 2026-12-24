@@ -261,9 +261,21 @@ struct WorkspaceSearchTabView: View {
   }
 }
 
-private struct WorkspaceFilePreviewSheet: View {
+struct WorkspaceFilePreviewSheet: View {
   @ObservedObject var chat: Conversation
-  let item: WorkspaceHit
+  private let item: WorkspaceHit
+  private let reply: ChatItem?
+  private var isReply: Bool { reply != nil }
+  private var link: DocumentReference?
+  private var canRead: Bool {
+    guard !chat.denied else { return false }
+    if let link {
+      return link.canPreview(documents: chat.canReadDocuments, workspace: chat.canReadWorkspace)
+    }
+    return isReply || chat.canReadWorkspace
+  }
+  @State private var images: [String: UIImage] = [:]
+  @State private var nestedLink: DocumentReference?
   @State private var showRawSource: Bool
   @State private var isLoading = true
   @State private var error: String?
@@ -271,23 +283,69 @@ private struct WorkspaceFilePreviewSheet: View {
   private var title: String { (item.relativePath as NSString).lastPathComponent }
   private var highlightLine: Int? { item.lineNumber }
   private var isMarkdownFile: Bool {
-    ["md", "markdown", "rmd"].contains((title as NSString).pathExtension.lowercased())
+    ["md", "mdx", "markdown", "rmd"].contains((title as NSString).pathExtension.lowercased())
   }
-  init(chat: Conversation, item: WorkspaceHit) {
+  fileprivate init(chat: Conversation, item: WorkspaceHit) {
     self.chat = chat
     self.item = item
+    reply = nil
     _showRawSource = State(initialValue: item.lineNumber != nil)
+  }
+  init(chat: Conversation, link: DocumentReference) {
+    self.init(
+      chat: chat,
+      item: WorkspaceHit(relativePath: link.path, uri: "", lineNumber: link.line, snippet: nil))
+    self.link = link
+  }
+  init(chat: Conversation, reply: ChatItem) {
+    self.chat = chat
+    self.reply = reply
+    item = WorkspaceHit(relativePath: "Modex.md", uri: "", lineNumber: nil, snippet: nil)
+    _showRawSource = State(initialValue: false)
+    _content = State(initialValue: reply.text)
+    _isLoading = State(initialValue: false)
   }
 
   private func fetch() async {
+    guard !isReply else { return }
+    isLoading = true
+    error = nil
     defer { isLoading = false }
     do {
-      guard chat.canReadWorkspace, !chat.denied else { throw LinkFailure.denied }
+      guard canRead else { return }
+      if let link, link.textDocument, chat.canReadDocuments {
+        do {
+          let file = try await chat.linkedFile(link)
+          guard let text = String(data: file.data, encoding: .utf8) else {
+            throw LinkFailure.changed
+          }
+          content = text
+        } catch LinkFailure.offline {
+          error = LinkFailure.offline.localizedDescription
+        } catch {
+          self.error = "请核对原始回复和文件位置。仅支持当前 Git 工作目录中不超过 128 KiB 的 UTF-8 文档。"
+        }
+        return
+      }
+      guard chat.canReadWorkspace else { return }
+      var hit = item
+      if item.uri.isEmpty {
+        let matches = try await API.fetch(
+          WorkspacePage.self, chat.device,
+          API.path(
+            "workspace", ["thread": chat.chat.id, "kind": "resolve", "q": item.relativePath]))
+        guard !Task.isCancelled, chat.canReadWorkspace, !chat.denied else { return }
+        guard matches.items.count == 1, let match = matches.items.first else {
+          error = "无法在当前 Git 工作目录中预览此文件。请确认路径、文件类型和大小，或在 Mac 上打开。"
+          return
+        }
+        hit = match
+      }
       let page = try await API.fetch(
         WorkspaceFile.self, chat.device,
-        API.path("workspace", ["thread": chat.chat.id, "kind": "preview", "entry": item.uri]))
+        API.path("workspace", ["thread": chat.chat.id, "kind": "preview", "entry": hit.uri]))
       guard !Task.isCancelled, chat.canReadWorkspace, !chat.denied else { return }
-      guard page.relativePath == item.relativePath else { throw LinkFailure.changed }
+      guard page.relativePath == hit.relativePath else { throw LinkFailure.changed }
       content = page.content
     } catch LinkFailure.changed { error = "文件内容或路径已变化，请重新搜索。" } catch {
       self.error = error.localizedDescription
@@ -297,17 +355,36 @@ private struct WorkspaceFilePreviewSheet: View {
   var body: some View {
     NavigationStack {
       Group {
-        if isLoading {
+        if chat.denied {
+          ContentUnavailableView("已失去此对话的访问权限", systemImage: "lock")
+        } else if !canRead && link?.textDocument == true {
+          ContentUnavailableView(
+            "暂时无法预览", systemImage: "doc",
+            description: Text("请更新 Mac 上的 Modex Gateway，再重新打开此对话。"))
+        } else if !canRead {
+          ContentUnavailableView(
+            "需要项目内容预览权限", systemImage: "lock",
+            description: Text("请在 Mac 的 Modex Gateway 中为此设备勾选文件名搜索、搜索代码和预览项目文件内容，保存后刷新。"))
+        } else if isLoading {
           ProgressView("正在读取文件...")
         } else if let err = error {
-          Text(err).font(.system(size: 13)).foregroundColor(.secondary).padding()
+          ContentUnavailableView {
+            Label("无法打开文档", systemImage: "doc.badge.ellipsis")
+          } description: {
+            Text(err)
+          } actions: {
+            Button("重新加载") { Task { await fetch() } }
+          }
         } else if isMarkdownFile && !showRawSource {
           ScrollView(.vertical, showsIndicators: true) {
-            ChatMarkdown(source: content, streaming: false)
-              .textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .padding(.horizontal, 16)
-              .padding(.vertical, 14)
+            ChatMarkdown(
+              source: content, streaming: false, openDocument: isReply ? { nestedLink = $0 } : nil,
+              images: chat.canReadDocuments ? images : [:]
+            )
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
           }
         } else {
           GeometryReader { geometry in
@@ -352,20 +429,36 @@ private struct WorkspaceFilePreviewSheet: View {
         }
       }
       .task { await fetch() }
+      .task(id: chat.canReadDocuments) {
+        if let reply {
+          let loaded = await chat.inlineImages(reply)
+          if !Task.isCancelled { images = loaded }
+        }
+      }
       .navigationTitle(title)
       .navigationBarTitleDisplayMode(.inline)
       .presentationDragIndicator(.visible)
-      .safeAreaInset(edge: .bottom) {
-        if isMarkdownFile && !isLoading && error == nil {
-          Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            showRawSource.toggle()
-          } label: {
-            Label(
-              showRawSource ? "文档详情" : "查看源码",
-              systemImage: showRawSource
-                ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
-          }.buttonStyle(.bordered).padding(.bottom, 8).accessibilityIdentifier("workspace.source")
+      .sheet(item: $nestedLink) { link in LinkedDocumentSheet(chat: chat, ref: link) }
+      .toolbar {
+        if !isLoading && error == nil && canRead {
+          ToolbarItemGroup(placement: .topBarTrailing) {
+            if isMarkdownFile {
+              Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showRawSource.toggle()
+              } label: {
+                Label(
+                  showRawSource ? "文档详情" : "查看源码",
+                  systemImage: showRawSource
+                    ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
+              }.accessibilityIdentifier("workspace.source")
+            }
+            ShareDocumentButton(
+              name: title,
+              warnAboutPaths: isReply
+                && DocumentReference.links(in: content).contains(where: { $0.path.hasPrefix("/") })
+            ) { Data(content.utf8) }
+          }
         }
       }
     }

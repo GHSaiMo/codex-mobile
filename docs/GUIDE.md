@@ -20,9 +20,11 @@ Archiving an independent conversation leaves its files on the Mac under `~/Libra
 
 Open a chat and tap the arrow to send. While Codex is working, the curved arrow adds an instruction and the red square stops the displayed turn. Both actions refer to that exact turn. If it ends first, check the latest messages. If a receipt is missing, verify the result on the Mac before trying again.
 
+- Questions asked while Codex keeps working appear above the composer. Pick an option or enter an answer for each question, then tap **提交** to send that group to the original turn. **下一组** switches groups. **稍后回答** collapses the panel without sending. Check history if someone already answered on the desktop or the turn ended. Earlier clients can tap **回答问题** to open the form.
+- These asynchronous replies use the existing conversation grant. Blocking tool questions still require the review switch on the Mac. Handle secret inputs on the desktop.
 - **加入队列** submits a separate message for a later turn. The desktop can automatically run it when the current turn ends. Edit a plain-text entry with the pencil or remove it with the trash icon. Tap the text to preview and move an entry when the full queue is visible. When idle, the arrow on another entry can start it first. Remaining entries may run automatically in order. Rich entries keep their original attachments and references.
 - Tap the turn counter below the title to search the outline and jump between turns. Older results use excerpts until you open the corresponding history. Swipe down from the top handle to dismiss a sheet.
-- In **设置 → 对话界面 → 工具执行详情**, choose a one-line summary (default), expanded steps or hidden tool activity. Tap a summary to expand it. Failures, approval prompts and authorized change previews remain visible.
+- In **设置 → 对话界面 → 工具执行详情**, choose a one-line summary (default), expanded steps or hidden tool activity. Tap a summary to expand it. Running steps, failures, approval prompts and authorized change previews remain visible.
 
 Opening or reconnecting loads the latest 12 turns. Scroll to the top to load earlier messages. The outline indexes up to 32 earlier pages of 64 turns each. A partial index covers only the loaded range.
 
@@ -34,14 +36,26 @@ Opening or reconnecting loads the latest 12 turns. Scroll to the top to load ear
 ### Files, images and quotes
 
 - Type `@` and part of a file name, or hold **+**. Select a result to insert its relative path. Tap **+ → 长文本编辑** or the expand button in a multiline draft to edit full-screen.
-- Choose **更多操作 → 从相册选择** to attach up to three photos to a new turn or a steering message. The app resizes each to a maximum of 1600 pixels on its longest edge and sends a JPEG. Tap **查看图片** on a supported historical image to load it. The text queue is hidden while attaching photos.
+- Choose **＋ → 从相册选择** to attach up to three photos to a new turn or a steering message. The app resizes each to a maximum of 1600 pixels on its longest edge and sends a JPEG. Tap **查看图片** on a supported historical image to load it. The text queue is hidden while attaching photos.
 - Long-press a message and choose **选择文本** to select word blocks or use native text selection. **引用回复** adds a removable card. Type your reply, then send, steer or enqueue. The desktop receives the selected text as a Markdown block quote followed by your reply. Use **复制 Markdown** to preserve the original assistant formatting.
 - Type `/` to choose an available command or enabled skill. Commands act on the interface. Selected skills appear as removable chips and are checked again at send time.
 - Tap **Changes** to review applied patches across turns. The counts cover the operations loaded so far. Repeated edits to one file count separately. In **搜索代码**, search by keyword or regular expression, then tap a match to jump to the source line. **搜索文件** opens documents and Markdown previews when authorized. With file name access alone, this tab only displays relative paths.
 
+### From a prompt to a shared file
+
+1. Run `modex` on the Mac, scan the code from the welcome screen and grant access. Pull down to refresh and tap an unlocked chat. For project files, choose a project chat with a Git working directory.
+2. Try “Write a weekend cycling plan with a Markdown table of times, routes and distances, followed by an equipment checklist.” Use **＋ → 导入文本与代码** to insert a UTF-8 file into the draft if needed. Keep the combined draft under 64 KB and review it before sending.
+3. Hold the finished reply and choose **查看与分享文档** to switch between rendered content and source, or share the Markdown. Choose **分享长图** for a light or dark image preview. The top-right overview also lists the latest finished reply and recent documents. Inspect source for local paths or sensitive content before sharing.
+4. To save the original, ask Codex to create a uniquely named Markdown file in the project and link it in the reply. Tap the link or file card, then tap Share and Save to Files. A reply export contains only the selected message. Linked files are read separately from the current working directory and can change after the reply.
+
+**Chat access includes previewing and sharing project documents and images linked in Codex replies.** This works in both one-chat and all-chat mode with file name and workspace search disabled. Overview-only devices cannot read attachments.
+
+- Files must be in the current Git working directory. UTF-8 Markdown, text, RST, CSV, TSV and HTML files have a 128 KiB limit. HTML opens as source. PDF, DOCX, PPTX, XLSX, PNG and JPEG files have a 10 MiB limit each. Up to three inline images per reply can appear in chat and in exported images.
+- Originals may contain sensitive content and metadata. Revoking access cannot recall shared copies. Project search, source previews and file approvals still require separate grants.
+
 ### Tasks, memory and skills
 
-- Open **更多操作 → 任务与记忆** for the conversation goal and background task counts. With full access, this page can include a memory summary selected for the thread.
+- Open **右上角概览 → 任务与记忆** for the conversation goal and background task counts. With full access, this page can include a memory summary selected for the thread.
 - With full access, tap **技能** to open the tools board. Open a skill and tap **添加到输入栏** to add a removable chip. The Mac resolves it against the current workspace before sending. In **定时**, select **通过提示词创建** to prepare a chat draft, or **手动新建** to specify the time on the host and preview a paused proposal. With both schedule grants, compatible builds also offer **保存为暂停**. Verify changes in the desktop app before relying on a schedule.
 
 ## Optional permissions
@@ -49,7 +63,7 @@ Opening or reconnecting loads the latest 12 turns. Scroll to the top to load ear
 Open **Modex Gateway → 已配对设备** on your Mac. Select the phone, choose one conversation or all chats, check the switches you need and click **保存权限**. Pull down to refresh on the phone. The switches start off, including for a device with all-chat access. A missing option can also mean the desktop version lacks that feature.
 
 > [!WARNING]
-> A phone with chat control can ask Codex to use the conversation’s existing tools. Turning off mobile approval or file preview only restricts those specific actions in Modex. Check the desktop permission policy before granting access.
+> A phone with chat control can ask Codex to use the conversation’s existing tools. Turning off mobile approval or workspace preview only restricts those specific actions in Modex. Check the desktop permission policy before granting access.
 
 ### Commands and files
 
@@ -69,7 +83,7 @@ Open **Modex Gateway → 已配对设备** on your Mac. Select the phone, choose
 | **Background commands**<br>允许查看后台命令 | It reveals commands and arguments that can include secrets. **允许停止单个后台任务** also requires this read grant. Open **任务与记忆** in the conversation menu, or **技能 → 任务** for the account board with full access. Check the command and short task ID before stopping a terminal. This can lose unsaved work. Interrupting a turn is a separate operation. |
 | **Schedules**<br>允许查看会话定时任务及提示词 | It reveals the names, times and prompts of local scheduled tasks for visible conversations. **允许管理定时任务** additionally permits saving paused tasks, enabling, pausing, editing and changing notifications. Both require full conversation access. Enabled tasks can use tools, change files and consume usage without further phone interaction. |
 | **Token history**<br>允许查看账号 Token 历史 | It requires full conversation access. Tap the host strip, then **Token 历史** to view the account summary, a 14-day trend and a 20-week heatmap. Tap a date for its recorded token count. Missing days are excluded from totals. Only opening or refreshing the tab requests this data. |
-| **Context compaction**<br>允许压缩会话上下文 | It lets the phone request context compaction for an idle conversation with an empty queue. Tap the usage ring, choose **更多操作 → 上下文用量** or select the compact command to review and confirm. Compaction can consume usage and omit details in later model context. The transcript stays visible. |
+| **Context compaction**<br>允许压缩会话上下文 | It lets the phone request context compaction for an idle conversation with an empty queue. Tap the usage ring, choose **右上角概览 → 上下文用量** or select the compact command to review and confirm. Compaction can consume usage and omit details in later model context. The transcript stays visible. |
 
 ### Skills, MCP, plugins and memory
 

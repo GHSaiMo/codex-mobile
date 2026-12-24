@@ -1,0 +1,183 @@
+import PDFKit
+import QuickLook
+// Native file viewer adapted from Multigravity's QuickLookPreviewSheet.
+// See ../Multigravity-LICENSE.txt.
+import SwiftUI
+
+struct LinkedFile: Decodable {
+  let name: String
+  let data: Data
+}
+
+extension Conversation {
+  // Send the saved turn and assistant item along with the link. The gateway
+  // checks all three against this conversation before it looks up a file.
+  func linkedFile(_ ref: DocumentReference) async throws -> LinkedFile {
+    for turn in turns.reversed() {
+      for item in turn.items.reversed() where item.role == "assistant" && item.text.contains("](") {
+        if DocumentReference.links(in: item.text).contains(where: { $0.path == ref.path }) {
+          return try await linkedFile(ref, turn: turn.id, item: item.id)
+        }
+      }
+    }
+    throw LinkFailure.rejected
+  }
+
+  private func linkedFile(_ ref: DocumentReference, turn: String, item: String) async throws
+    -> LinkedFile
+  {
+    guard !denied, canReadDocuments else { throw LinkFailure.denied }
+    let result = try await API.fetch(
+      LinkedFile.self, device,
+      API.path(
+        "workspace",
+        [
+          "thread": chat.id, "kind": "document", "q": ref.path, "turn": turn, "item": item,
+        ]))
+    try Task.checkCancellation()
+    guard !denied, canReadDocuments else { throw LinkFailure.denied }
+    guard result.name == ref.title, result.data.count <= (ref.textDocument ? 128 << 10 : 10 << 20),
+      ref.textDocument || !result.data.isEmpty
+    else {
+      throw LinkFailure.changed
+    }
+    return result
+  }
+
+  // Load only the first few explicit local Markdown images. No external
+  // resource loading or unbounded original-size bitmaps in the transcript.
+  func inlineImages(_ item: ChatItem) async -> [String: UIImage] {
+    guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("!["),
+      let turn = turns.last(where: { $0.items.contains(item) })
+    else { return [:] }
+    var images: [String: UIImage] = [:]
+    for ref in DocumentReference.links(in: item.text, imagesOnly: true).prefix(3) {
+      guard !Task.isCancelled, !denied, canReadDocuments else { return [:] }
+      guard let file = try? await linkedFile(ref, turn: turn.id, item: item.id),
+        let bitmap = await Task.detached(operation: {
+          PhotoDraft.resize(file.data, limit: 1024)
+        }).value
+      else { continue }
+      images[ref.path] = UIImage(cgImage: bitmap)
+    }
+    return !Task.isCancelled && canReadDocuments && !denied ? images : [:]
+  }
+}
+
+struct LinkedDocumentSheet: View {
+  @ObservedObject var chat: Conversation
+  let ref: DocumentReference
+  @State private var file: SharedDocument?
+  @State private var error: String?
+  @State private var attempt = 0
+
+  var body: some View {
+    if !ref.binary {
+      WorkspaceFilePreviewSheet(chat: chat, link: ref)
+    } else {
+      NavigationStack {
+        Group {
+          if !chat.canReadDocuments || chat.denied {
+            ContentUnavailableView(
+              "暂时无法预览", systemImage: "doc",
+              description: Text(chat.denied ? "已失去此对话的访问权限。" : "请更新 Mac 上的 Modex Gateway，再重新打开此对话。")
+            )
+          } else if let file {
+            if ref.ext == "pdf" {
+              PortableDocument(url: file.url)
+            } else if QLPreviewController.canPreview(file.url as NSURL) {
+              QuickLookContent(url: file.url)
+            } else {
+              ContentUnavailableView(
+                "此设备不支持预览", systemImage: "doc", description: Text("可以分享原件或存储到「文件」后打开。"))
+            }
+          } else if let error {
+            ContentUnavailableView {
+              Label("无法打开文档", systemImage: "doc.badge.ellipsis")
+            } description: {
+              Text(error)
+            } actions: {
+              Button("重新加载") { attempt += 1 }
+            }
+          } else {
+            ProgressView("正在从 Mac 读取…")
+          }
+        }
+        .navigationTitle(ref.title).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          if let file, chat.canReadDocuments, !chat.denied {
+            ToolbarItem(placement: .topBarTrailing) {
+              ShareLink(item: file.url, preview: SharePreview(ref.title)) {
+                Label("分享", systemImage: "square.and.arrow.up")
+              }.accessibilityIdentifier("document.share")
+            }
+          }
+        }
+      }
+      .task(id: attempt) { await fetch() }
+      .onDisappear {
+        file?.remove()
+        file = nil
+      }
+      .onChange(of: chat.canReadDocuments) { _, allowed in
+        if !allowed {
+          file?.remove()
+          file = nil
+        }
+      }
+      .presentationDragIndicator(.visible)
+    }
+  }
+
+  private func fetch() async {
+    guard !chat.denied, chat.canReadDocuments else { return }
+    error = nil
+    do {
+      let result = try await chat.linkedFile(ref)
+      if ref.ext == "pdf", (PDFDocument(data: result.data)?.pageCount ?? 0) == 0 {
+        throw LinkFailure.changed
+      }
+      file = try SharedDocument(data: result.data, name: result.name)
+    } catch LinkFailure.offline {
+      self.error = LinkFailure.offline.localizedDescription
+    } catch {
+      self.error = "请核对原始回复和文件位置。仅支持当前 Git 工作目录中不超过 10 MiB 的 PDF、Office 文档和 PNG、JPEG 图片。"
+    }
+  }
+}
+
+private struct PortableDocument: UIViewRepresentable {
+  let url: URL
+  func makeUIView(context: Context) -> PDFView {
+    let view = PDFView()
+    view.autoScales = true
+    view.displayMode = .singlePageContinuous
+    view.displayDirection = .vertical
+    view.document = PDFDocument(url: url)
+    return view
+  }
+  func updateUIView(_ uiView: PDFView, context: Context) {}
+}
+
+private struct QuickLookContent: UIViewControllerRepresentable {
+  let url: URL
+  class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+    let url: URL
+    init(url: URL) { self.url = url }
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int)
+      -> QLPreviewItem
+    { url as NSURL }
+    func previewController(
+      _ controller: QLPreviewController, shouldOpen url: URL, for item: QLPreviewItem
+    ) -> Bool { false }
+  }
+  func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+  func makeUIViewController(context: Context) -> QLPreviewController {
+    let controller = QLPreviewController()
+    controller.dataSource = context.coordinator
+    controller.delegate = context.coordinator
+    return controller
+  }
+  func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {}
+}

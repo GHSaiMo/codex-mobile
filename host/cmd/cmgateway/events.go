@@ -117,10 +117,10 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		case "item/started", "item/completed", "item/agentMessage/delta", "item/plan/delta":
 			e := n.event(tid)
 			if item, ok := e["item"].(entry); ok {
-				if n.Method == "item/started" && item.Changes {
+				if (n.Method == "item/started" && item.Changes) || len(item.ask) > 0 || len(item.answered) > 0 {
 					early = append(early, e)
 				}
-				if item.Role == "assistant" || item.Role == "plan" {
+				if len(item.ask) == 0 && (item.Role == "assistant" || item.Role == "plan") {
 					partial.observe(n.Params.TurnID, item, e["kind"] == "delta")
 				}
 			}
@@ -150,18 +150,40 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	c.ws.SetReadDeadline(time.Time{})
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	controller := http.NewResponseController(w)
+	src := sourceIP(r)
 	send := func(event wire) bool {
-		if g.access(device) != a {
+		if g.access(device) != a || !g.routeAllows(src, device) {
 			return false
 		}
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
 		return json.NewEncoder(w).Encode(event) == nil && controller.Flush() == nil
 	}
-	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes, "canSearchFiles": a.Files, "canReadWorkspace": a.Workspace && a.Files, "canCompact": a.Compact, "settings": settings.visible(), "canSwitchMode": supports, "canFork": a.Scope == "*", "isFork": settings.isFork}) {
+	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes, "canSearchFiles": a.Files, "canReadWorkspace": a.Workspace && a.Files, "canReadDocuments": a.permitsWorkspace(tid, "document"), "canCompact": a.Compact, "settings": settings.visible(), "canSwitchMode": supports, "canFork": a.Scope == "*", "isFork": settings.isFork}) {
 		return
 	}
-	for _, e := range early {
+	var latest turn
+	if len(initial.Turns) > 0 {
+		latest = initial.Turns[len(initial.Turns)-1]
+	}
+	questions := questionsFor(tid, c.pid, latest)
+	for _, r := range questions.pending() {
+		if !send(wire{"kind": "review", "review": r}) {
+			return
+		}
+	}
+	deliver := func(e wire) bool {
 		if !send(e) {
+			return false
+		}
+		for _, change := range questions.changes(e) {
+			if !send(change) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, e := range early {
+		if !deliver(e) {
 			return
 		}
 	}
@@ -207,7 +229,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				return
 			}
 		case e, ok := <-updates:
-			if !ok || !send(e) {
+			if !ok || !deliver(e) {
 				return
 			}
 			if e["kind"] == "turn" {

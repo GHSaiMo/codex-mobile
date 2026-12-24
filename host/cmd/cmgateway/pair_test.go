@@ -39,7 +39,7 @@ func TestGrant(t *testing.T) {
 	if winners.Load() != 1 {
 		t.Fatal("invitation replay")
 	}
-	data, _ := os.ReadFile(filepath.Join(dir, "peers.json"))
+	data, _ := os.ReadFile(filepath.Join(stateDir(dir), "peers.json"))
 	if bytes.Contains(data, []byte(token)) {
 		t.Fatal("raw credential saved")
 	}

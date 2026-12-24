@@ -82,6 +82,19 @@ struct HomeView: View {
         LazyVStack(spacing: 12) {
           status.id("top")
           if let snapshot {
+            if online && (snapshot.scope ?? "").isEmpty {
+              Button {
+                accessHint = true
+              } label: {
+                HStack(spacing: 8) {
+                  Image(systemName: "lock").foregroundStyle(.indigo)
+                  Text("仅概览 · 在 Mac 上授权后即可操作对话")
+                  Spacer()
+                  Image(systemName: "chevron.right").font(.caption2)
+                }.font(.caption.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 36)
+                  .background(.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+              }.buttonStyle(.plain)
+            }
             if let error { Text(error).foregroundStyle(.orange).font(.footnote) }
             if browser.archived {
               Button("已归档 · 返回全部对话", systemImage: "archivebox") { browser.archived = false }.font(
@@ -230,7 +243,7 @@ struct HomeView: View {
                 browser.archived = false
               }
             }
-            Button("刷新", systemImage: "arrow.clockwise") { Task { await refresh() } }
+            Button("刷新", systemImage: "arrow.clockwise") { Task { await reload() } }
           } label: {
             Image(systemName: "line.3.horizontal.decrease.circle").font(.title3)
           }.accessibilityLabel("项目筛选")
@@ -397,7 +410,8 @@ struct ConversationCard: View {
             .foregroundStyle(.green)
             .padding(.horizontal, 9).padding(.vertical, 3).background(
               .green.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
-        } else if locked {
+        }
+        if locked {
           Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
         }
       }

@@ -52,10 +52,10 @@ func TestForkThroughSelectedTurn(t *testing.T) {
 					var payload wire
 					switch method {
 					case "thread/read":
-						payload = wire{"thread": wire{"id": "parent", "cwd": "/workspace"}}
+						payload = wire{"thread": wire{"id": "parent", "cwd": fixturePath("/workspace")}}
 					case "thread/fork":
 						p := req.Params
-						if len(p) != 5 || p["threadId"] != "parent" || p["cwd"] != "/workspace" || p["lastTurnId"] != "selected" || p["deferGoalContinuation"] != true || p["excludeTurns"] != true {
+						if len(p) != 5 || p["threadId"] != "parent" || p["cwd"] != fixturePath("/workspace") || p["lastTurnId"] != "selected" || p["deferGoalContinuation"] != true || p["excludeTurns"] != true {
 							t.Error("invalid fork", p)
 						}
 						payload = wire{"thread": wire{"id": "child", "forkedFromId": "parent"}}

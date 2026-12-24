@@ -119,49 +119,9 @@ struct MainView: View {
     )
   }
   private var welcome: some View {
-    ScrollView {
-      VStack(spacing: 22) {
-        VStack(spacing: 10) {
-          Image("AppLogo")
-            .resizable().scaledToFit()
-            .frame(width: 68, height: 68)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-              RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(.primary.opacity(0.08), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.15), radius: 10, y: 5)
-            .accessibilityHidden(true)
-          Text("欢迎使用 Modex").font(.system(size: 23, weight: .bold))
-          Text("用 iPhone 继续 Mac 上的 Codex 对话")
-            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        VStack(alignment: .leading, spacing: 15) {
-          Label("在 Mac 上打开 Modex Gateway", systemImage: "laptopcomputer")
-          Label("将两台设备连接到同一局域网", systemImage: "wifi")
-          Label("在 Mac 生成配对码，用手机扫描", systemImage: "qrcode")
-        }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-          .padding(19).background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 20))
-        if let message {
-          Text(message).font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center)
-        }
-        Button {
-          scanning = true
-        } label: {
-          Group {
-            if pairing {
-              ProgressView().tint(.white)
-            } else {
-              Label("扫码配对", systemImage: "qrcode.viewfinder")
-            }
-          }
-          .font(.headline).frame(maxWidth: .infinity, minHeight: 38)
-        }.buttonStyle(.borderedProminent).controlSize(.large).disabled(pairing)
-        Text("一次性配对码 · 设备授权保存在钥匙串").font(.footnote).foregroundStyle(.secondary)
-      }.padding(24).padding(.top, 12)
-    }.background(Color(uiColor: .systemGroupedBackground))
+    OnboardingGuide(pairing: pairing, message: message, scan: { scanning = true }) { text in
+      Task { await pair(text) }
+    }
   }
   @MainActor private func pair(_ text: String) async {
     guard !pairing else { return }
@@ -215,6 +175,7 @@ struct MainView: View {
         || (snapshot?.pluginAdmin == true && next.pluginAdmin != true)
         || (snapshot?.compact == true && next.compact != true)
         || (snapshot?.skillAdmin == true && next.skillAdmin != true)
+        || (snapshot?.documents == true && next.documents != true)
         || (snapshot?.workspace == true && next.workspace != true)
         || (snapshot?.files == true && next.files != true)
         || (snapshot?.patchApproval == true && next.patchApproval != true)
