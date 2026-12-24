@@ -8,6 +8,14 @@ The same notice covers the [paired hosts list](ios/CodexMobile/PairedHostsView.s
 
 The [pairing scanner](ios/CodexMobile/PairingScanner.swift) and [QR photo decoder](ios/CodexMobile/QRImageDecoder.swift) also adapt Multigravity code under that license.
 
+## Android client
+
+The [Markdown parser and models](android/app/src/main/java/page/modex/app/markdown) and [conversation swipe rules](android/app/src/main/java/page/modex/app/ConversationSwipeGesture.kt) adapt source from [Multigravity for Android](https://github.com/GHSaiMo/antigravity-mobile/tree/main/android). Its host picker, conversation list, model gestures and grouped settings informed the native Compose views. The [upstream MIT license](android/app/src/main/assets/Multigravity-LICENSE.txt) is included in the Android app.
+
+The [Android build](android/app/build.gradle.kts) uses Kotlin, kotlinx.coroutines, kotlinx.serialization, AndroidX, Jetpack Compose, Material Icons, OkHttp, Okio, ZXing and JourneyApps ZXing Android Embedded. These projects are distributed under [Apache License 2.0](android/app/src/main/assets/Apache-2.0.txt). The included Gradle wrapper uses the same license. JUnit is a test-only dependency. The Android app includes license texts under **设置 → 开源许可**.
+
+## Host
+
 The following licenses correspond to the Go dependencies in [host/go.mod](host/go.mod).
 
 ## github.com/pelletier/go-toml/v2

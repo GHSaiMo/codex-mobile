@@ -5,7 +5,7 @@
 <h1 align="center">Modex</h1>
 
 <p align="center">
-  <strong>Start a Codex task on your Mac. Stay in the same conversation on your iPhone.</strong>
+  <strong>Start a Codex task on your computer. Continue the same turn on iPhone or Android.</strong>
 </p>
 
 <p align="center">
@@ -16,16 +16,17 @@
 
 **Modex is the sister project of [Multigravity](https://github.com/GHSaiMo/antigravity-mobile).** Multigravity connects you to Google Antigravity. Modex brings the same familiar project list, turn navigator and model picker to **OpenAI Codex**.
 
-Imagine you asked Codex to investigate a failing test and stepped away from your Mac. On your iPhone you can read the live output, add “Check the timezone before changing the implementation” to the **running turn**, then review the proposed diff. When you return to the Mac, the conversation is already there.
+Imagine you asked Codex to investigate a failing test and stepped away from your computer. On your phone you can read the live output, add “Check the timezone before changing the implementation” to the **running turn**, then review the proposed diff. When you return to your desk, the conversation is already there.
 
 | Current build | What you need |
 | --- | --- |
 | iPhone | Native SwiftUI app for iOS 17+. Build and sign with Xcode. The interface is in Simplified Chinese. |
+| [Android preview](android/README.md) | Native Kotlin and Jetpack Compose for Android 10+ phones and tablets. Build with JDK 17 and Android SDK 36. Simplified Chinese interface. |
 | Mac | Go gateway and a compatible, signed-in Codex desktop inside `/Applications/ChatGPT.app` |
 | Windows (experimental) | Windows 11 x64 and the official `OpenAI.Codex` package. Follow the [Windows gateway guide](docs/WINDOWS.md). |
 | Connection | Both devices on the same trusted private IPv4 subnet for pairing. Keep the host awake and the desktop open. |
 
-Modex is an independent, experimental project. It has no affiliation with OpenAI. The repository retains the name `codex-mobile`. The Mac host supports LAN and Tailscale subnet routing. On Windows, the gateway starts at user sign-in, enables sharing for normal desktop launches and reconnects when the desktop restarts. Android and internet relays are outside the current scope.
+Modex is an independent, experimental project. It has no affiliation with OpenAI. The repository retains the name `codex-mobile`. The Mac host supports LAN and Tailscale subnet routing. On Windows, the gateway starts at user sign-in, enables sharing for normal desktop launches and reconnects when the desktop restarts. The Android preview uses both gateways over a trusted LAN. Modex has no public relay.
 
 ## What you can do
 
@@ -44,7 +45,7 @@ Some features depend on your desktop build and require separate permission on th
 
 ### Recommended gateway setup with AI
 
-For macOS and Windows 11 x64 (preview). Sign in to the official Codex desktop first. The iPhone client needs a separate Xcode build on a Mac.
+For macOS and Windows 11 x64 (preview). Sign in to the official Codex desktop first. The installer sets up the computer. [Build the Android preview](android/README.md) with Gradle, or use Xcode on a Mac for iPhone.
 
 On the computer running Codex, send this to an AI agent with local terminal access, such as Codex, Claude Code or Antigravity.
 
@@ -52,7 +53,7 @@ On the computer running Codex, send this to an AI agent with local terminal acce
 
 The agent downloads the matching gateway from GitHub Releases, checks SHA-256, sets up automatic startup at sign-in and verifies the shared desktop. No Go installation or manual PowerShell commands are needed.
 
-If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on iPhone. It works once within five minutes. New devices start with overview access. Choose conversation access on the computer under 已配对设备.
+If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on your phone. It works once within five minutes. New devices start with overview access. Choose conversation access on the computer under 已配对设备.
 
 [install.md](https://modex.page/install.md) · [GitHub Releases](https://github.com/GHSaiMo/codex-mobile/releases/tag/v0.2.1)
 
@@ -80,7 +81,20 @@ New installations enable shared launch by default. Upgrades preserve an explicit
 
 In the gateway panel, look under **Codex 服务** for **共享桌面** and an App Server PID. **默认共享启动已就绪** only confirms how the next launch is configured. A running desktop with a private standard I/O connection cannot switch in place. After a restart the gateway rediscovers the server and Modex reconnects in the foreground. Reconnection never resubmits a message.
 
-### 3. Build the iPhone app
+### 3. Install the mobile app
+
+#### Android preview
+
+Open `android/` in Android Studio or use the included Gradle wrapper with JDK 17, Android SDK Platform 36 and Build Tools 36.0.0. Select one USB device or emulator with `ANDROID_SERIAL` if more than one is attached.
+
+```sh
+cd android
+./gradlew installPreview
+```
+
+In Windows PowerShell use `.\gradlew.bat installPreview`. The optimized preview has its own package name and uses the developer’s local debug signing key. To keep its pairing, update from the same signing environment. See the [Android guide](android/README.md) for APK paths, checks and platform differences.
+
+#### iPhone
 
 From the repository root, copy the local signing template once.
 
@@ -96,10 +110,10 @@ For remote updates on a registered iPhone, see [Private installation over Tailsc
 ### 4. Pair and choose access
 
 1. On the Mac, run `modex` or click **生成配对码** (generate pairing code) on the panel. Use `modex open` for the panel alone and `modex status` to check the default launch setting.
-2. On the iPhone, tap **扫描电脑端配对二维码** (scan to pair). Allow local network access. Scan with the camera or select the QR image from Photos. For manual pairing, tap **粘贴配对链接或手动输入** and choose your computer's platform. Run `~/.local/bin/modex link` in Terminal on macOS or `& "$HOME\.codex-mobile\bin\modex.exe" link` in Windows PowerShell. Paste the single-use link on your iPhone. Keep both the link and the QR code private.
+2. On the phone, tap **扫描电脑端配对二维码** (scan to pair). Allow network access when prompted. Scan with the camera or pick a QR image from your gallery. For manual pairing, tap **粘贴配对链接或手动输入** and choose your computer's platform. Run `~/.local/bin/modex link` in Terminal on macOS or `& "$HOME\.codex-mobile\bin\modex.exe" link` in Windows PowerShell. Paste the single-use link on your phone. Keep both the link and the QR code private.
 3. In **已配对设备** (paired devices), choose what this phone can do, click **保存权限** (save permissions) and pull down to refresh on the phone.
 
-| Mac setting | What the phone can access |
+| Gateway setting | What the phone can access |
 | --- | --- |
 | **仅概览** · Overview, the default | Project names, conversation titles or short previews, and activity status |
 | **仅控制 · …** · One chat | History, linked document and image previews, sharing, sending, steering and interruption in the selected chat |
@@ -107,23 +121,23 @@ For remote updates on a registered iPhone, see [Private installation over Tailsc
 
 One-chat and all-chat access both include [linked document and image previews](docs/GUIDE.md#from-a-prompt-to-a-shared-file) by default. Existing pairings pick this up when you update the gateway and app. No need to pair again.
 
-**For a first test, grant control of one disposable chat.** Start a task on the Mac, open the same chat on your iPhone and watch the reply stream. While it is running, use the curved arrow to add a short instruction. The new instruction should appear in the same turn on both screens.
+**For a first test, grant control of one disposable chat.** Start a task on the computer, open the same chat on your phone and watch the reply stream. While it is running, use the curved arrow to add a short instruction. The new instruction should appear in the same turn on both screens.
 
 > [!IMPORTANT]
 > A message can cause Codex to run tools and change files with the desktop conversation’s permissions. Limiting the phone to one chat does not limit those tools. Command approvals, project search, source previews, file approvals and management controls still require separate grants.
 
 ### Away from home with Tailscale
 
-Pair on the LAN first. Modex still uses the Mac’s saved LAN address when you travel. If a [Tailscale subnet router](https://tailscale.com/docs/features/subnet-routers) already covers that address and your policy permits TCP `47357`, upgrade the gateway alone. Keep the current iPhone pairing. The Mac can remain off the tailnet.
+Pair on the LAN first. Modex still uses the Mac’s saved LAN address when you travel. If a [Tailscale subnet router](https://tailscale.com/docs/features/subnet-routers) already covers that address and your policy permits TCP `47357`, upgrade the gateway alone. Keep the current pairing. The Mac can remain off the tailnet.
 
 - **Default source NAT (SNAT)** · Open Modex as usual. The gateway sees the router’s LAN address.
-- **Preserved source address** · Run `modex open` on the Mac. Under **已配对设备**, expand **Tailscale 子网路由** for the paired phone. Enter the **iPhone’s own Tailscale IPv4 address** and click **保存地址**. Pull to refresh in Modex, then reload the panel. Look for **Tailscale 子网** beside the latest sync time. Clear the address and save to remove the binding and keep LAN access.
+- **Preserved source address** · Run `modex open` on the Mac. Under **已配对设备**, expand **Tailscale 子网路由** for the paired phone. Enter the **phone’s own Tailscale IPv4 address** and click **保存地址**. Pull to refresh in Modex, then reload the panel. Look for **Tailscale 子网** beside the latest sync time. Clear the address and save to remove the binding and keep LAN access.
 
-The phone needs a route to the Mac’s LAN address. Direct connections to the Mac’s `100.x` address or MagicDNS name require client support that this iPhone build lacks.
+The phone needs a route to the Mac’s LAN address. Both clients use the saved private IPv4 addresses. Direct `100.x` and MagicDNS endpoints are unsupported. Android has been tested on LAN. Remote Android access through a subnet router still needs device testing.
 
 ## Everyday controls
 
-These instructions describe the current source tree. If you use a release, check both the iPhone app and gateway versions. Options missing from an older gateway stay hidden or prompt for an update.
+These instructions describe the current source tree. If you use a release, check both the mobile app and gateway versions. Options missing from an older gateway stay hidden or prompt for an update.
 
 - **Multiple hosts** · Pair another computer in **设置 → 已配对主机**. Tap or swipe the Home title to switch. Each host has its own pins, project order and model favorites.
 - **Organize chats** · Group by project or status. Swipe right to pin locally or left to archive an idle chat. Archiving and restoring sync with the desktop.
@@ -140,7 +154,7 @@ See the [user guide](docs/GUIDE.md) for photos, quotes, branches, file review, a
 
 ```mermaid
 flowchart LR
-  phone["Modex · iPhone"]
+  phone["Modex · iPhone / Android"]
   subgraph mac["Your Mac"]
     gateway["Modex Gateway"]
     desktop["Codex desktop"] <--> adapter["Desktop adapter"]
@@ -155,7 +169,7 @@ The official desktop and the gateway connect to the same App Server through a pr
 ### Privacy and pairing
 
 - A pairing QR code carries a one-time invitation and the gateway certificate fingerprint. It expires after five minutes or one successful use. Keep it, the local panel URL and `~/.codex-mobile` private.
-- The phone pins the certificate, stores its device credential in Keychain and connects over TLS on TCP `47357`. The gateway stores a hash of the device credential. The raw App Server endpoint stays on the Mac.
+- The phone pins the certificate and connects over TLS on TCP `47357`. iOS stores the device credential in Keychain. Android uses a private, backup-excluded file encrypted with an Android Keystore key. The gateway stores a hash of the device credential. The raw App Server endpoint stays on the Mac.
 - Modex provides no public relay. Keep the port off the public internet. Codex and its tools can still contact their usual external services.
 - Choose **仅概览** to withdraw chat control or **撤销访问** to revoke the device. Review the [optional permissions](docs/GUIDE.md#optional-permissions) before granting access to sensitive projects.
 
@@ -172,7 +186,7 @@ The official desktop and the gateway connect to the same App Server through a pr
 
 ### Updates and rollback
 
-Pull the latest changes, rerun the installer and rebuild the iPhone app. The installer restarts the gateway, briefly interrupting the phone connection. Keep the same signing team and bundle ID when upgrading from **Codex Mobile**. The Xcode project, pairing scheme and data directory keep their original names. The installer replaces a recognized legacy launcher with **Modex Gateway.app**. Reopen the panel after a gateway restart.
+Pull the latest changes, rerun the installer and rebuild the mobile app. The installer restarts the gateway, briefly interrupting the phone connection. For Android, keep the same application ID and signing key. Keep the same iOS signing team and bundle ID when upgrading from **Codex Mobile**. The Xcode project, pairing scheme and data directory keep their original names. The installer replaces a recognized legacy launcher with **Modex Gateway.app**. Reopen the panel after a gateway restart.
 
 Default shared launch sets `CODEX_CLI_PATH` in the current macOS graphical login. Other newly launched applications can see this variable. The adapter changes transport only for the official desktop’s default local server. The installer preserves a custom CLI or WebSocket setting and leaves the official app bundle, Dock and shell profiles untouched.
 

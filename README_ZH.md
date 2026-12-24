@@ -5,7 +5,7 @@
 <h1 align="center">Modex</h1>
 
 <p align="center">
-  <strong>在 Mac 上启动 Codex 任务，用 iPhone 继续同一场对话。</strong>
+  <strong>在电脑上启动 Codex 任务，用 iPhone 或安卓手机继续同一轮对话。</strong>
 </p>
 
 <p align="center">
@@ -16,16 +16,17 @@
 
 **Modex 是 [Multigravity](https://github.com/GHSaiMo/antigravity-mobile) 的兄弟产品。** Multigravity 连接 Google Antigravity，Modex 连接 **OpenAI Codex**。两款产品沿用相同的项目列表、轮次导轨和模型选择手势。
 
-假设你让 Codex 排查一项测试失败的原因。离开 Mac 后，你可以在 iPhone 上看实时输出，往**正在执行的这一轮**里补一句「先检查时区，暂时不要改代码」，再查看 Codex 建议的改动。回到电脑旁，就能在原对话里继续工作。
+假设你让 Codex 排查一项测试失败的原因。离开电脑后，你可以在手机上看实时输出，往**正在执行的这一轮**里补一句「先检查时区，暂时不要改代码」，再查看 Codex 建议的改动。回到电脑旁，就能在原对话里继续工作。
 
 | 当前版本 | 使用条件 |
 | --- | --- |
+| [安卓预览版](android/README.md) | 原生 Kotlin 和 Jetpack Compose，支持 Android 10 及以上的手机和平板。使用 JDK 17 和 Android SDK 36 构建，界面为简体中文。 |
 | iPhone 客户端 | 原生 SwiftUI，支持 iOS 17 及以上。使用 Xcode 编译和签名，界面为简体中文。 |
 | Mac 主机端 | Go 网关，以及已登录 Codex 的兼容桌面应用 `/Applications/ChatGPT.app` |
 | Windows 主机端（实验性） | Windows 11 x64 和官方 `OpenAI.Codex` 安装包，参见 [Windows 安装指南](docs/WINDOWS.md) |
 | 连接环境 | 首次配对时，两台设备位于同一可信私网 IPv4 子网。使用期间请保持电脑唤醒、桌面应用运行。 |
 
-Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓库沿用 `codex-mobile` 这一名称。Mac 支持局域网和 Tailscale 子网路由。Windows 预览版支持登录后常驻、默认共享启动和桌面重开后自动重连。暂未提供 Android 客户端或公网中继。
+Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓库沿用 `codex-mobile` 这一名称。Mac 支持局域网和 Tailscale 子网路由。Windows 预览版支持登录后常驻、默认共享启动和桌面重开后自动重连。安卓预览版已通过两种主机的局域网联调。Modex 不提供公网中继。
 
 ## 能做什么
 
@@ -44,7 +45,7 @@ Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓
 
 ### 推荐用 AI 安装网关
 
-支持 macOS 和 Windows 11 x64（预览版）。请先在官方桌面端登录 Codex。iPhone 客户端需另用 Mac 上的 Xcode 编译签名。
+支持 macOS 和 Windows 11 x64（预览版）。请先在官方桌面端登录 Codex。安装指令用于部署电脑端网关。手机端请用 Gradle 构建[安卓预览版](android/README.md)，或用 Mac 上的 Xcode 编译签名 iPhone 版。
 
 在运行官方 Codex 桌面端的电脑上，把这句话发给能在本机执行命令的 AI 助手，例如 Codex、Claude Code 或 Antigravity。
 
@@ -52,7 +53,7 @@ Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓
 
 AI 会从 GitHub Releases 下载对应的网关，校验 SHA-256，设置登录后自动运行，并检查共享桌面。无需安装 Go，也不用手动运行 PowerShell。
 
-如果已连接共享桌面，直接继续。若仍是私有模式，等任务结束并保存后，完全退出 ChatGPT 一次再重开（Mac 用 ⌘Q，Windows 用 Ctrl+Q）。打开 iPhone 上的 Modex，扫描电脑上显示的二维码。配对码五分钟内仅能使用一次。新设备默认仅能看概览，请在电脑的「已配对设备」里自行授权。
+如果已连接共享桌面，直接继续。若仍是私有模式，等任务结束并保存后，完全退出 ChatGPT 一次再重开（Mac 用 ⌘Q，Windows 用 Ctrl+Q）。打开手机上的 Modex，扫描电脑上显示的二维码。配对码五分钟内仅能使用一次。新设备默认仅能看概览，请在电脑的「已配对设备」里自行授权。
 
 [install.md](https://modex.page/install.md) · [GitHub Releases](https://github.com/GHSaiMo/codex-mobile/releases/tag/v0.2.1)
 
@@ -80,7 +81,20 @@ modex
 
 在网关面板的「Codex 服务」中，看到 **「共享桌面」和 App Server PID** 即表示已连接。「默认共享启动已就绪」只表示下次启动配置已经生效。已经使用私有标准输入输出通道的进程无法原地切换。桌面重启后，网关会自动寻找新的 App Server，手机回到前台后会重新同步。重连不会自动重发消息。
 
-### 3. 在 iPhone 上安装 Modex
+### 3. 安装手机客户端
+
+#### 安卓预览版
+
+用 Android Studio 打开 `android/`，也可使用仓库自带的 Gradle Wrapper。需要 JDK 17、Android SDK Platform 36 和 Build Tools 36.0.0。连接一台已授权的安卓手机或启动模拟器，多台设备同时在线时用 `ANDROID_SERIAL` 指定目标。
+
+```sh
+cd android
+./gradlew installPreview
+```
+
+Windows PowerShell 使用 `.\gradlew.bat installPreview`。预览版采用独立包名和开发机的本地调试签名。更新时请沿用原签名，以便保留配对。APK 路径、验证方法和功能边界见[安卓指南](android/README.md)。
+
+#### iPhone
 
 从仓库根目录执行以下命令。签名模板只需复制一次。
 
@@ -96,7 +110,7 @@ open ios/CodexMobile.xcodeproj
 ### 4. 扫码配对与授权
 
 1. 在 Mac 上运行 `modex`，或在管理页点「生成配对码」。可用 `modex open` 单独打开管理页、`modex status` 查看默认共享启动设置。
-2. 在 iPhone 的 Modex 欢迎页点「扫描电脑端配对二维码」，允许本地网络访问。可以用相机扫描，也可以从相册选择二维码。无法扫码时，点「粘贴配对链接或手动输入」，选择电脑系统。用 Mac 终端运行 `~/.local/bin/modex link`，或用 Windows PowerShell 运行 `& "$HOME\.codex-mobile\bin\modex.exe" link`。将一次性链接粘贴到手机，切勿转发链接或二维码。
+2. 在手机的 Modex 欢迎页点「扫描电脑端配对二维码」，按系统提示允许访问局域网。可以用相机扫描，也可以从相册选择二维码。无法扫码时，点「粘贴配对链接或手动输入」，选择电脑系统。用 Mac 终端运行 `~/.local/bin/modex link`，或用 Windows PowerShell 运行 `& "$HOME\.codex-mobile\bin\modex.exe" link`。将一次性链接粘贴到手机，切勿转发链接或二维码。
 3. 在 Mac 的「已配对设备」中为这台手机选择权限，点「保存权限」，然后在手机上下拉刷新。
 
 | Mac 上的权限 | 手机能访问的内容 |
@@ -107,7 +121,7 @@ open ios/CodexMobile.xcodeproj
 
 指定对话和全部对话都默认包含回复中的文档与图片预览。已有配对更新网关和客户端后直接生效，无需重新扫码。支持范围见[文档与分享](docs/GUIDE_ZH.md#从提问到分享)。
 
-**第一次建议只授权一条测试对话。** 在 Mac 上发起任务，用 iPhone 打开同一条对话，观察回复是否实时更新。趁任务还在运行，点弯箭头追加一句指令，确认两端都在同一轮中看到了它。
+**第一次建议只授权一条测试对话。** 在电脑上发起任务，用手机打开同一条对话，观察回复是否实时更新。趁任务还在运行，点弯箭头追加一句指令，确认两端都在同一轮中看到了它。
 
 > [!IMPORTANT]
 > 手机发送的消息可以让 Codex 按桌面会话已有的权限执行命令、调用工具或修改文件。只授权一条对话，并不会缩小这条对话的工具权限。命令审批、项目文件搜索、源码预览、文件审批及设置管理仍需单独开启。
@@ -117,9 +131,9 @@ open ios/CodexMobile.xcodeproj
 先在家里完成配对。外出后，手机仍会连接配对时保存的 Mac 局域网地址。已有 [Tailscale 子网路由](https://tailscale.com/docs/features/subnet-routers)覆盖该地址，且访问策略允许手机连接 TCP `47357` 时，只需更新网关。无需给 Mac 安装 Tailscale、重新扫码或配置公网端口。
 
 - **默认的源地址转换（SNAT）**　直接打开 Modex。网关看到的是同一局域网内的路由器地址。
-- **子网路由器保留手机源地址**　在 Mac 运行 `modex open`，找到「已配对设备」中的这部手机，展开「Tailscale 子网路由」，填入 **iPhone 自己的 Tailscale IPv4 地址** 并点「保存地址」。在 Modex 下拉刷新，再刷新管理页，确认「最近同步」旁显示「Tailscale 子网」。清空地址并保存可取消绑定，原有局域网配对继续有效。
+- **子网路由器保留手机源地址**　在 Mac 运行 `modex open`，找到「已配对设备」中的这部手机，展开「Tailscale 子网路由」，填入 **手机自己的 Tailscale IPv4 地址** 并点「保存地址」。在 Modex 下拉刷新，再刷新管理页，确认「最近同步」旁显示「Tailscale 子网」。清空地址并保存可取消绑定，原有局域网配对继续有效。
 
-此方式需要手机能路由到 Mac 的局域网地址。当前 iPhone 版还不能直连 Mac 的 `100.x` 地址或 MagicDNS 名称。
+此方式需要手机能路由到 Mac 的局域网地址。两个客户端都使用配对时保存的局域网 IPv4 地址，暂不支持直接填写 `100.x` 地址或 MagicDNS 名称。安卓端已实测局域网，Tailscale 子网路由尚待安卓真机验证。
 
 ## 常用操作
 
@@ -140,7 +154,7 @@ open ios/CodexMobile.xcodeproj
 
 ```mermaid
 flowchart LR
-  phone["Modex · iPhone"]
+  phone["Modex · iPhone / Android"]
   subgraph mac["你的 Mac"]
     gateway["Modex 网关"]
     desktop["Codex 桌面端"] <--> adapter["桌面适配器"]
@@ -155,7 +169,7 @@ flowchart LR
 ### 隐私与配对
 
 - 配对码包含一次性邀请码和网关证书指纹，五分钟后或成功使用一次后失效。请妥善保管配对码、本机管理页地址和 `~/.codex-mobile` 目录。
-- 手机核对证书指纹，用钥匙串保存设备凭据，通过 TLS 连接网关的 TCP `47357` 端口。网关保存设备凭据的哈希值。原始 App Server 接口只留在 Mac 上。
+- 手机核对证书指纹，通过 TLS 连接网关的 TCP `47357` 端口。iOS 用钥匙串保存设备凭据，安卓使用 Android Keystore 密钥加密保存在应用私有目录，并排除系统备份。网关保存设备凭据的哈希值。原始 App Server 接口只留在 Mac 上。
 - Modex 不提供公网中继。请勿把网关端口映射到公网。Codex 和所用工具仍可按各自配置访问外部服务。
 - 选择「仅概览」可收回对话控制权，点「撤销访问」可解除设备配对。处理敏感项目前请先阅读[可选权限说明](docs/GUIDE_ZH.md#可选权限)。
 
@@ -164,7 +178,7 @@ flowchart LR
 | 现象 | 检查方法 |
 | --- | --- |
 | 网关在线，却没有连接桌面 | 确认面板显示「共享桌面」。如果开机时桌面比网关更早恢复，可在面板点「重新应用」（若显示），等任务结束后完全退出并重开。已有自定义 CLI 或 WebSocket 配置时，可点「单次启动共享桌面」，在 15 分钟内退出，让网关自动拉起。 |
-| 扫到了二维码却无法配对 | 生成新码，检查 iPhone 本地网络权限、Mac 防火墙和 Wi-Fi 客户端隔离。确认两端位于同一私网 IPv4 子网。 |
+| 扫到了二维码却无法配对 | 生成新码，检查手机的网络权限、电脑防火墙和 Wi-Fi 客户端隔离。确认两端位于同一私网 IPv4 子网。 |
 | 在家能用，连上 Tailscale 后却打不开 | 检查[子网路由和手机地址绑定](#在外使用-tailscale)。当前 Wi-Fi 与家中网段重叠时，可在蜂窝网络下保持 Tailscale 连接再试。 |
 | 看得到标题却打不开正文 | 「仅概览」只显示摘要信息。请在 Mac 核对登录账号、指定对话和授权范围，保存后刷新。 |
 | 回复停止更新 | 把 Modex 切回前台。列表约每六秒刷新一次，正文使用独立事件流，断线重连后重新加载最近的轮次。 |
@@ -172,7 +186,7 @@ flowchart LR
 
 ### 升级与回退
 
-更新仓库后，重新运行安装脚本并编译客户端。安装脚本会重启网关，手机连接将短暂中断。从 **Codex Mobile** 升级时请沿用原签名团队和包标识。工程名、配对协议和数据目录保持兼容。安装脚本会将识别到的旧版启动入口替换为 Modex 网关启动程序（`Modex Gateway.app`）。网关重启后，请重新打开管理页。
+更新仓库后，重新运行安装脚本并编译客户端。安装脚本会重启网关，手机连接将短暂中断。安卓更新请沿用原应用 ID 和签名密钥。iOS 从 **Codex Mobile** 升级时请沿用原签名团队和包标识。工程名、配对协议和数据目录保持兼容。安装脚本会将识别到的旧版启动入口替换为 Modex 网关启动程序（`Modex Gateway.app`）。网关重启后，请重新打开管理页。
 
 默认共享启动在当前用户的 macOS 图形登录环境中设置 `CODEX_CLI_PATH`，之后启动的其他应用也能看到这个变量。适配器只为官方桌面的默认本地服务切换传输方式。安装器会保留已有的自定义 CLI 或 WebSocket 配置，不改写官方应用、Dock 或 shell 配置。
 

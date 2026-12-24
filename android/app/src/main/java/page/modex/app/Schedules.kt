@@ -1,0 +1,430 @@
+package page.modex.app
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.*
+import java.util.Locale
+import kotlin.math.abs
+
+private val periods =
+    linkedMapOf(
+        "minutes" to "每隔几分钟",
+        "hourly" to "每隔几小时",
+        "daily" to "每天",
+        "weekdays" to "工作日",
+        "weekly" to "每周",
+    )
+private val week = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+private val controls =
+    mapOf(
+        "pauseSchedule" to ("暂停任务" to "暂停不会中断已经开始的轮次。"),
+        "resumeSchedule" to ("启用任务" to "Codex 将在这条对话中自动执行，可能使用工具、修改文件并消耗用量。"),
+        "muteSchedule" to ("仅失败时通知" to "只修改此任务的通知偏好。"),
+        "unmuteSchedule" to ("恢复默认通知" to "只修改此任务的通知偏好。"),
+        "createSchedule" to ("保存为暂停" to "保存后不会自动执行，可在任务列表中单独启用。"),
+        "schedule" to ("提交草稿" to "电脑上的对话会收到一份暂停状态的任务草稿，需在电脑确认。"),
+        "editSchedule" to ("保存更改" to "执行状态保持不变。已启用的任务会按新设置自动运行，可能消耗用量。"),
+    )
+
+internal fun zoneName(offsetSeconds: Long?): String {
+    if (offsetSeconds == null || offsetSeconds !in -64800..64800) return "电脑本地时间"
+    return String.format(
+        Locale.ROOT,
+        "电脑时间 UTC%s%02d:%02d",
+        if (offsetSeconds < 0) "−" else "+",
+        abs(offsetSeconds) / 3600,
+        abs(offsetSeconds) / 60 % 60,
+    )
+}
+
+internal data class Timing(
+    val frequency: String = "weekdays",
+    val hour: Int = 9,
+    val minute: Int = 0,
+    val weekday: Int = 1,
+    val interval: Int = 1,
+) {
+    val valid
+        get() =
+            frequency in periods &&
+                hour in 0..23 &&
+                minute in 0..59 &&
+                weekday in 1..7 &&
+                interval in
+                    1..(when (frequency) {
+                            "minutes" -> 1440
+                            "hourly" -> 24
+                            else -> 1
+                        })
+
+    val clock
+        get() = String.format(Locale.ROOT, "%02d:%02d", hour, minute)
+
+    val summary
+        get() =
+            if (!valid) "自定义时间 · 在电脑查看"
+            else
+                when (frequency) {
+                    "minutes" -> "每 $interval 分钟"
+                    "hourly" -> "每 $interval 小时 · 第 $minute 分"
+                    "weekly" -> "每${week[weekday-1]} $clock"
+                    else -> "${periods[frequency]} $clock"
+                }
+
+    fun fieldsFor(name: String) =
+        fields(
+            "name" to name.trim(),
+            "frequency" to frequency,
+            "hour" to hour,
+            "minute" to minute,
+            "weekday" to weekday,
+            "interval" to interval,
+        )
+
+    companion object {
+        fun from(row: Obj): Timing {
+            val data = row["timing"].obj()
+            fun get(k: String) = data.str(k).toIntOrNull() ?: -1
+            return Timing(
+                data.str("frequency"),
+                get("hour"),
+                get("minute"),
+                get("weekday"),
+                get("interval"),
+            )
+        }
+    }
+}
+
+internal fun scheduleRequest(
+    a: Access,
+    info: Obj,
+    op: String,
+    thread: String,
+    row: Obj?,
+    name: String,
+    prompt: String,
+    timing: Timing,
+): Obj {
+    if (!a.full || thread.isBlank() || op !in controls) fail(Fault.DENIED)
+    val admin = a.allows("schedules") && a.allows("scheduleAdmin")
+    when (op) {
+        "schedule" -> if (row != null || !info.flag("available")) fail(Fault.DENIED)
+        "createSchedule" -> if (row != null || !admin || !info.flag("create")) fail(Fault.DENIED)
+        else -> {
+            if (
+                !admin ||
+                    row == null ||
+                    row["chat"].obj().id != thread ||
+                    row.str("version").length != 64 ||
+                    row.id.length != 64 ||
+                    row !in info["items"].rows()
+            )
+                fail(Fault.CHANGED)
+            if (
+                (op == "pauseSchedule" && !row.flag("active")) ||
+                    (op == "resumeSchedule" && row.flag("active")) ||
+                    (op == "muteSchedule" && row.flag("muted")) ||
+                    (op == "unmuteSchedule" && !row.flag("muted"))
+            )
+                fail(Fault.CHANGED)
+        }
+    }
+    val input = op in setOf("schedule", "createSchedule", "editSchedule")
+    if (
+        input &&
+            (!timing.valid ||
+                name.isBlank() ||
+                prompt.isBlank() ||
+                name.toByteArray().size > 160 ||
+                prompt.toByteArray().size > 16000)
+    )
+        fail(Fault.REJECTED)
+    return action(
+        op,
+        "thread" to thread,
+        "entry" to row?.id,
+        "version" to row?.str("version"),
+        "text" to prompt.takeIf { input },
+        "schedule" to timing.fieldsFor(name).takeIf { input },
+    )
+}
+
+@Composable
+fun Schedules(s: Session, chat: Obj?, q: String) {
+    if (!s.access.full || (chat == null && !s.access.allows("schedules"))) {
+        EmptyView("定时任务未授权", "查看任务和提示词需要单独授权，也可以在对话内拟定任务。", RI.Schedule)
+        return
+    }
+    Fetch(s.revision to chat?.id, { s.library("scheduling", chat?.id.orEmpty()) }) { data ->
+        val info = data.obj()
+        val rows =
+            info["items"].rows().filter { item ->
+                item.label.contains(q, true) ||
+                    item.str("prompt").contains(q, true) ||
+                    item["chat"].obj().title.contains(q, true)
+            }
+        var showing by remember { mutableStateOf<Pair<Obj, Obj?>?>(null) }
+        val create =
+            chat != null &&
+                (info.flag("available") || info.flag("create") && s.access.allows("scheduleAdmin"))
+        if (create)
+            Panel {
+                Line("拟定定时任务", icon = RI.AddAlarm, tint = paint.accent, sub = chat.title) {
+                    showing = chat to null
+                }
+            }
+        Foot(zoneName(info.int("offset")))
+        if (info.flag("partial")) Foot("只显示部分任务，请在电脑核对完整列表。")
+        when {
+            !info.flag("read") || !s.access.allows("schedules") ->
+                EmptyView(if (create) "查看任务需单独授权" else "此时无法查看定时任务", "请在电脑网关检查定时任务权限。", RI.Lock)
+            rows.isEmpty() -> EmptyView(if (q.isBlank()) "没有定时任务" else "没有匹配结果", icon = RI.Schedule)
+            else ->
+                for (active in listOf(true, false)) {
+                    val group = rows.filter { it.flag("active") == active }
+                    if (group.isNotEmpty())
+                        Heading((if (active) "计划运行" else "已暂停") + " · ${group.size}")
+                    for (row in group) {
+                        val bound = row["chat"].obj()
+                        Panel {
+                            Line(
+                                row.label,
+                                icon = if (active) RI.Schedule else RI.PauseCircle,
+                                tint = if (active) paint.green else paint.sub,
+                                sub =
+                                    Timing.from(row).summary +
+                                        " · " +
+                                        bound.title +
+                                        if (row.flag("muted")) " · 仅失败时通知" else "",
+                            ) {
+                                showing = bound to row
+                            }
+                        }
+                    }
+                }
+        }
+        showing?.let { (bound, row) -> ScheduleEditor(s, info, bound, row) { showing = null } }
+    }
+}
+
+@Composable
+private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: () -> Unit) {
+    val canManage = s.access.allows("scheduleAdmin") && s.access.allows("schedules")
+    val editable = canManage && row != null && row.str("version").length == 64
+    var edit by remember { mutableStateOf(row == null) }
+    var name by remember { mutableStateOf(row?.str("name").orEmpty()) }
+    var prompt by remember { mutableStateOf(row?.str("prompt").orEmpty()) }
+    var timing by remember { mutableStateOf(if (row == null) Timing() else Timing.from(row)) }
+    var interval by remember { mutableStateOf(timing.interval.toString()) }
+    var period by remember { mutableStateOf(false) }
+    var time by remember { mutableStateOf(false) }
+    var op by remember { mutableStateOf("") }
+    val valid =
+        !s.busy &&
+            timing.valid &&
+            name.isNotBlank() &&
+            name.toByteArray().size <= 160 &&
+            prompt.isNotBlank() &&
+            prompt.toByteArray().size <= 16000
+
+    Sheet(
+        if (edit) {
+            if (row == null) "拟定定时任务" else "编辑定时任务"
+        } else "定时任务详情",
+        close,
+    ) {
+        ScrollBody {
+            Panel {
+                if (!edit && row != null) {
+                    Line(row.label, if (row.flag("active")) "计划运行" else "已暂停", RI.Schedule)
+                    Line("执行频率", timing.summary)
+                    Line("通知", if (row.flag("muted")) "仅失败时" else "默认")
+                }
+                Line("绑定对话", chat.title)
+            }
+            if (!edit && row != null) {
+                Heading("提示词")
+                Panel {
+                    SelectionContainer { Label(prompt, 15, modifier = Modifier.padding(14.dp)) }
+                }
+                if (editable)
+                    Panel {
+                        if (timing.valid)
+                            Line("编辑任务", icon = RI.Edit, tint = paint.accent) { edit = true }
+                        for (kind in
+                            listOf(
+                                if (row.flag("active")) "pauseSchedule" else "resumeSchedule",
+                                if (row.flag("muted")) "unmuteSchedule" else "muteSchedule",
+                            )) {
+                            Line(controls.getValue(kind).first, tint = paint.accent) { op = kind }
+                        }
+                    }
+            } else {
+                Heading("任务内容")
+                Input(name, { name = it }, "任务名称", Modifier.fillMaxWidth(), background = paint.card)
+                Input(
+                    prompt,
+                    { prompt = it },
+                    "输入要重复执行的任务…",
+                    Modifier.fillMaxWidth(),
+                    9,
+                    background = paint.card,
+                )
+                if (name.toByteArray().size > 160 || prompt.toByteArray().size > 16000)
+                    Foot("名称或提示词过长，请精简。")
+                Heading("执行频率")
+                Panel {
+                    Box {
+                        Line("重复", periods[timing.frequency].orEmpty(), RI.DateRange) {
+                            period = true
+                        }
+                        DropdownMenu(period, { period = false }, containerColor = paint.card) {
+                            for ((key, label) in periods) DropdownMenuItem(
+                                text = { Label(label) },
+                                onClick = {
+                                    val n = if (key == "minutes") 30 else 1
+                                    timing = timing.copy(frequency = key, interval = n)
+                                    interval = n.toString()
+                                    period = false
+                                },
+                            )
+                        }
+                    }
+                    if (timing.frequency in setOf("minutes", "hourly")) {
+                        val minutes = timing.frequency == "minutes"
+                        Row(
+                            Modifier.padding(13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Label("间隔", modifier = Modifier.weight(1f))
+                            Input(
+                                interval,
+                                {
+                                    if (it.length <= 4 && it.all(Char::isDigit)) {
+                                        interval = it
+                                        timing = timing.copy(interval = it.toIntOrNull() ?: 0)
+                                    }
+                                },
+                                "1",
+                                Modifier.width(95.dp),
+                                keyboard = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            )
+                            Label(if (minutes) "分钟" else "小时")
+                        }
+                        if (!timing.valid) Foot(if (minutes) "可选 1 至 1440 分钟" else "可选 1 至 24 小时")
+                    }
+                    if (timing.frequency == "weekly")
+                        Row(
+                            Modifier.padding(12.dp).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            week.forEachIndexed { i, label ->
+                                Pill(label, timing.weekday == i + 1) {
+                                    timing = timing.copy(weekday = i + 1)
+                                }
+                            }
+                        }
+                    if (timing.frequency != "minutes") {
+                        if (timing.frequency == "hourly") {
+                            Row(
+                                Modifier.padding(13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Label("开始分钟", modifier = Modifier.weight(1f))
+                                IconButton({
+                                    timing = timing.copy(minute = (timing.minute + 59) % 60)
+                                }) {
+                                    Glyph(RI.Remove, desc = "减少一分钟")
+                                }
+                                Label("${timing.minute} 分", 15, bold = true)
+                                IconButton({
+                                    timing = timing.copy(minute = (timing.minute + 1) % 60)
+                                }) {
+                                    Glyph(RI.Add, desc = "增加一分钟")
+                                }
+                            }
+                        } else Line("执行时间", timing.clock, RI.Schedule) { time = true }
+                    }
+                }
+                Foot(
+                    zoneName(info.int("offset")) + if (timing.valid) " · ${timing.summary}" else ""
+                )
+                if (row != null)
+                    Solid("保存更改", Modifier.fillMaxWidth(), enabled = valid) { op = "editSchedule" }
+                else {
+                    if (canManage && info.flag("create"))
+                        Solid("保存为暂停", Modifier.fillMaxWidth(), RI.PauseCircle, valid) {
+                            op = "createSchedule"
+                        }
+                    if (info.flag("available"))
+                        Solid(
+                            "在电脑上预览",
+                            Modifier.fillMaxWidth(),
+                            RI.DesktopWindows,
+                            valid,
+                            filled = !canManage || !info.flag("create"),
+                        ) {
+                            op = "schedule"
+                        }
+                }
+            }
+        }
+        if (time) {
+            val ctx = LocalContext.current
+            DisposableEffect(ctx) {
+                val dialog =
+                    android.app.TimePickerDialog(
+                        ctx,
+                        { _, hour, minute -> timing = timing.copy(hour = hour, minute = minute) },
+                        timing.hour,
+                        timing.minute,
+                        true,
+                    )
+                dialog.setOnDismissListener { time = false }
+                dialog.show()
+                onDispose { dialog.dismiss() }
+            }
+        }
+        if (op.isNotBlank()) {
+            val (label, warning) = controls.getValue(op)
+            Confirm(
+                "$label？",
+                "$name\n${chat.title} · ${timing.summary}\n$prompt\n\n$warning",
+                label,
+                { op = "" },
+            ) {
+                val operation = op
+                op = ""
+                try {
+                    val change =
+                        scheduleRequest(
+                            s.access,
+                            info,
+                            operation,
+                            chat.id,
+                            row,
+                            name,
+                            prompt,
+                            timing,
+                        )
+                    s.post(change) { close() }
+                } catch (e: GatewayException) {
+                    s.notify(e.notice())
+                }
+            }
+        }
+    }
+}

@@ -2,11 +2,11 @@
 
 [简体中文](GUIDE_ZH.md) · [Setup and pairing](../README.md#quick-start) · [Optional permissions](#optional-permissions) · [Troubleshooting](../README.md#troubleshooting)
 
-This guide uses the Simplified Chinese labels shown on the iPhone and in Modex Gateway. If you have used [Multigravity](https://github.com/GHSaiMo/antigravity-mobile), the project picker and model gestures will be familiar. In Modex the conversation, tools and approvals belong to Codex on your computer.
+This guide uses the Simplified Chinese labels shown on iPhone, Android and in Modex Gateway. If you have used [Multigravity](https://github.com/GHSaiMo/antigravity-mobile), the project picker and model gestures will be familiar. In Modex the conversation, tools and approvals belong to Codex on your computer.
 
 ## Scan a code or paste an invitation
 
-1. Sign in to the Codex desktop app. From the iPhone welcome screen, copy the install prompt or tap **发送到电脑** to share it with the AI assistant on your computer. If the gateway is already installed, choose the platform under **手动命令** and use the launch command below the install command.
+1. Sign in to the Codex desktop app. From the mobile welcome screen, copy the install prompt or tap **发送到电脑** to share it with the AI assistant on your computer. If the gateway is already installed, choose the platform under **手动命令** and use the launch command below the install command.
 2. Connect both devices to the same LAN. Tap **扫描电脑端配对二维码** to scan, or choose a screenshot from Photos. Crop screenshots with several pairing codes to keep just the intended one.
 3. If scanning is unavailable, tap **粘贴配对链接或手动输入**. Follow the instructions for your platform. You can paste terminal output containing a single complete invitation. Check the addresses and port before tapping **配对这台电脑**. Keep the five-minute invitation private.
 4. New devices start with overview access. Choose conversations and save permissions on the computer under **已配对设备**. If confirmation is lost, check the device list and remove any unusable entry before issuing another code.
@@ -18,7 +18,7 @@ This guide uses the Simplified Chinese labels shown on the iPhone and in Modex G
 - To include other Codex accounts, open [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/releases) on the computer, add accounts and refresh their quotas there. Grant the phone separate read access to backup quotas in the Modex panel. Pull down on the quota page. The gateway caches complete results for one minute. The app shows cache age and warns about missing, expired or failed readings. Tap the eye to hide masked labels. Other workspaces with the current email address are also excluded.
 - Switching desktop accounts, refreshing other credentials and redeeming reset credits stay on the computer.
 - A change of Codex account pauses the previous conversation grant. Switch back to resume access or grant access again on the computer. The phone discards the old account's draft when a new account takes over.
-- With **允许查看账号 Token 历史** enabled, open **Token 历史**. Preview a poster at the upper left or a report at the upper right. Swipe to switch poster styles. The report uses the selected chart and date. Only saving asks to add a photo to your library. Check the dates and figures before sharing. Images omit the host name, email and conversation content.
+- With **允许查看账号 Token 历史** enabled, open **Token 历史**. Preview a poster at the upper left or a report at the upper right. Swipe to switch poster styles. The report uses the selected chart and date. On iPhone, saving asks to add a photo to your library. On Android, use **保存副本** to choose a folder in the system file picker. Check the dates and figures before sharing. Images omit the host name, email and conversation content.
 
 ## Conversations
 
@@ -37,7 +37,7 @@ Archiving an independent chat leaves its files in `~/Library/Application Support
 
 ### Live turns and queued messages
 
-Open a chat and tap the arrow to send. While Codex is working, the curved arrow adds an instruction and the red square stops the displayed turn. Both actions refer to that exact turn. If it ends first, check the latest messages. If a receipt is missing, verify the result on the computer before trying again.
+Open a chat and tap the arrow to send. While Codex is working, the curved arrow adds an instruction and the red square stops the displayed turn. Both actions refer to that exact turn. On Android, **设置 → 对话界面 → 运行中发送消息** lets you choose the default delivery action. Hold the send button to choose between steering and queuing when both are available. If it ends first, check the latest messages. If a receipt is missing, verify the result on the computer before trying again.
 
 - Questions asked while Codex keeps working appear above the composer. Pick an option or enter an answer for each question, then tap **提交** to send that group to the original turn. **下一组** switches groups. **稍后回答** collapses the panel without sending. Check history if someone already answered on the desktop or the turn ended. Earlier clients can tap **回答问题** to open the form.
 - These asynchronous replies use the existing conversation grant. Blocking tool questions still require the review switch on the computer. Handle secret inputs on the desktop.
@@ -54,6 +54,10 @@ Opening or reconnecting loads the latest 12 turns. Scroll to the top to load ear
 - If a model offers speed options and the host has granted this device access, use the speed button for the next direct send. Fast tiers may use more allowance or credits and require confirmation. Submitting clears the choice. Steering, queued messages and stopping never carry a speed override.
 - On compatible builds the chip beside the model switches between the default and plan modes. The selection is local until your next message starts a turn. The selected mode then applies to the shared desktop conversation. When Codex reports a step list, tap its progress indicator to expand or collapse it.
 
+### Android drafts
+
+When leaving a conversation, the Android preview keeps up to eight recent drafts in memory, with a size limit for images. Drafts belong to their own conversation or to the selected project for a new chat. Switching computers, changing the account or grant, or ending the app process clears them. A draft never schedules a send. Recheck the active turn before sending.
+
 ### Files, images and quotes
 
 - Type `@` and part of a file name, or hold **+**. Select a result to insert its relative path. Tap **+ → 长文本编辑** or the expand button in a multiline draft to edit full-screen.
@@ -67,11 +71,11 @@ Opening or reconnecting loads the latest 12 turns. Scroll to the top to load ear
 1. Open the Modex pairing panel on the host, scan the code from the welcome screen and grant access. Pull down to refresh and tap an unlocked chat. For project files, choose a project chat with a Git working directory.
 2. Try “Write a weekend cycling plan with a Markdown table of times, routes and distances, followed by an equipment checklist.” Use **＋ → 导入文本与代码** to insert a UTF-8 file into the draft if needed. Keep the combined draft under 64 KB and review it before sending.
 3. Hold the finished reply and choose **查看与分享文档** to switch between rendered content and source, or share the Markdown. Choose **分享长图** for a light or dark image preview. The top-right overview also lists the latest finished reply and recent documents. Inspect source for local paths or sensitive content before sharing.
-4. To save the original, ask Codex to create a uniquely named Markdown file in the project and link it in the reply. Tap the link or file card, then tap Share and Save to Files. A reply export contains only the selected message. Linked files are read separately from the current working directory and can change after the reply.
+4. To save the original, ask Codex to create a uniquely named Markdown file in the project and link it in the reply. Tap the link or file card. On iPhone, choose Share and Save to Files. On Android, tap **保存副本** to pick a destination or **分享** to choose an app. A reply export contains only the selected message. Linked files are read separately from the current working directory and can change after the reply.
 
 **Chat access includes previewing and sharing project documents and images linked in Codex replies.** This works in both one-chat and all-chat mode with file name and workspace search disabled. Overview-only devices cannot read attachments.
 
-- Files must be in the current Git working directory. UTF-8 Markdown, text, RST, CSV, TSV and HTML files have a 128 KiB limit. HTML opens as source. PDF, DOCX, PPTX, XLSX, PNG and JPEG files have a 10 MiB limit each. Up to three inline images per reply can appear in chat and in exported images.
+- Files must be in the current Git working directory. UTF-8 Markdown, text, RST, CSV, TSV and HTML files have a 128 KiB limit. HTML opens as source. PDF, DOCX, PPTX, XLSX, PNG and JPEG files have a 10 MiB limit each. Up to three inline images per reply can appear in chat and in exported images. On Android, PDFs and images open in the app. Use a compatible app for Office files.
 - Originals may contain sensitive content and metadata. Revoking access cannot recall shared copies. Project search, source previews and file approvals still require separate grants.
 
 ### Tasks, memory and skills

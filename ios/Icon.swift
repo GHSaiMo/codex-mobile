@@ -37,3 +37,7 @@ if let path = CommandLine.arguments.dropFirst().first {
 try export(icon, to: logo, pixels: 68 * 3)
 let panelLogo = URL(fileURLWithPath: "../host/cmd/cmgateway/modex.png")
 try Data(contentsOf: logo).write(to: panelLogo, options: .atomic)
+let androidLogo = URL(fileURLWithPath: "../android/app/src/main/res/drawable-nodpi/modex.png")
+if FileManager.default.fileExists(atPath: androidLogo.deletingLastPathComponent().path) {
+  try Data(contentsOf: icon).write(to: androidLogo, options: .atomic)
+}

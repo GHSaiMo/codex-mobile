@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.iml
+*.apks
+google-services.json
+output-metadata.json
