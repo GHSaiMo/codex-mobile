@@ -9,8 +9,6 @@ Modex is the Codex companion to [Multigravity](https://github.com/GHSaiMo/antigr
 - [host/cmd/panel](host/cmd/panel) opens the local control page.
 - [ios/CodexMobile](ios/CodexMobile) contains the SwiftUI app, QR scanner, pinned network client and Keychain storage.
 
-Read the [native interface and testing guidelines](AGENTS.md) before changing the client.
-
 ## Shared artwork
 
 The [iPhone app icon](ios/CodexMobile/Assets.xcassets/AppIcon.appiconset/AppIcon.png) is the source for the cloud M. Run `(cd ios && swift Icon.swift)` on macOS to update the iPhone welcome logo, the README image and the copy embedded in the gateway panel. The Mac installer builds its Finder icon from the same app icon. Keep the existing project name, bundle identifiers and pairing scheme compatible with earlier installations.
