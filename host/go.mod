@@ -10,4 +10,5 @@ require (
 require (
 	github.com/pelletier/go-toml/v2 v2.4.1
 	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/sys v0.50.0
 )

@@ -22,9 +22,10 @@ Imagine you asked Codex to investigate a failing test and stepped away from your
 | --- | --- |
 | iPhone | Native SwiftUI app for iOS 17+. Build and sign with Xcode. The interface is in Simplified Chinese. |
 | Mac | Go gateway and a compatible, signed-in Codex desktop inside `/Applications/ChatGPT.app` |
-| Connection | Both devices on the same trusted private IPv4 subnet. Keep the Mac awake and the desktop open. |
+| Windows (experimental) | Windows 11 x64 and the official `OpenAI.Codex` package. Follow the [Windows gateway guide](docs/WINDOWS.md). |
+| Connection | Both devices on the same trusted private IPv4 subnet for pairing. Keep the host awake and the desktop open. |
 
-Modex is an independent, experimental project. It has no affiliation with OpenAI. The repository retains the name `codex-mobile`. This build supports iPhone and macOS on a LAN. Android, other desktop hosts and internet relays are outside its current scope.
+Modex is an independent, experimental project. It has no affiliation with OpenAI. The repository retains the name `codex-mobile`. The Mac host supports LAN and Tailscale subnet routing. The Windows preview supports a one-time shared launch. Android and internet relays are outside the current scope.
 
 ## What you can do
 

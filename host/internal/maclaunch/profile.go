@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -42,11 +43,11 @@ func fromDesktop(parent int, lookup func(int) (int, string)) bool {
 	if parent <= 1 {
 		return false
 	}
-	next, path := lookup(parent)
-	if path == GUI {
+	next, image := lookup(parent)
+	if image == GUI {
 		return true
 	}
-	if next <= 1 || !strings.HasPrefix(path, framework) || filepath.Clean(path) != path || !strings.Contains(path, "/Helpers/") || !strings.Contains(path, ".app/Contents/MacOS/") {
+	if next <= 1 || !strings.HasPrefix(image, framework) || path.Clean(image) != image || !strings.Contains(image, "/Helpers/") || !strings.Contains(image, ".app/Contents/MacOS/") {
 		return false
 	}
 	_, owner := lookup(next)

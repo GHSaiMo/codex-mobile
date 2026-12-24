@@ -84,7 +84,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## golang.org/x/net
+## golang.org/x/net and golang.org/x/sys
 
 ```text
 Copyright 2009 The Go Authors.

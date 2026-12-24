@@ -1,0 +1,204 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"codex-mobile/host/internal/winlaunch"
+)
+
+func TestWindowsDocumentPaths(t *testing.T) {
+	const root = `D:\My Docs`
+	const ref = "D:/My Docs/图.png"
+	for _, text := range []string{
+		"[图](file:///D:/My%20Docs/图.png)",
+		"[图](<D:/My Docs/图.png>)",
+		`[图](<D:\My Docs\图.png>)`,
+	} {
+		if !linkedDocument(text, ref) || !matchesReference(ref, root, "图.png") {
+			t.Errorf("unable to match %s", text)
+		}
+	}
+	for _, path := range []string{"D:note.md", "//host/share/a.md", "C:/dir/../a.md", "D:/My Docs/图.png:other"} {
+		if validReference(path) {
+			t.Errorf("accepted invalid reference %q", path)
+		}
+	}
+	if matchesReference(ref, `C:\My Docs`, "图.png") || hostContains(root, `D:\My Docs Extra`) {
+		t.Fatal("crossed a project root")
+	}
+}
+
+// Use the installed App Server but keep all turns in a disposable CODEX_HOME.
+// Hold the local response open until the other client interrupts the turn.
+func serveWindowsFixture(t *testing.T, home string) {
+	t.Helper()
+	stop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		emit := func(kind, fields string) {
+			fmt.Fprintf(w, "event: %s\ndata: {\"type\":%q,%s}\n\n", kind, kind, fields)
+		}
+		emit("response.created", `"response":{"id":"resp_local","status":"in_progress"}`)
+		emit("response.output_item.added", `"output_index":0,"item":{"id":"local","type":"message","role":"assistant","content":[]}`)
+		emit("response.content_part.added", `"output_index":0,"content_index":0,"item_id":"local","part":{"type":"output_text","text":"","annotations":[]}`)
+		emit("response.output_text.delta", `"output_index":0,"content_index":0,"item_id":"local","delta":"WIN_OK"`)
+		w.(http.Flusher).Flush()
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(stop); server.Close() })
+	config := fmt.Sprintf(`model = "gpt-5.5"
+model_provider = "modex_test"
+check_for_update_on_startup = false
+[analytics]
+enabled = false
+[model_providers.modex_test]
+name = "Local test"
+base_url = "%s/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+`, server.URL)
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstalledWindowsBackend(t *testing.T) {
+	if os.Getenv("MODEX_WINDOWS_INTEGRATION") != "1" {
+		t.Skip("requires OpenAI.Codex")
+	}
+	gui, e := winlaunch.Find()
+	if e != nil {
+		t.Fatal(e)
+	}
+	home, e := os.MkdirTemp("", "md-")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer os.RemoveAll(home)
+	serveWindowsFixture(t, home)
+	dir := filepath.Join(home, "gw")
+	if err := prepareGateway(dir); err != nil {
+		t.Fatal(err)
+	}
+	run := filepath.Join(dir, "run", "run-test")
+	if err := winlaunch.CreatePrivate(run, false); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(run, "rpc.sock")
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, winlaunch.CLI(gui), "app-server", "--listen", "unix://"+sock)
+	cmd.Dir = home
+	cmd.Env = append(os.Environ(), "CODEX_HOME="+home)
+	if e = cmd.Start(); e != nil {
+		t.Fatal(e)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	for i := 0; i < 100; i++ {
+		if private(sock, os.ModeSocket) {
+			break
+		}
+		time.Sleep(75 * time.Millisecond)
+	}
+	if _, e := privateSocket(sock); e != nil {
+		t.Fatal(e)
+	}
+	a, e := dial(sock)
+	if e != nil {
+		t.Fatal("first", e)
+	}
+	defer a.ws.Close()
+	b, e := dial(sock)
+	if e != nil {
+		t.Fatal("second", e)
+	}
+	defer b.ws.Close()
+	if a.pid != b.pid || a.pid != cmd.Process.Pid {
+		t.Fatal("server changed")
+	}
+	t.Log("two clients verified the same backend PID")
+	var projects struct{ Data []projectRecord }
+	if e = a.call("project/list", wire{"limit": 80}, &projects); e != nil {
+		t.Fatal("project/list", e)
+	}
+	if _, e = b.browse("", "", false, projects.Data); e != nil {
+		t.Fatal("thread/list", e)
+	}
+	ov := (&gateway{dir: dir}).overview()
+	if !ov.Connected || ov.pid != a.pid || ov.desktop {
+		t.Fatal("headless discovery or GUI classification")
+	}
+	t.Log("project/list, thread/list and headless discovery passed")
+	var start struct {
+		Thread        struct{ ID string }
+		ModelProvider string
+	}
+	if err := a.call("thread/start", wire{"cwd": home, "sandbox": "read-only", "modelProvider": "modex_test"}, &start); err != nil ||
+		start.Thread.ID == "" || start.ModelProvider != "modex_test" {
+		t.Fatal("isolated thread/start", err)
+	}
+	tid := start.Thread.ID
+	var started struct{ Turn rawTurn }
+	input := []wire{{"type": "text", "text": "Local integration test"}}
+	if err := a.call("turn/start", wire{"threadId": tid, "input": input}, &started); err != nil || started.Turn.ID == "" {
+		t.Fatal("turn/start", err)
+	}
+	id := started.Turn.ID
+	wait := func(method string) notification {
+		t.Helper()
+		a.ws.SetReadDeadline(time.Now().Add(12 * time.Second))
+		for {
+			var n notification
+			if err := a.ws.ReadJSON(&n); err != nil {
+				t.Fatal(method, err)
+			}
+			if n.Params.ThreadID != tid {
+				continue
+			}
+			if n.Method == method {
+				return n
+			}
+			if n.Method == "turn/completed" {
+				t.Fatal("turn ended early", n.Params.Turn.Status)
+			}
+		}
+	}
+	if n := wait("item/agentMessage/delta"); n.Params.TurnID != id || n.Params.Delta != "WIN_OK" {
+		t.Fatal("stream identity or text mismatch")
+	}
+	if _, err := b.resumeSettings(tid); err != nil {
+		t.Fatal("second client resume", err)
+	}
+	var page struct{ Data []rawTurn }
+	if err := b.call("thread/turns/list", wire{"threadId": tid, "limit": 1, "itemsView": "full", "sortDirection": "desc"}, &page); err != nil ||
+		len(page.Data) != 1 || page.Data[0].ID != id || page.Data[0].Status != "inProgress" {
+		t.Fatal("second client did not see the running turn", err)
+	}
+	var steered struct{ TurnID string }
+	if err := b.call("turn/steer", wire{"threadId": tid, "expectedTurnId": id, "input": input}, &steered); err != nil || steered.TurnID != id {
+		t.Fatal("turn/steer", err)
+	}
+	if err := b.call("turn/interrupt", wire{"threadId": tid, "turnId": id}, nil); err != nil {
+		t.Fatal("turn/interrupt", err)
+	}
+	if n := wait("turn/completed"); n.Params.Turn.ID != id || n.Params.Turn.Status != "interrupted" {
+		t.Fatal("original client did not observe the interrupt")
+	}
+	t.Log("streaming, resume, steer and interrupt matched the original thread and turn")
+}

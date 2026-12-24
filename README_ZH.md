@@ -22,9 +22,10 @@
 | --- | --- |
 | iPhone 客户端 | 原生 SwiftUI，支持 iOS 17 及以上。使用 Xcode 编译和签名，界面为简体中文。 |
 | Mac 主机端 | Go 网关，以及已登录 Codex 的兼容桌面应用 `/Applications/ChatGPT.app` |
-| 连接环境 | 两台设备位于同一可信私网 IPv4 子网。使用期间请保持 Mac 唤醒、桌面应用运行。 |
+| Windows 主机端（实验性） | Windows 11 x64 和官方 `OpenAI.Codex` 安装包，参见 [Windows 安装指南](docs/WINDOWS.md) |
+| 连接环境 | 首次配对时，两台设备位于同一可信私网 IPv4 子网。使用期间请保持电脑唤醒、桌面应用运行。 |
 
-Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓库沿用 `codex-mobile` 这一名称。当前支持 iPhone 在局域网内连接 Mac，暂未提供 Android 客户端、其他桌面主机端或公网中继。
+Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓库沿用 `codex-mobile` 这一名称。Mac 支持局域网和 Tailscale 子网路由。Windows 预览版支持单次启动共享桌面。暂未提供 Android 客户端或公网中继。
 
 ## 能做什么
 

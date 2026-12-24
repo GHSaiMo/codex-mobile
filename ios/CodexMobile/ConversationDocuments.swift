@@ -49,11 +49,23 @@ struct DocumentReference: Identifiable, Hashable {
     case nil, "file", "sandbox":
       guard (c.host ?? "").isEmpty, c.query == nil else { return nil }
       raw = c.path
+    case let drive? where drive.utf8.count == 1:
+      // Foundation parses a Windows drive letter as the URL scheme.
+      guard c.host == nil, c.query == nil, let letter = c.scheme,
+        c.path.hasPrefix("/") || c.path.hasPrefix("\\")
+      else { return nil }
+      raw = letter + ":" + c.path
     default: return nil
     }
     if raw.hasPrefix("./") { raw.removeFirst(2) }
+    var pathPart = raw[...]
+    if raw.range(of: #"^/?[A-Za-z]:[/\\]"#, options: .regularExpression) != nil {
+      if raw.hasPrefix("/") { raw.removeFirst() }
+      raw = raw.replacingOccurrences(of: "\\", with: "/")
+      pathPart = raw.dropFirst(2)
+    }
     guard !raw.isEmpty, raw.utf8.count <= 1024, !raw.hasSuffix("/"),
-      !raw.contains("\\"), !raw.contains(":"), !raw.contains("//"),
+      !raw.contains("\\"), !pathPart.contains(":"), !raw.contains("//"),
       !raw.split(separator: "/").contains(where: { $0.hasPrefix(".") }),
       raw.rangeOfCharacter(from: .controlCharacters) == nil,
       !(raw as NSString).pathExtension.isEmpty
