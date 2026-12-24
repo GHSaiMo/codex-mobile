@@ -4,6 +4,8 @@
 
 ## 安卓预览版
 
+日常安装请用 [GitHub Release 中已签名的 APK](https://github.com/GHSaiMo/codex-mobile/releases/latest)。应用 ID 为 `page.modex.app`，签名证书的 [SHA-256 指纹](release-cert.sha256)可用 `apksigner verify --print-certs` 核对。正式包和下方的本地预览包可共存，配对资料各自独立。
+
 用安卓手机或平板接着操作电脑上正在运行的 Codex 对话。界面采用原生 Kotlin 和 Jetpack Compose，交互参照兄弟产品 [Multigravity](https://github.com/GHSaiMo/antigravity-mobile)。手机和官方桌面通过同一台电脑上的共享 App Server 操作同一轮任务。界面为简体中文，支持 Android 10 及以上。
 
 ### 在本机构建和安装
@@ -46,6 +48,8 @@ cd android
 完整操作见[使用指南](../docs/GUIDE_ZH.md)。请勿将安装包、签名、主机名、二维码、真实对话和测试截图提交到仓库。
 
 ## Building the Android preview
+
+For normal installation, use the [signed release APK](https://github.com/GHSaiMo/codex-mobile/releases/latest) with application ID `page.modex.app`. Verify its [certificate fingerprint](release-cert.sha256) with `apksigner verify --print-certs`. It can coexist with the local preview build and uses separate pairing data.
 
 Modex uses Kotlin and Jetpack Compose on Android 10 or later. The interface is in Simplified Chinese. Open this directory in Android Studio or install JDK 17, Android SDK Platform 36, Build Tools 36.0.0 and Platform Tools. Set `ANDROID_HOME` or configure `sdk.dir` in a local `android/local.properties` file.
 
