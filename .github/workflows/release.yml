@@ -1,0 +1,133 @@
+name: Release Modex
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/release/**'
+      - 'android/release-cert.sha256'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modex-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 scripts/release/common.py
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check and build Android without signing credentials
+        working-directory: android
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-android
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 2
+
+  ios-and-gateways:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 scripts/release/common.py
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.0'
+          cache-dependency-path: host/go.sum
+      - name: Test gateway and vet both operating systems
+        working-directory: host
+        run: |
+          go test -race ./...
+          go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+      - name: Build unsigned iPhone IPA and three prebuilt gateway archives
+        run: python3 scripts/release/build.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ios-and-gateways
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 2
+
+  sign:
+    if: github.ref_type == 'tag' && github.repository == 'GHSaiMo/codex-mobile'
+    needs: [android, ios-and-gateways]
+    environment: android-release
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # No checkout or Gradle in this job. Only the signing step sees the environment secrets.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-android
+          path: input
+      - name: Sign Android release APK
+        shell: bash
+        env:
+          MODEX_KEYSTORE_BASE64: ${{ secrets.MODEX_KEYSTORE_BASE64 }}
+          MODEX_KEYSTORE_PASSWORD: ${{ secrets.MODEX_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${MODEX_KEYSTORE_BASE64:?}" "${MODEX_KEYSTORE_PASSWORD:?}"
+          store=$(mktemp "$RUNNER_TEMP/modex.XXXXXXXX")
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$MODEX_KEYSTORE_BASE64" | base64 --decode > "$store"
+          unset MODEX_KEYSTORE_BASE64
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$store" --ks-key-alias modex-release --ks-pass env:MODEX_KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out "Modex-$GITHUB_REF_NAME.apk" input/app-release-unsigned.apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-android
+          path: Modex-*.apk
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    if: github.ref_type == 'tag' && github.repository == 'GHSaiMo/codex-mobile'
+    needs: sign
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-android
+          path: dist/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ios-and-gateways
+          path: dist/release
+      - name: Verify all packages, check remote draft and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/publish.py

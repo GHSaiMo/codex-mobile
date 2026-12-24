@@ -18,6 +18,8 @@ The [iPhone app icon](ios/CodexMobile/Assets.xcassets/AppIcon.appiconset/AppIcon
 
 ## Local checks
 
+For release packaging, signing and tagged builds, see the [release checklist](docs/RELEASING.md).
+
 From the repo root on macOS, run
 
 ```sh

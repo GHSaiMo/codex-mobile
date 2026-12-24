@@ -3,24 +3,32 @@
 param([switch]$NoStart, [switch]$BuildOnly, [switch]$NoOpen)
 
 $ErrorActionPreference = 'Stop'
+# The release packager flips only this flag. A checkout always builds from source.
+$prebuilt = $false
 $package = @(Get-AppxPackage -Name OpenAI.Codex |
     Where-Object { $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' -and $_.Status -eq 'Ok' })
 if ($package.Count -ne 1 -or !(Test-Path -LiteralPath (Join-Path $package[0].InstallLocation 'app\resources\codex.exe'))) {
     throw 'Install the official OpenAI.Codex desktop package for this user first.'
 }
-if ((& go env GOOS) -ne 'windows') { throw 'A Windows Go toolchain is required.' }
+if (!$prebuilt -and ((& go env GOOS) -ne 'windows')) { throw 'A Windows Go toolchain is required.' }
 $bin = Join-Path $HOME '.codex-mobile\bin'
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('modex-build-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $stage | Out-Null
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $exe = Join-Path $stage 'cmgateway.exe'
-    & go build -trimpath -o $exe ./cmd/cmgateway
-    if ($LASTEXITCODE) { throw 'Gateway build failed.' }
-    & go build -trimpath -o (Join-Path $stage 'cm-desktop.exe') ./cmd/desktop
-    if ($LASTEXITCODE) { throw 'Adapter build failed.' }
-    & go build -trimpath -ldflags '-H=windowsgui' -o (Join-Path $stage 'modex-agent.exe') ./cmd/modex-agent
-    if ($LASTEXITCODE) { throw 'Login agent build failed.' }
+    if ($prebuilt) {
+        foreach ($name in @('cmgateway.exe','cm-desktop.exe','modex-agent.exe')) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $stage
+        }
+    } else {
+        & go build -trimpath -o $exe ./cmd/cmgateway
+        if ($LASTEXITCODE) { throw 'Gateway build failed.' }
+        & go build -trimpath -o (Join-Path $stage 'cm-desktop.exe') ./cmd/desktop
+        if ($LASTEXITCODE) { throw 'Adapter build failed.' }
+        & go build -trimpath -ldflags '-H=windowsgui' -o (Join-Path $stage 'modex-agent.exe') ./cmd/modex-agent
+        if ($LASTEXITCODE) { throw 'Login agent build failed.' }
+    }
     if ($BuildOnly) { Write-Output 'Windows build passed.'; return }
 
     if (!$NoStart -and [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Use -NoStart for a noninteractive install.' }

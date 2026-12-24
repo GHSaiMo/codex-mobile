@@ -1,0 +1,151 @@
+---
+name: modex-setup
+description: Install, verify, pair, upgrade or stop Modex Gateway for the official Codex desktop on macOS or Windows 11 x64. Use the GitHub release, check SHA-256, run at user sign-in and open pairing locally.
+---
+
+# Modex Gateway · AI installation guide
+
+Modex is the independent, MIT-licensed sister project of [Multigravity](https://multigravity.app/). The native iPhone and Android apps control the user's local Codex desktop through its shared App Server. This guide installs the **computer gateway**. It does not install Codex or the phone app.
+
+> 请阅读 https://github.com/GHSaiMo/codex-mobile/releases/download/@TAG@/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。
+
+> Read https://github.com/GHSaiMo/codex-mobile/releases/download/@TAG@/install.md and install Modex Gateway on this computer. Start it at sign-in, verify the shared Codex desktop connection, then show the pairing QR code locally.
+
+Use a coding agent with local terminal access on the computer running Codex. Reply in the user's language. Carry out the requested steps yourself. Never ask the user to install Go or paste shell commands. If the user only asks for information, explain the process without installing anything.
+
+## 1. Check the current desktop first
+
+- Use the signed-in desktop user's ordinary session. No administrator elevation, `sudo`, SSH service session, WSL, container or cloud workspace. Never install on a different computer by default.
+- **Mac** requires a compatible signed-in `/Applications/ChatGPT.app` containing the bundled Codex CLI. Support Apple silicon and Intel only where that CLI is present.
+- **Windows 11 x64 preview** requires the official `OpenAI.Codex` package for this user. Check `Get-AppxPackage -Name OpenAI.Codex`. WSL projects and Windows Tailscale routing are unverified. Start with a trusted private IPv4 LAN. This release has no Linux or Windows ARM gateway.
+- If Codex needs sign-in, let the user do it in the official desktop. Never read login stores, credentials, pairing records or the local panel URL. Never change firewall rules, expose TCP 47357 to the internet, grant device permissions or approve tools as part of setup.
+- Look for `~/.codex-mobile/bin/cmgateway` (Windows adds `.exe`), the Mac symlink `~/.local/bin/modex`, and any existing Modex installation. **If installed, go to step 3 first.** Reuse a healthy service. Do not overwrite a different installation, replace a running binary, reset opt-outs or clear user data. If another service owns TCP 47357, stop and report the conflict.
+- A fresh install registers a per-user background gateway and configures default sharing via `CODEX_CLI_PATH`. On macOS this affects the graphical login. On Windows it affects the current user's environment and future processes. Keep custom CLI, WebSocket or daemon settings. Do not edit the official app, login credentials or shell profiles.
+
+## 2. Install from the official GitHub Release
+
+[Modex Gateway @TAG@](https://github.com/GHSaiMo/codex-mobile/releases/tag/@TAG@) uses source commit `@COMMIT@`. Use the matching prebuilt asset and `checksums.txt` from this tag. The following commands pin the manifest SHA-256 and verify the archive before extracting it. Run **only one** block. macOS binaries are ad-hoc signed. Windows binaries are unsigned. Respect platform security and script policy. On any failure stop before proceeding. Do not use mirrors, execute network responses directly, remove quarantine, weaken policy or silently switch to a source build.
+
+### macOS · Terminal (bash)
+
+```bash
+/bin/bash <<'MODEX'
+set -euo pipefail
+umask 077
+[[ $(uname -s) == Darwin && $(id -u) != 0 ]]
+test -x /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
+if [[ $(/usr/sbin/sysctl -in hw.optional.arm64 2>/dev/null || true) == 1 ]]; then
+  file=modex-darwin-arm64.tar.gz
+elif [[ $(uname -m) == x86_64 ]]; then
+  file=modex-darwin-amd64.tar.gz
+else
+  echo 'Unsupported Mac architecture' >&2; exit 1
+fi
+base=https://github.com/GHSaiMo/codex-mobile/releases/download/@TAG@
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+fetch() { /usr/bin/curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 "$base/$1" -o "$1"; }
+fetch checksums.txt
+echo '@MANIFEST@  checksums.txt' | /usr/bin/shasum -a 256 -c -
+expected=$(awk -v f="$file" '$2==f {print $1}' checksums.txt)
+[[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+fetch "$file"
+echo "$expected  $file" | /usr/bin/shasum -a 256 -c -
+mkdir pkg
+/usr/bin/tar -xzf "$file" -C pkg
+/bin/bash pkg/install.sh
+MODEX
+```
+
+The LaunchAgent is `local.codexmobile.gateway`. The panel launcher is `~/Applications/Modex Gateway.app`. The CLI symlink points to the gateway in `~/.codex-mobile/bin`.
+
+### Windows 11 x64 · Windows PowerShell 5.1
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Use the logged-in desktop.' }
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($arch -ne 'AMD64' -or [Environment]::OSVersion.Version.Build -lt 22000) { throw 'Windows 11 x64 required.' }
+    if (!(Get-AppxPackage -Name OpenAI.Codex)) { throw 'Official Codex desktop missing.' }
+    $base = 'https://github.com/GHSaiMo/codex-mobile/releases/download/@TAG@'
+    $file = 'modex-windows-amd64.zip'
+    $work = Join-Path ([IO.Path]::GetTempPath()) ('modex-' + [guid]::NewGuid())
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+        $sums = Join-Path $work 'checksums.txt'
+        $zip = Join-Path $work $file
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/checksums.txt" -OutFile $sums
+        if ((Get-FileHash -LiteralPath $sums -Algorithm SHA256).Hash -ne '@MANIFEST@') { throw 'Unexpected checksum manifest.' }
+        $entry = @(Get-Content -LiteralPath $sums | Where-Object { $_ -cmatch '^[0-9a-f]{64}  modex-windows-amd64\.zip$' })
+        if ($entry.Count -ne 1) { throw 'Missing or duplicate Windows checksum.' }
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile $zip
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $entry[0].Substring(0,64)) { throw 'Gateway checksum mismatch.' }
+        $pkg = Join-Path $work 'pkg'
+        Expand-Archive -LiteralPath $zip -DestinationPath $pkg
+        & (Join-Path $pkg 'install.ps1') -NoOpen
+        if ($LASTEXITCODE) { throw 'Gateway setup failed. Check existing state before retrying.' }
+    } finally {
+        Remove-Item -LiteralPath $work -Recurse -Force
+    }
+}
+```
+
+The per-user login item `Modex Gateway` runs `modex-agent.exe`. It supervises a single gateway. If script execution is blocked, stop and report the policy. Do not change it.
+
+## 3. Verify the service and shared desktop separately
+
+Mac
+
+```bash
+launchctl print "gui/$(id -u)/local.codexmobile.gateway" | grep -E '^[[:space:]](state|pid) ='
+"$HOME/.local/bin/modex" status
+if LC_ALL=C /usr/bin/grep -aqF 'sharedDesktop=%t' "$HOME/.codex-mobile/bin/cmgateway"; then
+  "$HOME/.codex-mobile/bin/cmgateway" diagnose
+else
+  echo 'Older gateway. Check Codex service in the local panel.'
+  "$HOME/.local/bin/modex" open
+fi
+```
+
+Windows
+
+```powershell
+$bin = Join-Path $HOME '.codex-mobile\bin'
+& "$bin\modex.exe" status
+& "$bin\cmgateway.exe" diagnose
+Get-Process -Name modex-agent,cmgateway -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and (Split-Path -Parent $_.Path) -eq $bin } |
+    Select-Object ProcessName,Id
+```
+
+- Check the running LaunchAgent on Mac or `loginRegistered=true` and the running supervisor and gateway on Windows. An existing installation might have intentionally disabled login or sharing. Ask before changing those choices. To start an enabled but stopped service, use `launchctl kickstart "gui/$(id -u)/local.codexmobile.gateway"` or `& "$bin\start-windows.ps1" -NoOpen` in the user's desktop session.
+- Older Mac builds can treat unknown arguments as a request to start a second gateway. Keep the check above. If diagnostics are unavailable, ask the user to verify **已连接**, **共享桌面** and an App Server PID in **Codex 服务**. Never read the private page into the chat.
+- `modex status` describes launch settings. For builds with diagnostics, only report a connected shared desktop if `diagnose` shows **`connected=true`, `sharedDesktop=true`, `accountReady=true` and a positive `pid`**. An empty chat list is valid. This check does not prove phone pairing or same-turn control. Do not send test messages.
+- If the desktop is closed, ask the user to open it normally. If an already running private desktop needs a restart, **leave it running**. Ask the user to finish active turns, resolve pending approvals and save drafts, then fully quit ChatGPT once (Mac ⌘Q, Windows File → Quit / Ctrl+Q) and reopen it. Closing the window alone may keep the process alive. Never kill Codex, sign out, restart the computer or disconnect a VPN.
+- If you are running inside that desktop, give the user this resume instruction before they quit. “Reopen this chat and ask me to continue Modex setup from step 3 of https://github.com/GHSaiMo/codex-mobile/releases/download/@TAG@/install.md without reinstalling.” Recheck readiness after startup. If still private, inspect the panel's **Codex 服务** status and offer **单次启动共享桌面** when custom settings conflict. If `accountReady=false`, wait for the user to sign in. Never call installation complete solely because the installer exited successfully.
+
+## 4. Show a QR code only on the computer
+
+When pairing was requested, the desktop is ready and the user has their phone ready, run the matching command **once**. It opens the local browser panel. Suppress terminal output so QR data stays out of the agent transcript.
+
+- Mac — `"$HOME/.local/bin/modex" >/dev/null`
+- Windows — `& "$HOME\.codex-mobile\bin\modex.exe" | Out-Null`
+
+To reopen the panel without renewing the code, use `modex open` (Windows uses the same full executable path with `open`). Never print `modex link`, capture a screenshot of the panel or send a QR image, token or admin URL through chat. The invitation expires after one use or five minutes. If it expires, the user can generate a new code in the panel.
+
+On the same trusted private IPv4 network, open Modex on iPhone or Android and scan the QR. Confirm the device appears under **已配对设备**. A new device starts at **仅概览** (overview only). Let the user grant access to a particular conversation or all conversations in the panel. Keep existing permissions unchanged.
+
+If the phone cannot connect, check iOS Local Network permission, Wi-Fi isolation and whether the host's firewall blocks the gateway. Do not open a public port. Mac hosts can also use a Tailscale subnet route after LAN pairing. See [network and access](https://modex.page/guide.html) · [中文指南](https://modex.page/zh-guide.html).
+
+For Android 10+ use the signed [Modex APK](https://github.com/GHSaiMo/codex-mobile/releases/download/@TAG@/Modex-@TAG@.apk). The [iOS 17+ IPA](https://github.com/GHSaiMo/codex-mobile/releases/download/@TAG@/Modex-@TAG@-unsigned.ipa) is unsigned and requires signing before installation. Users can also [build with Xcode](https://github.com/GHSaiMo/codex-mobile/tree/@TAG@#readme). Preserve existing pairing and local signing settings.
+
+Report the gateway state, sign-in registration, shared desktop readiness, and whether the user confirmed pairing. Distinguish pending user actions from verified results. Keep secrets and chat content out of the report.
+
+## 5. Maintenance only when requested
+
+- For upgrades, check the [official releases](https://github.com/GHSaiMo/codex-mobile/releases) and use the guide matching the target tag. Never apply these hashes to another tag or downgrade an unknown installation. Wait for the user to finish work and close the desktop before replacing files. On Windows, stop the current gateway using `& "$HOME\.codex-mobile\bin\start-windows.ps1" -Stop` first. Preserve `~/.codex-mobile` and existing pairings. After a failure inspect the current state before any retry.
+- To disable shared launch on Mac, run `"$HOME/.codex-mobile/bin/cmgateway" shared-launch disable`. To also stop automatic startup, run `launchctl disable "gui/$(id -u)/local.codexmobile.gateway"` then `launchctl bootout "gui/$(id -u)/local.codexmobile.gateway"`. A disabled LaunchAgent must be explicitly enabled again before a future bootstrap.
+- On Windows, after normal desktop exit, run `& "$bin\cmgateway.exe" shared-launch disable`, then `& "$bin\cmgateway.exe" login disable`, then `& "$bin\start-windows.ps1" -Stop`. See the [Windows guide](https://github.com/GHSaiMo/codex-mobile/blob/@TAG@/docs/WINDOWS.md). Never delete state, certificates or device permissions as a side effect.

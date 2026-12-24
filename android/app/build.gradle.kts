@@ -10,8 +10,8 @@ android {
         applicationId = "page.modex.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.2.1"
+        versionCode = 8
+        versionName = "0.3.0"
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug" }

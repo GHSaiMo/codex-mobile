@@ -20,8 +20,8 @@ Imagine you asked Codex to investigate a failing test and stepped away from your
 
 | Current build | What you need |
 | --- | --- |
-| iPhone | Native SwiftUI app for iOS 17+. Build and sign with Xcode. The interface is in Simplified Chinese. |
-| [Android preview](android/README.md) | Native Kotlin and Jetpack Compose for Android 10+ phones and tablets. Build with JDK 17 and Android SDK 36. Simplified Chinese interface. |
+| iPhone | Native SwiftUI app for iOS 17+. Sign the unsigned IPA before installation or build with Xcode. Simplified Chinese interface. |
+| [Android](android/README.md) | Native Kotlin and Jetpack Compose app for Android 10+ phones and tablets. Install the signed APK. Simplified Chinese interface. |
 | Mac | Go gateway and a compatible, signed-in Codex desktop inside `/Applications/ChatGPT.app` |
 | Windows (experimental) | Windows 11 x64 and the official `OpenAI.Codex` package. Follow the [Windows gateway guide](docs/WINDOWS.md). |
 | Connection | Both devices on the same trusted private IPv4 subnet for pairing. Keep the host awake and the desktop open. |
@@ -43,9 +43,17 @@ Some features depend on your desktop build and require separate permission on th
 
 ## Quick start
 
+### Download the apps
+
+[Latest release](https://github.com/GHSaiMo/codex-mobile/releases/latest) · [SHA-256 checksums](https://github.com/GHSaiMo/codex-mobile/releases/latest/download/checksums.txt)
+
+- **Android** · Install `Modex-vX.Y.Z.apk`. It uses the permanent release signature and installs alongside the local `.preview` build. Pair it separately on first use.
+- **iPhone** · Download `Modex-vX.Y.Z-unsigned.ipa` and sign it for your device before installing. You can also [build with Xcode](#iphone).
+- **Computer** · The same release includes prebuilt gateways for Apple silicon, Intel Macs and Windows 11 x64. Verify the matching file against `checksums.txt` before installation.
+
 ### Recommended gateway setup with AI
 
-For macOS and Windows 11 x64 (preview). Sign in to the official Codex desktop first. The installer sets up the computer. [Build the Android preview](android/README.md) with Gradle, or use Xcode on a Mac for iPhone.
+For macOS and Windows 11 x64 (preview). Sign in to the official Codex desktop first. The installer sets up the computer.
 
 On the computer running Codex, send this to an AI agent with local terminal access, such as Codex, Claude Code or Antigravity.
 
@@ -55,7 +63,7 @@ The agent downloads the matching gateway from GitHub Releases, checks SHA-256, s
 
 If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on your phone. It works once within five minutes. New devices start with overview access. Choose conversation access on the computer under 已配对设备.
 
-[install.md](https://modex.page/install.md) · [GitHub Releases](https://github.com/GHSaiMo/codex-mobile/releases/tag/v0.2.1)
+[install.md](https://modex.page/install.md) · [Versioned installation guide](https://github.com/GHSaiMo/codex-mobile/releases/latest/download/install.md)
 
 ## Manual source installation on Mac
 

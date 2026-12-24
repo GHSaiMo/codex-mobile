@@ -1,8 +1,10 @@
 #!/bin/bash
-# Build the three Go binaries, then install under the current macOS login.
+# Install under the current macOS login.
 # No sudo or edits to ChatGPT.app. Set CODEX_CLI_PATH only in this GUI login.
 set -euo pipefail
 cd "$(dirname "$0")"
+# The release packager flips only this flag. A checkout always builds from source.
+prebuilt=false
 [[ "$(uname -s)" == "Darwin" && "$(id -u)" != 0 ]] || { echo "Run as the macOS desktop user." >&2; exit 1; }
 [[ -x /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex ]] || {
   echo "Bundled Codex CLI missing. Check the installed ChatGPT.app version." >&2; exit 1;
@@ -39,6 +41,7 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp macos/Info.plist "$bundle/Contents/"
 # Package the same cloud M used by the iPhone app for Finder and Spotlight.
 icon="../ios/CodexMobile/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+if $prebuilt; then icon="./AppIcon.png"; fi
 icons="$stage/Modex.iconset"
 mkdir "$icons"
 for size in 16 32 128 256 512; do
@@ -50,10 +53,16 @@ cp "macos/$label.plist" "$stage/service.plist"
 plutil -replace ProgramArguments.0 -string "$base/bin/cmgateway" "$stage/service.plist"
 plutil -replace EnvironmentVariables.HOME -string "$HOME" "$stage/service.plist"
 plutil -lint "$stage/service.plist" "$bundle/Contents/Info.plist"
-go test ./...
-go build -trimpath -o "$stage/cmgateway" ./cmd/cmgateway
-go build -trimpath -o "$stage/cm-desktop" ./cmd/desktop
-go build -trimpath -o "$bundle/Contents/MacOS/CodexMobileGateway" ./cmd/panel
+if $prebuilt; then
+  cp -p ./cmgateway "$stage/cmgateway"
+  cp -p ./cm-desktop "$stage/cm-desktop"
+  cp -p ./CodexMobileGateway "$bundle/Contents/MacOS/CodexMobileGateway"
+else
+  go test ./...
+  go build -trimpath -o "$stage/cmgateway" ./cmd/cmgateway
+  go build -trimpath -o "$stage/cm-desktop" ./cmd/desktop
+  go build -trimpath -o "$bundle/Contents/MacOS/CodexMobileGateway" ./cmd/panel
+fi
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 mv "$stage/cmgateway" "$base/bin/cmgateway"
