@@ -18,6 +18,9 @@ import (
 )
 
 const windowsHost = false
+
+func pruneDesktopRuns(string) {}
+
 const restartHint = "。检测到运行中的桌面，若启动完成后仍未连接，请在任务结束后用 ⌘Q 完全退出并重开。"
 const unconfirmedBackend = "已连接默认 daemon，尚未确认桌面是否使用它"
 
@@ -165,5 +168,6 @@ func windowsCommand(string, string) error { return os.ErrInvalid }
 func standalonePath(home string) string {
 	return filepath.Join(home, "Library", "Application Support", "Codex Mobile", "Conversations")
 }
-func createChatBase(base string) error   { return os.MkdirAll(base, 0700) }
-func lanInterface(it net.Interface) bool { return strings.HasPrefix(it.Name, "en") }
+func createChatDirectory(base string) (string, error) { return os.MkdirTemp(base, "chat-") }
+func createChatBase(base string) error                { return os.MkdirAll(base, 0700) }
+func lanInterface(it net.Interface) bool              { return strings.HasPrefix(it.Name, "en") }

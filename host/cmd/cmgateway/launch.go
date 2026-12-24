@@ -6,10 +6,11 @@ import (
 )
 
 type launchReport struct {
-	Enabled bool
-	Active  bool
-	Ready   bool
-	Message string
+	Enabled      bool
+	Active       bool
+	Ready        bool
+	Message      string
+	LoginMessage string
 }
 
 func (g *gateway) launchCommand(action string) error {

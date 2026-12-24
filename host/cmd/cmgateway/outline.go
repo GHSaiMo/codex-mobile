@@ -21,7 +21,7 @@ func independentDirectory() (string, error) {
 	if err != nil || actual != standalonePath(canonicalIfPresent(home)) {
 		return "", errDenied
 	}
-	return os.MkdirTemp(actual, "chat-")
+	return createChatDirectory(actual)
 }
 func (c *rpc) newThreadArgs(req action) (wire, error) {
 	if req.Kind == "standalone" {

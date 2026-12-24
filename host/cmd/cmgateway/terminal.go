@@ -93,12 +93,17 @@ func runModex(dir string, args []string) error {
 		fmt.Println(usage)
 		return nil
 	case "status":
+		if windowsHost {
+			if err := windowsCommand(dir, "login-status"); err != nil {
+				return err
+			}
+		}
 		return (&gateway{dir: dir}).launchCommand("status")
 	case "", "open", "link":
 	default:
 		return errors.New(usage)
 	}
-	panel, err := localPanel(dir)
+	panel, err := localPanel(stateDir(dir))
 	if err != nil {
 		return err
 	}

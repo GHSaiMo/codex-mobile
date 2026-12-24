@@ -26,6 +26,7 @@ func (g *gateway) watchDesktop(ctx context.Context) {
 	previous := ""
 	retries := 0
 	for {
+		pruneDesktopRuns(g.dir)
 		sockets := socketSet(g.dir)
 		if sockets != previous {
 			g.invalidate()

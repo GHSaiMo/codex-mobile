@@ -144,7 +144,10 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	partial.merge(initial)
 	partial = pendingText{}
 	if stale {
-		fail(w, errDenied)
+		// account/updated can also mean a token refresh. Discard this
+		// snapshot and require a new, fully checked subscription.
+		g.invalidate()
+		fail(w, errDesktopUnavailable)
 		return
 	}
 	c.ws.SetReadDeadline(time.Time{})

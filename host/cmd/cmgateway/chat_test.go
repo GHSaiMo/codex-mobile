@@ -12,7 +12,7 @@ import (
 )
 
 func TestConversationPermissions(t *testing.T) {
-	g := gateway{dir: t.TempDir(), updated: time.Now(), cached: Overview{desktop: true, account: "owner", Chats: []Chat{{ID: "one"}, {ID: "two"}}}}
+	g := gateway{last: make(map[string]lastSync), dir: t.TempDir(), updated: time.Now(), cached: Overview{desktop: true, account: "owner", Chats: []Chat{{ID: "one"}, {ID: "two"}}}}
 	g.issue()
 	tok, id, e := g.pair(g.offer.Code, "phone")
 	if e != nil {
@@ -25,6 +25,9 @@ func TestConversationPermissions(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+tok)
 		w := httptest.NewRecorder()
 		g.mobile(w, r)
+		if want == 503 && w.Body.Len() != 0 {
+			t.Fatal("unavailable desktop leaked data")
+		}
 		if w.Code != want {
 			t.Fatalf("%s: got %d, want %d", path, w.Code, want)
 		}
@@ -41,6 +44,19 @@ func TestConversationPermissions(t *testing.T) {
 	if !scoped.permits("one") || scoped.permits("") || scoped.permits("two") {
 		t.Fatal("thread access scope")
 	}
+	live := g.cached
+	for _, offline := range []Overview{{}, {desktop: true}, {Connected: true, account: "owner"}} {
+		g.cached = offline
+		check("state", 503)
+		check("events?thread=one", 503)
+		check("history?thread=one", 503)
+		check("events?thread=two", 403)
+	}
+	g.cached = live
+	if g.access(id) != scoped {
+		t.Fatal("lost grant on reconnect")
+	}
+	check("state", 200)
 	check("history?thread=two", 403)
 	check("outline?thread=two", 403)
 	if _, err := g.mutate(id, scoped, action{Kind: "standalone", Text: "Hi", RequestID: random(16)}); err != errDenied {

@@ -238,6 +238,12 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a := g.access(id)
+		// An empty scope resets the client navigation stack. A restarting
+		// desktop cannot confirm a grant yet. Withhold all data until it can.
+		if a.Scope != "" && a.Account != "" && (!ov.desktop || ov.account == "") {
+			fail(w, errDesktopUnavailable)
+			return
+		}
 		if ov.desktop && ov.account == a.Account {
 			ov.Scope = a.Scope
 			ov.Review = a.Review

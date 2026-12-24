@@ -25,7 +25,7 @@
 | Windows 主机端（实验性） | Windows 11 x64 和官方 `OpenAI.Codex` 安装包，参见 [Windows 安装指南](docs/WINDOWS.md) |
 | 连接环境 | 首次配对时，两台设备位于同一可信私网 IPv4 子网。使用期间请保持电脑唤醒、桌面应用运行。 |
 
-Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓库沿用 `codex-mobile` 这一名称。Mac 支持局域网和 Tailscale 子网路由。Windows 预览版支持单次启动共享桌面。暂未提供 Android 客户端或公网中继。
+Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓库沿用 `codex-mobile` 这一名称。Mac 支持局域网和 Tailscale 子网路由。Windows 预览版支持登录后常驻、默认共享启动和桌面重开后自动重连。暂未提供 Android 客户端或公网中继。
 
 ## 能做什么
 

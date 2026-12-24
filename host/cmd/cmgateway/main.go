@@ -148,7 +148,7 @@ func main() {
 	}
 	dir := filepath.Join(home, ".codex-mobile")
 	if strings.EqualFold(strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"), "modex") {
-		if err := runModex(stateDir(dir), os.Args[1:]); err != nil {
+		if err := runModex(dir, os.Args[1:]); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -159,6 +159,15 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "diagnose" {
 		ov := (&gateway{dir: dir}).overview()
 		fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t pid=%d projects=%d threads=%d\n", ov.Connected, ov.desktop, ov.account != "", ov.pid, len(ov.Projects), len(ov.Chats))
+		return
+	}
+	if runtime.GOOS == "windows" && len(os.Args) >= 2 && os.Args[1] == "login" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: cmgateway login enable|disable|status")
+		}
+		if err := windowsCommand(dir, "login-"+os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	if runtime.GOOS == "windows" && len(os.Args) == 2 && (os.Args[1] == "prepare" || os.Args[1] == "launch") {
@@ -202,7 +211,7 @@ func main() {
 	if err := save(urlFile, []byte("http://"+local.Addr().String()+"/"+g.admin)); err != nil {
 		log.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(g.dir, "shared-launch")); err == nil {
+	if _, err := os.Stat(filepath.Join(stateDir(g.dir), "shared-launch")); err == nil {
 		report := g.launchProfile("restore")
 		if !report.Ready {
 			log.Print(report.Message)

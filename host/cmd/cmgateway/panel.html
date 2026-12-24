@@ -58,11 +58,12 @@ select,.route input[type=text]{max-width:255px;padding:9px;border-radius:9px;bor
 <small>仅当子网路由器保留手机源地址时需要。手机仍连接主机的局域网地址并使用原配对。清空地址并保存即可关闭。</small>
 </details></div>{{else}}<p>还没有设备。二维码被使用后，此页会自动更新。</p>{{end}}</section>
 <section><div class=row><h2>Codex 服务</h2>{{if .Live}}<strong>已连接 · {{.Count}} 条对话</strong>{{end}}</div><p>{{.Diagnostics}}</p>{{if .Live}}<small>工具数量来自服务清单，每条对话可用的工具取决于自身设置。刷新此页可重新检查。</small>{{end}}<p>{{if .Note}}{{.Note}}{{else}}网关不会强行退出桌面。单次启动会等待原窗口完全退出。{{end}}</p><form method=post>{{if .Waiting}}<button class=alt name=action value=cancel>取消等待</button>{{else}}<button class=alt name=action value=launch>单次启动共享桌面</button>{{end}}</form></section>
-{{if not .Windows}}<section><h2>默认共享启动</h2>
+<section><h2>默认共享启动</h2>
 <p>{{.Launch.Message}}</p>
-<small>登录时恢复当前用户的 CODEX_CLI_PATH。其他新开的应用也会继承此变量。自动模式只为官方 Codex 桌面创建共享连接。此设置不会切换已经运行的桌面。</small>
+{{if .Launch.LoginMessage}}<p>{{.Launch.LoginMessage}}</p>{{end}}
+<small>{{if .Windows}}此设置会持久保存当前 Windows 用户的 CODEX_CLI_PATH。已打开的终端可能仍使用旧环境。{{else}}登录时恢复当前用户的 CODEX_CLI_PATH。{{end}}其他新开的应用也会继承此变量。自动模式只为官方 Codex 桌面创建共享连接。此设置不会切换已经运行的桌面。</small>
 <form method=post>
 {{if not .Launch.Active}}<button name=action value=share-on>{{if .Launch.Enabled}}重新应用{{else}}开启默认共享{{end}}</button>{{end}}
 {{if .Launch.Enabled}}<button name=action value=share-off class=alt>关闭默认共享</button>{{end}}
 </form></section>
-{{end}}</main></body></html>
+</main></body></html>

@@ -1,6 +1,6 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([switch]$NoStart, [switch]$BuildOnly)
+param([switch]$NoStart, [switch]$BuildOnly, [switch]$NoOpen)
 
 $ErrorActionPreference = 'Stop'
 $package = @(Get-AppxPackage -Name OpenAI.Codex |
@@ -19,17 +19,21 @@ try {
     if ($LASTEXITCODE) { throw 'Gateway build failed.' }
     & go build -trimpath -o (Join-Path $stage 'cm-desktop.exe') ./cmd/desktop
     if ($LASTEXITCODE) { throw 'Adapter build failed.' }
+    & go build -trimpath -ldflags '-H=windowsgui' -o (Join-Path $stage 'modex-agent.exe') ./cmd/modex-agent
+    if ($LASTEXITCODE) { throw 'Login agent build failed.' }
     if ($BuildOnly) { Write-Output 'Windows build passed.'; return }
 
+    if (!$NoStart -and [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Use -NoStart for a noninteractive install.' }
     & $exe prepare
     if ($LASTEXITCODE) { throw 'Cannot prepare private storage.' }
-    $busy = @(Get-Process -Name cmgateway,cm-desktop,modex -ErrorAction SilentlyContinue |
+    $busy = @(Get-Process -Name cmgateway,cm-desktop,modex,modex-agent -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and (Split-Path -Parent $_.Path) -eq $bin })
     if ($busy.Count) { throw 'Modex is in use. Finish current work and exit the shared desktop and gateway before updating.' }
 
     Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'modex.exe')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'start-windows.ps1') -Destination $stage
-    foreach ($name in @('cm-desktop.exe','cmgateway.exe','modex.exe','start-windows.ps1')) {
+    $firstAgent = !(Test-Path -LiteralPath (Join-Path $bin 'modex-agent.exe'))
+    foreach ($name in @('modex-agent.exe','cm-desktop.exe','cmgateway.exe','modex.exe','start-windows.ps1')) {
         $dest = Join-Path $bin $name
         if (Test-Path -LiteralPath $dest) {
             $item = Get-Item -LiteralPath $dest -Force
@@ -46,4 +50,15 @@ try {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
 Write-Output "Modex installed under $bin"
-if (!$NoStart) { & (Join-Path $bin 'start-windows.ps1') }
+if ($NoStart) { return }
+$gateway = Join-Path $bin 'cmgateway.exe'
+# Upgrade without reversing a deliberate opt-out.
+if ($firstAgent) {
+    & $gateway login enable
+    if ($LASTEXITCODE) { throw 'Could not register the per-user login agent.' }
+}
+if (!(Test-Path -LiteralPath (Join-Path $HOME '.codex-mobile\state\shared-launch'))) {
+    & $gateway shared-launch enable
+    if ($LASTEXITCODE) { Write-Warning 'Default sharing unavailable. Existing settings preserved. Use one-time launch.' }
+}
+& (Join-Path $bin 'start-windows.ps1') -NoOpen:$NoOpen

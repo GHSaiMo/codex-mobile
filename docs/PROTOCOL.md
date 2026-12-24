@@ -14,9 +14,21 @@ The adapter starts the bundled server and forwards the desktop protocol. The gat
 
 ## macOS startup and rediscovery
 
-The installer creates a per-user preference at `~/.codex-mobile/shared-launch` if missing. The LaunchAgent applies it at startup through `launchctl` in the owning Aqua session. Only `CODEX_CLI_PATH` is set. The explicit one-time launch uses its own child environment. A pre-existing custom CLI or WebSocket setting in the login domain prevents automatic activation. Disable the preference before removing the adapter. The local panel and the `shared-launch` command expose this control only on the Mac.
+The installer creates a per-user preference at `~/.codex-mobile/shared-launch` if missing. The LaunchAgent applies it at startup through `launchctl` in the owning Aqua session. Only `CODEX_CLI_PATH` is set. The explicit one-time launch uses its own child environment. A pre-existing custom CLI or WebSocket setting in the login domain prevents automatic activation. Disable the preference before removing the adapter. The local panel and the `shared-launch` command manage this preference.
 
 For ordinary starts the adapter checks its install directory, opt-in, argument shape and the official desktop parent or Electron helper ancestry before creating a private `run-*/rpc.sock`. This is a routing decision. Peer, account, device and per-thread checks still apply to each connection. A background watcher checks for socket replacement every two seconds, invalidates stale results and retries read-only discovery while the new server initializes. Foreground requests continue to perform discovery on demand. The gateway never forces a desktop restart, resumes a thread during discovery or replays an interrupted operation.
+
+## Windows startup and reconnection
+
+The interactive installer registers `modex-agent.exe` in the current user's `Run` key. A per-user lock prevents duplicate supervisors. The agent starts the gateway, waits for its exit and backs off from one to sixty seconds on failure. It leaves the GUI under the user's control. The local panel reports registration and the current worker's parent separately. OS policies can suppress a registered startup app.
+
+The desktop adapter is selected through the user's `CODEX_CLI_PATH`. New desktop processes inherit it. The adapter checks the installed path, official packaged parent, default App Server arguments and `state\shared-launch`. An explicit one-time launch uses a child-only flag. Other invocations go to the bundled CLI. Removing the preference through the panel disables automatic sharing even in processes that inherited the old path. [Windows installation and rollback](WINDOWS.md) covers the supported package and activation limits.
+
+Windows can terminate the adapter before normal cleanup runs. Each adapter holds an exclusive file lock in its own protected run directory before binding its socket. The gateway only reclaims runs that contain the expected socket and marker and whose lock it can acquire. Older unmarked directories are left untouched.
+
+## Mobile reconnection
+
+For an authorized conversation, a missing desktop or unavailable account identity during startup returns an empty HTTP 503 on the state and conversation reads. A lost connection during a visibility check is also transient. The client can retain the last view and reconnect with the original credentials. Each new stream must pass the peer, account, device and visibility checks before it returns data. A known account mismatch, denied scope or invisible thread prevents access. Revocation remains effective while the desktop is offline. The gateway never replays a send, steer, interrupt or approval. A restored history after desktop exit does not imply a running turn survived.
 
 ## Connection and trust
 

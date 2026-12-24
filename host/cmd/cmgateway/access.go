@@ -112,21 +112,53 @@ func (c *rpc) accountKey() string {
 	return digest([]byte(a.Type + "\x00" + a.Email + "\x00" + a.WorkspaceName + "\x00" + a.ID))
 }
 func (c *rpc) visible(id string) bool {
+	return c.checkVisible(id) == nil
+}
+func (c *rpc) checkVisible(id string) error {
+	if id == "" {
+		return errDenied
+	}
 	var result struct{ Data []struct{ ID string } }
-	return id != "" && c.call("thread/list", map[string]any{"limit": 1, "includedThreadIds": []string{id}, "currentAccountOnly": true, "archived": false}, &result) == nil && len(result.Data) == 1 && result.Data[0].ID == id
+	if c.call("thread/list", map[string]any{"limit": 1, "includedThreadIds": []string{id}, "currentAccountOnly": true, "archived": false}, &result) != nil {
+		return errDesktopUnavailable
+	}
+	if len(result.Data) != 1 || result.Data[0].ID != id {
+		return errDenied
+	}
+	return nil
 }
 func (g *gateway) connected(a access, thread string) (*rpc, error) {
+	if !a.permits(thread) {
+		return nil, errDenied
+	}
 	ov := g.overview()
-	if !a.permits(thread) || !ov.desktop || ov.account != a.Account {
+	if !ov.desktop || ov.account == "" {
+		return nil, errDesktopUnavailable
+	}
+	if ov.account != a.Account {
 		return nil, errDenied
 	}
 	c, err := dial(ov.endpoint)
 	if err != nil {
-		return nil, err
+		g.invalidate()
+		return nil, errDesktopUnavailable
 	}
-	if c.pid != ov.pid || c.accountKey() != a.Account || (thread != "" && !c.visible(thread)) {
+	account := c.accountKey()
+	if c.pid != ov.pid || account == "" {
 		c.ws.Close()
+		g.invalidate()
+		return nil, errDesktopUnavailable
+	}
+	if account != a.Account {
+		c.ws.Close()
+		g.invalidate()
 		return nil, errDenied
+	}
+	if thread != "" {
+		if err := c.checkVisible(thread); err != nil {
+			c.ws.Close()
+			return nil, err
+		}
 	}
 	return c, nil
 }
@@ -147,6 +179,7 @@ func (g *gateway) stamp(id string, r *http.Request) {
 	g.last[id] = lastSync{Time: time.Now(), Tailscale: tailIP(sourceIP(r))}
 }
 
+var errDesktopUnavailable = errors.New("desktop temporarily unavailable")
 var errDenied = errors.New("access denied")
 var errChanged = errors.New("state changed")
 var errInput = errors.New("invalid input")
@@ -154,6 +187,8 @@ var errInput = errors.New("invalid input")
 func fail(w http.ResponseWriter, err error) {
 	code := http.StatusBadGateway
 	switch err {
+	case errDesktopUnavailable:
+		code = http.StatusServiceUnavailable
 	case errDenied:
 		code = 403
 	case errChanged:

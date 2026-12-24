@@ -50,11 +50,13 @@ func runWindows() error {
 		}
 	}
 	cli := winlaunch.CLI(parent)
+	once := os.Getenv("MODEX_DESKTOP_ONCE") == "1"
+	os.Unsetenv("MODEX_DESKTOP_ONCE")
 	os.Unsetenv("CODEX_CLI_PATH")
 	os.Setenv("CODEX_APP_RUNTIME_CLI_PATH", cli)
 	os.Setenv("PATH", filepath.Dir(cli)+";"+os.Getenv("PATH"))
 	args := os.Args[1:]
-	if !direct || !isDefaultServer(args) {
+	if !direct || !isDefaultServer(args) || (!once && !winlaunch.Requested(dir)) {
 		cmd := exec.Command(cli, args...)
 		cmd.Stdin = os.Stdin
 		cmd.Stdout = os.Stdout
@@ -78,6 +80,11 @@ func sharedWindows(cli, root string, args []string, in io.Reader, out io.Writer)
 		return err
 	}
 	defer os.Remove(dir)
+	release, err := winlaunch.ClaimRun(dir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	defer os.Remove(path)
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {

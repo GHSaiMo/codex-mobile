@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -17,9 +18,10 @@ import (
 )
 
 const windowsHost = true
-const restartHint = "。请在保存工作后完全退出 Windows 桌面客户端，再单次启动。"
+const restartHint = "。请在保存工作后完全退出 Windows 桌面客户端，再重新打开。"
 const unconfirmedBackend = "已连接 App Server，尚未确认 Windows 桌面是否使用它"
 
+func pruneDesktopRuns(dir string)                { winlaunch.PruneRuns(filepath.Join(dir, "run")) }
 func private(path string, mode os.FileMode) bool { return winlaunch.Private(path, mode) }
 func stateDir(dir string) string                 { return filepath.Join(dir, "state") }
 func prepareState(dir string) error {
@@ -94,10 +96,6 @@ func gitIndexCommand(ctx context.Context, dir string) (*exec.Cmd, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd, nil
 }
-func (g *gateway) launchProfile(action string) launchReport {
-	return launchReport{Ready: action == "status", Message: "Windows 使用单次启动，本次设置只传给新窗口。"}
-}
-
 func launchDesktop(dir string) error {
 	gui, e := winlaunch.Find()
 	if e != nil {
@@ -120,12 +118,12 @@ func launchDesktop(dir string) error {
 	for _, s := range os.Environ() {
 		k, _, _ := strings.Cut(s, "=")
 		switch strings.ToUpper(k) {
-		case "CODEX_CLI_PATH", "CODEX_APP_SERVER_WS_URL", "CODEX_APP_SERVER_USE_LOCAL_DAEMON", "CODEX_APP_RUNTIME_CLI_PATH":
+		case "CODEX_CLI_PATH", "CODEX_APP_SERVER_WS_URL", "CODEX_APP_SERVER_USE_LOCAL_DAEMON", "CODEX_APP_RUNTIME_CLI_PATH", "MODEX_DESKTOP_ONCE":
 			continue
 		}
 		cmd.Env = append(cmd.Env, s)
 	}
-	cmd.Env = append(cmd.Env, "CODEX_CLI_PATH="+adapter, "CODEX_APP_SERVER_USE_LOCAL_DAEMON=1")
+	cmd.Env = append(cmd.Env, "CODEX_CLI_PATH="+adapter, "CODEX_APP_SERVER_USE_LOCAL_DAEMON=1", "MODEX_DESKTOP_ONCE=1")
 	if e = cmd.Start(); e != nil {
 		return fmt.Errorf("桌面启动失败: %w", e)
 	}
@@ -184,18 +182,43 @@ func (g *gateway) launch() {
 }
 
 func windowsCommand(dir, command string) error {
-	if command == "prepare" {
+	switch command {
+	case "prepare":
 		return winlaunch.CreatePrivate(filepath.Join(dir, "bin"), true)
+	case "launch":
+		return launchDesktop(dir)
+	case "login-enable", "login-disable":
+		if err := winlaunch.SetLogin(dir, command == "login-enable"); err != nil {
+			return err
+		}
+		fallthrough
+	case "login-status":
+		on, err := winlaunch.LoginEnabled(dir)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("loginRegistered=%t\n", on)
+		return nil
+	default:
+		return errors.New("usage: cmgateway login enable|disable|status")
 	}
-	return launchDesktop(dir)
 }
 
 func standalonePath(home string) string { return filepath.Join(home, "Modex Conversations") }
 func createChatBase(base string) error {
-	if e := winlaunch.CreatePrivate(base, true); e != nil {
+	if e := winlaunch.CreateContainer(base); e != nil {
 		return errDenied
 	}
 	return nil
+}
+
+// Sandbox read/traverse permissions on the container must not propagate to new workspaces.
+func createChatDirectory(base string) (string, error) {
+	dir := filepath.Join(base, "chat-"+rand.Text()[:12])
+	if err := winlaunch.CreatePrivate(dir, false); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 // Use the hardware flag rather than language-dependent interface names.
