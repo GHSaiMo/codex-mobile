@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>安装 {{.Name}}</title>
+<style>
+body {margin:0;background:#f2f2f7;color:#19191c;font:17px -apple-system,BlinkMacSystemFont,sans-serif}
+main {max-width:380px;margin:12vh auto 0;padding:24px}
+section {padding:26px 22px;background:white;border-radius:24px}
+h1 {font-size:30px;margin:0;letter-spacing:-.6px}
+p {font-size:15px;color:#62626a;line-height:1.55;margin:6px 0 0}
+a {display:block;color:white;text-decoration:none;text-align:center;font-weight:600;background:#0066d6;padding:15px 6px;border-radius:24px;margin:26px 0 15px}
+footer {padding:14px 12px;font-size:13px;color:#62626a;line-height:1.6}
+@media(prefers-color-scheme:dark){body{background:black;color:white}section{background:#1c1c1e}footer,p{color:#babaC1}}
+</style>
+<main>
+<section>
+<h1>{{.Name}}</h1>
+<p>{{.Version}} · Build {{.Build}}</p>
+<a href="itms-services://?action=download-manifest&amp;url={{.Manifest}}">安装到 iPhone</a>
+<p>请用 Safari 打开，点按安装并在系统提示中确认。保持 Tailscale 连接，回到主屏幕查看安装进度。</p>
+</section>
+<footer>仅限指定设备 · 链接于 {{.Until}} 到期<br>无需删除原应用或安装其他证书。</footer>
+</main>
+</html>
