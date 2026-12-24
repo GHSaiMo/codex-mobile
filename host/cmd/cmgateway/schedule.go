@@ -73,8 +73,8 @@ func (g *gateway) propose(c *rpc, device string, grant access, req action) (resp
 	if grant.Scope != "*" || !c.scheduleSupport(req.Thread).preview {
 		return r, errDenied
 	}
-	if g.access(device) != grant {
-		return r, errDenied
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return r, err
 	}
 	var result struct {
 		IsError bool

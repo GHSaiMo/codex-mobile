@@ -72,17 +72,20 @@ func TestGoalDetailsDoNotResubscribe(t *testing.T) {
 			return
 		}
 		defer ws.Close()
-		for _, method := range []string{"thread/goal/get", "thread/backgroundTerminals/list", "thread/goal/get", "thread/backgroundTerminals/list", "thread/goal/get", "thread/goal/set"} {
+		for _, method := range []string{"thread/goal/get", "thread/backgroundTerminals/list", "thread/goal/get", "thread/backgroundTerminals/list", "thread/goal/get", "account/read", "thread/goal/set"} {
 			var call struct {
 				ID     int
 				Method string
 				Params wire
 			}
-			if ws.ReadJSON(&call) != nil || call.Method != method || call.Params["threadId"] != "t" {
+			if ws.ReadJSON(&call) != nil || call.Method != method || (method != "account/read" && call.Params["threadId"] != "t") {
 				t.Error("unexpected operation", call.Method, method)
 				return
 			}
 			payload := wire{"goal": nil}
+			if method == "account/read" {
+				payload = wire{"account": wire{"email": "user@example.test"}}
+			}
 			if method == "thread/goal/set" {
 				if call.Params["origin"] != "user" || call.Params["status"] != "paused" || call.Params["objective"] != "saved" {
 					t.Error("bad request")
@@ -99,7 +102,7 @@ func TestGoalDetailsDoNotResubscribe(t *testing.T) {
 	}
 	defer ws.Close()
 	c := rpc{ws: ws}
-	a := access{Scope: "t", Account: "owner"}
+	a := access{Scope: "t", Account: desktopAccount{Email: "user@example.test"}.key()}
 	out, err := c.details("t", a)
 	if err != nil || out["goalVersion"] != nil {
 		t.Fatal("read only")

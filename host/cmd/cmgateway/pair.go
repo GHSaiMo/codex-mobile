@@ -37,6 +37,7 @@ type grant struct {
 	Until time.Time
 }
 type gateway struct {
+	cockpit                   cockpitCache
 	scanning                  sync.Mutex
 	mu                        sync.Mutex
 	dir, hostname, pin, admin string
@@ -244,8 +245,16 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			fail(w, errDesktopUnavailable)
 			return
 		}
+		// A grant for account A is not permission to see account B's
+		// project names or first lines. Return an empty state so old clients
+		// clear protected navigation too. Keep the original grant intact.
+		if a.Scope != "" && (a.Account == "" || a.Account != ov.account) {
+			jsonOut(w, Overview{Host: ov.Host, Projects: []Project{}, Chats: []Chat{}, AccountChanged: true})
+			return
+		}
 		if ov.desktop && ov.account == a.Account {
 			ov.Scope = a.Scope
+			ov.GrantVersion = a.version()
 			ov.Review = a.Review
 			ov.Changes = a.Changes
 			ov.PatchApproval = a.canApproveFiles()
@@ -256,6 +265,8 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin
 			ov.MCPAdmin = a.Scope == "*" && a.MCPAdmin
 			ov.MCPDetails = a.Scope == "*" && a.MCPDetails
+			ov.TurnSpeed = a.Scope == "*" && a.TurnSpeed
+			ov.CockpitQuotas = a.Scope == "*" && a.CockpitQuotas
 			ov.UsageHistory = a.Scope == "*" && a.UsageHistory
 			ov.PluginLifecycle = a.Scope == "*" && a.PluginLifecycle
 			ov.PluginAdmin = a.Scope == "*" && a.PluginAdmin
@@ -268,6 +279,11 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		}
 		if ov.Scope != "*" {
 			ov.Cursor = ""
+		}
+		if ov.Scope == "" {
+			ov.Chats = visibleCards(ov.Chats, access{})
+		} else {
+			ov.Chats = visibleCards(ov.Chats, a)
 		}
 		jsonOut(w, ov)
 		g.stamp(id, r)

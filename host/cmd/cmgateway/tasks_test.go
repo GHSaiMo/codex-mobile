@@ -66,7 +66,7 @@ func TestPreviewOnly(t *testing.T) {
 			return
 		}
 		defer ws.Close()
-		for _, method := range []string{"mcpServerStatus/list", "mcpServer/tool/call"} {
+		for _, method := range []string{"mcpServerStatus/list", "account/read", "mcpServer/tool/call"} {
 			var req struct {
 				ID     int
 				Method string
@@ -80,7 +80,9 @@ func TestPreviewOnly(t *testing.T) {
 				return
 			}
 			var result any
-			if method == "mcpServerStatus/list" {
+			if method == "account/read" {
+				result = wire{"account": wire{"email": "user@example.test"}}
+			} else if method == "mcpServerStatus/list" {
 				result = json.RawMessage(`{"data":[{"name":"codex_app","tools":{"automation_update":{"inputSchema":{"$defs":{"kind":{"const":"heartbeat"},"mode":{"enum":["create","suggested_create"]}}}}}}]}`)
 			} else {
 				p := req.Params
@@ -103,7 +105,7 @@ func TestPreviewOnly(t *testing.T) {
 	}
 	defer ws.Close()
 	c := rpc{ws: ws}
-	grant := access{Scope: "*", Account: "owner"}
+	grant := access{Scope: "*", Account: desktopAccount{Email: "user@example.test"}.key()}
 	g := gateway{peers: []device{{ID: "device", Access: grant}}}
 	a := action{Kind: "schedule", Thread: "one", RequestID: random(16), Text: "check", Schedule: &suggestion{Name: "Review", Frequency: "weekly", Weekday: 1, Interval: 1}}
 	if a.validate() != nil {

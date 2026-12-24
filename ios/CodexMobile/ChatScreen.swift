@@ -4,6 +4,8 @@ import SwiftUI
 struct ChatScreen: View {
   @StateObject private var chat: Conversation
   let full: Bool
+  let isCurrent: () -> Bool
+  let showSettings: () -> Void
   let openTask: (Snapshot.Chat) -> Void
   let openBranch: (Snapshot.Chat) -> Void
   @State private var forkTurn: String?
@@ -11,6 +13,7 @@ struct ChatScreen: View {
   @State private var selected: [PhotosPickerItem] = []
   @State private var opened: ChatImageRef?
   @State private var selecting: ChatItem?
+  @State private var pendingQuote: String?
   @State private var reading: ReadingTarget?
   @State private var overview = false
   @State private var patch: ChangeReference?
@@ -20,6 +23,7 @@ struct ChatScreen: View {
   @State private var jump = false
   @State private var chooseModel = false
   @State private var showSkills = false
+  @AppStorage("chat.showContext") private var showMeter = true
   @AppStorage("chat.tools") private var tools = ToolDisplay.summary
   @State private var visible: String?
   @State private var pinned: String?
@@ -29,9 +33,13 @@ struct ChatScreen: View {
   @Environment(\.scenePhase) private var phase
   init(
     _ device: Device, _ item: Snapshot.Chat, full: Bool,
+    isCurrent: @escaping () -> Bool,
+    showSettings: @escaping () -> Void,
     openTask: @escaping (Snapshot.Chat) -> Void,
     openBranch: @escaping (Snapshot.Chat) -> Void
   ) {
+    self.showSettings = showSettings
+    self.isCurrent = isCurrent
     self.openBranch = openBranch
     self.openTask = openTask
     _chat = StateObject(wrappedValue: Conversation(device, item))
@@ -39,8 +47,9 @@ struct ChatScreen: View {
   }
   private func transcriptTurn(_ original: ChatTurn) -> ChatTurn {
     guard original.status == "inProgress", !chat.reviews.isEmpty else { return original }
-    let pending = Set(chat.reviews.filter { $0.turn == original.id && $0.kind == "questions" }
-      .compactMap(\.sourceItem))
+    let pending = Set(
+      chat.reviews.filter { $0.turn == original.id && $0.kind == "questions" }
+        .compactMap(\.sourceItem))
     guard !pending.isEmpty else { return original }
     var copy = original
     copy.items.removeAll { $0.role == "assistant" && pending.contains($0.id) }
@@ -203,6 +212,10 @@ struct ChatScreen: View {
               overview = false
               jump = true
             }
+            Button("设置", systemImage: "gearshape") {
+              overview = false
+              showSettings()
+            }.accessibilityIdentifier("chat.settings")
             Button("复制会话 ID", systemImage: "doc.on.doc") {
               UIPasteboard.general.string = chat.chat.id
               CopiedHUD.show("已复制会话 ID")
@@ -249,7 +262,7 @@ struct ChatScreen: View {
               Button {
                 showContext = true
               } label: {
-                if let u = chat.usage {
+                if let u = chat.usage, showMeter || u.fraction >= 0.70 {
                   ContextMeter(usage: u)
                 } else {
                   HStack(spacing: 4) {
@@ -266,7 +279,9 @@ struct ChatScreen: View {
                 }
               }.buttonStyle(.plain).accessibilityIdentifier("context.meter").accessibilityHint(
                 "查看上下文用量与压缩选项")
-              if chat.usage != nil && (chat.live || !chat.reviews.isEmpty) {
+              if let usage = chat.usage, showMeter || usage.fraction >= 0.70,
+                chat.live || !chat.reviews.isEmpty
+              {
                 Text(chat.reviews.isEmpty ? "运行中" : "等待确认").font(.caption2).foregroundStyle(
                   .secondary)
               }
@@ -304,7 +319,7 @@ struct ChatScreen: View {
         ZStack(alignment: .topTrailing) {
           Color.black.opacity(0.001).onTapGesture { overview = false }
           ConversationHub(
-            chat: chat, full: full, close: { overview = false },
+            chat: chat, full: full, close: { overview = false }, settings: showSettings,
             open: { action in
               overview = false
               switch action {
@@ -353,12 +368,13 @@ struct ChatScreen: View {
         overview = false
         showWorkspace = false
         selecting = nil
+        pendingQuote = nil
         showSkills = false
         MarkdownBlockCache.shared.clearAll()
         CodeSyntaxHighlighter.clearCache()
       }
     }
-    .task(id: phase) { if phase == .active { await chat.subscribe() } }
+    .task(id: phase) { if phase == .active { await chat.subscribe(while: isCurrent) } }
     .task(id: chat.queueRevision) { await chat.refreshQueue() }
     .photosPicker(
       isPresented: $showPhotos, selection: $selected,
@@ -380,12 +396,18 @@ struct ChatScreen: View {
       case .image(let item): MessageShareCard(chat: chat, item: item)
       }
     }
-    .sheet(item: $selecting) { item in
+    .fullScreenCover(
+      item: $selecting,
+      onDismiss: {
+        if let pendingQuote, !chat.denied { chat.addQuote(pendingQuote) }
+        pendingQuote = nil
+      }
+    ) { item in
       let rich = item.role == "assistant" && item.text.utf8.count <= 64000
       let plain = rich ? MarkdownPlainText.convert(item.text) : item.text
       TextSelectionSheet(
         content: plain.isEmpty ? item.text : plain, markdownContent: rich ? item.text : nil,
-        onQuote: { snippet in chat.addQuote(snippet) })
+        onQuote: chat.denied || chat.busy ? nil : { pendingQuote = $0 })
     }
     .sheet(item: $patch) { ref in ChangesScreen(chat: chat, ref: ref) }
     .onChange(of: chat.canReadChanges) { _, enabled in if !enabled { patch = nil } }
@@ -418,8 +440,7 @@ struct ChatScreen: View {
             showSkills = false
           }
         )
-        .presentationDragIndicator(.visible)
-      }
+      }.modexPage()
     }
   }
   private func forkConversation(_ id: String) async {
@@ -463,6 +484,7 @@ struct TurnBlock: View, Equatable {
       && lhs.steps == rhs.steps && lhs.tools == rhs.tools
   }
   let turn: ChatTurn
+  @AppStorage("chat.timestamps") private var timestamps = true
   private struct Part: Identifiable {
     let first: ChatItem
     var calls: [ChatItem] = []
@@ -491,7 +513,7 @@ struct TurnBlock: View, Equatable {
   }
   var body: some View {
     VStack(spacing: 13) {
-      if turn.startedAt > 0 {
+      if turn.startedAt > 0 && timestamps {
         Text(Date(timeIntervalSince1970: Double(turn.startedAt)), style: .time).font(.caption2)
           .foregroundStyle(.secondary).padding(.vertical, 5).accessibilityIdentifier(
             "turn." + turn.id)
@@ -558,6 +580,8 @@ struct TurnBlock: View, Equatable {
   }
 }
 struct MessageBubble: View {
+  @Environment(\.colorScheme) private var scheme
+  @AppStorage("chat.bubbleStyle") private var bubbleStyle = UserBubbleStyle.indigo
   let item: ChatItem
   let read: (ReadingTarget) -> Void
   let loadImages: (ChatItem) async -> [String: UIImage]
@@ -572,6 +596,7 @@ struct MessageBubble: View {
     canReadDocuments && !streaming && item.role == "assistant" && item.text.contains("![")
   }
   var body: some View {
+    let palette = bubbleStyle.palette(for: scheme)
     HStack(alignment: .bottom, spacing: 0) {
       if isUser { Spacer(minLength: 32) }
       Group {
@@ -607,13 +632,19 @@ struct MessageBubble: View {
         }
       }.font(isUser ? .system(size: 15.5) : .body).lineSpacing(3)
         .foregroundStyle(
-          isUser ? .white : item.role == "error" ? Color.orange : Color.primary
+          isUser ? palette.foreground : item.role == "error" ? Color.orange : Color.primary
         )
         .padding(.horizontal, 14).padding(.vertical, isUser ? 10 : 12)
         .background(
-          isUser ? Color.indigo : Color(uiColor: .secondarySystemBackground),
+          isUser ? palette.background : Color(uiColor: .secondarySystemBackground),
           in: RoundedRectangle(cornerRadius: 18, style: .continuous)
         )
+        .overlay {
+          if isUser, let border = palette.borderColor {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(
+              border, lineWidth: 0.6)
+          }
+        }
         .contextMenu {
           Button("选择文本", systemImage: "selection.pin.in.out", action: selectText)
           Button("复制全文", systemImage: "doc.on.doc") {

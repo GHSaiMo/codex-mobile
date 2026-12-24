@@ -19,6 +19,7 @@ struct ChatPage: Decodable {
 }
 struct ChatSettings: Decodable, Equatable {
   let mode, model, effort: String
+  var speed: String?
 }
 struct ModeChange: Encodable { let from, to: String }
 struct ChatEvent: Decodable {
@@ -54,6 +55,7 @@ struct Mutation: Encodable {
   var reply: ReviewReply? = nil
   var mode: ModeChange? = nil
   var goal: GoalMutation? = nil
+  var speed: TurnSpeed? = nil
   let requestId = UUID().uuidString
 }
 struct Receipt: Decodable {
@@ -65,21 +67,12 @@ struct Resource: Decodable, Identifiable {
   let enabled: Bool
   let options: [String]?
   let preferred: String?
+  let images: Bool?
+  let speeds: [String]?
   let skillScope, version: String?
   let server: MCPInventory?
   let plugin: PluginInfo?
   let memory: MemoryProfile?
-}
-struct Quotas: Decodable {
-  struct Limit: Decodable {
-    let usedPercent, windowDurationMins, resetsAt: Int
-    var remaining: Int { max(0, 100 - usedPercent) }
-    var interval: String {
-      if windowDurationMins >= 1440 { return "\(windowDurationMins/1440)d" }
-      return "\(windowDurationMins/60)h"
-    }
-  }
-  let primary, secondary: Limit?
 }
 extension API {
   static func path(_ name: String, _ items: [String: String]) -> String {
@@ -90,7 +83,8 @@ extension API {
   static func fetch<T: Decodable>(_ type: T.Type, _ device: Device, _ path: String) async throws
     -> T
   {
-    let (data, _) = try await call(device.host, path: path, token: device.token)
+    let (data, _) = try await call(
+      device.host, path: path, token: device.token, grantVersion: device.grantVersion)
     return try JSONDecoder().decode(type, from: data)
   }
   static func history(_ device: Device, _ id: String, cursor: String = "") async throws -> ChatPage
@@ -103,7 +97,7 @@ extension API {
   static func mutate(_ device: Device, _ request: Mutation) async throws -> Receipt {
     let (data, _) = try await call(
       device.host, path: "action", method: "POST", body: JSONEncoder().encode(request),
-      token: device.token)
+      token: device.token, grantVersion: device.grantVersion)
     guard let result = try? JSONDecoder().decode(Receipt.self, from: data) else {
       throw LinkFailure.unknown
     }
@@ -137,6 +131,7 @@ final class Conversation: ObservableObject {
   @Published var canFork = false
   @Published var canSwitchMode = false
   @Published var proposedMode: String?
+  @Published var nextSpeed: TurnSpeed?
   @Published var steps: [String: [PlanStep]] = [:]
   var effectiveMode: String { proposedMode ?? settings?.mode ?? "" }
   var modelLabel: String {
@@ -159,7 +154,9 @@ final class Conversation: ObservableObject {
     }
     settings = s
   }
-  @Published var model = ""
+  @Published var model = "" {
+    didSet { if !model.isEmpty && nextSpeed?.model != model { nextSpeed = nil } }
+  }
   @Published var effort = ""
   @Published var usage: ContextUsage?
   @Published var canCompact = false
@@ -210,6 +207,9 @@ final class Conversation: ObservableObject {
     switch event.kind {
     case "snapshot":
       if let history = event.history {
+        if history.turns.last?.id != turns.last?.id || history.turns.last?.status == "inProgress" {
+          nextSpeed = nil
+        }
         reviews = []
         awaiting = []
         canCompact = event.canCompact == true
@@ -249,6 +249,7 @@ final class Conversation: ObservableObject {
         detailsRevision += 1
         reviews.removeAll { $0.turn == t.id }
       } else {
+        nextSpeed = nil
         reviews.removeAll { $0.turn != t.id }
       }
       if let index = turns.firstIndex(where: { $0.id == t.id }) {
@@ -340,16 +341,17 @@ final class Conversation: ObservableObject {
     reviews = []
     awaiting = []
   }
-  func subscribe() async {
+  func subscribe(while isCurrent: () -> Bool) async {
+    guard isCurrent(), !Task.isCancelled else { return }
     let serial = UUID()
     subscriptionID = serial
     disconnected()
     defer { if serial == subscriptionID { disconnected() } }
     var retry = 0
-    while !Task.isCancelled && serial == subscriptionID {
+    while !Task.isCancelled && serial == subscriptionID && isCurrent() {
       do {
         try await API.events(device, chat.id) { event in
-          guard serial == subscriptionID, !Task.isCancelled else { return }
+          guard serial == subscriptionID, !Task.isCancelled, isCurrent() else { return }
           self.receive(event)
           if event.kind == "snapshot" {
             retry = 0
@@ -366,6 +368,8 @@ final class Conversation: ObservableObject {
         steps = [:]
         settings = nil
         proposedMode = nil
+        nextSpeed = nil
+        canSwitchMode = false
         canReadWorkspace = false
         canReadDocuments = false
         canSearchFiles = false
@@ -377,6 +381,7 @@ final class Conversation: ObservableObject {
         usage = nil
         queue = nil
         selectedSkills = []
+        draft = ""
         quotes = []
         photos = []
         return
@@ -396,7 +401,7 @@ final class Conversation: ObservableObject {
       return
     }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !busy, streaming,
+    guard !denied, !busy, streaming,
       kind == "interrupt" || (!importing && (!photos.isEmpty || !text.isEmpty))
     else { return }
     if chat.localDraft {
@@ -408,7 +413,8 @@ final class Conversation: ObservableObject {
       let req = Mutation(
         kind: chat.project.isEmpty ? "standalone" : "create", text: text,
         model: choice?.model ?? "", effort: choice?.effort ?? "", project: chat.project,
-        images: photos.map(\.data))
+        images: photos.map(\.data), speed: nextSpeed)
+      nextSpeed = nil
       do {
         let receipt = try await API.mutate(device, req)
         guard !receipt.thread.isEmpty, !receipt.turn.isEmpty else { throw LinkFailure.unknown }
@@ -441,13 +447,15 @@ final class Conversation: ObservableObject {
       kind: kind, thread: chat.id, turn: prev, text: composed,
       model: kind == "start" ? model : "", effort: kind == "start" ? effort : "",
       skills: kind == "interrupt" ? [] : selectedSkills.map(\.id),
-      images: kind == "interrupt" ? [] : photos.map(\.data), mode: mode)
+      images: kind == "interrupt" ? [] : photos.map(\.data), mode: mode,
+      speed: kind == "start" ? nextSpeed : nil)
+    if kind == "start" { nextSpeed = nil }
     busy = true
     error = nil
     defer { busy = false }
     do {
       let ok = try await API.mutate(device, request)
-      guard ok.thread == chat.id, kind == "start" || ok.turn == prev else {
+      guard ok.thread == chat.id, kind == "start" ? !ok.turn.isEmpty : ok.turn == prev else {
         throw LinkFailure.changed
       }
       if let mode {
@@ -455,7 +463,7 @@ final class Conversation: ObservableObject {
           updateSettings(
             ChatSettings(
               mode: mode.to, model: request.model.isEmpty ? s.model : request.model,
-              effort: request.effort.isEmpty ? s.effort : request.effort))
+              effort: request.effort.isEmpty ? s.effort : request.effort, speed: s.speed))
         }
         proposedMode = nil
       }

@@ -5,6 +5,7 @@ struct ConversationHub: View {
   @ObservedObject var chat: Conversation
   let full: Bool
   let close: () -> Void
+  let settings: () -> Void
   let open: (ComposerAction) -> Void
   let read: (ReadingTarget) -> Void
 
@@ -45,6 +46,10 @@ struct ConversationHub: View {
           row("上下文用量", "gauge.with.dots.needle.67percent", detail: chat.usage?.label) {
             open(.compact)
           }
+          row("设置", "gearshape") {
+            close()
+            settings()
+          }.accessibilityIdentifier("chat.hub.settings")
           if let last = replies.first {
             Divider().padding(.vertical, 4)
             row("查看与分享最新回复", "doc.richtext") { read(.reply(last)) }

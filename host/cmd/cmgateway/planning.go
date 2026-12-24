@@ -8,6 +8,8 @@ type modeChange struct {
 }
 type threadSettings struct {
 	isFork            bool
+	ModelProvider     string
+	ServiceTier       string
 	Model             string
 	ReasoningEffort   string
 	CollaborationMode struct {
@@ -25,7 +27,12 @@ func (s threadSettings) visible() wire {
 	if !validMode(mode) {
 		mode = ""
 	}
-	return wire{"mode": mode, "model": s.Model, "effort": s.ReasoningEffort}
+	values := wire{"mode": mode, "model": s.Model, "effort": s.ReasoningEffort}
+	switch s.ServiceTier {
+	case "priority", "ultrafast", "default":
+		values["speed"] = s.ServiceTier
+	}
+	return values
 }
 func (c *rpc) supportsModes() bool {
 	var catalog struct{ Data []struct{ Mode string } }

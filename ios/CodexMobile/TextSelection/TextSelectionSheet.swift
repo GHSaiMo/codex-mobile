@@ -132,19 +132,39 @@ public struct TextSelectionSheet: View {
 
                 Divider()
 
-                HStack {
-                    if mode == .tokens && tokenSelectionRange != nil {
-                        Button("取消选择") { tokenSelectionRange = nil }
-                    }
-                    Spacer()
-                    Button("全部复制", systemImage: "doc.on.doc") { copyAllText() }
-                }
-                .font(.subheadline.weight(.medium)).padding(.horizontal).padding(.top, 8)
                 bottomActionBar
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .presentationDragIndicator(.visible)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if mode == .tokens && tokenSelectionRange != nil {
+                        Button(String(localized: "取消选择")) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            tokenSelectionRange = nil
+                        }
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(BigBangPalette.accentIndigo)
+                    } else {
+                        Button(String(localized: "关闭")) {
+                            dismiss()
+                        }
+                        .font(.system(size: 15))
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        copyAllText()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 13))
+                            Text("全部复制")
+                                .font(.system(size: 15, weight: .medium))
+                        }
+                    }
+                }
+            }
             .onChange(of: mode) { _, _ in
                 tokenSelectionRange = nil
                 freeSelectedText = ""

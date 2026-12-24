@@ -1,3 +1,5 @@
+// Board layout and search adapted from Multigravity's McpSkillsSheet.
+// See ../Multigravity-LICENSE.txt.
 import SwiftUI
 
 struct LibraryScreen: View {
@@ -28,7 +30,8 @@ struct LibraryScreen: View {
     case "mcp": return "MCP"
     case "skills": return "技能"
     case "tasks": return "运行中的对话"
-    case "models": return "模型"
+    case "models": return "可用模型"
+    case "schedule": return "定时任务"
     default: return "已安装插件"
     }
   }
@@ -40,6 +43,7 @@ struct LibraryScreen: View {
     case "plugins": return "搜索插件名称或描述"
     case "schedule": return "搜索定时任务或提示词"
     case "tasks": return "搜索命令或会话标题"
+    case "models": return "搜索模型名称或描述"
     default: return "搜索"
     }
   }
@@ -50,14 +54,32 @@ struct LibraryScreen: View {
           Text("MCP").tag("mcp")
           Text("技能").tag("skills")
           Text("插件").tag("plugins")
-          if thread != nil || scheduleAccess.read { Text("定时").tag("schedule") }
+          Text("定时").tag("schedule")
           Text("任务").tag("tasks")
         }.pickerStyle(.segmented).padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8)
       }
-      if kind == "schedule" {
+      if kind == "schedule", thread == nil && !scheduleAccess.read {
+        ContentUnavailableView(
+          "定时任务未授权", systemImage: "clock.badge.exclamationmark",
+          description: Text("在电脑的 Modex 网关为此设备开启「允许查看会话定时任务及提示词」。也可以进入对话，在「技能 → 定时」中拟定任务。"))
+      } else if kind == "schedule" {
         ScheduleBoard(
           device: device, thread: thread, search: search, revision: scheduleRevision,
           prepare: prepareSchedule)
+      } else if let error {
+        VStack(spacing: 12) {
+          Image(systemName: "exclamationmark.triangle").font(.system(size: 40))
+            .foregroundStyle(.orange)
+          Text("未能载入\(title)").font(.headline)
+          Text(error).font(.footnote).foregroundStyle(.secondary)
+          Button("重试") { Task { await load() } }.buttonStyle(.borderedProminent)
+            .padding(.top, 8)
+        }
+        .padding(.horizontal, 32).multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if resources == nil && (kind != "tasks" || taskReport == nil) {
+        ProgressView("正在读取\(title)…").font(.subheadline).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         List {
           if kind == "mcp", let mcpNotice {
@@ -67,9 +89,7 @@ struct LibraryScreen: View {
             .font(.footnote).foregroundStyle(mcpSuccess ? Color.secondary : .orange)
           }
           if kind == "skills" && search.isEmpty { MemoryLink(device: device) }
-          if let error {
-            Text(error).foregroundStyle(.secondary)
-          } else if kind == "tasks", let taskReport {
+          if kind == "tasks", let taskReport {
             TerminalBoard(
               device: device, report: taskReport, current: thread?.id, search: search,
               open: openTask,
@@ -78,6 +98,7 @@ struct LibraryScreen: View {
             let matches = resources.filter {
               search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
                 || $0.detail.localizedCaseInsensitiveContains(search)
+                || (kind == "models" && $0.id.localizedCaseInsensitiveContains(search))
                 || ($0.options?.contains(where: { $0.localizedCaseInsensitiveContains(search) })
                   == true)
             }
@@ -87,18 +108,13 @@ struct LibraryScreen: View {
                 refresh: { await load(preserve: true) })
             } else if kind == "mcp" {
               if matches.isEmpty {
-                Section {
-                  VStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 32)).foregroundColor(
-                      .secondary)
-                    Text("未找到匹配的 MCP 服务或工具").font(.system(size: 14)).foregroundColor(.secondary)
-                  }.frame(maxWidth: .infinity).padding(.vertical, 24)
-                }
+                empty("暂未检测到 MCP 服务", "未找到匹配的 MCP 服务或工具", "wrench.and.screwdriver")
               }
               ForEach(matches) { r in
                 MCPServerSection(item: r, search: search, busy: mcpBusy) { mcpTarget = r }
               }
-            } else if kind == "skills", !matches.isEmpty {
+            } else if kind == "skills" {
+              if matches.isEmpty { empty("当前没有可用技能", "未找到匹配的技能", "wand.and.stars") }
               ForEach(matches) { r in
                 Section {
                   Button {
@@ -108,6 +124,14 @@ struct LibraryScreen: View {
                     SkillRow(skill: r)
                   }
                   .buttonStyle(.plain).accessibilityIdentifier("skill." + r.name)
+                }
+              }
+            } else if kind == "models" {
+              if matches.isEmpty {
+                empty("当前没有可用模型", "未找到匹配的模型", "cpu")
+              } else {
+                Section("桌面模型列表 · \(matches.count)") {
+                  ForEach(matches) { item in ModelInformation(item: item) }
                 }
               }
             } else {
@@ -120,25 +144,16 @@ struct LibraryScreen: View {
                     .foregroundStyle(
                       .secondary)
                 }
-                ForEach(matches) { r in
-                  if let options = r.options, !options.isEmpty {
-                    DisclosureGroup {
-                      ForEach(options, id: \.self) {
-                        Text($0).font(.footnote.monospaced()).textSelection(.enabled)
-                      }
-                    } label: {
-                      row(r)
-                    }
-                  } else {
-                    row(r)
-                  }
-                }
+                ForEach(matches) { r in row(r) }
               }
             }
-          } else {
-            ProgressView()
           }
-        }
+        }.listStyle(.insetGrouped)
+      }
+    }
+    .background {
+      if board {
+        BoardRefreshBridge().frame(width: 0, height: 0).accessibilityHidden(true)
       }
     }
     .presentationDragIndicator(.visible)
@@ -150,9 +165,15 @@ struct LibraryScreen: View {
     .onChange(of: kind) { _, _ in
       search = ""
       mcpNotice = nil
+      taskReport = nil
+      error = nil
+      resources = nil
+      UISelectionFeedbackGenerator().selectionChanged()
     }
     .modifier(MCPConfirmation(target: $mcpTarget) { item in Task { await configure(item) } })
-    .refreshable { if kind == "schedule" { scheduleRevision += 1 } else { await load() } }
+    .refreshable {
+      if kind == "schedule" { scheduleRevision += 1 } else { await load(preserve: true) }
+    }
     .task(
       id: kind + (kind == "plugins" ? pluginPermissions.key : kind == "mcp" ? String(mcpAdmin) : "")
     ) {
@@ -172,7 +193,16 @@ struct LibraryScreen: View {
         refresh: {
           await load(preserve: true)
           return resources?.first(where: { $0.id == item.id })
-        }, onDisabled: { onDisabled?($0) })
+        }, onDisabled: { onDisabled?($0) }
+      ).modexPage()
+    }
+  }
+  private func empty(_ noItems: String, _ noMatches: String, _ icon: String) -> some View {
+    Section {
+      VStack(spacing: 8) {
+        Image(systemName: search.isEmpty ? icon : "magnifyingglass").font(.system(size: 32))
+        Text(search.isEmpty ? noItems : noMatches).font(.system(size: 14))
+      }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 24)
     }
   }
   @MainActor private func configure(_ item: Resource) async {
@@ -262,6 +292,63 @@ struct LibraryScreen: View {
     }.padding(.vertical, 3)
   }
 }
+// A catalog entry describes what the provider advertises. Local favorites
+// and per-turn overrides are separate from the provider's own defaults.
+private struct ModelInformation: View {
+  let item: Resource
+  @Environment(\.canChooseSpeed) private var canChooseSpeed
+  var body: some View {
+    let row = ModelPickerRow(item)
+    DisclosureGroup {
+      if item.id != row.title {
+        Text(item.id).font(.footnote.monospaced()).textSelection(.enabled)
+      }
+      if let images = row.images {
+        LabeledContent("输入", value: images ? "文字、图片" : "文字")
+      }
+      if let choices = item.options, !choices.isEmpty {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("推理强度").foregroundStyle(.secondary)
+          ForEach(row.variantsTopToBottom) { option in
+            HStack {
+              Text(option.effortLabel)
+              Spacer()
+              if option.effort == item.preferred {
+                Text("模型默认").font(.caption).foregroundStyle(.secondary)
+              }
+            }
+          }
+        }
+      }
+      if !row.speeds.isEmpty {
+        LabeledContent(
+          "单轮速度", value: ([SpeedTier.standard] + row.speeds).map(\.title).joined(separator: "、"))
+        if !canChooseSpeed {
+          Text("如需为下一轮选择速度，请在电脑的 Modex 网关为此设备单独开启。")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
+      }
+      if row.images == nil && row.speeds.isEmpty && item.options?.isEmpty != false
+        && item.id == row.title
+      {
+        Text("当前桌面未返回更多模型信息。").font(.footnote).foregroundStyle(.secondary)
+      }
+    } label: {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack {
+          Text(row.title).font(.headline)
+          if item.enabled {
+            Text("默认").font(.caption.bold()).foregroundStyle(.green)
+          }
+        }
+        if !item.detail.isEmpty {
+          Text(item.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
+        }
+      }.padding(.vertical, 3)
+    }.font(.subheadline).accessibilityIdentifier("model.entry." + row.id)
+  }
+}
+
 struct ModelSelector: View {
   let device: Device
   @Binding var model: String
@@ -281,17 +368,20 @@ struct ModelSelector: View {
           Text(error)
         } else if let items {
           ForEach(items) { item in
+            let row = ModelPickerRow(item)
             DisclosureGroup {
-              ForEach(item.options ?? [item.preferred ?? ""], id: \.self) { o in
+              ForEach(row.variantsTopToBottom) { option in
                 Button {
                   model = item.id
-                  effort = o
+                  effort = option.effort
                   dismiss()
                 } label: {
                   HStack {
-                    Text(o.isEmpty ? "默认" : o)
+                    Text(option.effortLabel)
                     Spacer()
-                    if model == item.id && effort == o { Image(systemName: "checkmark") }
+                    if model == item.id && effort == option.effort {
+                      Image(systemName: "checkmark")
+                    }
                   }
                 }
               }
@@ -307,7 +397,7 @@ struct ModelSelector: View {
         }
       }.navigationTitle("选择模型").navigationBarTitleDisplayMode(.inline).presentationDragIndicator(
         .visible)
-    }.task {
+    }.modexPage().task {
       do { items = try await API.library(device, "models") } catch {
         self.error = error.localizedDescription
       }
@@ -326,6 +416,62 @@ struct BoardSearch: ViewModifier {
         text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
     } else {
       content
+    }
+  }
+}
+
+// Keep pull-to-refresh below the pinned tabs, without moving the search bar.
+private struct BoardRefreshBridge: UIViewControllerRepresentable {
+
+  final class DetachViewController: UIViewController {
+    private var didDetachTopScrollView = false
+
+    override func didMove(toParent parent: UIViewController?) {
+      super.didMove(toParent: parent)
+      detachTopContentScrollViewIfNeeded()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+      super.viewWillAppear(animated)
+      detachTopContentScrollViewIfNeeded()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+      super.viewDidAppear(animated)
+      detachTopContentScrollViewIfNeeded()
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      detachTopContentScrollViewIfNeeded()
+    }
+
+    func detachTopContentScrollViewIfNeeded() {
+      var cursor = parent
+      while let hostVC = cursor {
+        if let nav = hostVC.navigationController, nav.viewControllers.contains(hostVC) {
+          if !didDetachTopScrollView || hostVC.contentScrollView(for: .top) != nil {
+            hostVC.setContentScrollView(nil, for: .top)
+            didDetachTopScrollView = true
+          }
+          break
+        }
+        cursor = hostVC.parent
+      }
+    }
+  }
+
+  func makeUIViewController(context: Context) -> DetachViewController {
+    let vc = DetachViewController()
+    vc.view.isUserInteractionEnabled = false
+    vc.view.backgroundColor = .clear
+    return vc
+  }
+
+  func updateUIViewController(_ uiViewController: DetachViewController, context: Context) {
+    uiViewController.detachTopContentScrollViewIfNeeded()
+    DispatchQueue.main.async { [weak uiViewController] in
+      uiViewController?.detachTopContentScrollViewIfNeeded()
     }
   }
 }

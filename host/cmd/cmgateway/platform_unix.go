@@ -171,3 +171,5 @@ func standalonePath(home string) string {
 func createChatDirectory(base string) (string, error) { return os.MkdirTemp(base, "chat-") }
 func createChatBase(base string) error                { return os.MkdirAll(base, 0700) }
 func lanInterface(it net.Interface) bool              { return strings.HasPrefix(it.Name, "en") }
+
+func configureCockpitCommand(*exec.Cmd) {}

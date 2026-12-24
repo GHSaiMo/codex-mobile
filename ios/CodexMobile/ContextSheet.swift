@@ -82,6 +82,9 @@ struct ContextSheet: View {
   @ObservedObject var chat: Conversation
   @Environment(\.dismiss) private var dismiss
   @State private var target: String?
+  @State private var expanded = false
+  @State private var collapsedHeight: CGFloat = 360
+  @State private var detent = PresentationDetent.height(360)
   var body: some View {
     NavigationStack {
       ScrollView {
@@ -96,15 +99,18 @@ struct ContextSheet: View {
               ProgressView(value: usage.fraction).tint(usage.tint)
               metric("最近上报的 Token", usage.tokens)
               metric("上下文窗口", usage.window)
-              if (usage.input ?? 0) > 0 || (usage.output ?? 0) > 0 {
-                Divider()
-                metric("输入", usage.input)
-                metric("其中缓存命中", usage.cached)
-                metric("输出", usage.output)
-                metric("其中推理", usage.reasoning)
-              }
-              Divider()
               metric("会话累计用量", usage.total)
+              if usage.input != nil || usage.output != nil {
+                Divider()
+                DisclosureGroup("最近一次请求明细", isExpanded: $expanded) {
+                  VStack(spacing: 10) {
+                    metric("输入", usage.input)
+                    metric("其中缓存命中", usage.cached)
+                    metric("输出", usage.output)
+                    metric("其中推理", usage.reasoning)
+                  }.padding(.top, 8)
+                }.font(.subheadline.weight(.medium)).accessibilityIdentifier("context.breakdown")
+              }
             }.padding(14).background(
               Color(uiColor: .secondarySystemGroupedBackground),
               in: RoundedRectangle(cornerRadius: 12))
@@ -129,6 +135,14 @@ struct ContextSheet: View {
               .accessibilityIdentifier("context.compact")
           }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+          .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+          } action: { height in
+            let next = max(280, ceil(height) + 68)
+            guard !expanded, detent != .large, abs(next - collapsedHeight) > 2 else { return }
+            collapsedHeight = next
+            detent = .height(next)
+          }
       }.background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("上下文详情").navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
@@ -144,7 +158,12 @@ struct ContextSheet: View {
         } message: { _ in
           Text("Codex 会用摘要替代部分模型上下文。电脑和手机后续对话都受影响，可能遗漏细节并消耗用量。")
         }
-    }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+    }
+    .onChange(of: expanded) { _, opened in
+      if opened { withAnimation { detent = .large } }
+    }
+    .presentationDetents([.height(collapsedHeight), .large], selection: $detent)
+    .presentationDragIndicator(.visible)
   }
   @ViewBuilder private func metric(_ title: String, _ value: Int?) -> some View {
     if let value, value >= 0 {

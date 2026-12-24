@@ -4,7 +4,7 @@ import AVFoundation
 
 struct QRCameraRepresentable: UIViewControllerRepresentable {
     var isPaused: Bool = false
-    let onCodeDetected: (String) -> Void
+    let onCodeDetected: (PairingCode) -> Void
 
     func makeUIViewController(context: Context) -> QRScannerViewController {
         let controller = QRScannerViewController()
@@ -43,7 +43,7 @@ private final class CaptureSessionRunner: @unchecked Sendable {
 }
 
 final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
-    var onCodeDetected: ((String) -> Void)?
+    var onCodeDetected: ((PairingCode) -> Void)?
 
     private var sessionRunner: CaptureSessionRunner?
     private var previewLayer: AVCaptureVideoPreviewLayer?
@@ -134,13 +134,11 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
     }
 
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
-        guard !isScanningPaused,
-              !hasDetectedCode,
-              let first = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
-              let stringVal = first.stringValue else {
-            return
-        }
-        hasDetectedCode = true
-        onCodeDetected?(stringVal)
+        guard !isScanningPaused, !hasDetectedCode else { return }
+        let values = metadataObjects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
+        guard !values.isEmpty else { return }
+        let result = PairingCode.select(values)
+        if case .invitation = result { hasDetectedCode = true }
+        onCodeDetected?(result)
     }
 }

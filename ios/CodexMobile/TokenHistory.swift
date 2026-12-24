@@ -17,6 +17,14 @@ struct TokenHistory: Decodable {
   }
   let summary: Summary
   let dailyUsageBuckets: [DailyTokenRecord]
+  var thisWeek: [DailyTokenRecord] {
+    TokenHistoryChartData.buildDailyBars(matrix: dailyUsageBuckets, days: 7).slots.compactMap(
+      \.record)
+  }
+  var thisWeekTotal: Int64? {
+    let records = thisWeek
+    return records.isEmpty ? nil : records.reduce(0) { $0 + $1.total }
+  }
 
   static func compact(_ n: Int64) -> String {
     for (size, unit) in [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")] {
@@ -28,10 +36,11 @@ struct TokenHistory: Decodable {
 
 struct TokenHistoryPage: View {
   let device: Device
-  @State private var report: TokenHistory?
+  @Binding var report: TokenHistory?
+  @Binding var date: String?
   @State private var error: String?
   @State private var loading = false
-  @State private var date: String?
+  @State private var sharing: TokenExportKind?
   @AppStorage("tokenHistoryChart") private var saved = ""
   @State private var chart: TokenHistoryChartType = .dailyBars
 
@@ -49,7 +58,38 @@ struct TokenHistoryPage: View {
           ProgressView("正在读取账号 Token 历史…").font(.footnote).padding(.top, 64)
         }
       }.padding(16)
-    }.refreshable { await load() }.task { if report == nil { await load() } }
+    }.refreshable { await load() }
+      .task {
+        if let report {
+          selectChart(report)
+        } else {
+          await load()
+        }
+      }
+      .toolbar {
+        if let report, report.summary.lifetimeTokens != nil || !report.dailyUsageBuckets.isEmpty {
+          ToolbarItem(placement: .topBarLeading) {
+            Button("分享 Token 海报", systemImage: "sparkles.rectangle.stack") {
+              sharing = .poster
+            }.disabled(loading).accessibilityIdentifier("usage.poster")
+          }
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("分享 Token 报告", systemImage: "square.and.arrow.up") {
+              sharing = .report
+            }.disabled(loading).accessibilityIdentifier("usage.report")
+          }
+        }
+      }
+      .sheet(item: $sharing) { kind in
+        if let report {
+          TokenExportSheet(kind: kind, history: report, date: date, chart: chart).modexPage()
+        }
+      }
+  }
+
+  private func selectChart(_ data: TokenHistory) {
+    chart = .resolveDefault(
+      savedRawValue: saved, activeDays: data.dailyUsageBuckets.filter { $0.total > 0 }.count)
   }
 
   @MainActor private func load() async {
@@ -66,8 +106,7 @@ struct TokenHistoryPage: View {
           data.dailyUsageBuckets.last(where: { $0.total > 0 })?.date
           ?? data.dailyUsageBuckets.last?.date
       }
-      chart = .resolveDefault(
-        savedRawValue: saved, activeDays: data.dailyUsageBuckets.filter { $0.total > 0 }.count)
+      selectChart(data)
     } catch {
       if !Task.isCancelled {
         report = nil
@@ -91,7 +130,7 @@ struct TokenHistoryPage: View {
             TokenHistoryChartData.dayFormatter.date(from: $0.date) ?? .distantPast)
             ? "今日消耗" : "最新单日"
         } ?? "今日消耗", today?.total, s.currentStreakDays.map { "连续活跃 \($0) 天" } ?? "按上报日期")
-      metric("近 7 日", week.isEmpty ? nil : week.reduce(0) { $0 + $1.total }, "\(week.count) 天有记录")
+      metric("近 7 日", data.thisWeekTotal, "\(week.count) 天有记录")
       metric("累计总 Token", s.lifetimeTokens, "账号累计用量")
       metric("单日峰值", s.peakDailyTokens, s.longestStreakDays.map { "最长连续 \($0) 天" } ?? "历史最高")
     }

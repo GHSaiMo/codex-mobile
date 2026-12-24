@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 
 struct ChatComposer: View {
   @ObservedObject var chat: Conversation
+  @EnvironmentObject private var deck: ModelDeck
+  @Environment(\.canChooseSpeed) private var canChooseSpeed
   let full: Bool
   @Binding var expanded: Bool
   @Binding var follow: Bool
@@ -14,6 +16,10 @@ struct ChatComposer: View {
   @State private var more = false
   @State private var pendingAttachment: (() -> Void)?
   @State private var importText = false
+  @AppStorage("composer.delivery") private var delivery = MessageDelivery.immediate
+  @AppStorage("composer.floating") private var floating = false
+  @AppStorage("composer.autofocus") private var autofocus = true
+  @AppStorage("composer.slash") private var slash = true
   @State private var stopGuard = false
   @State private var previewQuote: QuotedText?
   @State private var dismissed: DraftSelection.Trigger?
@@ -21,11 +27,29 @@ struct ChatComposer: View {
   @State private var lastLongPress: Date = .distantPast
   @Environment(\.scenePhase) private var phase
 
+  private var activeRow: ModelPickerRow? {
+    let choice = deck.active(chat)
+    return deck.rows.first { $0.id == choice.model }
+  }
+  private var allowsImages: Bool {
+    guard full else { return true }
+    if chat.live {
+      return deck.rows.first(where: { $0.id == chat.settings?.model })?.images != false
+    }
+    return activeRow?.images != false
+  }
+  private var speedRow: ModelPickerRow? {
+    guard full, canChooseSpeed, let row = activeRow, !row.speeds.isEmpty else { return nil }
+    return row
+  }
+
   private var trigger: DraftSelection.Trigger? {
     guard writing, !chat.denied, !chat.busy, chat.streaming, phase == .active, !more else {
       return nil
     }
-    return selection.trigger(in: chat.draft)
+    let token = selection.trigger(in: chat.draft)
+    if token?.files == true && !chat.canSearchFiles { return nil }
+    return token
   }
   private func insert(_ value: String, replacing range: NSRange? = nil, separate: Bool = false) {
     var text = chat.draft
@@ -35,6 +59,7 @@ struct ChatComposer: View {
     writing = true
   }
   private func show(_ symbol: String) {
+    guard symbol != "@" || chat.canSearchFiles else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     if trigger?.files != (symbol == "@") { insert(symbol, separate: true) }
     dismissed = nil
@@ -66,7 +91,7 @@ struct ChatComposer: View {
       if expanded {
         header
       } else {
-        Divider()
+        if !floating { Divider() }
         if let q = chat.queue, !q.items.isEmpty { QueueCard(chat: chat, queue: q) }
       }
       notices
@@ -114,14 +139,39 @@ struct ChatComposer: View {
                 RoundedRectangle(cornerRadius: 22).stroke(
                   Color.secondary.opacity(0.14), lineWidth: 0.8))
             sendActions
-          }.padding(.horizontal, 16)
-        }.overlay(alignment: .top) {
+          }.padding(.horizontal, floating ? 10 : 16)
+        }
+        .padding(.vertical, floating ? 9 : 0)
+        .background {
+          if floating {
+            RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.regularMaterial)
+              .overlay(
+                RoundedRectangle(cornerRadius: 24).strokeBorder(
+                  .secondary.opacity(0.18), lineWidth: 0.8)
+              )
+              .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+          }
+        }
+        .padding(.horizontal, floating ? 10 : 0)
+        .overlay(alignment: .top) {
           popup.fixedSize(horizontal: false, vertical: true).frame(height: 0, alignment: .bottom)
         }
       }
     }
     .padding(.bottom, expanded ? 0 : 6).background(.background)
-    .sheet(item: $previewQuote) { quote in
+    .onAppear { if chat.chat.localDraft && autofocus { writing = true } }
+    .onChange(of: speedRow?.id) { _, model in
+      if chat.nextSpeed?.model != model { chat.nextSpeed = nil }
+    }
+    .onChange(of: speedRow?.speeds) { _, tiers in
+      if let speed = chat.nextSpeed, speed.tier != .standard, tiers?.contains(speed.tier) != true {
+        chat.nextSpeed = nil
+      }
+    }
+    .onChange(of: chat.quotes.count) { before, after in
+      if after > before && !chat.denied && !chat.busy { writing = true }
+    }
+    .fullScreenCover(item: $previewQuote) { quote in
       TextSelectionSheet(title: "引用回复", content: quote.text)
     }
     .onChange(of: chat.draft) { _, text in
@@ -203,7 +253,9 @@ struct ChatComposer: View {
   }
   private var attachments: some View {
     VStack(spacing: 4) {
-      attachment("从相册选择", "photo") { open(.photos) }.disabled(chat.photos.count >= 3)
+      if allowsImages {
+        attachment("从相册选择", "photo") { open(.photos) }.disabled(chat.photos.count >= 3)
+      }
       attachment("导入文本与代码", "doc.text") { importText = true }
       if chat.canSearchFiles { attachment("引用项目文件", "at") { show("@") } }
       attachment("粘贴文本", "doc.on.clipboard") {
@@ -321,20 +373,21 @@ struct ChatComposer: View {
     }.buttonStyle(.plain)
       .simultaneousGesture(
         LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+          guard chat.canSearchFiles else { return }
           UIImpactFeedbackGenerator(style: .medium).impactOccurred()
           lastLongPress = Date()
           more = false
           show("@")
         }
       )
-      .accessibilityLabel("更多操作").accessibilityHint("长按引用项目文件")
+      .accessibilityLabel("更多操作").accessibilityHint(chat.canSearchFiles ? "长按引用项目文件" : "")
       .popover(isPresented: $more, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
         attachments
       }
   }
   @ViewBuilder private var quickTools: some View {
     plus
-    ForEach(["@", "/"], id: \.self) { symbol in
+    ForEach((chat.canSearchFiles ? ["@"] : []) + (slash ? ["/"] : []), id: \.self) { symbol in
       Button {
         show(symbol)
       } label: {
@@ -367,6 +420,7 @@ struct ChatComposer: View {
       HStack(alignment: .top, spacing: 8) {
         plus
         model
+        if let speedRow, !chat.live { TurnSpeedMenu(chat: chat, row: speedRow) }
         skillChips
         if chat.canSwitchMode, ["plan", "default"].contains(chat.settings?.mode ?? "") {
           let plan = chat.effectiveMode == "plan"
@@ -389,17 +443,19 @@ struct ChatComposer: View {
             .accessibilityIdentifier("chat.mode").accessibilityHint("轻点切换。发送下一条消息时，同步更改电脑上的会话模式。")
         }
 
-        Button {
-          show("/")
-        } label: {
-          Image(systemName: "slash.circle").font(.system(size: 16, weight: .medium))
-            .foregroundStyle(.indigo)
-            .frame(width: 34, height: 32).background(
-              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10)
-            )
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
-        }.buttonStyle(.plain).accessibilityLabel("斜杠命令与技能").accessibilityIdentifier(
-          "composer.slash")
+        if slash {
+          Button {
+            show("/")
+          } label: {
+            Image(systemName: "slash.circle").font(.system(size: 16, weight: .medium))
+              .foregroundStyle(.indigo)
+              .frame(width: 34, height: 32).background(
+                Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10)
+              )
+              .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
+          }.buttonStyle(.plain).accessibilityLabel("斜杠命令与技能").accessibilityIdentifier(
+            "composer.slash")
+        }
         if full && !chat.chat.localDraft {
           Button("技能") {
             writing = false
@@ -414,7 +470,7 @@ struct ChatComposer: View {
             writing = false
             open(.changes)
           } label: {
-            Text(chat.canReadChanges ? "Changes" : "搜索文件")
+            Text(chat.canReadChanges ? "文件改动" : "搜索文件")
               .font(.system(size: 13, weight: .medium)).foregroundColor(.primary)
               .padding(.horizontal, 14).frame(height: 32)
               .background(
@@ -431,6 +487,17 @@ struct ChatComposer: View {
   }
   @ViewBuilder private var notices: some View {
     if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
+    if !allowsImages && !chat.photos.isEmpty {
+      Text("当前模型不支持图片，请移除图片或选择支持图片的模型。")
+        .font(.footnote).foregroundStyle(.orange).padding(.horizontal)
+    }
+    if let choice = chat.nextSpeed, !chat.live {
+      HStack {
+        Label("仅下一轮使用\(choice.tier.title)", systemImage: choice.tier.icon)
+        Spacer()
+        Button("撤销") { chat.nextSpeed = nil }.disabled(chat.busy)
+      }.font(.footnote).foregroundStyle(.indigo).padding(.horizontal, 16)
+    }
     if chat.live && !chat.model.isEmpty {
       Text("模型与强度将在下一轮生效").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
     }
@@ -456,25 +523,31 @@ struct ChatComposer: View {
   }
   @ViewBuilder private var sendActions: some View {
     let expected = chat.current
-    if chat.live && chat.queue != nil && chat.photos.isEmpty && !chat.importing
+    let canQueue =
+      chat.live && chat.queue != nil && chat.photos.isEmpty && !chat.importing
       && !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    {
+    let primaryQueue = canQueue && delivery == .queue
+    if canQueue {
       let draft = chat.draft
       Button {
         writing = false
         expanded = false
+        stopGuard = true
         Task { await chat.changeQueue("enqueue", expected: expected, text: draft) }
       } label: {
-        Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(Color.indigo)
-          .frame(width: 42, height: 44).background(
-            Color(uiColor: .secondarySystemBackground), in: Capsule())
+        Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(
+          primaryQueue ? Color.white : .indigo
+        )
+        .frame(width: 44, height: 44).background(
+          primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Circle())
       }.disabled(!chat.streaming || chat.busy || selection.marked).accessibilityLabel("加入队列")
-        .accessibilityHint("当前轮结束后自动发送").accessibilityIdentifier("chat.enqueue")
+        .accessibilityHint("由 Codex 在后续轮次处理").accessibilityIdentifier("chat.enqueue")
     }
     if !chat.live || !chat.draft.isEmpty || !chat.photos.isEmpty {
       let kind = chat.live ? "steer" : "start"
       let ready =
         chat.streaming && !chat.busy && !chat.importing && !selection.marked
+        && (chat.photos.isEmpty || allowsImages)
         && (!chat.photos.isEmpty
           || !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       Button {
@@ -485,9 +558,12 @@ struct ChatComposer: View {
         Task { await chat.submit(kind, expected: expected) }
       } label: {
         Image(systemName: chat.live ? "arrow.turn.up.right" : "arrow.up").font(.title3.bold())
-          .foregroundStyle(ready ? Color.white : Color.secondary.opacity(0.45))
+          .foregroundStyle(
+            ready ? (primaryQueue ? Color.indigo : .white) : Color.secondary.opacity(0.45)
+          )
           .frame(width: 44, height: 44).background(
-            ready ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Circle())
+            ready && !primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground),
+            in: Circle())
       }.disabled(!ready).accessibilityLabel(chat.live ? "追加到本轮" : "发送").accessibilityIdentifier(
         chat.live ? "chat.steer" : "chat.send")
     }

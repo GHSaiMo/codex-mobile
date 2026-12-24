@@ -100,7 +100,7 @@ struct LinkedDocumentSheet: View {
               Button("重新加载") { attempt += 1 }
             }
           } else {
-            ProgressView("正在从 Mac 读取…")
+            ProgressView("正在从电脑读取…")
           }
         }
         .navigationTitle(ref.title).navigationBarTitleDisplayMode(.inline)
@@ -138,6 +138,8 @@ struct LinkedDocumentSheet: View {
         throw LinkFailure.changed
       }
       file = try SharedDocument(data: result.data, name: result.name)
+    } catch LinkFailure.gitUnavailable {
+      self.error = LinkFailure.gitUnavailable.localizedDescription
     } catch LinkFailure.offline {
       self.error = LinkFailure.offline.localizedDescription
     } catch {

@@ -18,6 +18,8 @@ struct ModelChoice: Hashable, Codable, Identifiable {
 }
 struct ModelPickerRow: Identifiable {
   let id, title: String
+  let images: Bool?
+  let speeds: [SpeedTier]
   let variantsTopToBottom: [ModelChoice]
   let defaultVariantIndex: Int
   var hasSubmenu: Bool { variantsTopToBottom.count > 1 }
@@ -25,6 +27,10 @@ struct ModelPickerRow: Identifiable {
   init(_ item: Resource) {
     id = item.id
     title = item.name.isEmpty ? item.id : item.name
+    images = item.images
+    speeds = SpeedTier.allCases.filter {
+      $0 != .standard && item.speeds?.contains($0.rawValue) == true
+    }
     let order = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
     let available = Set(item.options ?? [])
     var levels = order.filter(available.contains)
@@ -39,15 +45,17 @@ struct ModelPickerRow: Identifiable {
   @Published private(set) var favorites: [ModelChoice] = []
   @Published private(set) var failure: String?
   private var key = ""
+  private var grantVersion: String?
   private var request = UUID()
   func load(_ device: Device?) async {
     let ticket = UUID()
     request = ticket
     let target = device.map { "favorite.models." + $0.id } ?? ""
-    if target != key {
+    if target != key || device?.grantVersion != grantVersion {
       rows = []
       favorites = []
       key = target
+      grantVersion = device?.grantVersion
     }
     failure = nil
     guard let device else { return }
@@ -107,65 +115,63 @@ struct ModelPickerRow: Identifiable {
   }
 }
 
-struct FavoriteModels: View {
+struct FavoriteModelSection: View {
   let device: Device
   @EnvironmentObject private var deck: ModelDeck
   var body: some View {
-    List {
-      Section {
-        ForEach(Array(deck.favorites.enumerated()), id: \.offset) { i, choice in
-          NavigationLink {
-            FavoritePicker(index: i)
-          } label: {
-            LabeledContent(i == 0 ? "首选模型" : "次选模型", value: deck.label(choice))
-          }.accessibilityIdentifier("favorite.\(i)")
-        }
-        if deck.favorites.isEmpty && deck.failure == nil { ProgressView() }
-        if let error = deck.failure {
-          Text(error).foregroundStyle(.secondary)
-          Button("重试") { Task { await deck.load(device) } }
-        }
-      } footer: {
-        Text("新会话默认使用首选模型。轻点输入栏的模型胶囊切换首选和次选，长按上滑选择模型，向右滑动选择推理强度。")
-      }
-      NavigationLink {
-        LibraryScreen(device: device, kind: "models")
-      } label: {
-        Label("可用模型", systemImage: "cpu")
-      }
-    }.navigationTitle("常用模型").navigationBarTitleDisplayMode(.inline)
-  }
-}
-private struct FavoritePicker: View {
-  let index: Int
-  @EnvironmentObject private var deck: ModelDeck
-  @Environment(\.dismiss) private var dismiss
-  var body: some View {
-    List(deck.rows) { row in
-      DisclosureGroup {
-        ForEach(row.variantsTopToBottom) { c in
-          Button {
-            deck.save(c, at: index)
-            dismiss()
-          } label: {
-            HStack {
-              Text(c.effortLabel)
-              Spacer()
-              if deck.favorites.indices.contains(index), deck.favorites[index] == c {
-                Image(systemName: "checkmark")
+    Section {
+      ForEach(Array(deck.favorites.enumerated()), id: \.offset) { i, choice in
+        Menu {
+          ForEach(deck.rows) { row in
+            if row.hasSubmenu {
+              Menu {
+                ForEach(row.variantsTopToBottom) { variant in
+                  option(i, variant, label: variant.effortLabel, current: choice)
+                }
+              } label: {
+                if row.id == choice.model {
+                  Label(row.title, systemImage: "checkmark")
+                } else {
+                  Text(row.title)
+                }
               }
+            } else {
+              option(i, row.preferred, label: row.title, current: choice)
             }
-          }.accessibilityIdentifier("favorite.effort." + c.effort)
-        }
-      } label: {
-        HStack {
-          Text(row.title)
-          Spacer()
-          if deck.favorites.indices.contains(index), deck.favorites[index].model == row.id {
-            Text(deck.favorites[index].effortLabel).foregroundStyle(.indigo)
           }
-        }
+        } label: {
+          HStack(spacing: 6) {
+            Text(i == 0 ? "首选模型" : "次选模型").foregroundStyle(.primary).layoutPriority(1)
+            Spacer()
+            Text(deck.label(choice)).font(.subheadline).lineLimit(1).minimumScaleFactor(0.75)
+              .foregroundStyle(.indigo)
+            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.indigo)
+          }.contentShape(Rectangle())
+        }.tint(.primary).accessibilityIdentifier("favorite.\(i)")
       }
-    }.navigationTitle(index == 0 ? "首选模型" : "次选模型").navigationBarTitleDisplayMode(.inline)
+      if deck.favorites.isEmpty && deck.failure == nil { ProgressView() }
+      if let error = deck.failure {
+        Text(error).font(.footnote).foregroundStyle(.secondary)
+        Button("重试") { Task { await deck.load(device) } }
+      }
+      NavigationLink("可用模型") {
+        LibraryScreen(device: device, kind: "models")
+      }.accessibilityIdentifier("settings.models")
+    } header: {
+      Text("模型")
+    } footer: {
+      Text("新会话默认使用首选模型。轻点底部胶囊切换常用模型，长按上滑选模型，右滑选推理强度。")
+    }
+  }
+
+  private func option(_ index: Int, _ variant: ModelChoice, label: String, current: ModelChoice)
+    -> some View
+  {
+    Button {
+      deck.save(variant, at: index)
+      UISelectionFeedbackGenerator().selectionChanged()
+    } label: {
+      if current == variant { Label(label, systemImage: "checkmark") } else { Text(label) }
+    }.accessibilityIdentifier("favorite.effort." + variant.effort)
   }
 }

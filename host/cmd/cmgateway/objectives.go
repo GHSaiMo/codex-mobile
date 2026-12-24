@@ -89,8 +89,8 @@ func (g *gateway) updateObjective(c *rpc, device string, a access, req action) (
 	if err != nil {
 		return none, err
 	}
-	if g.access(device) != a {
-		return none, errDenied
+	if err := g.checkOwner(c, device, a); err != nil {
+		return none, err
 	}
 	defer g.invalidate()
 	if req.Goal.Operation == "clear" {

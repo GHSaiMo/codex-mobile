@@ -283,7 +283,6 @@ struct ThreadTasks: View {
         }
       }
       .navigationTitle("任务与记忆").navigationBarTitleDisplayMode(.inline)
-      .presentationDragIndicator(.visible)
       .refreshable { await refresh() }
       .confirmationDialog(
         decision?.question ?? "确认更改？",
@@ -313,9 +312,7 @@ struct ThreadTasks: View {
           dismiss()
         }
       }
-    }.presentationDetents(
-      details?.goalVersion == nil && details?.tasks?.isEmpty != false
-        ? [.medium, .large] : [.large])
+    }.modexPage()
   }
   func perform(_ request: GoalMutation) async {
     do { try await changeGoal(request) } catch { actionError = error.localizedDescription }

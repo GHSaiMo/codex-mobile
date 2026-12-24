@@ -25,6 +25,9 @@ type Overview struct {
 	Host             string    `json:"host"`
 	Connected        bool      `json:"connected"`
 	Projects         []Project `json:"projects"`
+	ProjectsPartial  bool      `json:"projectsPartial,omitempty"`
+	AccountChanged   bool      `json:"accountChanged,omitempty"`
+	GrantVersion     string    `json:"grantVersion,omitempty"`
 	Chats            []Chat    `json:"chats"`
 	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
 	pid             int
@@ -34,6 +37,8 @@ type Overview struct {
 	SkillAdmin      bool   `json:"skillAdmin"`
 	MCPAdmin        bool   `json:"mcpAdmin"`
 	MCPDetails      bool   `json:"mcpDetails"`
+	TurnSpeed       bool   `json:"turnSpeed"`
+	CockpitQuotas   bool   `json:"cockpitQuotas"`
 	UsageHistory    bool   `json:"usageHistory"`
 	PluginLifecycle bool   `json:"pluginLifecycle"`
 	PluginAdmin     bool   `json:"pluginAdmin"`
@@ -50,8 +55,9 @@ type Overview struct {
 	roots           []projectRecord
 }
 type Project struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Unavailable bool   `json:"unavailable,omitempty"`
 }
 type Chat struct {
 	ID      string `json:"id"`
@@ -60,15 +66,30 @@ type Chat struct {
 	Active  bool   `json:"active"`
 	Updated int64  `json:"updated"`
 	Model   string `json:"model"`
+	State   string `json:"state,omitempty"`
+	Unread  bool   `json:"unread,omitempty"`
+	Branch  string `json:"branch,omitempty"`
+	Fork    bool   `json:"fork,omitempty"`
 }
 type rpc struct {
 	observe func(notification)
 	ws      *websocket.Conn
 	n       int
 	pid     int
+	// A notice during a final thread/turns/list or other prerequisite
+	// invalidates the request even if the same mailbox signs back in.
+	watchingAccount bool
+	accountStale    bool
 }
 
+// The peer returned a complete RPC error envelope. The connection is
+// still usable, unlike a socket timeout or a malformed transport frame.
+var errRPC = errors.New("RPC failed")
+
 func (c *rpc) call(method string, params, result any) error {
+	if c.accountStale {
+		return errDesktopUnavailable
+	}
 	c.n++
 	deadline := time.Now().Add(8 * time.Second)
 	if method == "account/usage/read" {
@@ -95,6 +116,11 @@ func (c *rpc) call(method string, params, result any) error {
 			return err
 		}
 		if env.Method != "" {
+			if c.watchingAccount && env.Method == "account/updated" {
+				// Finish reading the current receipt. Never issue a follow-up
+				// RPC (especially a mutation) on this connection.
+				c.accountStale = true
+			}
 			if c.observe != nil {
 				var n notification
 				n.Method = env.Method
@@ -119,7 +145,7 @@ func (c *rpc) call(method string, params, result any) error {
 					return errChanged
 				}
 			}
-			return errors.New("RPC failed")
+			return errRPC
 		}
 		if result != nil {
 			return json.Unmarshal(env.Result, result)
@@ -194,22 +220,30 @@ func (g *gateway) overview() Overview {
 			continue
 		}
 		defer c.ws.Close()
-		var projects struct{ Data []projectRecord }
-		if c.call("project/list", map[string]int{"limit": 80}, &projects) != nil {
-			continue
-		}
-		normalizeRoots(projects.Data)
-		threads, err := c.browse("", "", false, projects.Data)
+		account := c.accountKey()
+		c.watchingAccount = true
+		projects, partial, err := overviewProjects(c.call)
 		if err != nil {
 			continue
 		}
-		result.roots = projects.Data
+		normalizeRoots(projects)
+		threads, err := c.browse("", "", false, projects)
+		if err != nil {
+			continue
+		}
+		if account != c.accountKey() || c.accountStale {
+			continue
+		}
+		result.roots = projects
+		result.ProjectsPartial = partial
 		result.Cursor = threads.Cursor
-		result.account = c.accountKey()
+		result.account = account
 		result.Connected = true
 		result.pid, result.endpoint, result.desktop = c.pid, path, path != control && desktopPeer(c.pid, g.dir)
-		for _, p := range projects.Data {
-			result.Projects = append(result.Projects, p.Project)
+		for _, p := range projects {
+			project := p.Project
+			project.Unavailable = partial || !p.canStart()
+			result.Projects = append(result.Projects, project)
 		}
 		result.Chats = threads.Chats
 		break

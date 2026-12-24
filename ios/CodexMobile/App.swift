@@ -1,60 +1,113 @@
-import AVFoundation
-import PhotosUI
 import SwiftUI
-import Vision
 
 @main struct MobileApp: App {
   var body: some Scene { WindowGroup { MainView().tint(.accentColor) } }
 }
 
 struct MainView: View {
-  @State private var peer = Keychain.read()
+  @State private var catalog = try? Keychain.read()
+  private var peer: Device? {
+    var device = catalog?.current
+    device?.grantVersion = snapshot?.grantVersion
+    return device
+  }
+  @State private var picker = HostPickerState()
+  @State private var addingHost = false
+  @State private var pendingAdd = false
+  @State private var pairingMessage: String?
+  @State private var hostError: String?
+  @AppStorage("home.hostTitle") private var useHostTitle = true
+  @AppStorage("ui.theme") private var theme = MobileTheme.system
+  private var multiple: Bool { (catalog?.devices.count ?? 0) > 1 }
+  private var rootTitle: String {
+    guard let peer else { return "" }
+    return multiple && useHostTitle ? peer.displayName : "Modex"
+  }
   @State private var snapshot: Snapshot?
   @State private var requestNumber = 0
   @State private var accessEpoch = 0
   @State private var message: String?
   @State private var pairing = false
-  @State private var scanning = false
   @State private var settings = false
   @StateObject private var models = ModelDeck()
-  @State private var path: [Snapshot.Chat] = []
+  // NavigationStack can rebuild a retiring destination during a host switch
+  // or a permission downgrade. Never resolve a previous chat under a new peer.
+  private struct Route: Hashable {
+    let owner: String
+    let epoch: Int
+    let chat: Snapshot.Chat
+  }
+  @State private var path: [Route] = []
+  private func route(_ chat: Snapshot.Chat, on device: Device) -> Route {
+    Route(owner: device.id, epoch: accessEpoch, chat: chat)
+  }
   @Environment(\.scenePhase) var phase
   var body: some View {
     NavigationStack(path: $path) {
       Group {
-        if let peer {
+        if catalog == nil {
+          ContentUnavailableView {
+            Label("无法读取已配对主机", systemImage: "lock")
+          } description: {
+            Text("请解锁此设备再试，原有配对不会被覆盖。")
+          } actions: {
+            Button("重试") { catalog = try? Keychain.read() }
+          }
+        } else if let peer {
           HomeView(
-            device: peer, snapshot: snapshot, error: message, open: { path.append($0) },
+            device: peer, snapshot: snapshot, error: message,
+            open: { if self.peer?.id == peer.id { path.append(route($0, on: peer)) } },
             refresh: refresh)
         } else {
           welcome
         }
       }
-      .navigationTitle(peer == nil ? "" : "Modex")
-      .navigationDestination(for: Snapshot.Chat.self) { chat in
-        if let peer, chat.localDraft {
-          DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
-            created in
-            guard path.last?.id == chat.id, snapshot?.full == true else { return }
-            path[path.count - 1] = created
-            Task { await refresh() }
-          }
-        } else if let peer {
-          ChatScreen(
-            peer, chat, full: snapshot?.full == true,
-            openTask: { item in
-              guard snapshot?.full == true, path.last?.id == chat.id else { return }
-              path.append(item)
+      .navigationTitle(rootTitle)
+      .navigationBarTitleDisplayMode(multiple ? .inline : .automatic)
+      .navigationDestination(for: Route.self) { destination in
+        if let peer, peer.id == destination.owner, accessEpoch == destination.epoch {
+          let chat = destination.chat
+          if chat.localDraft {
+            DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
+              created in
+              guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
+              else {
+                return
+              }
+              path[path.count - 1] = route(created, on: peer)
+              Task { await refresh() }
             }
-          ) { branch in
-            guard path.last?.id == chat.id, snapshot?.full == true else { return }
-            BranchHints.record(peer, branch.id)
-            path.append(branch)
-            Task { await refresh() }
+          } else if snapshot?.permits(chat) == true {
+            ChatScreen(
+              peer, chat, full: snapshot?.full == true,
+              isCurrent: {
+                self.peer?.id == destination.owner && accessEpoch == destination.epoch
+                  && snapshot?.permits(chat) == true && path.last == destination
+              },
+              showSettings: { settings = true },
+              openTask: { item in
+                guard self.peer?.id == peer.id, snapshot?.full == true, path.last == destination
+                else { return }
+                path.append(route(item, on: peer))
+              }
+            ) { branch in
+              guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
+              else {
+                return
+              }
+              BranchHints.record(peer, branch.id)
+              path.append(route(branch, on: peer))
+              Task { await refresh() }
+            }
           }
         }
       }
       .toolbar {
+        if let catalog, multiple && path.isEmpty {
+          ToolbarItem(placement: .principal) {
+            HostTitle(hosts: catalog, title: rootTitle, state: picker, actions: hostActions)
+          }
+        }
         if peer != nil {
           ToolbarItem(placement: .topBarLeading) {
             Button {
@@ -67,43 +120,56 @@ struct MainView: View {
       }
     }
     .id(accessEpoch)
-    .task(id: phase) {
+    .preferredColorScheme(theme.scheme)
+    .task(id: phase == .active ? (peer?.id ?? "welcome") : nil) {
       guard phase == .active else { return }
+      if catalog == nil { catalog = try? Keychain.read() }
+      guard peer != nil else { return }
       while !Task.isCancelled {
         await refresh()
         try? await Task.sleep(for: .seconds(6))
       }
     }
-    .fullScreenCover(isPresented: $scanning) {
-      Scanner { text in
-        scanning = false
+    .sheet(isPresented: $settings, onDismiss: finishHostSheet) {
+      if let peer, let catalog {
+        MobileSettings(
+          device: peer, snapshot: snapshot, hosts: catalog,
+          actions: path.isEmpty ? hostActions : nil,
+          openTask: { item in
+            guard self.peer?.id == peer.id, snapshot?.full == true else { return }
+            settings = false
+            if path.last?.chat.id != item.id { path.append(route(item, on: peer)) }
+          }
+        ).modexPage()
+      }
+    }
+    .overlay {
+      if let catalog, multiple, path.isEmpty {
+        HostSlidePicker(
+          state: picker, hosts: catalog, actions: hostActions,
+          current: message == nil ? snapshot : nil)
+      }
+    }
+    .onChange(of: phase) { _, value in
+      if value != .active { picker.dismiss() }
+    }
+    .sheet(isPresented: $addingHost, onDismiss: { pairingMessage = nil }) {
+      AddHostPage(pairing: pairing, error: pairingMessage) { text in
         Task { await pair(text) }
       }
     }
-    .sheet(isPresented: $settings) {
-      if let peer {
-        MobileSettings(
-          device: peer, snapshot: snapshot,
-          openTask: { item in
-            guard snapshot?.full == true else { return }
-            settings = false
-            path.append(item)
-          },
-          remove: {
-            BranchHints.clear(peer)
-            Task { try? await API.remove(peer) }
-            settings = false
-            Keychain.clear()
-            self.peer = nil
-            snapshot = nil
-            clearPrivateViews()
-            message = nil
-          }
-        ).presentationDragIndicator(.visible)
-      }
+    .alert(
+      "主机配对",
+      isPresented: Binding(
+        get: { hostError != nil }, set: { if !$0 { hostError = nil } })
+    ) {
+      Button("知道了", role: .cancel) {}
+    } message: {
+      Text(hostError ?? "")
     }
     .environmentObject(models)
-    .task(id: snapshot?.full == true ? peer?.id : nil) {
+    .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
+    .task(id: snapshot?.full == true ? peer : nil) {
       await models.load(snapshot?.full == true ? peer : nil)
     }
     .environment(
@@ -118,15 +184,93 @@ struct MainView: View {
       ScheduleAccess(read: snapshot?.schedules == true, manage: snapshot?.scheduleAdmin == true)
     )
   }
-  private var welcome: some View {
-    OnboardingGuide(pairing: pairing, message: message, scan: { scanning = true }) { text in
-      Task { await pair(text) }
+  private var hostActions: HostActions {
+    .init(
+      select: select, rename: rename, remove: { remove($0, notify: true) },
+      add: {
+        guard path.isEmpty else { return }
+        if settings {
+          pendingAdd = true
+          settings = false
+        } else {
+          addingHost = true
+        }
+      })
+  }
+  private func finishHostSheet() {
+    if pendingAdd {
+      pendingAdd = false
+      addingHost = true
     }
   }
+  @MainActor private func replace(_ updated: PairedHosts) throws {
+    guard let catalog else { throw LinkFailure.keychain }
+    try Keychain.save(updated, replacing: catalog)
+    let changed = updated.activeID != catalog.activeID
+    if changed {
+      requestNumber += 1
+      snapshot = nil
+      message = nil
+      picker.dismiss()
+      addingHost = false
+      clearPrivateViews()
+    }
+    self.catalog = updated
+  }
+  @MainActor private func select(_ device: Device) {
+    guard !pairing, path.isEmpty, var next = catalog,
+      next.devices.contains(device), next.activeID != device.id
+    else { return }
+    next.activeID = device.id
+    do {
+      try replace(next)
+      UISelectionFeedbackGenerator().selectionChanged()
+    } catch { hostError = error.localizedDescription }
+  }
+  @MainActor private func rename(_ device: Device, _ name: String) {
+    guard var next = catalog, let index = next.devices.firstIndex(of: device) else { return }
+    let alias = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard alias.count <= 48 else { return }
+    next.devices[index].alias = alias.isEmpty ? nil : alias
+    do { try replace(next) } catch { hostError = error.localizedDescription }
+  }
+  @MainActor private func remove(_ device: Device, notify: Bool) {
+    guard var next = catalog, next.devices.contains(where: { $0.id == device.id }) else { return }
+    next.remove(device.id)
+    do {
+      try replace(next)
+    } catch {
+      if !notify {
+        snapshot = nil
+        clearPrivateViews()
+      }
+      hostError = error.localizedDescription
+      return
+    }
+    BranchHints.clear(device)
+    ProjectOrder.clear(device)
+    UserDefaults.standard.removeObject(forKey: "pinned-" + BranchHints.digest(device.id))
+    UserDefaults.standard.removeObject(forKey: "favorite.models." + device.id)
+    if notify {
+      Task {
+        do { try await API.remove(device) } catch LinkFailure.revoked {} catch {
+          hostError = "已从本机移除，请在「\(device.displayName)」的网关核对撤销结果。"
+        }
+      }
+    } else {
+      hostError = "「\(device.displayName)」已撤销此设备的配对。"
+    }
+  }
+  private var welcome: some View {
+    OnboardingGuide(
+      pairing: pairing, message: message,
+      accept: { text in Task { await pair(text) } })
+  }
   @MainActor private func pair(_ text: String) async {
-    guard !pairing else { return }
+    guard !pairing, catalog != nil else { return }
     pairing = true
-    message = nil
+    pairingMessage = nil
+    if peer == nil { message = nil }
     defer { pairing = false }
     do {
       #if targetEnvironment(simulator)
@@ -134,18 +278,26 @@ struct MainView: View {
       #else
         let deviceName = UIDevice.current.model
       #endif
+      let (candidate, _) = try Host.parse(text)
+      if catalog?.contains(candidate) == true { throw LinkFailure.duplicate }
       let next = try await API.pair(text, name: deviceName)
       do {
-        try Keychain.save(next)
+        guard var updated = catalog else { throw LinkFailure.keychain }
+        try updated.add(next)
+        try replace(updated)
       } catch {
         // A credential the device cannot retain should not leave a paired entry.
         try? await API.remove(next)
         throw error
       }
-      peer = next
       UINotificationFeedbackGenerator().notificationOccurred(.success)
-      await refresh()
-    } catch { message = error.localizedDescription }
+    } catch {
+      if addingHost {
+        pairingMessage = error.localizedDescription
+      } else {
+        message = error.localizedDescription
+      }
+    }
   }
   @MainActor private func clearPrivateViews() {
     path = []
@@ -161,7 +313,10 @@ struct MainView: View {
     do {
       let next = try await API.snapshot(device)
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
-      if (snapshot?.goals == true && next.goals != true)
+      let rebound =
+        !(snapshot?.scope ?? "").isEmpty
+        && (snapshot?.grantVersion ?? "legacy") != (next.grantVersion ?? "legacy")
+      if rebound || (snapshot?.goals == true && next.goals != true)
         || (snapshot?.review == true && next.review != true)
         || (snapshot?.mcpAdmin == true && next.mcpAdmin != true)
         || (snapshot?.mcpDetails == true && next.mcpDetails != true)
@@ -170,6 +325,8 @@ struct MainView: View {
         || (snapshot?.memoryAdmin == true && next.memoryAdmin != true)
         || (snapshot?.schedules == true && next.schedules != true)
         || (snapshot?.scheduleAdmin == true && next.scheduleAdmin != true)
+        || (snapshot?.cockpitQuotas == true && next.cockpitQuotas != true)
+        || (snapshot?.turnSpeed == true && next.turnSpeed != true)
         || (snapshot?.usageHistory == true && next.usageHistory != true)
         || (snapshot?.pluginLifecycle == true && next.pluginLifecycle != true)
         || (snapshot?.pluginAdmin == true && next.pluginAdmin != true)
@@ -191,88 +348,10 @@ struct MainView: View {
     } catch {
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
       if case LinkFailure.revoked = error {
-        BranchHints.clear(device)
-        Keychain.clear()
-        peer = nil
-        snapshot = nil
-        clearPrivateViews()
+        remove(device, notify: false)
+        return
       }
       message = error.localizedDescription
     }
-  }
-}
-struct Scanner: View {
-  @Environment(\.dismiss) private var dismiss
-  @State private var camera: Bool?
-  @State private var photo: PhotosPickerItem?
-  @State private var hint: String?
-  @State private var finished = false
-  let onCode: (String) -> Void
-  var body: some View {
-    ZStack {
-      Color.black.ignoresSafeArea()
-      if camera == true {
-        QRCameraRepresentable(isPaused: finished, onCodeDetected: accept).ignoresSafeArea()
-        RoundedRectangle(cornerRadius: 26).stroke(.white, lineWidth: 2).frame(
-          width: 260, height: 260)
-      } else if camera == false {
-        VStack(spacing: 12) {
-          Image(systemName: "camera.fill").font(.largeTitle)
-          Text("请允许相机访问，或从相册选择配对码。")
-          Button("打开设置") {
-            UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
-          }
-        }.padding()
-      }
-      VStack {
-        HStack {
-          Button {
-            dismiss()
-          } label: {
-            Image(systemName: "xmark").font(.headline).padding(12).background(
-              .black.opacity(0.55), in: Circle())
-          }
-          Spacer()
-          Text("扫码配对").font(.headline)
-          Spacer()
-          Color.clear.frame(width: 42, height: 42)
-        }
-        Spacer()
-        VStack(spacing: 18) {
-          Text(hint ?? "对准 Modex 网关上的二维码").font(.subheadline)
-          PhotosPicker(selection: $photo, matching: .images) {
-            Label("从相册选择", systemImage: "photo")
-          }.buttonStyle(.bordered)
-        }.padding(20).background(.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 22))
-      }.padding()
-    }.foregroundStyle(.white).tint(.white)
-      .task { camera = await AVCaptureDevice.requestAccess(for: .video) }
-      .onChange(of: photo) { _, item in
-        guard let item else { return }
-        Task {
-          defer { photo = nil }
-          guard let data = try? await item.loadTransferable(type: Data.self),
-            let code = await Task.detached(operation: { () -> String? in
-              let request = VNDetectBarcodesRequest()
-              #if targetEnvironment(simulator)
-                // Some simulator runtimes cannot create Vision's default inference context.
-                request.revision = VNDetectBarcodesRequestRevision1
-              #endif
-              request.symbologies = [.qr]
-              try? VNImageRequestHandler(data: data).perform([request])
-              return request.results?.first?.payloadStringValue
-            }).value
-          else {
-            hint = "未识别到二维码"
-            return
-          }
-          accept(code)
-        }
-      }
-  }
-  private func accept(_ code: String) {
-    guard !finished else { return }
-    finished = true
-    onCode(code)
   }
 }

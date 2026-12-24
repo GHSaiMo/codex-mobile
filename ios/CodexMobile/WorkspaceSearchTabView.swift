@@ -320,6 +320,8 @@ struct WorkspaceFilePreviewSheet: View {
             throw LinkFailure.changed
           }
           content = text
+        } catch LinkFailure.gitUnavailable {
+          error = LinkFailure.gitUnavailable.localizedDescription
         } catch LinkFailure.offline {
           error = LinkFailure.offline.localizedDescription
         } catch {
@@ -336,7 +338,7 @@ struct WorkspaceFilePreviewSheet: View {
             "workspace", ["thread": chat.chat.id, "kind": "resolve", "q": item.relativePath]))
         guard !Task.isCancelled, chat.canReadWorkspace, !chat.denied else { return }
         guard matches.items.count == 1, let match = matches.items.first else {
-          error = "无法在当前 Git 工作目录中预览此文件。请确认路径、文件类型和大小，或在 Mac 上打开。"
+          error = "无法在当前 Git 工作目录中预览此文件。请确认路径、文件类型和大小，或在电脑上打开。"
           return
         }
         hit = match

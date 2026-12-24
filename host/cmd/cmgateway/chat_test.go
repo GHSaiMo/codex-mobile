@@ -11,6 +11,128 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestAccountChangeClearsOverview(t *testing.T) {
+	owner := desktopAccount{Type: "chatgpt", Email: "a@example.test", WorkspaceName: "ws", ID: "one"}
+	if owner.key() != digest([]byte("chatgpt\x00a@example.test\x00ws\x00one")) ||
+		(desktopAccount{}).key() != "" {
+		t.Fatal("account key changed across an upgrade")
+	}
+	other := owner
+	other.ID = "two"
+	g := gateway{last: make(map[string]lastSync), dir: t.TempDir(), updated: time.Now()}
+	g.cached = Overview{Connected: true, desktop: true, account: owner.key(), Chats: []Chat{{ID: "test"}}}
+	g.issue()
+	token, id, err := g.pair(g.offer.Code, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := func() Overview {
+		t.Helper()
+		r := httptest.NewRequest("GET", "https://gateway/v1/state", nil)
+		r.RemoteAddr = "127.0.0.1:10002"
+		r.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		g.mobile(res, r)
+		var s Overview
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &s) != nil || s.Chats == nil || s.Projects == nil {
+			t.Fatal("incompatible snapshot", res.Code)
+		}
+		return s
+	}
+	for _, scope := range []string{"test", "*"} {
+		if err := g.grantAccess(id, access{Scope: scope, CockpitQuotas: true, TurnSpeed: true}); err != nil {
+			t.Fatal(err)
+		}
+		grant := g.access(id)
+		g.cached.account = other.key()
+		g.cached.Projects = []Project{{ID: "other", Name: "private project"}}
+		g.cached.Chats = []Chat{{ID: "other", Title: "private title"}}
+		g.cached.Cursor = "private cursor"
+		g.cached.ProjectsPartial = true
+		s := state()
+		if !s.AccountChanged || s.Scope != "" || s.Connected || s.Cursor != "" || s.CockpitQuotas || s.TurnSpeed ||
+			s.ProjectsPartial || len(s.Chats) != 0 || len(s.Projects) != 0 || g.access(id) != grant {
+			t.Fatal("data or capabilities exposed after account change")
+		}
+		g.cached = Overview{Connected: true, desktop: true, account: owner.key(), Projects: []Project{}, Chats: []Chat{{ID: "test"}}}
+		s = state()
+		if s.AccountChanged || !s.Connected || s.Scope != scope || len(s.Chats) != 1 ||
+			s.CockpitQuotas != (scope == "*") || s.TurnSpeed != (scope == "*") {
+			t.Fatal("did not restore original scope")
+		}
+	}
+}
+
+func TestRepeatedScopeAfterRebinding(t *testing.T) {
+	g := gateway{dir: t.TempDir(), updated: time.Now(), last: map[string]lastSync{},
+		cached: Overview{Connected: true, desktop: true, account: "owner-A"}}
+	g.issue()
+	token, id, err := g.pair(g.offer.Code, "private-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path, method, version string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "https://gateway/v1/"+path, strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("X-Modex-Grant", version)
+		r.RemoteAddr = "127.0.0.1:12036"
+		w := httptest.NewRecorder()
+		g.mobile(w, r)
+		return w
+	}
+	version := func() string {
+		t.Helper()
+		w := get("state", "GET", "")
+		var s Overview
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &s) != nil || s.GrantVersion == "" || s.Scope != "*" || strings.Contains(w.Body.String(), "owner-") {
+			t.Fatal("missing or identifying version")
+		}
+		return s.GrantVersion
+	}
+	if err = g.setAccess(id, "*"); err != nil {
+		t.Fatal(err)
+	}
+	first := version()
+	if err = g.grantAccess(id, access{Scope: "*", CockpitQuotas: true}); err != nil || version() != first {
+		t.Fatal("same owner lost the binding")
+	}
+	// A simulated restart must keep the revision stable.
+	other, _, err := load(g.dir)
+	if err != nil || other.access(id).version() != first {
+		t.Fatal("lost version on restart", err)
+	}
+	g.cached.account = "owner-B"
+	if err = g.grantAccess(id, access{Scope: "*", CockpitQuotas: true}); err != nil {
+		t.Fatal(err)
+	}
+	next := version()
+	if first == next || next == "legacy" {
+		t.Fatal("reused another owner's token")
+	}
+	for _, path := range []string{"action", "threads", "events?thread=example"} {
+		method := "GET"
+		if path == "action" {
+			method = "POST"
+		}
+		w := get(path, method, first)
+		if w.Code != 409 || w.Body.Len() != 0 {
+			t.Fatal("stale request reached another owner", path, w.Code)
+		}
+	}
+	// Matching and legacy clients must still pass ordinary input validation.
+	for _, v := range []string{next, ""} {
+		if w := get("action", "POST", v); w.Code != 400 {
+			t.Fatal("incorrect precondition result", w.Code)
+		}
+	}
+	if err = g.setAccess(id, ""); err != nil || g.access(id).version() != "" {
+		t.Fatal("grant version survived removal")
+	}
+	if (access{Account: "owner", Scope: "*"}).version() != "legacy" {
+		t.Fatal("existing grant incompatible")
+	}
+}
+
 func TestConversationPermissions(t *testing.T) {
 	g := gateway{last: make(map[string]lastSync), dir: t.TempDir(), updated: time.Now(), cached: Overview{desktop: true, account: "owner", Chats: []Chat{{ID: "one"}, {ID: "two"}}}}
 	g.issue()

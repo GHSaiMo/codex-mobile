@@ -1,214 +1,384 @@
-// Adapted from Multigravity's OnboardingGuideView. See ../Multigravity-LICENSE.txt.
+// Adapted from Multigravity's OnboardingGuideView and DesktopGatewaySetupSheet.
+// See ../Multigravity-LICENSE.txt.
 import SwiftUI
+
+private enum SetupPlatform: String, CaseIterable {
+  case mac = "macOS"
+  case windows = "Windows"
+
+  var terminal: String { self == .mac ? "终端" : "PowerShell" }
+  var launch: String {
+    switch self {
+    case .mac: return "~/.local/bin/modex"
+    case .windows: return #"& "$HOME\.codex-mobile\bin\modex.exe""#
+    }
+  }
+  var install: String {
+    let clone = "git clone https://github.com/GHSaiMo/codex-mobile.git"
+    switch self {
+    case .mac: return clone + " && cd codex-mobile && ./host/install-macos.sh && " + launch
+    case .windows:
+      return clone + #"; if ($LASTEXITCODE -eq 0) { & ".\codex-mobile\host\install-windows.ps1" }"#
+    }
+  }
+}
+
+private struct SetupButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.scaleEffect(configuration.isPressed ? 0.98 : 1)
+      .opacity(configuration.isPressed ? 0.88 : 1)
+      .animation(.easeOut(duration: 0.13), value: configuration.isPressed)
+  }
+}
 
 struct OnboardingGuide: View {
   let pairing: Bool
   let message: String?
-  let scan: () -> Void
   let accept: (String) -> Void
+  @Environment(\.colorScheme) private var scheme
   @State private var manual = false
+  @State private var scanWhenReady = false
+  @State private var scanning = false
+  @State private var showLinkAfterScan = false
   @State private var showLink = false
+  @State private var platform = SetupPlatform.mac
   @State private var link = ""
+  @State private var pasteFailed = false
   @State private var copied: String?
   private let prompt =
     "请阅读 https://modex.page/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。"
-  private let command =
-    "git clone https://github.com/GHSaiMo/codex-mobile.git && cd codex-mobile && ./host/install-macos.sh && export PATH=\"$HOME/.local/bin:$PATH\" && modex"
+  private let guide = URL(
+    string: "https://github.com/GHSaiMo/codex-mobile/blob/main/README_ZH.md#快速开始")!
+  private var dark: Bool { scheme == .dark }
+  private var brand: Color {
+    dark ? Color(red: 0.31, green: 0.34, blue: 0.86) : Color(red: 0.29, green: 0.31, blue: 0.85)
+  }
+  private var accent: Color { dark ? Color(red: 0.54, green: 0.58, blue: 0.98) : brand }
+  private var surface: Color { Color(uiColor: .secondarySystemBackground).opacity(dark ? 1 : 0.88) }
 
   var body: some View {
-    ScrollView(showsIndicators: false) {
-      VStack(spacing: 18) {
-        VStack(spacing: 10) {
-          Image("AppLogo").resizable().scaledToFit().frame(width: 68, height: 68)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-              RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(
-                .primary.opacity(0.08), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.15), radius: 10, y: 5).accessibilityHidden(true)
-          Text("欢迎使用 Modex").font(.system(size: 23, weight: .bold))
-          Text("Codex 的原生移动伴侣\n在 iPhone 上继续电脑上的对话，查看并分享结果")
-            .font(.system(size: 13.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            .lineSpacing(4)
-        }.padding(.top, 4)
-        step(1, "在电脑上启动网关", .blue) {
-          hint("先在电脑上登录 Codex，再把下面的指令发给本机 AI 助手。支持 macOS 和 Windows 11 x64（预览版），无需安装 Go。")
-          VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 5) {
-              Image(systemName: "sparkles").foregroundStyle(.indigo)
-              Text("发给电脑上的 AI 助手")
-              Text("推荐").font(.system(size: 10, weight: .semibold)).foregroundStyle(.indigo)
-                .padding(.horizontal, 5).padding(.vertical, 2).background(
-                  .indigo.opacity(0.1), in: Capsule())
-              Spacer(minLength: 3)
-              copyButton(prompt)
-            }.font(.system(size: 12, weight: .semibold))
-            Button {
-              copy(prompt)
-            } label: {
-              Text(prompt).font(.system(size: 12)).multilineTextAlignment(.leading).lineSpacing(3.5)
-                .frame(maxWidth: .infinity, alignment: .leading).fixedSize(
-                  horizontal: false, vertical: true
-                )
-                .padding(10).background(
-                  Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-            }.buttonStyle(.plain)
-            Button {
-              withAnimation(.easeInOut(duration: 0.22)) { manual.toggle() }
-            } label: {
-              HStack {
-                Label("Mac 手动安装命令", systemImage: "terminal")
-                Spacer()
-                Image(systemName: manual ? "chevron.up" : "chevron.down").font(.caption2)
-              }.contentShape(Rectangle())
-            }.buttonStyle(.plain).font(.system(size: 12.5, weight: .medium))
-              .accessibilityIdentifier("setup.manual")
-            if manual {
-              HStack {
-                Text("源码安装 · 需要 Git 和 Go 1.26.9+").font(.caption.weight(.medium))
-                Spacer()
-                copyButton(command)
-              }
-              ScrollView(.horizontal, showsIndicators: false) {
-                Text(command).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
-                  .padding(9)
-              }.background(
-                Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
-              hint("已有源码时，在仓库根目录执行 ./host/install-macos.sh。若提示找不到命令，请运行 ~/.local/bin/modex。")
-            }
-            HStack(spacing: 6) {
-              Text("Mac 已安装？在终端运行").foregroundStyle(.secondary)
-              Button {
-                copy("modex")
-              } label: {
-                HStack(spacing: 5) {
-                  Text("modex").font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                  Image(systemName: copied == "modex" ? "checkmark" : "doc.on.doc").font(
-                    .system(size: 10))
-                }.padding(.horizontal, 8).padding(.vertical, 4)
-                  .background(
-                    Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 6)
-                  )
-              }.tint(.indigo).accessibilityLabel("复制 modex 命令")
-            }.font(.system(size: 12))
-          }.padding(12).background(
-            Color(uiColor: .tertiarySystemFill).opacity(0.5), in: RoundedRectangle(cornerRadius: 12)
-          )
+    GeometryReader { frame in
+      ScrollView(showsIndicators: false) {
+        VStack(spacing: 0) {
+          Spacer(minLength: 10)
+          header
+          Spacer(minLength: 20)
+          installCard
+          Spacer(minLength: 20)
+          pairActions
         }
-        step(2, "扫码配对", .indigo) {
-          hint("让手机和电脑连入同一局域网，扫描网关生成的二维码。在电脑上选择对话并保存权限，再回到手机下拉刷新。")
-          if let message {
-            Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(
-              .orange)
-          }
-          Button(action: scan) {
-            Group {
-              if pairing {
-                ProgressView().tint(.white)
-              } else {
-                Label("扫描电脑端配对二维码", systemImage: "qrcode.viewfinder")
-              }
-            }.font(.system(size: 15.5, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 20)
-              .padding(.vertical, 14).foregroundStyle(.white)
-              .background(
-                LinearGradient(
-                  colors: [.indigo, .blue], startPoint: .leading, endPoint: .trailing),
-                in: RoundedRectangle(cornerRadius: 12)
-              )
-              .shadow(color: .indigo.opacity(0.25), radius: 6, y: 3)
-          }.buttonStyle(.plain).accessibilityLabel("扫码配对").disabled(pairing)
-          Button {
-            showLink = true
-          } label: {
-            Label("粘贴配对链接或手动输入", systemImage: "link").font(.system(size: 13.5, weight: .medium))
-              .frame(maxWidth: .infinity).padding(.vertical, 10)
-              .background(
-                Color(uiColor: .tertiarySystemFill).opacity(0.7),
-                in: RoundedRectangle(cornerRadius: 10))
-          }.buttonStyle(.plain).disabled(pairing).accessibilityIdentifier("setup.link")
-        }
-        Link(
-          destination: URL(
-            string: "https://github.com/GHSaiMo/codex-mobile/blob/main/README_ZH.md#快速开始")!
-        ) {
-          HStack {
-            Label("查看 GitHub 部署指南", systemImage: "arrow.down.circle.fill")
-            Spacer()
-            Image(systemName: "arrow.up.right")
-          }.font(.system(size: 13.5, weight: .medium)).padding(.horizontal, 14).padding(
-            .vertical, 10
-          )
-          .background(.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-        }.tint(.blue)
-      }.padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 24)
-    }.toolbar(.hidden, for: .navigationBar)
-      .task(id: copied) {
-        guard copied != nil else { return }
-        try? await Task.sleep(for: .seconds(2))
-        if !Task.isCancelled { copied = nil }
+        .padding(.horizontal, 20).frame(maxWidth: 460)
+        .frame(maxWidth: .infinity, minHeight: frame.size.height)
       }
-      .sheet(isPresented: $showLink, onDismiss: { link = "" }) {
-        VStack(alignment: .leading, spacing: 18) {
-          Text("输入配对链接").font(.headline)
-          Text("在 Mac 终端运行 modex link，复制完整链接。链接一次有效，请勿分享给他人。")
-            .font(.subheadline).foregroundStyle(.secondary)
-          SecureField("codexmobile://pair?…", text: $link)
-            .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(
-              .roundedBorder
-            )
-            .privacySensitive()
-          if !link.isEmpty && (try? Host.parse(link)) == nil {
-            Text("链接不完整，请重新复制。").foregroundStyle(.orange).font(.footnote)
-          }
-          Button {
-            let input = link
-            showLink = false
-            link = ""
-            accept(input)
-          } label: {
-            Text("配对这台电脑").frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.borderedProminent).controlSize(.large).disabled(
-            (try? Host.parse(link)) == nil || pairing)
-          Spacer()
-        }.padding(22).padding(.top, 10).presentationDetents([.medium, .large])
-          .presentationDragIndicator(.visible)
+      .background {
+        RadialGradient(
+          colors: [
+            .indigo.opacity(dark ? 0.16 : 0.065), .cyan.opacity(dark ? 0.055 : 0.02), .clear,
+          ],
+          center: UnitPoint(x: 0.5, y: 0.10), startRadius: 8,
+          endRadius: min(frame.size.width, 460) * 0.85
+        )
+        .background(Color(uiColor: .systemBackground)).ignoresSafeArea()
       }
+    }
+    .toolbar(.hidden, for: .navigationBar)
+    .task(id: copied) {
+      guard copied != nil else { return }
+      try? await Task.sleep(for: .seconds(2))
+      if !Task.isCancelled { copied = nil }
+    }
+    .sheet(isPresented: $manual, onDismiss: finishManual) { manualSheet }
+    .sheet(isPresented: $showLink, onDismiss: clearLink) { linkSheet }
+    .fullScreenCover(isPresented: $scanning, onDismiss: finishScan) {
+      PairingScanner(
+        enterLink: {
+          showLinkAfterScan = true
+          scanning = false
+        },
+        onCode: { text in
+          scanning = false
+          accept(text)
+        })
+    }
   }
 
-  private func hint(_ text: String) -> some View {
-    Text(text).font(.system(size: 12.5)).foregroundStyle(.secondary).lineSpacing(3.5)
-      .fixedSize(horizontal: false, vertical: true)
-  }
-  private func step<Content: View>(
-    _ number: Int, _ title: String, _ color: Color, @ViewBuilder content: () -> Content
-  ) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 9) {
-        Text(String(number)).font(.system(size: 13.5, weight: .bold)).foregroundStyle(color)
-          .frame(width: 26, height: 26).background(color.opacity(0.15), in: Circle())
-        Text(title).font(.system(size: 16, weight: .semibold))
+  private var header: some View {
+    VStack(spacing: 11) {
+      Image("AppLogo").resizable().scaledToFit().frame(width: 66, height: 66)
+        .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(.primary.opacity(0.08))
+        )
+        .shadow(color: dark ? Color.indigo.opacity(0.24) : .black.opacity(0.09), radius: 14, y: 6)
+        .accessibilityHidden(true)
+      VStack(spacing: 5) {
+        Text("Modex").font(.system(size: 27, weight: .bold)).tracking(-0.4)
+        Text("Codex 电脑端开源移动伴侣")
+          .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
       }
-      content()
-    }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-      .background(
-        Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+      HStack(spacing: 7) {
+        Image(systemName: "desktopcomputer").foregroundStyle(accent)
+        Text("电脑端网关")
+        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.teal)
+        Image(systemName: "iphone").foregroundStyle(accent)
+        Text("手机远程操控")
+      }
+      .font(.system(size: 11.5, weight: .medium))
+      .padding(.horizontal, 12).padding(.vertical, 5.5).background(surface, in: Capsule())
+      .overlay(Capsule().stroke(.primary.opacity(0.08), lineWidth: 0.8))
+    }
   }
-  private func copyButton(_ value: String) -> some View {
-    Button {
-      copy(value)
-    } label: {
-      Label(
-        copied == value ? "已复制" : "复制", systemImage: copied == value ? "checkmark" : "doc.on.doc"
-      )
-      .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.indigo)
-      .padding(.horizontal, 8).padding(.vertical, 5).background(
-        .indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-    }.buttonStyle(.plain)
+
+  private var installCard: some View {
+    VStack(spacing: 11) {
+      HStack(spacing: 6) {
+        Image(systemName: "sparkles").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(
+          accent)
+        Text("发给电脑 AI 一键安装网关").font(.system(size: 14, weight: .semibold))
+          .lineLimit(1).minimumScaleFactor(0.82)
+        Text("推荐").font(.system(size: 10, weight: .semibold)).foregroundStyle(accent)
+          .fixedSize().padding(.horizontal, 6).padding(.vertical, 2)
+          .background(brand.opacity(dark ? 0.22 : 0.10), in: Capsule())
+        Spacer(minLength: 4)
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          manual = true
+        } label: {
+          HStack(spacing: 2.5) {
+            Text("手动命令").font(.system(size: 12, weight: .medium)).fixedSize()
+            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
+          }.foregroundStyle(.secondary).padding(.vertical, 3).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("setup.manual")
+      }
+      commandCard(prompt, isPrompt: true)
+      Text("支持 macOS 和 Windows 11 x64（预览） · 无需安装 Go")
+        .multilineTextAlignment(.center).font(.system(size: 11.5)).foregroundStyle(.secondary)
+    }
+    .padding(14).background(surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.primary.opacity(0.06)))
   }
-  private func copy(_ value: String) {
-    UIPasteboard.general.string = value
-    copied = value
+
+  private var pairActions: some View {
+    VStack(spacing: 11) {
+      if let message {
+        Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(
+          .orange
+        )
+        .fixedSize(horizontal: false, vertical: true)
+      }
+      HStack(spacing: 5) {
+        Image(systemName: "checkmark.shield.fill").foregroundStyle(.teal)
+        Text("同一局域网扫码直连 · 在电脑上授权对话").foregroundStyle(.secondary)
+      }.font(.system(size: 12)).multilineTextAlignment(.center)
+      scanButton("扫描电脑端配对二维码", action: scan).accessibilityLabel("扫码配对")
+      HStack(spacing: 6) {
+        Button {
+          showLink = true
+        } label: {
+          Label("粘贴配对链接或手动输入", systemImage: "link")
+            .padding(.vertical, 9).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(pairing).accessibilityIdentifier("setup.link")
+        Text("·")
+        Link(destination: guide) {
+          HStack(spacing: 3) {
+            Text("GitHub 指南")
+            Image(systemName: "arrow.up.right")
+          }.padding(.vertical, 9)
+        }
+      }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+        .lineLimit(1).minimumScaleFactor(0.8)
+    }.padding(.bottom, 14)
+  }
+
+  private func scanButton(_ title: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        if pairing { ProgressView().tint(.white) } else { Image(systemName: "qrcode.viewfinder") }
+        Text(pairing ? "正在配对…" : title)
+      }.font(.system(size: 16, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+        .frame(maxWidth: .infinity).frame(height: 52).foregroundStyle(.white)
+        .background(brand, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .shadow(color: brand.opacity(dark ? 0.26 : 0.18), radius: 10, y: 4)
+    }.buttonStyle(SetupButtonStyle()).disabled(pairing)
+  }
+
+  private func copy(_ text: String) {
+    UIPasteboard.general.string = text
     UINotificationFeedbackGenerator().notificationOccurred(.success)
+    copied = text
+  }
+
+  private func commandCard(_ text: String, isPrompt: Bool = false) -> some View {
+    let done = copied == text
+    return VStack(spacing: 10) {
+      Button {
+        copy(text)
+      } label: {
+        Text(verbatim: text).font(.system(size: 12.5, design: isPrompt ? .default : .monospaced))
+          .lineSpacing(3.5).multilineTextAlignment(.leading).fixedSize(
+            horizontal: false, vertical: true
+          )
+          .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(
+            .vertical, 10
+          )
+          .background(
+            Color(uiColor: dark ? .tertiarySystemBackground : .white),
+            in: RoundedRectangle(cornerRadius: 11)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 11).stroke(
+              done ? Color.green.opacity(0.45) : brand.opacity(dark ? 0.24 : 0.14), lineWidth: 0.9))
+      }.buttonStyle(.plain)
+      HStack(spacing: 9) {
+        Button {
+          copy(text)
+        } label: {
+          Label(
+            done ? "已复制" : isPrompt ? "一键复制" : "复制命令",
+            systemImage: done ? "checkmark" : "doc.on.doc"
+          )
+          .foregroundStyle(done ? Color.green : accent)
+          .frame(maxWidth: .infinity, minHeight: 37)
+          .background(
+            (done ? .green : brand).opacity(dark ? 0.18 : 0.10),
+            in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain).accessibilityIdentifier("setup.copy")
+        ShareLink(item: text) {
+          Label("发送到电脑", systemImage: "square.and.arrow.up").foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, minHeight: 37)
+            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain).accessibilityIdentifier("setup.share")
+      }.font(.system(size: 13, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+    }
+  }
+
+  private var platforms: some View {
+    Picker("电脑系统", selection: $platform) {
+      ForEach(SetupPlatform.allCases, id: \.self) { system in Text(system.rawValue).tag(system) }
+    }.pickerStyle(.segmented)
+  }
+
+  private func finishManual() {
+    if scanWhenReady {
+      scanWhenReady = false
+      if !pairing { scan() }
+    }
+  }
+
+  private func scan() { scanning = true }
+  private func finishScan() {
+    if showLinkAfterScan {
+      showLinkAfterScan = false
+      if !pairing { showLink = true }
+    }
+  }
+
+  private var manualSheet: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          platforms
+          Text("在\(platform.terminal)中从源码安装，需要 Git 和 Go 1.26.9 或更高版本。")
+            .font(.footnote).foregroundStyle(.secondary)
+          commandCard(platform.install)
+          HStack {
+            Text("已安装？运行以下命令打开配对页。")
+            Spacer(minLength: 0)
+            Link("GitHub ↗", destination: guide)
+          }.font(.caption).foregroundStyle(.secondary)
+          inlineCommand(platform.launch)
+        }.padding(.horizontal, 20).padding(.vertical, 12)
+      }
+      .safeAreaInset(edge: .bottom) {
+        scanButton("电脑已出码？立即扫码配对") {
+          scanWhenReady = true
+          manual = false
+        }.padding(.horizontal, 20).padding(.vertical, 8)
+      }
+      .navigationTitle("手动终端安装").navigationBarTitleDisplayMode(.inline)
+    }.presentationDetents([.fraction(0.56), .large]).presentationDragIndicator(.visible)
+      .presentationBackground(Color(uiColor: .systemBackground))
+  }
+
+  private func inlineCommand(_ command: String) -> some View {
+    Button {
+      copy(command)
+    } label: {
+      HStack(spacing: 8) {
+        Text(verbatim: command).font(.system(size: 12, design: .monospaced))
+          .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
+        Image(systemName: copied == command ? "checkmark" : "doc.on.doc")
+          .font(.system(size: 13, weight: .medium))
+      }.padding(10).foregroundStyle(accent)
+        .background(brand.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
+    }.buttonStyle(.plain).accessibilityIdentifier("setup.terminal")
+  }
+
+  private func clearLink() {
+    link = ""
+    pasteFailed = false
+  }
+  private var pasteRow: some View {
+    HStack(spacing: 12) {
+      Image(systemName: "doc.on.clipboard.fill").foregroundStyle(accent)
+      VStack(alignment: .leading, spacing: 2) {
+        Text("粘贴配对链接").font(.system(size: 13.5, weight: .semibold))
+        Text("导入后请确认电脑地址").font(.system(size: 11.5)).foregroundStyle(.secondary)
+      }
+      Spacer(minLength: 4)
+      PasteButton(payloadType: String.self) { strings in
+        guard showLink, !pairing else { return }
+        guard let invitation = Host.pastedLink(strings) else {
+          link = ""
+          pasteFailed = true
+          return
+        }
+        pasteFailed = false
+        link = invitation
+      }.buttonBorderShape(.capsule).controlSize(.small).tint(.indigo)
+        .accessibilityIdentifier("setup.paste")
+    }
+    .padding(.horizontal, 14).padding(.vertical, 12)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    .overlay(RoundedRectangle(cornerRadius: 14).stroke(.indigo.opacity(0.35)))
+  }
+  private var linkSheet: some View {
+    let target = try? Host.parse(link).0
+    return ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        Text("输入配对链接").font(.headline)
+        pasteRow
+        platforms
+        Text("在电脑的\(platform.terminal)中运行下方命令，复制完整的一次性链接。请勿转发。")
+          .font(.subheadline).foregroundStyle(.secondary)
+        inlineCommand(platform.launch + " link")
+        SecureField("codexmobile://pair?…", text: $link).textInputAutocapitalization(.never)
+          .autocorrectionDisabled().textFieldStyle(.roundedBorder).privacySensitive()
+          .accessibilityIdentifier("setup.invitation")
+          .onChange(of: link) { _, text in
+            if !text.isEmpty { pasteFailed = false }
+          }
+        if let target {
+          Label(
+            "电脑地址 \(target.addresses.joined(separator: "、")) · 端口 \(String(target.port))",
+            systemImage: "desktopcomputer"
+          )
+          .font(.footnote).foregroundStyle(.secondary).privacySensitive()
+        } else if !link.isEmpty || pasteFailed {
+          Text("请只粘贴一条完整的 Modex 配对链接。").foregroundStyle(.orange).font(.footnote)
+        }
+        Button {
+          let input = link
+          showLink = false
+          link = ""
+          accept(input)
+        } label: {
+          Text("配对这台电脑").frame(maxWidth: .infinity)
+        }.buttonStyle(.borderedProminent).controlSize(.large)
+          .disabled(target == nil || pairing)
+      }.padding(22).padding(.top, 10)
+    }.presentationDetents([.fraction(0.72), .large]).presentationDragIndicator(.visible)
+      .presentationBackground(Color(uiColor: .systemBackground))
   }
 }

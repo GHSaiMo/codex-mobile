@@ -170,7 +170,7 @@ struct ScheduleEditor: View {
         }.accessibilityIdentifier(item.active ? "schedule.pause" : "schedule.resume")
       }
     } else {
-      Text("此任务当前只读。管理需要 Mac 单独授权及兼容的执行频率。").font(.footnote).foregroundStyle(.secondary)
+      Text("此任务当前只读。管理需要电脑单独授权及兼容的执行频率。").font(.footnote).foregroundStyle(.secondary)
     }
   }
   private var clock: Binding<Date> {

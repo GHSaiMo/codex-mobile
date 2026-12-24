@@ -96,7 +96,7 @@ For remote updates on a registered iPhone, see [Private installation over Tailsc
 ### 4. Pair and choose access
 
 1. On the Mac, run `modex` or click **生成配对码** (generate pairing code) on the panel. Use `modex open` for the panel alone and `modex status` to check the default launch setting.
-2. On the iPhone, tap **扫描电脑端配对二维码** (scan to pair). Allow local network access. Scan with the camera or select the QR image from Photos. For manual pairing, run `modex link` on the Mac and tap **粘贴配对链接或手动输入**. Keep the single-use link as private as the QR code.
+2. On the iPhone, tap **扫描电脑端配对二维码** (scan to pair). Allow local network access. Scan with the camera or select the QR image from Photos. For manual pairing, tap **粘贴配对链接或手动输入** and choose your computer's platform. Run `~/.local/bin/modex link` in Terminal on macOS or `& "$HOME\.codex-mobile\bin\modex.exe" link` in Windows PowerShell. Paste the single-use link on your iPhone. Keep both the link and the QR code private.
 3. In **已配对设备** (paired devices), choose what this phone can do, click **保存权限** (save permissions) and pull down to refresh on the phone.
 
 | Mac setting | What the phone can access |
@@ -123,8 +123,14 @@ The phone needs a route to the Mac’s LAN address. Direct connections to the Ma
 
 ## Everyday controls
 
-- **New chat** · Tap **+** on the home screen to choose a project. A project filter takes you directly to its draft. Hold **+** for an independent conversation. The Mac creates the conversation on first send.
-- **Model and effort** · Choose two favorites in **设置 → 常用模型**. Tap the model chip to switch. Hold and slide up to a model, then right to a reasoning level. Release to select. Changing it mid-turn applies to the next new turn.
+These instructions describe the current source tree. If you use a release, check both the iPhone app and gateway versions. Options missing from an older gateway stay hidden or prompt for an update.
+
+- **Multiple hosts** · Pair another computer in **设置 → 已配对主机**. Tap or swipe the Home title to switch. Each host has its own pins, project order and model favorites.
+- **Organize chats** · Group by project or status. Swipe right to pin locally or left to archive an idle chat. Archiving and restoring sync with the desktop.
+- **Share token usage** · In **账户与配额 → Token 历史**, preview a poster at the upper left or a report at the upper right. Images are generated on the phone.
+- **Account and quotas** · Tap the quota strip to check the plan, remaining allowances and reset times. [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) supplies read-only local backup quotas. Backup quotas, token history and per-turn speed are separate opt-ins. See the [user guide](docs/GUIDE.md#switch-hosts-and-check-allowances).
+- **New chat** · Tap **+** on the home screen to choose a project. A project filter takes you directly to its draft. Hold **+** for an independent conversation. The host creates the conversation on first send.
+- **Model and effort** · Choose two favorites in **设置 → 模型**. Tap the model chip to switch. Hold and slide up to a model, then right to a reasoning level. Release to select. Changing it mid-turn applies to the next new turn.
 - **Long conversations** · Tap the turn counter below the title. In **设置 → 对话界面 → 工具执行详情** choose a one-line summary, expanded steps or hidden tool activity. Failures and approval prompts remain visible.
 - **Steer or queue** · The curved arrow adds to the active turn. **加入队列** queues a separate message that may run automatically. The red square interrupts the displayed turn. A background command can continue after interruption.
 

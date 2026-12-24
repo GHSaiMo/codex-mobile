@@ -2,69 +2,29 @@ import CryptoKit
 import Foundation
 import Security
 
-enum LinkFailure: LocalizedError {
-  case code, expired, revoked, offline, keychain, certificate, denied, changed, rejected, unknown
-  var errorDescription: String? {
-    switch self {
-    case .denied: return "请在 Modex 网关的「已配对设备」中授权此对话。"
-    case .changed: return "电脑端的任务已变化，请核对最新消息后再操作。"
-    case .rejected: return "Codex 暂时无法完成操作，请检查电脑端的服务和权限。"
-    case .unknown: return "没有收到回执。请先核对对话，避免重复发送。"
-    case .code: return "请扫描 Modex 网关生成的二维码。"
-    case .expired: return "二维码已过期或已使用，请在电脑上重新生成。"
-    case .revoked: return "这台 iPhone 的授权已撤销，请重新配对。"
-    case .offline: return "无法连接网关。请确认手机和电脑在同一局域网，并允许本地网络访问。"
-    case .keychain: return "无法保存设备授权，请先解锁手机再试。"
-    case .certificate: return "未能验证这台电脑的身份。请检查网关并重新扫码。"
-    }
-  }
-}
-struct Host: Codable, Equatable {
-  var addresses: [String]
-  let port: Int
-  let pin: String
-  static func lan(_ text: String) -> Bool {
-    let octets = text.components(separatedBy: ".").compactMap(UInt8.init)
-    guard octets.count == 4, octets.map({ String($0) }).joined(separator: ".") == text else {
-      return false
-    }
-    return octets[0] == 10 || (octets[0] == 172 && (16...31).contains(octets[1]))
-      || (octets[0] == 192 && octets[1] == 168)
-  }
-  static func parse(_ text: String) throws -> (Host, String) {
-    guard text.utf8.count < 1200,
-      let url = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-      url.scheme == "codexmobile", url.host == "pair", let items = url.queryItems
-    else { throw LinkFailure.code }
-    func get(_ key: String) -> String { items.first(where: { $0.name == key })?.value ?? "" }
-    let addresses = get("h").components(separatedBy: ",")
-    guard get("v") == "1", (1...6).contains(addresses.count), addresses.allSatisfy(lan),
-      let port = Int(get("p")), (1024...65535).contains(port),
-      get("k").range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil,
-      get("fp").range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil
-    else { throw LinkFailure.code }
-    return (Host(addresses: addresses, port: port, pin: get("fp")), get("k"))
-  }
-}
-struct Device: Codable {
-  let host: Host
-  let token: String
-  let name: String
-  let id: String
-}
 struct Snapshot: Codable {
-  struct Project: Codable, Identifiable { let id, name: String }
+  struct Project: Codable, Identifiable {
+    let id, name: String
+    var unavailable: Bool?
+  }
   struct Chat: Codable, Identifiable, Hashable {
     let id, title, project: String
     let active: Bool
     let updated: Int?
     let model: String?
     var localDraft = false
-    enum CodingKeys: String, CodingKey { case id, title, project, active, updated, model }
+    var state, branch: String?
+    var unread, fork: Bool?
+    enum CodingKeys: String, CodingKey {
+      case id, title, project, active, updated, model, state, branch, unread, fork
+    }
   }
   let host: String
   let connected: Bool
   let projects: [Project]
+  let projectsPartial: Bool?
+  let accountChanged: Bool?
+  let grantVersion: String?
   let chats: [Chat]
   let scope: String?
   let workspace, documents, patchApproval: Bool?
@@ -72,7 +32,7 @@ struct Snapshot: Codable {
   let terminalCommands, terminalStop: Bool?
   let mcpAdmin, memoryAdmin: Bool?
   let schedules, scheduleAdmin: Bool?
-  let usageHistory: Bool?
+  let usageHistory, cockpitQuotas, turnSpeed: Bool?
   let pluginLifecycle: Bool?
   let pluginAdmin: Bool?
   let compact: Bool?
@@ -86,18 +46,26 @@ enum Keychain {
     kSecAttrService: Bundle.main.bundleIdentifier ?? "com.example.codexmobile",
     kSecAttrAccount: "pairedMac",
   ]
-  static func read() -> Device? {
+  static func read() throws -> PairedHosts {
     var input = query
     input[kSecReturnData] = true
     var result: CFTypeRef?
-    guard SecItemCopyMatching(input as CFDictionary, &result) == errSecSuccess,
-      let data = result as? Data
-    else { return nil }
-    return try? JSONDecoder().decode(Device.self, from: data)
+    let code = SecItemCopyMatching(input as CFDictionary, &result)
+    if code == errSecItemNotFound { return PairedHosts() }
+    guard code == errSecSuccess, let data = result as? Data else { throw LinkFailure.keychain }
+    return try PairedHosts.decode(data)
   }
-  static func save(_ peer: Device) throws {
+  @MainActor static func save(_ hosts: PairedHosts, replacing old: PairedHosts) throws {
+    guard try read() == old else { throw LinkFailure.keychain }
+    guard !hosts.devices.isEmpty else {
+      let code = SecItemDelete(query as CFDictionary)
+      if code != errSecSuccess && code != errSecItemNotFound { throw LinkFailure.keychain }
+      return
+    }
+    guard let current = hosts.current else { throw LinkFailure.keychain }
     var input = query
-    let data = try JSONEncoder().encode(peer)
+    let data =
+      try hosts.devices.count == 1 ? JSONEncoder().encode(current) : JSONEncoder().encode(hosts)
     input[kSecValueData] = data
     input[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
     var result = SecItemAdd(input as CFDictionary, nil)
@@ -106,7 +74,6 @@ enum Keychain {
     }
     guard result == errSecSuccess else { throw LinkFailure.keychain }
   }
-  static func clear() { SecItemDelete(query as CFDictionary) }
 }
 private final class PinnedSession: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   let fingerprint: String
@@ -146,54 +113,31 @@ private final class PinnedSession: NSObject, URLSessionTaskDelegate, @unchecked 
 }
 enum API {
   static func call(
-    _ mac: Host, path: String, method: String = "GET", body: Data? = nil, token: String? = nil
+    _ mac: Host, path: String, method: String = "GET", body: Data? = nil, token: String? = nil,
+    grantVersion: String? = nil
   ) async throws -> (Data, String) {
-    var certError = false
-    for address in mac.addresses where Host.lan(address) {
-      try Task.checkCancellation()
-      let config = URLSessionConfiguration.ephemeral
-      config.timeoutIntervalForRequest = 20
-      config.timeoutIntervalForResource = 25
-      config.urlCache = nil
-      config.httpShouldSetCookies = false
-      config.urlCredentialStorage = nil
-      config.tlsMinimumSupportedProtocolVersion = .TLSv13
-      let session = URLSession(
-        configuration: config, delegate: PinnedSession(mac.pin), delegateQueue: nil)
-      defer { session.finishTasksAndInvalidate() }
-      guard let url = URL(string: "https://\(address):\(mac.port)/v1/\(path)") else { continue }
-      var req = URLRequest(url: url)
-      req.httpMethod = method
-      req.httpBody = body
-      if body != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-      if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-      do {
-        let (data, response) = try await session.data(for: req)
-        switch (response as? HTTPURLResponse)?.statusCode ?? 0 {
-        case 200, 204: return (data, address)
-        case 410: throw LinkFailure.expired
-        case 401: throw LinkFailure.revoked
-        case 403: throw LinkFailure.denied
-        case 409: throw LinkFailure.changed
-        case 400, 404, 422: throw LinkFailure.rejected
-        case 500...599: throw method == "POST" ? LinkFailure.unknown : LinkFailure.rejected
-        default: throw LinkFailure.rejected
-        }
-      } catch let err as URLError {
-        if method == "POST" && path == "action" { throw LinkFailure.unknown }
-        if [.serverCertificateUntrusted, .secureConnectionFailed, .cancelled].contains(err.code) {
-          certError = true
-        }
-      }
-    }
-    throw certError ? LinkFailure.certificate : LinkFailure.offline
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 20
+    config.timeoutIntervalForResource = 25
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.tlsMinimumSupportedProtocolVersion = .TLSv13
+    let session = URLSession(
+      configuration: config, delegate: PinnedSession(mac.pin), delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
+    let request = GatewayRequest(
+      host: mac, path: path, method: method, body: body, token: token, grantVersion: grantVersion)
+    return try await request.send { try await session.data(for: $0) }
   }
   static func pair(_ text: String, name: String) async throws -> Device {
     struct Reply: Decodable { let token, host, id: String }
     var (mac, code) = try Host.parse(text)
     let (data, ip) = try await call(
       mac, path: "pair", method: "POST", body: JSONEncoder().encode(["code": code, "name": name]))
-    let reply = try JSONDecoder().decode(Reply.self, from: data)
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
+      !reply.id.isEmpty, !reply.token.isEmpty
+    else { throw LinkFailure.pairingUnconfirmed }
     mac.addresses = [ip] + mac.addresses.filter { $0 != ip }
     return Device(host: mac, token: reply.token, name: reply.host, id: reply.id)
   }
@@ -227,6 +171,7 @@ extension API {
       guard let u = URL(string: "https://\(address):\(mac.port)/v1/\(endpoint)") else { continue }
       var req = URLRequest(url: u)
       req.setValue("Bearer " + device.token, forHTTPHeaderField: "Authorization")
+      req.setValue(device.grantVersion, forHTTPHeaderField: "X-Modex-Grant")
       do {
         let (bytes, res) = try await session.bytes(for: req, delegate: pinDelegate)
         switch (res as? HTTPURLResponse)?.statusCode {

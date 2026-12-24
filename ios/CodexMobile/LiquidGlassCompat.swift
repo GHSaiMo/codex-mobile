@@ -82,3 +82,11 @@ extension View {
     }
   }
 }
+
+// Multigravity uses the largest native sheet for navigable pages. Media and
+// text selection have their own full-screen navigation and close controls.
+extension View {
+  func modexPage() -> some View {
+    presentationDetents([.large]).presentationDragIndicator(.visible)
+  }
+}

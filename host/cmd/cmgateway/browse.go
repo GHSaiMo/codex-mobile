@@ -2,13 +2,19 @@ package main
 
 import (
 	"strings"
+	"unicode"
 )
 
 type threadSummary struct {
 	ID, Name, ProjectID, Preview, Cwd string
 	UpdatedAt                         int64
 	Model                             string
-	Status                            struct{ Type string }
+	Status                            struct {
+		Type        string
+		ActiveFlags []string
+	}
+	ForkedFromID string
+	GitInfo      struct{ Branch string }
 }
 
 func (t threadSummary) card(projects []projectRecord) Chat {
@@ -22,7 +28,58 @@ func (t threadSummary) card(projects []projectRecord) Chat {
 	if runes := []rune(title); len(runes) > 54 {
 		title = string(runes[:54]) + "…"
 	}
-	return Chat{t.ID, title, projectID(t.ProjectID, t.Cwd, projects), t.Status.Type == "active", t.UpdatedAt, t.Model}
+	return Chat{ID: t.ID, Title: title, Project: projectID(t.ProjectID, t.Cwd, projects), Active: t.Status.Type == "active", Updated: t.UpdatedAt, Model: t.Model}
+}
+
+// These are observations reported by the desktop. Opening a thread on
+// mobile never edits the desktop's read receipts or resolves a request.
+type readReceipt struct{ FirstUnread *struct{ Type string } }
+
+func (t threadSummary) listCard(projects []projectRecord, state readReceipt) Chat {
+	chat := t.card(projects)
+	chat.Fork = t.ForkedFromID != ""
+	chat.Unread = state.FirstUnread != nil && (state.FirstUnread.Type == "threadStart" || state.FirstUnread.Type == "turn")
+	switch t.Status.Type {
+	case "active":
+		chat.State = "running"
+		for _, flag := range t.Status.ActiveFlags {
+			if flag == "waitingOnUserInput" {
+				chat.State = "question"
+				break
+			}
+			if flag == "waitingOnApproval" {
+				chat.State = "approval"
+			}
+		}
+	case "idle":
+		chat.State = "idle"
+	case "systemError":
+		chat.State = "error"
+	}
+	if b := strings.TrimSpace(t.GitInfo.Branch); len(b) > 0 && len(b) <= 200 &&
+		!strings.HasPrefix(b, "/") && !strings.ContainsAny(b, "\\:") &&
+		strings.IndexFunc(b, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) == -1 {
+		chat.Branch = b
+	}
+	return chat
+}
+
+// The overview is cached across peers. Redact on a copy so a limited
+// pairing cannot learn private Git metadata or another thread's activity.
+func visibleCards(chats []Chat, a access) []Chat {
+	out := make([]Chat, len(chats))
+	for i, ch := range chats {
+		if !a.permits(ch.ID) {
+			ch.Unread = false
+			ch.State = ""
+			ch.Fork = false
+		}
+		if !a.permitsWorkspace(ch.ID, "search") {
+			ch.Branch = ""
+		}
+		out[i] = ch
+	}
+	return out
 }
 
 type threadPage struct {
@@ -52,19 +109,20 @@ func (c *rpc) browse(term, cursor string, archived bool, projects []projectRecor
 			return result, err
 		}
 		for _, item := range page.Data {
-			result.Chats = append(result.Chats, item.Thread.card(projects))
+			result.Chats = append(result.Chats, item.Thread.listCard(projects, readReceipt{}))
 		}
 		result.Cursor = page.NextCursor
 	} else {
 		var page struct {
 			Data       []threadSummary
+			ReadStates map[string]readReceipt
 			NextCursor string
 		}
 		if err := c.call("thread/list", params, &page); err != nil {
 			return result, err
 		}
 		for _, item := range page.Data {
-			result.Chats = append(result.Chats, item.card(projects))
+			result.Chats = append(result.Chats, item.listCard(projects, page.ReadStates[item.ID]))
 		}
 		result.Cursor = page.NextCursor
 	}
@@ -102,6 +160,9 @@ func (g *gateway) organizeChat(device string, grant access, a action) (response,
 		return r, errChanged
 	}
 	params := wire{"threadId": a.Thread}
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return r, err
+	}
 	var method string
 	switch a.Kind {
 	case "archive":

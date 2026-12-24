@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -9,6 +10,82 @@ import (
 type projectRecord struct {
 	Project
 	Roots []struct{ Path string }
+}
+
+func (p projectRecord) canStart() bool {
+	return p.ID != "" && len(p.Roots) > 0 && filepath.IsAbs(p.Roots[0].Path)
+}
+
+// Older threads may have only a cwd. A partial catalog can be used for
+// display, but cannot establish that a workspace root is unambiguous.
+func projectPages(call func(string, any, any) error) ([]projectRecord, bool, error) {
+	const pageSize = 80
+	params := wire{"limit": pageSize}
+	seen := map[string]int{}
+	cursors := map[string]bool{}
+	var rows []projectRecord
+	for range 8 {
+		var page struct {
+			Data       []projectRecord
+			NextCursor string
+		}
+		if err := call("project/list", params, &page); err != nil {
+			return rows, true, err
+		}
+		if len(page.Data) > pageSize {
+			return rows, true, errChanged
+		}
+		for _, item := range page.Data {
+			if item.ID == "" {
+				return rows, true, errChanged
+			}
+			if n, exists := seen[item.ID]; exists {
+				if !slices.Equal(rows[n].Roots, item.Roots) {
+					return rows, true, errChanged
+				}
+				continue
+			}
+			seen[item.ID] = len(rows)
+			rows = append(rows, item)
+		}
+		cursor := page.NextCursor
+		if cursor == "" {
+			return rows, false, nil
+		}
+		if len(cursor) > 4096 || cursors[cursor] {
+			return rows, true, errChanged
+		}
+		cursors[cursor] = true
+		params["cursor"] = cursor
+	}
+	return rows, true, nil
+}
+
+// Keep the thread list usable when this experimental catalog is absent
+// or changes between pages. Only explicit project IDs are reliable then.
+// File access and project creation always require a fresh, complete list.
+func overviewProjects(call func(string, any, any) error) ([]projectRecord, bool, error) {
+	projects, partial, err := projectPages(call)
+	if err != nil && err != errChanged && err != errRPC {
+		return nil, true, err
+	}
+	if partial {
+		for i := range projects {
+			projects[i].Roots = nil
+		}
+	}
+	return projects, partial, nil
+}
+
+func (c *rpc) allProjects() ([]projectRecord, error) {
+	projects, partial, err := projectPages(c.call)
+	if err != nil {
+		return nil, err
+	}
+	if partial {
+		return nil, errChanged
+	}
+	return projects, nil
 }
 
 // macOS may return /var or /tmp in project/list and /private/... in thread/list.

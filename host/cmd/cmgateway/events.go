@@ -135,6 +135,10 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		fail(w, err)
 		return
 	}
+	if err := g.checkOwner(c, device, a); err != nil {
+		fail(w, err)
+		return
+	}
 	initial, err := c.history(tid, "")
 	if err != nil {
 		fail(w, err)

@@ -132,13 +132,9 @@ func (c *rpc) workspaceRoot(thread string) (string, error) {
 	if t.Thread.ID != thread {
 		return "", errDenied
 	}
-	var ps struct{ Data []projectRecord }
-	if err := c.call("project/list", wire{"limit": 80}, &ps); err != nil {
-		return "", err
-	}
-	dir, err := searchRoot(t.Thread.Cwd, t.Thread.ProjectID, ps.Data)
+	projects, err := c.allProjects()
 	if err != nil {
 		return "", err
 	}
-	return dir, nil
+	return searchRoot(t.Thread.Cwd, t.Thread.ProjectID, projects)
 }

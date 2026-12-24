@@ -4,6 +4,10 @@ The SwiftUI interface, [welcome guide](ios/CodexMobile/OnboardingGuide.swift), [
 
 The [grouped settings](ios/CodexMobile/MobileSettings.swift), [new conversation menu](ios/CodexMobile/NewConversationSheet.swift), [turn navigator](ios/CodexMobile/TurnOutline.swift), [favorite models](ios/CodexMobile/ModelDeck.swift), [model and effort picker](ios/CodexMobile/ModelSlidePickerOverlay.swift) and [press and slide recognizer](ios/CodexMobile/ChipLongPressSlideGesture.swift) also use or adapt Multigravity code under the same MIT license.
 
+The same notice covers the [paired hosts list](ios/CodexMobile/PairedHostsView.swift), [host title](ios/CodexMobile/HostTitle.swift), [title gestures](ios/CodexMobile/HostTitleGestures.swift), [host picker](ios/CodexMobile/HostSlidePicker.swift), [conversation grouping](ios/CodexMobile/ConversationGrouping.swift), [project order](ios/CodexMobile/ProjectOrder.swift), [archive](ios/CodexMobile/ArchiveSheet.swift), [display settings](ios/CodexMobile/InterfaceSettings.swift), [bubble colors](ios/CodexMobile/UserBubbleStyle.swift), [account quota panel](ios/CodexMobile/QuotaSheet.swift) and [usage report and poster](ios/CodexMobile/TokenHistoryExport.swift).
+
+The [pairing scanner](ios/CodexMobile/PairingScanner.swift) and [QR photo decoder](ios/CodexMobile/QRImageDecoder.swift) also adapt Multigravity code under that license.
+
 The following licenses correspond to the Go dependencies in [host/go.mod](host/go.mod).
 
 ## github.com/pelletier/go-toml/v2

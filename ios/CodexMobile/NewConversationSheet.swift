@@ -7,6 +7,9 @@ extension Snapshot.Project {
 }
 struct NewConversationSheet: View {
   let snapshot: Snapshot
+  let projects: [Snapshot.Project]
+  let counts: [String: Int]
+  let partial: Bool
   let choose: (Snapshot.Project) -> Void
   var body: some View {
     NavigationStack {
@@ -15,12 +18,20 @@ struct NewConversationSheet: View {
           Text("选择模式、项目或工作区发起新会话").font(.system(size: 13, weight: .medium)).lineLimit(1)
             .minimumScaleFactor(0.85)
           Spacer(minLength: 4)
-          Text("\(snapshot.projects.count) 个项目").font(.system(size: 12)).fixedSize()
+          Text(
+            snapshot.projectsPartial == true ? "已载入 \(projects.count) 个项目" : "\(projects.count) 个项目"
+          )
+          .font(.system(size: 12)).fixedSize()
         }.foregroundStyle(.secondary).padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
         ScrollView {
           LazyVStack(spacing: 9) {
             card(.independent)
-            ForEach(snapshot.projects) { item in card(item) }
+            if snapshot.projectsPartial == true {
+              Text("项目列表未完整载入。可先发起独立会话，或回到列表下拉刷新。")
+                .font(.footnote).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+            }
+            ForEach(projects) { item in card(item) }
           }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 24)
         }
       }.navigationTitle("新建会话").navigationBarTitleDisplayMode(.inline)
@@ -29,7 +40,7 @@ struct NewConversationSheet: View {
   private func card(_ project: Snapshot.Project) -> some View {
     let independent = project.id.isEmpty
     let color = independent ? Color.indigo : Color.accentColor
-    let count = snapshot.chats.filter { $0.project == project.id }.count
+    let count = independent && snapshot.projectsPartial == true ? 0 : counts[project.id, default: 0]
     return Button {
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
       choose(project)
@@ -46,7 +57,7 @@ struct NewConversationSheet: View {
             )
             .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail)
             if count > 0 || independent {
-              Text(count > 0 ? "\(count)\((snapshot.cursor ?? "").isEmpty ? "":"+") 会话" : "新对话")
+              Text(count > 0 ? "\(count)\(partial ? "+" : "") 会话" : "新对话")
                 .font(.system(size: 10.5, weight: .semibold)).foregroundColor(
                   independent ? .indigo : .secondary
                 )
@@ -56,19 +67,22 @@ struct NewConversationSheet: View {
                 ).fixedSize()
             }
           }
-          Text(independent ? "不关联任何工作区" : "本机工作区")
+          Text(independent ? "不关联任何工作区" : project.unavailable == true ? "暂时无法在此项目新建会话" : "本机工作区")
             .font(.system(size: 11.5)).foregroundStyle(.secondary)
         }
         Spacer()
-        Image(systemName: "chevron.right").font(.system(size: 12.5, weight: .semibold))
-          .foregroundColor(Color(uiColor: .tertiaryLabel))
+        Image(systemName: project.unavailable == true ? "lock" : "chevron.right").font(
+          .system(size: 12.5, weight: .semibold)
+        )
+        .foregroundColor(Color(uiColor: .tertiaryLabel))
       }.padding(.horizontal, 14).padding(.vertical, 12)
         .background(
           Color(uiColor: .secondarySystemBackground),
           in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
         .contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityIdentifier(independent ? "new.independent" : "new.project")
+    }.buttonStyle(.plain).disabled(project.unavailable == true)
+      .accessibilityIdentifier(independent ? "new.independent" : "new.project")
   }
 }
 

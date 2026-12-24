@@ -112,7 +112,7 @@ struct TurnNavigator: View {
       .navigationTitle("对话大纲与步骤导轨").navigationBarTitleDisplayMode(.inline)
       .searchable(
         text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索问题和回复")
-    }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+    }.modexPage()
   }
   private func row(_ turn: OutlineRow, index: Int, first: Bool, last: Bool) -> some View {
     let selected = turn.id == current

@@ -183,6 +183,7 @@ func (c *rpc) resume(tid string) error {
 }
 
 type action struct {
+	Speed                                                       *turnSpeed
 	Goal                                                        *goalChange
 	Mode                                                        *modeChange
 	Reply                                                       *reviewReply
@@ -199,6 +200,12 @@ type response struct {
 }
 
 func (a action) validate() error {
+	if err := a.validateSpeed(); err != nil {
+		return err
+	}
+	if a.Model != "" && !modelName(a.Model) {
+		return errInput
+	}
 	if a.Mode != nil && (a.Kind != "start" || !validMode(a.Mode.From) || !validMode(a.Mode.To) || a.Mode.From == a.Mode.To) {
 		return errInput
 	}
@@ -305,9 +312,7 @@ func (a action) validate() error {
 	if a.Kind != "interrupt" && len(a.Images) == 0 && strings.TrimSpace(a.Text) == "" {
 		return errInput
 	}
-	switch a.Effort {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
-	default:
+	if a.Effort != "" && !effortName(a.Effort) {
 		return errInput
 	}
 	return nil
@@ -353,6 +358,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		return reply, err
 	}
 	if g.access(device) != a || !a.permits(req.Thread) {
+		return reply, errDenied
+	}
+	if req.Speed != nil && (a.Scope != "*" || !a.TurnSpeed) {
 		return reply, errDenied
 	}
 	if req.pluginChange() && !req.pluginAllowed(a) {
@@ -444,12 +452,15 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	var mode wire
 	if req.Kind == "create" || req.Kind == "standalone" {
+		if err = c.checkModel(req, threadSettings{}); err != nil {
+			return reply, err
+		}
 		args, err := c.newThreadArgs(req)
 		if err != nil {
 			return reply, err
 		}
-		if g.access(device) != a || c.accountKey() != a.Account {
-			return reply, errDenied
+		if err = g.checkOwner(c, device, a); err != nil {
+			return reply, err
 		}
 		var created struct{ Thread struct{ ID string } }
 		if err = c.call("thread/start", args, &created); err != nil {
@@ -459,6 +470,10 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 			return reply, errChanged
 		}
 		req.Thread = created.Thread.ID
+		if err = g.checkOwner(c, device, a); err != nil {
+			g.invalidate()
+			return reply, errors.New("thread created but first message not submitted")
+		}
 	} else {
 		if req.Mode != nil && !c.supportsModes() {
 			return reply, errChanged
@@ -466,6 +481,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		settings, e := c.resumeSettings(req.Thread)
 		if e != nil {
 			return reply, e
+		}
+		if err = c.checkModel(req, settings); err != nil {
+			return reply, err
 		}
 		if req.Mode != nil {
 			mode, err = req.modeParams(settings)
@@ -485,6 +503,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 			}
 			query["itemsView"] = "full"
 			query["deferImages"] = true
+		}
+		if err = g.checkOwner(c, device, a); err != nil {
+			return reply, err
 		}
 		if err = c.call("thread/turns/list", query, &latest); err != nil {
 			return reply, err
@@ -534,6 +555,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if mode == nil && req.Effort != "" {
 		params["effort"] = req.Effort
 	}
+	if req.Speed != nil {
+		params["serviceTierForTurn"] = req.Speed.Tier
+	}
 	var started struct{ Turn struct{ ID string } }
 	if err = c.call("turn/start", params, &started); err != nil {
 		return reply, err
@@ -546,6 +570,12 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 }
 func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device string) {
 	a := g.access(device)
+	// Older clients do not send a precondition. Validate all privileges
+	// separately in either case. Never replay a stale draft as a new owner.
+	if version := r.Header.Get("X-Modex-Grant"); version != "" && version != a.version() {
+		fail(w, errChanged)
+		return
+	}
 	if a.Scope == "" {
 		fail(w, errDenied)
 		return
@@ -612,6 +642,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	if r.URL.Path == "/v1/library" {
 		if kind := r.URL.Query().Get("kind"); kind == "usage" {
 			value, err = c.usageHistory(a)
+		} else if kind == "cockpit" {
+			value, err = g.cockpitQuotas(r.Context(), c, a)
 		} else if kind == "memory" {
 			value, err = c.memoryRows(a)
 		} else if kind == "terminals" {
@@ -635,7 +667,10 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			fail(w, errDenied)
 			return
 		}
-		value, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
+		var page threadPage
+		page, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
+		page.Chats = visibleCards(page.Chats, a)
+		value = page
 	} else if r.URL.Path == "/v1/changes" {
 		if query.Get("scope") == "conversation" {
 			value, err = c.appliedChanges(id, query.Get("cursor"))
@@ -661,8 +696,12 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		fail(w, err)
 		return
 	}
+	if err := g.checkOwner(c, device, a); err != nil {
+		fail(w, err)
+		return
+	}
 	// A paged traversal or local scan can span an account or thread change.
-	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline") && (c.accountKey() != a.Account || !c.visible(id)) {
+	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline") && !c.visible(id) {
 		fail(w, errDenied)
 		return
 	}

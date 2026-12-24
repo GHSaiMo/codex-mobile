@@ -9,6 +9,7 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
+	TurnSpeed                                             bool
 	Workspace                                             bool
 	PatchApproval                                         bool
 	MCPAdmin                                              bool
@@ -17,11 +18,26 @@ type access struct {
 	TerminalCommands, TerminalStop                        bool
 	Scope                                                 string
 	Review, Changes, Goals, Files, SkillAdmin, MCPDetails bool
+	CockpitQuotas                                         bool
 	UsageHistory                                          bool
 	PluginLifecycle                                       bool
 	PluginAdmin                                           bool
 	Compact                                               bool
 	Account                                               string
+	Binding                                               string `json:",omitempty"`
+}
+
+// This per-pairing revision is not an identity or an access credential.
+// It lets a phone reject stale navigation even if it missed the account
+// switch and the next account has exactly the same permission flags.
+func (a access) version() string {
+	if a.Scope == "" || a.Account == "" {
+		return ""
+	}
+	if a.Binding == "" {
+		return "legacy"
+	}
+	return a.Binding
 }
 
 func (a access) permits(thread string) bool {
@@ -67,6 +83,8 @@ func (g *gateway) grantAccess(id string, a access) error {
 		a.MCPAdmin = false
 		a.MCPDetails = false
 		a.UsageHistory = false
+		a.CockpitQuotas = false
+		a.TurnSpeed = false
 		a.PluginLifecycle = false
 		a.PluginAdmin = false
 	}
@@ -95,21 +113,40 @@ func (g *gateway) grantAccess(id string, a access) error {
 	next := append([]device(nil), g.peers...)
 	for i, p := range next {
 		if p.ID == id {
+			if a.Account != "" {
+				a.Binding = p.Access.Binding
+				if p.Access.Account != a.Account {
+					a.Binding = random(16)
+				}
+			}
 			next[i].Access = a
 			return g.persist(next)
 		}
 	}
 	return errors.New("unknown device")
 }
-func (c *rpc) accountKey() string {
-	var reply struct {
-		Account struct{ Type, Email, WorkspaceName, ID string }
-	}
-	if c.call("account/read", map[string]bool{"refreshToken": false}, &reply) != nil || reply.Account.Email == "" {
+
+// Keep the label and the grant key tied to the same account/read snapshot.
+// The key format is part of the on-disk grant format.
+type desktopAccount struct{ Type, Email, WorkspaceName, ID string }
+
+func (a desktopAccount) key() string {
+	if a.Email == "" {
 		return ""
 	}
-	a := reply.Account
 	return digest([]byte(a.Type + "\x00" + a.Email + "\x00" + a.WorkspaceName + "\x00" + a.ID))
+}
+
+func (c *rpc) identity() desktopAccount {
+	var reply struct{ Account desktopAccount }
+	if c.call("account/read", map[string]bool{"refreshToken": false}, &reply) != nil || reply.Account.Email == "" {
+		return desktopAccount{}
+	}
+	return reply.Account
+}
+
+func (c *rpc) accountKey() string {
+	return c.identity().key()
 }
 func (c *rpc) visible(id string) bool {
 	return c.checkVisible(id) == nil
@@ -154,6 +191,7 @@ func (g *gateway) connected(a access, thread string) (*rpc, error) {
 		g.invalidate()
 		return nil, errDenied
 	}
+	c.watchingAccount = true
 	if thread != "" {
 		if err := c.checkVisible(thread); err != nil {
 			c.ws.Close()
@@ -168,6 +206,31 @@ func (g *gateway) invalidate() {
 	g.counter.Unlock()
 }
 
+// Before committing an operation after a catalog or history lookup, verify
+// both the desktop account and the original grant. A local account/read
+// does not refresh credentials. It cannot make two RPCs atomic.
+func (g *gateway) checkOwner(c *rpc, device string, grant access) error {
+	if grant.Account == "" || g.access(device) != grant {
+		return errDenied
+	}
+	account := c.accountKey()
+	if account != grant.Account {
+		g.invalidate()
+		if account == "" {
+			return errDesktopUnavailable
+		}
+		return errDenied
+	}
+	if c.accountStale {
+		g.invalidate()
+		return errDesktopUnavailable
+	}
+	if g.access(device) != grant {
+		return errDenied
+	}
+	return nil
+}
+
 type lastSync struct {
 	time.Time
 	Tailscale bool
@@ -180,6 +243,8 @@ func (g *gateway) stamp(id string, r *http.Request) {
 }
 
 var errDesktopUnavailable = errors.New("desktop temporarily unavailable")
+var errModelUnavailable = errors.New("unsupported model option")
+var errGitUnavailable = errors.New("git unavailable")
 var errDenied = errors.New("access denied")
 var errChanged = errors.New("state changed")
 var errInput = errors.New("invalid input")
@@ -189,6 +254,10 @@ func fail(w http.ResponseWriter, err error) {
 	switch err {
 	case errDesktopUnavailable:
 		code = http.StatusServiceUnavailable
+	case errModelUnavailable:
+		code = http.StatusUnprocessableEntity
+	case errGitUnavailable:
+		code = http.StatusFailedDependency
 	case errDenied:
 		code = 403
 	case errChanged:

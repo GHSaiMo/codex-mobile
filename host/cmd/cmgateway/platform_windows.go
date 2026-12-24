@@ -86,9 +86,9 @@ func singleLink(f *os.File, _ os.FileInfo) bool {
 	return windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info) == nil && info.NumberOfLinks == 1 && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 func gitIndexCommand(ctx context.Context, dir string) (*exec.Cmd, error) {
-	git, e := exec.LookPath("git.exe")
-	if e != nil || !filepath.IsAbs(git) {
-		return nil, errors.New("Git for Windows not installed")
+	git, e := gitForWindows()
+	if e != nil {
+		return nil, e
 	}
 	cmd := exec.CommandContext(ctx, git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
 	cmd.Dir = dir
@@ -230,4 +230,8 @@ func lanInterface(it net.Interface) bool {
 	const hardwareInterface = 1
 	return row.InterfaceAndOperStatusFlags&hardwareInterface != 0 &&
 		(row.Type == windows.IF_TYPE_ETHERNET_CSMACD || row.Type == windows.IF_TYPE_IEEE80211)
+}
+
+func configureCockpitCommand(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 }

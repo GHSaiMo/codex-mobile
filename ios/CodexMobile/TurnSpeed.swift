@@ -1,0 +1,107 @@
+import SwiftUI
+
+private enum TurnSpeedPermission: EnvironmentKey {
+  static let defaultValue = false
+}
+extension EnvironmentValues {
+  var canChooseSpeed: Bool {
+    get { self[TurnSpeedPermission.self] }
+    set { self[TurnSpeedPermission.self] = newValue }
+  }
+}
+
+enum SpeedTier: String, Codable, CaseIterable, Identifiable {
+  case standard = "default"
+  case fast = "priority"
+  case ultrafast
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .standard: "标准"
+    case .fast: "快速"
+    case .ultrafast: "超快速"
+    }
+  }
+  var icon: String {
+    switch self {
+    case .standard: "gauge.with.dots.needle.33percent"
+    case .fast: "bolt.fill"
+    case .ultrafast: "bolt.double.fill"
+    }
+  }
+}
+
+struct TurnSpeed: Encodable, Equatable {
+  let model: String
+  let tier: SpeedTier
+}
+
+// Explicit only for the next turn. Never serialize an inherited tier or pass
+// it to steering, queue or account configuration operations.
+struct TurnSpeedMenu: View {
+  @ObservedObject var chat: Conversation
+  let row: ModelPickerRow
+  @State private var pending: TurnSpeed?
+  private var inherited: SpeedTier? { chat.settings?.speed.flatMap(SpeedTier.init) }
+  private var inheritLabel: String {
+    inherited.map { "沿用会话 · \($0.title)" } ?? "沿用桌面设置"
+  }
+  private var active: Bool {
+    !chat.denied && !chat.busy && chat.streaming && !chat.live
+  }
+  var body: some View {
+    let selected = chat.nextSpeed?.tier
+    Menu {
+      Section("仅下一轮") {
+        Button {
+          chat.nextSpeed = nil
+        } label: {
+          Label(inheritLabel, systemImage: selected == nil ? "checkmark" : "desktopcomputer")
+        }.accessibilityIdentifier("speed.inherit")
+        ForEach([SpeedTier.standard] + row.speeds) { tier in
+          Button {
+            let option = TurnSpeed(model: row.id, tier: tier)
+            if tier == .standard { choose(option) } else { pending = option }
+          } label: {
+            Label(tier.title, systemImage: selected == tier ? "checkmark" : tier.icon)
+          }.accessibilityIdentifier("speed." + tier.id)
+        }
+      }
+    } label: {
+      Label(
+        selected?.title ?? inherited?.title ?? "速度", systemImage: selected?.icon ?? "speedometer"
+      )
+      .font(.system(size: 13, weight: .medium))
+      .foregroundStyle(selected == nil ? Color.primary : .indigo)
+      .padding(.horizontal, 11).frame(height: 32)
+      .background(
+        selected == nil ? Color(uiColor: .secondarySystemBackground) : Color.indigo.opacity(0.11),
+        in: RoundedRectangle(cornerRadius: 10)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 10).stroke(
+          selected == nil ? Color.clear : Color.indigo.opacity(0.25)))
+    }
+    .disabled(!active)
+    .accessibilityIdentifier("chat.speed")
+    .accessibilityLabel(selected.map { "下一轮速度，\($0.title)" } ?? inheritLabel)
+    .confirmationDialog(
+      "下一轮使用\(pending?.tier.title ?? "")模式？",
+      isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+      titleVisibility: .visible, presenting: pending
+    ) { choice in
+      Button("仅下一轮使用\(choice.tier.title)") { choose(choice) }
+        .accessibilityIdentifier("speed.confirm")
+      Button("取消", role: .cancel) {}
+    } message: { _ in
+      Text("加速可能消耗更多套餐额度或点数。发送后自动恢复桌面的速度设置。")
+    }
+  }
+  private func choose(_ choice: TurnSpeed) {
+    guard active, row.id == choice.model,
+      choice.tier == .standard || row.speeds.contains(choice.tier)
+    else { return }
+    chat.nextSpeed = choice
+    UISelectionFeedbackGenerator().selectionChanged()
+  }
+}

@@ -31,12 +31,12 @@ func (c *rpc) newThreadArgs(req action) (wire, error) {
 		}
 		return wire{"cwd": dir}, nil
 	}
-	var ps struct{ Data []projectRecord }
-	if err := c.call("project/list", wire{"limit": 80}, &ps); err != nil {
+	projects, err := c.allProjects()
+	if err != nil {
 		return nil, err
 	}
-	for _, p := range ps.Data {
-		if p.ID == req.Project && len(p.Roots) > 0 && filepath.IsAbs(p.Roots[0].Path) {
+	for _, p := range projects {
+		if p.ID == req.Project && p.canStart() {
 			return wire{"projectId": p.ID, "cwd": p.Roots[0].Path}, nil
 		}
 	}

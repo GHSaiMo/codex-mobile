@@ -1,6 +1,8 @@
 package main
 
 type resource struct {
+	Images     *bool          `json:"images,omitempty"`
+	Speeds     []string       `json:"speeds,omitempty"`
 	Memory     *memoryProfile `json:"memory,omitempty"`
 	Plugin     *pluginInfo    `json:"plugin,omitempty"`
 	Server     *mcpInventory  `json:"server,omitempty"`
@@ -36,40 +38,9 @@ func (c *rpc) library(kind string) (any, error) {
 			list = append(list, resource{ID: t.ID, Name: t.card(nil).Title, Enabled: true, Detail: t.Model})
 		}
 	case "models":
-		var out struct {
-			Data []struct {
-				ID, Model, DisplayName, Description, DefaultReasoningEffort string
-				Hidden, IsDefault                                           bool
-				SupportedReasoningEfforts                                   []struct{ ReasoningEffort string }
-			}
-		}
-		if err := c.call("model/list", wire{"limit": 100}, &out); err != nil {
-			return nil, err
-		}
-		for _, m := range out.Data {
-			if m.Hidden {
-				continue
-			}
-			if m.Model == "" {
-				m.Model = m.ID
-			}
-			if m.DisplayName == "" {
-				m.DisplayName = m.Model
-			}
-			v := resource{ID: m.Model, Name: m.DisplayName, Detail: m.Description, Enabled: m.IsDefault, Default: m.DefaultReasoningEffort}
-			for _, o := range m.SupportedReasoningEfforts {
-				v.Options = append(v.Options, o.ReasoningEffort)
-			}
-			list = append(list, v)
-		}
+		return c.modelRows("")
 	case "limits":
-		var out struct {
-			RateLimits struct{ Primary, Secondary *window }
-		}
-		if err := c.call("account/rateLimits/read", wire{}, &out); err != nil {
-			return nil, err
-		}
-		return wire{"primary": out.RateLimits.Primary, "secondary": out.RateLimits.Secondary}, nil
+		return c.currentQuota()
 	default:
 		return nil, errInput
 	}

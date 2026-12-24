@@ -9,6 +9,8 @@ Modex is the Codex companion to [Multigravity](https://github.com/GHSaiMo/antigr
 - [host/cmd/panel](host/cmd/panel) opens the local control page.
 - [ios/CodexMobile](ios/CodexMobile) contains the SwiftUI app, QR scanner, pinned network client and Keychain storage.
 
+For a desktop upgrade, compare the [App Server method inventory](docs/APP_SERVER.md#check-an-upgrade-offline) against both schema exports. Then test the affected operations in isolation. Keep [the mobile protocol](docs/PROTOCOL.md) in sync with changes to the gateway.
+
 ## Shared artwork
 
 The [iPhone app icon](ios/CodexMobile/Assets.xcassets/AppIcon.appiconset/AppIcon.png) is the source for the cloud M. Run `(cd ios && swift Icon.swift)` on macOS to update the iPhone welcome logo, the README image and the copy embedded in the gateway panel. The Mac installer builds its Finder icon from the same app icon. Keep the existing project name, bundle identifiers and pairing scheme compatible with earlier installations.
@@ -21,6 +23,20 @@ From the repo root on macOS, run
 (cd host && go test -race ./... && go vet ./... && go build ./...)
 bash -n host/install-macos.sh
 git diff --check
+```
+
+The native [pairing checks](ios/Tests/PairingChecks.swift) run offline on macOS. They exercise QR decoding, invitation parsing, legacy devices, address selection and uncertain writes without opening a network connection or using the Keychain.
+
+```sh
+(
+  set -eu
+  tmp=$(mktemp -d)
+  trap 'rm -f "$tmp/check" && rmdir "$tmp"' EXIT
+  xcrun swiftc -warnings-as-errors ios/CodexMobile/Pairing.swift \
+    ios/CodexMobile/GatewayRequest.swift ios/CodexMobile/QRImageDecoder.swift \
+    ios/Tests/PairingChecks.swift -o "$tmp/check"
+  "$tmp/check"
+)
 ```
 
 To build the simulator target without installing the gateway or signing into Codex, run

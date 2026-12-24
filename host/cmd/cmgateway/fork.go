@@ -19,8 +19,8 @@ func (g *gateway) fork(c *rpc, device string, grant access, a action) (response,
 	if parent.Thread.ID != a.Thread || !filepath.IsAbs(parent.Thread.Cwd) {
 		return none, errChanged
 	}
-	if g.access(device) != grant {
-		return none, errDenied
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return none, err
 	}
 	params := wire{"threadId": a.Thread, "lastTurnId": a.Turn, "cwd": parent.Thread.Cwd, "deferGoalContinuation": true, "excludeTurns": true}
 	var child struct {

@@ -75,6 +75,9 @@ func indexedFiles(ctx context.Context, dir string, include func(string) bool) ([
 		return nil, err
 	}
 	if err = cmd.Start(); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errGitUnavailable
+		}
 		return nil, err
 	}
 	const capBytes = 8 << 20

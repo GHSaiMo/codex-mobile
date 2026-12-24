@@ -181,6 +181,9 @@ func (g *gateway) changeQueue(c *rpc, device string, grant access, a action, inp
 		if err != nil {
 			return r, err
 		}
+		if err := g.checkOwner(c, device, grant); err != nil {
+			return r, err
+		}
 		if a.queueMove() {
 			ids, err := q.move(a)
 			if err != nil {

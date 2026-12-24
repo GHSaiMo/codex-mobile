@@ -39,7 +39,7 @@ func TestForkThroughSelectedTurn(t *testing.T) {
 					return
 				}
 				defer ws.Close()
-				for _, method := range []string{"thread/read", "thread/fork", "thread/turns/list", "thread/list"} {
+				for _, method := range []string{"thread/read", "account/read", "thread/fork", "thread/turns/list", "thread/list"} {
 					var req struct {
 						Method string
 						Params wire
@@ -51,6 +51,8 @@ func TestForkThroughSelectedTurn(t *testing.T) {
 					}
 					var payload wire
 					switch method {
+					case "account/read":
+						payload = wire{"account": wire{"email": "user@example.test"}}
 					case "thread/read":
 						payload = wire{"thread": wire{"id": "parent", "cwd": fixturePath("/workspace")}}
 					case "thread/fork":
@@ -79,7 +81,7 @@ func TestForkThroughSelectedTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ws.Close()
-			grant := access{Account: "owner", Scope: "*"}
+			grant := access{Account: desktopAccount{Email: "user@example.test"}.key(), Scope: "*"}
 			g := gateway{peers: []device{{ID: "user", Access: grant}}}
 			a := action{Kind: "fork", Thread: "parent", Turn: "selected"}
 			result, err := g.fork(&rpc{ws: ws}, "user", grant, a)
