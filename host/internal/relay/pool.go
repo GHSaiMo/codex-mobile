@@ -299,22 +299,50 @@ func (p *PoolProvider) ActiveNode() NodeConfig {
 
 // Start runs initial RTT probing and launches the supervised pool loops.
 func (p *PoolProvider) Start(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	if p.running {
 		p.mu.Unlock()
 		return nil
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	p.cancel = cancel
-	p.done = make(chan struct{})
+	p.done = done
 	p.running = true
 	nodesSnap := append([]NodeConfig(nil), p.nodes...)
 	p.mu.Unlock()
 
 	bestNode, bestRTT := p.selectFastestNode(runCtx, nodesSnap)
-	p.setActiveNode(bestNode, bestRTT)
 
-	go p.supervise(runCtx)
+	p.mu.Lock()
+	if !p.running || p.done != done || runCtx.Err() != nil {
+		if p.done == done {
+			p.running = false
+			p.cancel = nil
+			p.done = nil
+		}
+		p.mu.Unlock()
+		cancel()
+		close(done)
+		return runCtx.Err()
+	}
+	changed := p.activeNode.URL != bestNode.URL || p.activeNode.Endpoint != bestNode.Endpoint
+	p.activeNode = bestNode
+	if bestRTT > 0 {
+		p.activeRTT = bestRTT
+	}
+	p.mu.Unlock()
+	if changed && p.cfg.OnEndpointChanged != nil {
+		p.cfg.OnEndpointChanged(bestNode)
+	}
+
+	go p.supervise(runCtx, done)
 	if p.cfg.RefreshFunc != nil {
 		go p.refreshLoop(runCtx)
 	}
@@ -334,6 +362,8 @@ func (p *PoolProvider) Stop() {
 	epochCancel := p.epochCancel
 	done := p.done
 	p.running = false
+	p.cancel = nil
+	p.done = nil
 	p.mu.Unlock()
 
 	if epochCancel != nil {
@@ -750,8 +780,17 @@ func nextClientBackoff(failures int) time.Duration {
 	return base
 }
 
-func (p *PoolProvider) supervise(ctx context.Context) {
-	defer close(p.done)
+func (p *PoolProvider) supervise(ctx context.Context, done chan struct{}) {
+	defer func() {
+		p.mu.Lock()
+		if p.done == done {
+			p.running = false
+			p.cancel = nil
+			p.done = nil
+		}
+		p.mu.Unlock()
+		close(done)
+	}()
 
 	consecutiveOnNode := 0
 	backoffStep := 0
@@ -963,21 +1002,27 @@ func (p *PoolProvider) applyRefreshedNodes(ctx context.Context, fresh []NodeConf
 }
 
 func (p *PoolProvider) refreshOnAuthRejected(ctx context.Context, rejectedNode NodeConfig) bool {
-	if p.cfg.RefreshFunc == nil {
+	if p.cfg.RefreshFunc == nil || ctx.Err() != nil {
 		return false
 	}
 	p.authRefreshMu.Lock()
 	defer p.authRefreshMu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
 	if cur := p.ActiveNode(); cur.ID != rejectedNode.ID || cur.Endpoint != rejectedNode.Endpoint || cur.Token != rejectedNode.Token {
 		return true
 	}
 	if !p.lastAuthRefresh.IsZero() && time.Since(p.lastAuthRefresh) < p.authRefreshCooldown {
 		return false
 	}
-	p.lastAuthRefresh = time.Now()
 	rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	fresh, err := p.cfg.RefreshFunc(rCtx)
+	if ctx.Err() != nil {
+		return false
+	}
+	p.lastAuthRefresh = time.Now()
 	if err != nil || len(fresh) == 0 {
 		return false
 	}
@@ -1223,6 +1268,12 @@ func (p *PoolProvider) serveSession(ctx context.Context, wsc *wsNetConn, sess *y
 func (p *PoolProvider) runNodeEpoch(parentCtx context.Context, node NodeConfig) (bool, error) {
 	epochCtx, epochCancel := context.WithCancel(parentCtx)
 	p.mu.Lock()
+	if p.activeNode.ID != node.ID || p.activeNode.Endpoint != node.Endpoint ||
+		p.activeNode.Token != node.Token || p.activeNode.URL != node.URL {
+		p.mu.Unlock()
+		epochCancel()
+		return false, nil
+	}
 	p.epochCancel = epochCancel
 	p.mu.Unlock()
 	defer func() {
@@ -1270,7 +1321,17 @@ func (p *PoolProvider) runNodeEpoch(parentCtx context.Context, node NodeConfig) 
 	}
 
 	runSlot := func(slot int, initWSC *wsNetConn, initSess *yamux.Session) {
-		defer wg.Done()
+		wsc := initWSC
+		sess := initSess
+		defer func() {
+			if sess != nil {
+				_ = sess.Close()
+			}
+			if wsc != nil {
+				_ = wsc.Close()
+			}
+			wg.Done()
+		}()
 		if slot > 0 {
 			stagger := time.NewTimer(time.Duration(slot) * 80 * time.Millisecond)
 			select {
@@ -1282,8 +1343,6 @@ func (p *PoolProvider) runNodeEpoch(parentCtx context.Context, node NodeConfig) 
 		}
 
 		backoff := 0
-		wsc := initWSC
-		sess := initSess
 
 		for {
 			if epochCtx.Err() != nil {
@@ -1302,7 +1361,7 @@ func (p *PoolProvider) runNodeEpoch(parentCtx context.Context, node NodeConfig) 
 					}
 					recordErr(dialErr)
 					if isAuthRejectedErr(dialErr) && p.cfg.RefreshFunc != nil {
-						go p.refreshOnAuthRejected(epochCtx, dialNode)
+						go p.refreshOnAuthRejected(parentCtx, dialNode)
 					}
 					backoff++
 					if p.activeSessionCount() == 0 && allDownFailures.Add(1) >= 3 {
