@@ -443,17 +443,18 @@ func (p *PoolProvider) closeAllSessions() {
 	}
 }
 
-func (p *PoolProvider) setActiveNode(node NodeConfig, rtt time.Duration) {
-	p.mu.Lock()
-	changed := p.activeNode.URL != node.URL || p.activeNode.Endpoint != node.Endpoint
-	p.activeNode = node
-	if rtt > 0 {
-		p.activeRTT = rtt
-	}
-	p.mu.Unlock()
-	if changed && p.cfg.OnEndpointChanged != nil {
-		p.cfg.OnEndpointChanged(node)
-	}
+// Take the version before issuing a dispatcher request or probing alternatives.
+// The node list is replaced as a whole and never modified in place.
+type nodeSnapshot struct {
+	nodes   []NodeConfig
+	active  NodeConfig
+	version uint64
+}
+
+func (p *PoolProvider) nodeSnapshot() nodeSnapshot {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return nodeSnapshot{nodes: p.nodes, active: p.activeNode, version: p.nodesVersion}
 }
 
 type nodeProbeResult struct {
@@ -844,13 +845,16 @@ func (p *PoolProvider) supervise(ctx context.Context, done chan struct{}, runID 
 
 		if consecutiveOnNode >= 3 {
 			failedNodes[node.Endpoint] = struct{}{}
-			p.mu.RLock()
-			allNodes := append([]NodeConfig(nil), p.nodes...)
-			p.mu.RUnlock()
-
-			if len(allNodes) > 1 {
+			snap := p.nodeSnapshot()
+			if snap.active != node {
+				consecutiveOnNode = 0
+				backoffStep = 0
+				clear(failedNodes)
+				continue
+			}
+			if len(snap.nodes) > 1 {
 				var unfailed, alternatives []NodeConfig
-				for _, cand := range allNodes {
+				for _, cand := range snap.nodes {
 					if cand.ID != node.ID || cand.Endpoint != node.Endpoint {
 						alternatives = append(alternatives, cand)
 						if _, failed := failedNodes[cand.Endpoint]; !failed {
@@ -865,10 +869,9 @@ func (p *PoolProvider) supervise(ctx context.Context, done chan struct{}, runID 
 					candidates = alternatives
 				}
 				nextNode, nextRTT := p.selectFastestNode(ctx, candidates)
-				if nextRTT > 0 {
+				if nextRTT > 0 && p.switchAfterProbe(ctx, snap, nextNode, nextRTT, nil) {
 					p.logger.Warn("[ModexRelay] failing over to healthier node",
 						"from", node.ID, "to", nextNode.ID, "rtt_ms", nextRTT.Milliseconds())
-					p.setActiveNode(nextNode, nextRTT)
 					consecutiveOnNode = 0
 					backoffStep = 0
 					continue
@@ -929,7 +932,8 @@ func shouldMigrateUnderSevereCongestion(cur, best nodeProbeResult) bool {
 		float64(best.rtt) < float64(cur.rtt)*0.55
 }
 
-func (p *PoolProvider) evaluateAndMigrateIdle(ctx context.Context, nodes []NodeConfig, curNode NodeConfig, reason string, degraded bool) bool {
+func (p *PoolProvider) evaluateAndMigrateIdle(ctx context.Context, snap nodeSnapshot, reason string, degraded bool) bool {
+	nodes, curNode := snap.nodes, snap.active
 	if len(nodes) <= 1 {
 		return false
 	}
@@ -964,63 +968,61 @@ func (p *PoolProvider) evaluateAndMigrateIdle(ctx context.Context, nodes []NodeC
 	} else {
 		migrate = shouldMigrateIdle(curRes, best, degraded)
 	}
-	if migrate {
+	if migrate && p.switchAfterProbe(ctx, snap, best.node, best.rtt, nil) {
 		p.logger.Info("[ModexRelay] migrating to faster node",
 			"reason", reason, "from", curNode.ID, "to", best.node.ID, "to_ms", best.rtt.Milliseconds())
-		p.setActiveNode(best.node, best.rtt)
-		p.closeAllSessions()
 		return true
 	}
 	return false
 }
 
-func (p *PoolProvider) applyRefreshedNodes(ctx context.Context, fresh []NodeConfig, reason string, allowIdleMigrate bool) bool {
-	applied, _ := p.applyRefreshedNodesWithVersion(ctx, fresh, reason, allowIdleMigrate, 0, false)
-	return applied
-}
-
-func (p *PoolProvider) applyRefreshedNodesWithVersion(ctx context.Context, fresh []NodeConfig, reason string, allowIdleMigrate bool, expectedVersion uint64, checkVersion bool) (applied bool, stale bool) {
+// A refresh can commit without changing the endpoint or token. Discarded
+// responses must not consume the 401 cooldown. A replacement list stays
+// private until we have selected its active node.
+func (p *PoolProvider) applyRefreshedNodes(ctx context.Context, snap nodeSnapshot, fresh []NodeConfig, allowIdleMigrate bool) (changed, committed bool) {
 	p.mu.Lock()
-	if checkVersion && p.nodesVersion != expectedVersion {
+	if ctx.Err() != nil || p.nodesVersion != snap.version || p.activeNode != snap.active || len(fresh) == 0 {
 		p.mu.Unlock()
-		return false, true
+		return false, false
 	}
-	p.nodesVersion++
-	appliedVersion := p.nodesVersion
-	p.nodes = fresh
-	curNode := p.activeNode
-	stillPresent := false
-	tokenRotated := false
-	urlChanged := false
+	cur := p.activeNode
 	for _, n := range fresh {
-		if n.ID == curNode.ID && n.Endpoint == curNode.Endpoint {
-			stillPresent = true
-			tokenRotated = n.Token != curNode.Token
-			urlChanged = n.URL != curNode.URL
-			p.activeNode = n
-			curNode = n
-			break
+		if n.ID != cur.ID || n.Endpoint != cur.Endpoint {
+			continue
 		}
+		p.nodes = fresh
+		p.nodesVersion++
+		p.activeNode = n
+		updated := nodeSnapshot{nodes: fresh, active: n, version: p.nodesVersion}
+		p.mu.Unlock()
+
+		if n.URL != cur.URL && p.cfg.OnEndpointChanged != nil {
+			p.cfg.OnEndpointChanged(n)
+		}
+		if allowIdleMigrate && p.evaluateAndMigrateIdle(ctx, updated, "pool_refresh", false) {
+			return true, true
+		}
+		return n.Token != cur.Token || n.URL != cur.URL, true
 	}
 	p.mu.Unlock()
 
-	if stillPresent {
-		if urlChanged && p.cfg.OnEndpointChanged != nil {
-			p.cfg.OnEndpointChanged(curNode)
-		}
-		if allowIdleMigrate && p.evaluateAndMigrateIdle(ctx, fresh, curNode, reason, false) {
-			return true, false
-		}
-		return tokenRotated || urlChanged, false
-	}
 	bestNode, bestRTT := p.selectFastestNode(ctx, fresh)
-	if ctx.Err() != nil {
-		return false, false
-	}
+	ok := p.switchAfterProbe(ctx, snap, bestNode, bestRTT, fresh)
+	return ok, ok
+}
+
+// Failover and idle probes use the current list (fresh == nil). A dispatcher
+// replacement publishes both the list and the selected node under one lock.
+// Capture only the old epoch's sessions before allowing another dial.
+func (p *PoolProvider) switchAfterProbe(ctx context.Context, snap nodeSnapshot, bestNode NodeConfig, bestRTT time.Duration, fresh []NodeConfig) bool {
 	p.mu.Lock()
-	if p.nodesVersion != appliedVersion {
+	if ctx.Err() != nil || p.nodesVersion != snap.version || p.activeNode != snap.active {
 		p.mu.Unlock()
-		return false, true
+		return false
+	}
+	if fresh != nil {
+		p.nodes = fresh
+		p.nodesVersion++
 	}
 	changed := p.activeNode.URL != bestNode.URL || p.activeNode.Endpoint != bestNode.Endpoint
 	p.activeNode = bestNode
@@ -1042,7 +1044,7 @@ func (p *PoolProvider) applyRefreshedNodesWithVersion(ctx context.Context, fresh
 	for _, s := range sessions {
 		_ = s.Close()
 	}
-	return true, false
+	return true
 }
 
 func (p *PoolProvider) refreshOnAuthRejected(ctx context.Context, rejectedNode NodeConfig) bool {
@@ -1054,10 +1056,8 @@ func (p *PoolProvider) refreshOnAuthRejected(ctx context.Context, rejectedNode N
 	if ctx.Err() != nil {
 		return false
 	}
-	p.mu.RLock()
-	cur := p.activeNode
-	expectedVersion := p.nodesVersion
-	p.mu.RUnlock()
+	snap := p.nodeSnapshot()
+	cur := snap.active
 	if cur.ID != rejectedNode.ID || cur.Endpoint != rejectedNode.Endpoint || cur.Token != rejectedNode.Token {
 		return true
 	}
@@ -1071,20 +1071,24 @@ func (p *PoolProvider) refreshOnAuthRejected(ctx context.Context, rejectedNode N
 		return false
 	}
 	if err != nil || len(fresh) == 0 {
-		p.mu.RLock()
-		stale := p.nodesVersion != expectedVersion
-		p.mu.RUnlock()
-		if !stale {
+		if now := p.nodeSnapshot(); now.version == snap.version && now.active == cur && ctx.Err() == nil {
 			p.lastAuthRefresh = time.Now()
 		}
 		return false
 	}
-	applied, stale := p.applyRefreshedNodesWithVersion(ctx, fresh, "auth_401_refresh", false, expectedVersion, true)
-	if stale {
-		return false
+	changed, committed := p.applyRefreshedNodes(ctx, snap, fresh, false)
+	if committed && ctx.Err() == nil {
+		p.lastAuthRefresh = time.Now()
 	}
-	p.lastAuthRefresh = time.Now()
-	return applied
+	return changed
+}
+
+func (p *PoolProvider) refreshPool(ctx context.Context) {
+	snap := p.nodeSnapshot()
+	fresh, err := p.cfg.RefreshFunc(ctx)
+	if err == nil {
+		p.applyRefreshedNodes(ctx, snap, fresh, true)
+	}
 }
 
 func (p *PoolProvider) refreshLoop(ctx context.Context) {
@@ -1095,11 +1099,7 @@ func (p *PoolProvider) refreshLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			fresh, err := p.cfg.RefreshFunc(ctx)
-			if err != nil || len(fresh) == 0 {
-				continue
-			}
-			p.applyRefreshedNodes(ctx, fresh, "pool_refresh", true)
+			p.refreshPool(ctx)
 		}
 	}
 }
@@ -1124,12 +1124,7 @@ func (p *PoolProvider) reprobeLoop(ctx context.Context) {
 			degraded = true
 			reason = "runtime_degraded"
 		}
-		p.mu.RLock()
-		nodesSnap := append([]NodeConfig(nil), p.nodes...)
-		curNode := p.activeNode
-		p.mu.RUnlock()
-
-		migrated := p.evaluateAndMigrateIdle(ctx, nodesSnap, curNode, reason, degraded)
+		migrated := p.evaluateAndMigrateIdle(ctx, p.nodeSnapshot(), reason, degraded)
 		if degraded {
 			if migrated || p.totalNumStreams() == 0 {
 				degradedCooldown = defaultDegradedCooldown

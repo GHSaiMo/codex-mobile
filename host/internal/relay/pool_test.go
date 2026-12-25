@@ -207,7 +207,6 @@ func TestRunNodeEpoch_Auth401RefreshSurvivesEpochCancelAndRecovers(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewPoolProvider: %v", err)
 	}
-	p.setActiveNode(makeNode("tok-v1"), 10*time.Millisecond)
 
 	var releaseRefreshOnce sync.Once
 	defer releaseRefreshOnce.Do(func() { close(releaseRefresh) })
@@ -558,9 +557,10 @@ func TestRunNodeEpoch_SkipsStaleNodeAfterConcurrentActiveSwitch(t *testing.T) {
 	}
 
 	// Simulate supervise having read nodeA, then reprobe/refresh switching activeNode to nodeB
-	// and calling closeAllSessions() before runNodeEpoch installs epochCancel.
-	p.setActiveNode(nodeB, 10*time.Millisecond)
-	p.closeAllSessions()
+	// before runNodeEpoch installs epochCancel.
+	if !p.switchAfterProbe(context.Background(), p.nodeSnapshot(), nodeB, 10*time.Millisecond, nil) {
+		t.Fatal("failed to switch to node-b")
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
@@ -720,7 +720,7 @@ func TestRefreshOnAuthRejected_StaleResponseDoesNotOverrideUpdatedNodes(t *testi
 	}
 
 	// Simulate periodic refresh replacing nodes with only node-b while node-a's 401 refresh is in flight.
-	if !p.applyRefreshedNodes(ctx, []NodeConfig{nodeB}, "pool_refresh", true) {
+	if changed, _ := p.applyRefreshedNodes(ctx, p.nodeSnapshot(), []NodeConfig{nodeB}, true); !changed {
 		t.Fatal("applyRefreshedNodes([nodeB]) returned false")
 	}
 
@@ -759,17 +759,17 @@ func TestRestart_StaleEpochExitDoesNotClearNewEpochCancel(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
 	var (
-		aDials             atomic.Int32
-		firstDialBlocked   = make(chan struct{})
-		releaseFirstDial   = make(chan struct{})
-		releaseFirstOnce   sync.Once
-		aConnsUp           atomic.Int32
-		twoAConnsUp        = make(chan struct{})
-		twoAConnsUpOnce    sync.Once
-		migrated           atomic.Bool
-		postMigrateTarget  = make(chan string, 8)
-		bConnected         = make(chan struct{})
-		bConnectedOnce     sync.Once
+		aDials            atomic.Int32
+		firstDialBlocked  = make(chan struct{})
+		releaseFirstDial  = make(chan struct{})
+		releaseFirstOnce  sync.Once
+		aConnsUp          atomic.Int32
+		twoAConnsUp       = make(chan struct{})
+		twoAConnsUpOnce   sync.Once
+		migrated          atomic.Bool
+		postMigrateTarget = make(chan string, 8)
+		bConnected        = make(chan struct{})
+		bConnectedOnce    sync.Once
 	)
 
 	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -924,7 +924,7 @@ func TestRestart_StaleEpochExitDoesNotClearNewEpochCancel(t *testing.T) {
 
 	// Migrate to node-b; closeAllSessions must still cancel the new epoch so slots do not redial node-a.
 	migrated.Store(true)
-	if !p.applyRefreshedNodes(ctx2, []NodeConfig{nodeB}, "pool_refresh", true) {
+	if changed, _ := p.applyRefreshedNodes(ctx2, p.nodeSnapshot(), []NodeConfig{nodeB}, true); !changed {
 		t.Fatal("applyRefreshedNodes([nodeB]) returned false")
 	}
 
@@ -941,5 +941,124 @@ func TestRestart_StaleEpochExitDoesNotClearNewEpochCancel(t *testing.T) {
 	case <-bConnected:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for node-b to connect after migration")
+	}
+}
+
+func refreshTestNode(id string) NodeConfig {
+	return NodeConfig{
+		ID: id, Token: "test-" + id, URL: "https://" + id + ".test",
+		Endpoint: "wss://" + id + ".test", HealthURL: "https://" + id + ".test/healthz",
+	}
+}
+
+func TestPeriodicRefreshCannotRollBackAuthRefresh(t *testing.T) {
+	a, b := refreshTestNode("a"), refreshTestNode("b")
+	ln := NewStreamListener()
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls, changes atomic.Int32
+	p, err := NewPoolProvider(PoolConfig{
+		Listener: ln, Nodes: []NodeConfig{a},
+		ProbeClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return httpOKResponse(r), nil
+		})},
+		RefreshFunc: func(ctx context.Context) ([]NodeConfig, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+				select {
+				case <-release:
+					return []NodeConfig{a}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return []NodeConfig{b}, nil
+		},
+		OnEndpointChanged: func(NodeConfig) { changes.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		defer close(done)
+		p.refreshPool(ctx)
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("periodic refresh did not start")
+	}
+	if !p.refreshOnAuthRejected(ctx, a) {
+		t.Fatal("401 refresh did not change the active node")
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("periodic refresh did not finish")
+	}
+	snap := p.nodeSnapshot()
+	if snap.active != b || len(snap.nodes) != 1 || snap.nodes[0] != b || changes.Load() != 1 {
+		t.Fatalf("stale refresh replaced node B: active=%s changes=%d", snap.active.ID, changes.Load())
+	}
+}
+
+func TestCanceledReplacementProbePreservesPoolAndAllowsAuthRetry(t *testing.T) {
+	a, b := refreshTestNode("a"), refreshTestNode("b")
+	ln := NewStreamListener()
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls, changes int
+	p, err := NewPoolProvider(PoolConfig{
+		Listener: ln, Nodes: []NodeConfig{a},
+		RefreshFunc: func(context.Context) ([]NodeConfig, error) {
+			calls++
+			return []NodeConfig{b}, nil
+		},
+		ProbeClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if calls == 1 {
+				cancel()
+				return nil, context.Canceled
+			}
+			return httpOKResponse(r), nil
+		})},
+		OnEndpointChanged: func(NodeConfig) { changes++ },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := p.nodeSnapshot()
+	if p.refreshOnAuthRejected(ctx, a) {
+		t.Fatal("canceled refresh reported a change")
+	}
+	snap := p.nodeSnapshot()
+	if snap.version != before.version || len(snap.nodes) != 1 || snap.nodes[0] != a || snap.active != a || changes != 0 {
+		t.Fatal("canceled probe published a partial update")
+	}
+	if !p.refreshOnAuthRejected(context.Background(), a) || calls != 2 || changes != 1 || p.ActiveNode() != b {
+		t.Fatal("the canceled probe blocked an immediate retry")
+	}
+}
+
+func TestProbeCannotRestoreNodeAfterNewerRefresh(t *testing.T) {
+	a, b := refreshTestNode("a"), refreshTestNode("b")
+	ln := NewStreamListener()
+	defer ln.Close()
+	p, err := NewPoolProvider(PoolConfig{Listener: ln, Nodes: []NodeConfig{a, b}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	before := p.nodeSnapshot()
+	// The dispatcher removes B while an idle probe or failover is selecting B.
+	changed, committed := p.applyRefreshedNodes(ctx, before, []NodeConfig{a}, false)
+	if changed || !committed {
+		t.Fatal("removing an inactive node must commit without changing the endpoint")
+	}
+	if p.switchAfterProbe(ctx, before, b, time.Millisecond, nil) || p.ActiveNode() != a {
+		t.Fatal("stale probe restored a removed node")
 	}
 }
