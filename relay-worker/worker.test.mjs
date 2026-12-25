@@ -443,3 +443,71 @@ test("null, empty, or boolean priority falls back to default order instead of co
   assert.equal(res.nodes[3].priority, 30);
   assert.equal(res.nodes[4].priority, 40);
 });
+
+test("only omitted secret keys allow shared signing, including camelCase configuration", async () => {
+  resetIsolateCachesForTest();
+  const pool = [
+    { id: "shared" },
+    { id: "dedicated", secretEnv: " NODE_KEY " },
+    { id: "empty", secret_env: "" },
+    { id: "blank", secret_env: "   " },
+    { id: "null", secret_env: null },
+    { id: "blank-camel", secretEnv: " " },
+    { id: "not-a-name", secret_env: ["NODE_KEY"] },
+    { id: "not-a-secret", secret_env: "RELAY_OWNERS" },
+    { id: "conflict", secret_env: "MISSING", secretEnv: "NODE_KEY" },
+  ].map((node) => ({
+    ...node,
+    endpoint: "wss://ctl." + node.id + ".test/tunnel",
+    base_domain: node.id + ".test",
+  }));
+  const env = makePoolEnv({
+    RELAY_POOL: JSON.stringify(pool),
+    RELAY_SIGNING_SECRET: "shared-test-secret",
+    NODE_KEY: "dedicated-test-secret",
+  });
+  const health = await (await worker.fetch(makeReq("/healthz"), env)).json();
+  assert.equal(health.relay_nodes_count, 2);
+  const listed = await (await worker.fetch(makeReq("/api/relay/pool"), env)).json();
+  assert.deepEqual(listed.nodes.map((node) => node.id), ["shared", "dedicated"]);
+
+  const register = () => makeReq("/api/tunnel/register", {
+    method: "POST", body: { machine_id: "modex-declared-secret-test" },
+  });
+  const { relay_nodes } = await (await worker.fetch(register(), env)).json();
+  assert.deepEqual(relay_nodes.map((node) => node.id), ["shared", "dedicated"]);
+  verifyNodeHmacToken(relay_nodes[0].token, env.RELAY_SIGNING_SECRET);
+  verifyNodeHmacToken(relay_nodes[1].token, env.NODE_KEY);
+
+  // A warm cache must not retain a binding that is no longer the env's own.
+  const inherited = Object.assign(Object.create({ NODE_KEY: env.NODE_KEY }), env);
+  delete inherited.NODE_KEY;
+  const after = await (await worker.fetch(makeReq("/api/relay/pool"), inherited)).json();
+  assert.deepEqual(after.nodes.map((node) => node.id), ["shared"]);
+
+  const invalid = { ...env, RELAY_POOL: JSON.stringify(pool.slice(2)) };
+  assert.equal((await worker.fetch(register(), invalid)).status, 503);
+});
+
+test("pool and registration return portable integer priorities for every node", async () => {
+  resetIsolateCachesForTest();
+  const priorities = [1.5, "2.5", "0", " 5 ", -2147483648, 2147483647, -2147483649, "2147483648", "1e99"];
+  const expected = [10, 20, 0, 5, -2147483648, 2147483647, 70, 80, 90];
+  const pool = priorities.map((priority, i) => ({
+    id: "node-" + i,
+    endpoint: "wss://ctl.n" + i + ".test/tunnel",
+    base_domain: "n" + i + ".test",
+    priority,
+  }));
+  const env = makePoolEnv({
+    RELAY_POOL: JSON.stringify(pool), RELAY_SIGNING_SECRET: "shared-test-secret",
+  });
+  const listed = await (await worker.fetch(makeReq("/api/relay/pool"), env)).json();
+  const registered = await (await worker.fetch(makeReq("/api/tunnel/register", {
+    method: "POST", body: { machine_id: "modex-priority-test" },
+  }), env)).json();
+  for (const nodes of [listed.nodes, registered.relay_nodes]) {
+    const byId = new Map(nodes.map((node) => [node.id, node.priority]));
+    assert.deepEqual(pool.map((node) => byId.get(node.id)), expected);
+  }
+});

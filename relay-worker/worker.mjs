@@ -215,16 +215,19 @@ export function detectClientRegion(request) {
 }
 
 function parsePriority(rawPriority, fallback) {
-  if (typeof rawPriority === "number") {
-    return Number.isFinite(rawPriority) ? rawPriority : fallback;
-  }
-  if (typeof rawPriority === "string") {
-    const trimmed = rawPriority.trim();
-    if (trimmed === "") return fallback;
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : fallback;
-  }
-  return fallback;
+  const value = typeof rawPriority === "string" && rawPriority.trim() !== ""
+    ? Number(rawPriority)
+    : rawPriority;
+  // The gateway and both mobile clients decode an integer. Android uses Int32.
+  return Number.isInteger(value) && value >= -2147483648 && value <= 2147483647
+    ? value
+    : fallback;
+}
+
+function readSigningSecret(env, key) {
+  if (!key || !Object.hasOwn(env, key)) return "";
+  const value = env[key];
+  return typeof value === "string" ? value.trim() : "";
 }
 
 export function parseRelayPool(env) {
@@ -277,10 +280,14 @@ export function parseRelayPool(env) {
 
     const priority = parsePriority(raw.priority, (nodes.length + 1) * 10);
     const healthUrl = String(raw.health_url || raw.healthUrl || "").trim() || deriveHealthUrl(endpoint);
-    const secretEnv = String(raw.secret_env || raw.secretEnv || "").trim();
-    const signingSecret = secretEnv
-      ? String(env[secretEnv] || "").trim()
-      : String(env.RELAY_SIGNING_SECRET || "").trim();
+    // Only omission opts into the shared secret. An invalid or conflicting
+    // declaration must never silently change which key signs this node.
+    const snake = Object.hasOwn(raw, "secret_env");
+    const camel = Object.hasOwn(raw, "secretEnv");
+    if (snake && camel && raw.secret_env !== raw.secretEnv) continue;
+    const key = snake ? raw.secret_env : raw.secretEnv;
+    const secretEnv = typeof key === "string" ? key.trim() : "";
+    const signingSecret = readSigningSecret(env, snake || camel ? secretEnv : "RELAY_SIGNING_SECRET");
 
     nodes.push({
       id,
@@ -316,7 +323,7 @@ function matchesCachedConfig(snap, env) {
   if (
     snap.rawBaseDomain !== (env.BASE_DOMAIN || "") ||
     snap.rawRelayPolicy !== (env.RELAY_POLICY || "") ||
-    snap.rawRelaySigningSecret !== (env.RELAY_SIGNING_SECRET || "") ||
+    snap.relaySigningSecret !== readSigningSecret(env, "RELAY_SIGNING_SECRET") ||
     snap.rawRelaySubdomainPrefix !== (env.RELAY_SUBDOMAIN_PREFIX || "") ||
     snap.rawRelayPool !== (env.RELAY_POOL || "")
   ) {
@@ -324,7 +331,7 @@ function matchesCachedConfig(snap, env) {
   }
   for (let i = 0; i < snap.secretEnvChecks.length; i++) {
     const [k, v] = snap.secretEnvChecks[i];
-    if ((env[k] || "") !== v) return false;
+    if (readSigningSecret(env, k) !== v) return false;
   }
   return true;
 }
@@ -337,14 +344,13 @@ export function readWorkerConfig(env) {
 
   const rawBaseDomain = env.BASE_DOMAIN || "";
   const rawRelayPolicy = env.RELAY_POLICY || "";
-  const rawRelaySigningSecret = env.RELAY_SIGNING_SECRET || "";
   const rawRelaySubdomainPrefix = env.RELAY_SUBDOMAIN_PREFIX || "";
   const rawRelayPool = env.RELAY_POOL || "";
 
   const baseDomain = String(rawBaseDomain || BASE_DOMAIN_DEFAULT).trim().toLowerCase();
   const normPolicy = String(rawRelayPolicy || "prefer").trim().toLowerCase();
   const relayPolicy = normPolicy === "off" ? "off" : "prefer";
-  const relaySigningSecret = String(rawRelaySigningSecret).trim();
+  const relaySigningSecret = readSigningSecret(env, "RELAY_SIGNING_SECRET");
   const parsedPool = parseRelayPool(env);
 
   const secretEnvChecks = [];
@@ -352,7 +358,7 @@ export function readWorkerConfig(env) {
   for (const n of parsedPool) {
     if (n.secretEnv && !seenSecretKeys.has(n.secretEnv)) {
       seenSecretKeys.add(n.secretEnv);
-      secretEnvChecks.push([n.secretEnv, env[n.secretEnv] || ""]);
+      secretEnvChecks.push([n.secretEnv, n.signingSecret]);
     }
   }
 
@@ -371,7 +377,7 @@ export function readWorkerConfig(env) {
   cachedConfigSnapshot = {
     rawBaseDomain,
     rawRelayPolicy,
-    rawRelaySigningSecret,
+    relaySigningSecret,
     rawRelaySubdomainPrefix,
     rawRelayPool,
     secretEnvChecks,
