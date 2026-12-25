@@ -75,6 +75,8 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 				TerminalCommands: r.PostFormValue("terminals") == "commands", TerminalStop: r.PostFormValue("terminate") == "allow",
 				PatchApproval:   r.PostFormValue("patch") == "once",
 				Review:          r.PostFormValue("review") == "once",
+				PermissionModes: r.PostFormValue("permissions") == "switch",
+				FullAccess:      r.PostFormValue("fullAccess") == "allow",
 				Changes:         r.PostFormValue("changes") == "read",
 				Goals:           r.PostFormValue("goals") == "manage",
 				Workspace:       r.PostFormValue("workspace") == "read",

@@ -66,7 +66,9 @@ fun ReviewArea(room: Room) {
                     "questions" -> "需要确认 ${questions.size} 个问题"
                     "command" -> "电脑请求执行命令"
                     "patch" -> "电脑请求应用文件改动"
-                    else -> "请在电脑上处理此请求"
+                    else ->
+                        if (prompt.str("missingGrant").isNotBlank()) "手机缺少审批权限"
+                        else "请在电脑上处理此请求"
                 },
                 15,
                 bold = true,
@@ -83,7 +85,17 @@ fun ReviewArea(room: Room) {
                     Pill("请求 ${i+1}", r == prompt) { selected = r.id }
                 }
             }
-        if (expanded && kind == "questions") {
+        if (expanded && kind == "desktop") {
+            Label(
+                when (prompt.str("missingGrant")) {
+                    "review" -> "这部手机未获一次性命令审批及回答问题权限。可在电脑的 Modex 网关「已配对设备」中开启。"
+                    "patch" -> "这部手机需要改动预览和一次性文件审批权限。请在电脑的 Modex 网关核对。"
+                    else -> "此请求需要桌面确认，请在电脑上查看待处理内容。"
+                },
+                13,
+                paint.sub,
+            )
+        } else if (expanded && kind == "questions") {
             Column(
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(7.dp),

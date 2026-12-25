@@ -324,6 +324,8 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.MCPAdmin = a.Scope == "*" && a.MCPAdmin
 			ov.MCPDetails = a.Scope == "*" && a.MCPDetails
 			ov.TurnSpeed = a.Scope == "*" && a.TurnSpeed
+			ov.PermissionModes = a.Scope == "*" && a.PermissionModes
+			ov.FullAccess = ov.PermissionModes && a.FullAccess
 			ov.CockpitQuotas = a.Scope == "*" && a.CockpitQuotas
 			ov.UsageHistory = a.Scope == "*" && a.UsageHistory
 			ov.PluginLifecycle = a.Scope == "*" && a.PluginLifecycle

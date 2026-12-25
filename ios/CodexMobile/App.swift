@@ -171,6 +171,7 @@ struct MainView: View {
       Text(hostError ?? "")
     }
     .environmentObject(models)
+    .environment(\.permissionAccess, PermissionAccess(snapshot))
     .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
     .task(id: snapshot?.full == true ? peer : nil) {
       await models.load(snapshot?.full == true ? peer : nil)
@@ -357,6 +358,8 @@ struct MainView: View {
         || (snapshot?.scheduleAdmin == true && next.scheduleAdmin != true)
         || (snapshot?.cockpitQuotas == true && next.cockpitQuotas != true)
         || (snapshot?.turnSpeed == true && next.turnSpeed != true)
+        || (snapshot?.permissionModes == true && next.permissionModes != true)
+        || (snapshot?.fullAccess == true && next.fullAccess != true)
         || (snapshot?.usageHistory == true && next.usageHistory != true)
         || (snapshot?.pluginLifecycle == true && next.pluginLifecycle != true)
         || (snapshot?.pluginAdmin == true && next.pluginAdmin != true)

@@ -13,7 +13,7 @@ struct ReviewPrompt: Decodable, Identifiable, Equatable {
   let command, directory, reason: String?
   let choices: [String]?
   let questions: [Question]?
-  let sourceItem: String?
+  let sourceItem, missingGrant: String?
 }
 struct ReviewReply: Encodable {
   let id, version, decision: String
@@ -68,6 +68,10 @@ struct ReviewCard: View {
   private var patch: Bool { prompt.kind == "patch" }
   private var command: Bool { prompt.kind == "command" }
   private var desktop: Bool { prompt.kind == "desktop" }
+  private var title: String {
+    if desktop { return prompt.missingGrant == nil ? "请在电脑上处理" : "手机缺少审批权限" }
+    return patch ? "文件改动审批" : "命令执行审批"
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       HStack(spacing: 9) {
@@ -79,8 +83,7 @@ struct ReviewCard: View {
               : "shield.lefthalf.filled"
         )
         .font(.title3).foregroundStyle(Color.indigo)
-        Text(desktop ? "请在电脑上处理" : patch ? "文件改动审批" : "命令执行审批").font(
-          .subheadline.weight(.semibold))
+        Text(title).font(.subheadline.weight(.semibold))
         Spacer()
         if pending {
           ProgressView().controlSize(.small)
@@ -94,7 +97,16 @@ struct ReviewCard: View {
         }
       }
       if desktop {
-        Text("此请求需要桌面确认。请检查电脑上的待处理内容或设备审批权限。").font(.footnote).foregroundStyle(.secondary)
+        Group {
+          switch prompt.missingGrant {
+          case "review":
+            Text("这部手机未获一次性命令审批及回答问题权限。可在电脑的 Modex 网关「已配对设备」中开启。")
+          case "patch":
+            Text("这部手机需要改动预览和一次性文件审批权限。请在电脑的 Modex 网关核对。")
+          default:
+            Text("此请求需要桌面确认，请在电脑上查看待处理内容。")
+          }
+        }.font(.footnote).foregroundStyle(.secondary)
       } else if patch {
         Text("查看本次改动的完整路径和差异后，再决定是否允许写入。")
           .font(.footnote).foregroundStyle(.secondary)

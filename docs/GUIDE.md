@@ -52,7 +52,18 @@ Opening or reconnecting loads the latest 12 turns. Scroll to the top to load ear
 - Choose two favorite model and effort combinations under **设置 → 模型**. New chats use the first favorite. Existing chats use the desktop model. Tap the model chip to switch favorites. Hold it, slide up to a model and right to its reasoning effort, then release. You can also hold, release and tap the entries. Switching during a turn applies to the next new message.
 - In **设置 → 可用模型**, expand a model to see advertised inputs, effort levels and speeds. Each host supplies its own catalog and policies.
 - If a model offers speed options and the host has granted this device access, use the speed button for the next direct send. Fast tiers may use more allowance or credits and require confirmation. Submitting clears the choice. Steering, queued messages and stopping never carry a speed override.
-- On compatible builds the chip beside the model switches between the default and plan modes. The selection is local until your next message starts a turn. The selected mode then applies to the shared desktop conversation. When Codex reports a step list, tap its progress indicator to expand or collapse it.
+- On compatible builds, tap **默认** or **计划** in the composer toolbar to switch between default and plan modes. The selection is local until your next message starts a turn. The selected mode then applies to the shared desktop conversation. When Codex reports a step list, tap its progress indicator to expand or collapse it.
+
+### Conversation permissions
+
+On the computer, choose **对话控制 · 全部** for a trusted phone in **已配对设备**, enable **允许切换会话权限** and save. Refresh Home on the phone. In a new draft or an idle chat with an empty queue, tap the shield beside the model. The shield shows the current preset when the desktop reports one. Plan mode has its own control.
+
+- **只读** keeps local commands read-only by default. **默认权限** allows writing in the workspace and temporary directories. Requests outside these limits follow the desktop’s on-request review process.
+- **完全访问** removes the local sandbox and per-command approvals. Codex can read and change files across the computer, run commands and use the network. It requires **另允许选择完全访问** on the computer and a separate confirmation on the phone. Host policy can limit the available choices.
+- Tap **撤销** before sending to discard a choice. Sending applies it to this conversation on both devices, including subsequent turns. To switch back, choose a more restrictive preset and send a new message, or change the mode on the computer. Revoking the phone grant leaves the existing conversation mode in effect. Other devices that can control this chat can use its permissions too.
+- Switching apps, losing the connection or a change on the desktop can invalidate a pending choice. For a retained draft, choose again or explicitly tap **沿用当前权限**. If a send has no receipt, check the latest desktop turn first.
+
+**手机缺少审批权限** points to a missing command or file approval grant on the gateway. **请在电脑上处理** directs you to the desktop for other requests the phone cannot handle. Changing a preset cannot answer a pending request or change a running turn.
 
 ### Android drafts
 
@@ -94,6 +105,8 @@ Open **Modex Gateway → 已配对设备** on your computer. Select the phone, c
 
 | Permission on the computer | What it allows |
 | --- | --- |
+| **Conversation permissions**<br>允许切换会话权限 | Requires all-chat scope. Allows selecting read-only and workspace presets on a new message. |
+| **Full access preset**<br>另允许选择完全访问 | Requires the preceding grant. Allows removing sandbox restrictions and command approval prompts for this conversation. Both grants default to off. |
 | **Command approval and questions**<br>允许一次性命令审批及回答问题 | It lets the phone answer supported questions and review a pending local command. Open **查看详情** to check the full command, working directory and reason. Confirming **仅允许这一次** may run the command outside the sandbox. The desktop can resolve the request while you are reviewing it. |
 | **Patch preview**<br>允许只读预览文件改动 | It lets the phone read file names and patches from the conversation. They can include sensitive code. Tap a change to inspect it. Rejected patches are labeled and large previews are limited. |
 | **One-time file approval**<br>允许一次性文件审批 | It also requires patch previews. It exposes full target paths, including move destinations. Review the entire request in **预览改动**, then confirm one approval, decline the changes or cancel the turn. Allowing a request can overwrite, move or delete files. Verify the resulting activity on the computer if the status is unclear. |

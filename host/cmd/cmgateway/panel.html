@@ -32,6 +32,8 @@ select,.route input[type=text]{max-width:255px;padding:9px;border-radius:9px;bor
 {{range $.Chats}}<option value="{{.ID}}" {{if eq $scope .ID}}selected{{end}}>仅控制 · {{.Title}}</option>{{end}}{{end}}
 </select>
 {{if $.Shared}}<label><input type=checkbox name=review value=once {{if and $scope .Access.Review}}checked{{end}}>允许一次性命令审批及回答问题</label>{{end}}
+{{if $.Shared}}<label><input type=checkbox name=permissions value=switch {{if and (eq $scope "*") .Access.PermissionModes}}checked{{end}}>允许切换会话权限（仅全部对话，可在发送时改为只读或默认权限，影响后续轮次）</label>{{end}}
+{{if $.Shared}}<label><input type=checkbox name=fullAccess value=allow {{if and (eq $scope "*") .Access.PermissionModes .Access.FullAccess}}checked{{end}}>另允许选择完全访问（需开启会话权限切换。可读写任意文件、联网并执行命令，无需逐次审批。其他能控制该会话的设备也会沿用，关闭此开关不会重置已有会话）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=changes value=read {{if and $scope .Access.Changes}}checked{{end}}>允许只读预览文件改动</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=patch value=once {{if and $scope .Access.Changes .Access.PatchApproval}}checked{{end}}>允许一次性文件审批（需同时允许预览，显示完整路径，可批准新增、修改、移动及删除文件）</label>{{end}}
 {{if $.Shared}}<label><input type=checkbox name=goals value=manage {{if and $scope .Access.Goals}}checked{{end}}>允许管理会话目标与预算</label>{{end}}

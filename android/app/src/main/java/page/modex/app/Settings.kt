@@ -27,6 +27,8 @@ private val grants =
         "terminalStop" to "停止后台命令",
         "compact" to "压缩上下文",
         "turnSpeed" to "单轮速度",
+        "permissionModes" to "切换会话权限",
+        "fullAccess" to "选择完全访问",
         "cockpitQuotas" to "Cockpit Tools 备用配额",
         "usageHistory" to "Token 历史",
         "mcpDetails" to "MCP 工具详情",

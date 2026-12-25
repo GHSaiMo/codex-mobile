@@ -21,7 +21,7 @@ A disposable configuration, a loopback model provider and test fixtures covered 
 
 ## Client requests
 
-The first table covers the 50 methods referenced by the gateway. For the exact sequence and concurrency limits, see [Consistency](PROTOCOL.md#consistency).
+The first table covers the 51 methods referenced by the gateway. For the exact sequence and concurrency limits, see [Consistency](PROTOCOL.md#consistency).
 
 | Surface | Default | Experimental | Modex boundary |
 | --- | --- | --- | --- |
@@ -38,6 +38,7 @@ The first table covers the 50 methods referenced by the gateway. For the exact s
 | Goals | `thread/goal/get` `thread/goal/set` `thread/goal/clear` | · | Mapped · Separate permission for changes. Operations compare the last observed goal. |
 | Memory | · | `thread/memory/read` `memory/status` | Mapped · Selected memory and global readiness use distinct projections. No global memory content dump. |
 | Tasks | `thread/loaded/list` | `thread/backgroundTerminals/list` `thread/backgroundTerminals/terminate` | Mapped · Filter the loaded set by account. Showing command text and stopping a specific process require separate grants. |
+| Conversation permissions | `permissionProfile/list` | · | Mapped · Filter built-in profiles by project and device grants. Only an explicit new message can set the experimental profile and approval policy on the shared conversation. |
 | Model choices | `model/list` `configRequirements/read` | `collaborationMode/list` | Mapped · Filter hidden models, efforts and speed tiers. Require both collaboration presets for plan mode. |
 | Skills | `skills/list` `skills/config/write` | · | Mapped · Skill references are resolved afresh. Management is restricted to eligible personal skills and a separate grant. |
 | Plugins | `plugin/installed` `plugin/list` `plugin/install` `plugin/uninstall` | · | Mapped · Installed summary, optional marketplace and lifecycle management. Verify the selected catalog entry. |
@@ -50,12 +51,12 @@ The first table covers the 50 methods referenced by the gateway. For the exact s
 
 | Surface | Default | Experimental | Modex boundary |
 | --- | --- | --- | --- |
-| Catalog checks | `modelProvider/list` `permissionProfile/list` `experimentalFeature/list` `app/installed` `hooks/list` `threadSection/list` | · | Inspected · Provider settings, profile details, experiment state, connected apps, hooks and section data remain local. |
+| Catalog checks | `modelProvider/list` `experimentalFeature/list` `app/installed` `hooks/list` `threadSection/list` | · | Inspected · Provider settings, experiment state, connected apps, hooks and section data remain local. |
 | Conversation lifecycle | `thread/delete` `thread/revert` `thread/unsubscribe` | `thread/increment_elicitation` `thread/decrement_elicitation` `thread/prediction/request` `thread/sample` `thread/sample/cancel` `thread/timeline/list` | Desktop · The gateway closes its own stream on disconnect. It never deletes or rolls back a conversation. |
 | Conversation storage | `thread/metadata/update` `thread/attachment/add` `thread/attachment/list` `thread/attachmentOwner/list` `thread/attachment/remove` `thread/items/list` `thread/inject_items` | `thread/metadata/list` | Desktop · Mobile photos are turn inputs. A linked file needs a saved message reference. |
 | Project mutations | `threadSection/create` `threadSection/update` `threadSection/delete` `thread/section/move` | `project/read` `project/create` `project/import` `project/update` `project/move` `project/delete` | Desktop · An existing project can be selected by the mobile client. Its roots and shared sections are managed on the computer. |
 | Search and read state | · | `thread/search/stream` `thread/search/cancel` `thread/search/stream/cancel` `thread/searchOccurrences` `thread/readState/update` | Desktop · Use paged search instead. The unread indicator observes supplied receipts without marking messages read. |
-| Mode and safety | `thread/approveGuardianDeniedAction` `review/start` | `thread/environment/attach` `thread/settings/update` `turn/settings/update` `thread/guardianReview` `thread/prepareApprovedPlan` | Desktop · Change collaboration mode via a validated turn. The phone cannot override guardian decisions or change sandbox policy. |
+| Mode and safety | `thread/approveGuardianDeniedAction` `review/start` | `thread/environment/attach` `thread/settings/update` `turn/settings/update` `thread/guardianReview` `thread/prepareApprovedPlan` | Desktop · Change collaboration mode via a validated turn. No guardian override, standalone settings write or mid-turn permission change. |
 | Persistence | · | `thread/memoryMode/set` `memory/reset` `rollout/compress` | Desktop · The app never clears the memory store or rewrites rollouts. |
 | Model policy | `modelProvider/config/write` `modelProvider/default/set` `modelProvider/capabilities/read` `experimentalFeature/enablement/set` `config/batchWrite` | · | Desktop · No provider, profile or bulk configuration editor. |
 | Plugin distribution | `marketplace/add` `marketplace/remove` `marketplace/upgrade` `plugin/reconcile` `plugin/read` `plugin/skill/read` `plugin/share/save` `plugin/share/updateTargets` `plugin/share/list` `plugin/share/checkout` `plugin/share/delete` `skills/extraRoots/set` | `plugin/search` | Desktop · No source management, external skill paths or package sharing. |

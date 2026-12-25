@@ -20,6 +20,7 @@ struct ChatPage: Decodable {
 struct ChatSettings: Decodable, Equatable {
   let mode, model, effort: String
   var speed: String?
+  var permission: String?
 }
 struct ModeChange: Encodable { let from, to: String }
 struct ChatEvent: Decodable {
@@ -56,6 +57,7 @@ struct Mutation: Encodable {
   var mode: ModeChange? = nil
   var goal: GoalMutation? = nil
   var speed: TurnSpeed? = nil
+  var permission: PermissionChange? = nil
   let requestId = UUID().uuidString
 }
 struct Receipt: Decodable {
@@ -130,6 +132,7 @@ final class Conversation: ObservableObject {
   @Published var canFork = false
   @Published var canSwitchMode = false
   @Published var proposedMode: String?
+  @Published var permissionDraft = PermissionDraft.inherit
   @Published var nextSpeed: TurnSpeed?
   @Published var steps: [String: [PlanStep]] = [:]
   var effectiveMode: String { proposedMode ?? settings?.mode ?? "" }
@@ -146,6 +149,7 @@ final class Conversation: ObservableObject {
     proposedMode = next == current ? nil : next
   }
   private func updateSettings(_ s: ChatSettings?) {
+    if settings?.permission != s?.permission { permissionDraft.invalidate() }
     if let s, s.mode == proposedMode { proposedMode = nil }
     if let s, !model.isEmpty, s.model == model, s.effort == effort {
       model = ""
@@ -203,6 +207,14 @@ final class Conversation: ObservableObject {
     revision += 1
   }
   func receive(_ event: ChatEvent) {
+    // A new turn may first appear in a delta, a completed turn or a snapshot.
+    // Never carry an unsent permission choice over to that turn.
+    let previous = current
+    defer {
+      if permissionDraft.change != nil && (current != previous || live) {
+        permissionDraft.invalidate()
+      }
+    }
     switch event.kind {
     case "snapshot":
       if let history = event.history {
@@ -335,6 +347,7 @@ final class Conversation: ObservableObject {
     reconciliation?.cancel()
     reconciliation = nil
     streaming = false
+    permissionDraft.invalidate()
     usage = nil
     canCompact = false
     reviews = []
@@ -395,7 +408,9 @@ final class Conversation: ObservableObject {
     }
   }
   func submit(_ kind: String, expected: String) async {
-    guard current == expected, live == (kind != "start") else {
+    guard kind == "interrupt" || permissionDraft != .expired,
+      current == expected, live == (kind != "start")
+    else {
       error = LinkFailure.changed.localizedDescription
       return
     }
@@ -412,7 +427,8 @@ final class Conversation: ObservableObject {
       let req = Mutation(
         kind: chat.project.isEmpty ? "standalone" : "create", text: text,
         model: choice?.model ?? "", effort: choice?.effort ?? "", project: chat.project,
-        images: photos.map(\.data), speed: nextSpeed)
+        images: photos.map(\.data), speed: nextSpeed, permission: permissionDraft.change)
+      permissionDraft = .inherit
       nextSpeed = nil
       do {
         let receipt = try await API.mutate(device, req)
@@ -422,7 +438,10 @@ final class Conversation: ObservableObject {
             id: receipt.thread, title: text.isEmpty ? "图片" : String(text.prefix(48)),
             project: chat.project, active: true, updated: Int(Date().timeIntervalSince1970),
             model: choice?.model))
-      } catch { self.error = error.localizedDescription }
+      } catch {
+        if req.permission != nil { permissionDraft = .expired }
+        self.error = error.localizedDescription
+      }
       return
     }
     let prev = current
@@ -447,8 +466,12 @@ final class Conversation: ObservableObject {
       model: kind == "start" ? model : "", effort: kind == "start" ? effort : "",
       skills: kind == "interrupt" ? [] : selectedSkills.map(\.id),
       images: kind == "interrupt" ? [] : photos.map(\.data), mode: mode,
-      speed: kind == "start" ? nextSpeed : nil)
-    if kind == "start" { nextSpeed = nil }
+      speed: kind == "start" ? nextSpeed : nil,
+      permission: kind == "start" ? permissionDraft.change : nil)
+    if kind == "start" {
+      nextSpeed = nil
+      permissionDraft = .inherit
+    }
     busy = true
     error = nil
     defer { busy = false }
@@ -462,7 +485,8 @@ final class Conversation: ObservableObject {
           updateSettings(
             ChatSettings(
               mode: mode.to, model: request.model.isEmpty ? s.model : request.model,
-              effort: request.effort.isEmpty ? s.effort : request.effort, speed: s.speed))
+              effort: request.effort.isEmpty ? s.effort : request.effort, speed: s.speed,
+              permission: s.permission))
         }
         proposedMode = nil
       }
@@ -480,6 +504,9 @@ final class Conversation: ObservableObject {
             id: ok.turn, status: "inProgress", startedAt: Int(Date().timeIntervalSince1970),
             items: []))
       }
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      if request.permission != nil { permissionDraft = .expired }
+      self.error = error.localizedDescription
+    }
   }
 }

@@ -39,6 +39,7 @@ cd android
 
 - 首页轻点「＋」选项目，筛选到单个项目后轻点直接新建。长按始终新建独立会话。右滑卡片置顶，左滑归档空闲会话。主机标题支持点按、横滑和长按滑选。
 - 点标题第二行的轮次查找历史，拖动右侧导轨定位。上弹页面从顶部短条下拉收起，也可使用系统返回。「设置 → 对话界面」可调整工具详情。
+- 模型旁的盾牌可查看会话权限。需电脑授权全部对话及权限切换，完全访问另需授权并确认。发送前可撤销，发送后本会话后续轮次也会沿用。
 - 短按底部胶囊切换两个常用模型。长按上滑选模型，再右滑选强度。运行中预选仅影响下一次手动发起的新轮次。追加、排队和中断均不会替换当前模型。
 - 「＋」支持选图、导入 UTF-8 文本或代码、全屏编辑。长按回复可以选词引用或生成分享长图。使用系统文件选择器保存文件，无需授予整个存储空间的权限。Markdown、文本、PNG、JPEG 和 PDF 可在应用内预览。Office 文件可以保存或交给兼容应用查看。
 - 邀请内的证书指纹固定电脑身份。应用使用 TLS 1.3，配对资料由 Android Keystore 密钥加密，保存在应用私有目录，排除系统备份。草稿只在内存中短暂保留。切换电脑、账号或授权变化、进程退出都会清空草稿。撤销授权不会删除已导出的文件。
@@ -67,6 +68,7 @@ Use `.\gradlew.bat` in PowerShell. Set `ANDROID_SERIAL` when more than one devic
 
 - Set up a [Mac](../README.md#quick-start) or [Windows](../docs/WINDOWS.md) host with the corresponding gateway version and a shared desktop. Start on a trusted IPv4 LAN. Scan the QR, import a picture of one QR or paste a single pairing link. Do not share invitations.
 - Grant access on the computer. Start with one disposable conversation. A fresh device can only see the overview. A conversation grant includes read-only access to linked documents. Other sensitive capabilities need separate grants. See the [user guide](../docs/GUIDE.md).
+- With all-chat scope and permission switching enabled, tap the shield beside the model. Full access needs a separate grant and confirmation. Verify cancellation before sending and persistence in later turns of the same chat.
 - Start a harmless task on the computer. Check streaming and background recovery on the phone. Verify thread and turn IDs on both sides before claiming a successful steer or interrupt. A timeout after submitting a change requires checking the desktop before trying again.
 - The phone verifies the pinned certificate over TLS 1.3. Android Keystore protects the local pairing record. Backups exclude device credentials. Drafts are memory-only. Host, account or authorization changes discard pending drafts. Revocation cannot recall files already exported.
 - Android emulator tests cover LAN connections to macOS and Windows. Remote access via a Tailscale subnet route to a Mac still needs verification on physical Android hardware. There is no public relay, direct tailnet address entry or background push service.

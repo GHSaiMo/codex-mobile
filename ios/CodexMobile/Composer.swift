@@ -160,6 +160,7 @@ struct ChatComposer: View {
     }
     .padding(.bottom, expanded ? 0 : 6).background(.background)
     .onAppear { if chat.chat.localDraft && autofocus { writing = true } }
+    .onChange(of: phase) { if phase == .background { chat.permissionDraft.invalidate() } }
     .onChange(of: speedRow?.id) { _, model in
       if chat.nextSpeed?.model != model { chat.nextSpeed = nil }
     }
@@ -420,6 +421,7 @@ struct ChatComposer: View {
       HStack(alignment: .top, spacing: 8) {
         plus
         model
+        if full { PermissionChip(chat: chat) }
         if let speedRow, !chat.live { TurnSpeedMenu(chat: chat, row: speedRow) }
         skillChips
         if chat.canSwitchMode, ["plan", "default"].contains(chat.settings?.mode ?? "") {
@@ -491,6 +493,24 @@ struct ChatComposer: View {
       Text("当前模型不支持图片，请移除图片或选择支持图片的模型。")
         .font(.footnote).foregroundStyle(.orange).padding(.horizontal)
     }
+    if chat.permissionDraft == .expired {
+      HStack {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        Text("权限选择已失效，请重新选择。")
+        Spacer()
+        Button("沿用当前权限") { chat.permissionDraft = .inherit }
+          .buttonStyle(.bordered).controlSize(.small)
+          .disabled(chat.busy || !chat.streaming).accessibilityIdentifier("permission.inherit")
+      }.font(.footnote).padding(.horizontal, 16)
+    } else if let change = chat.permissionDraft.change, !chat.live {
+      HStack {
+        Label("发送后本会话将使用\(change.mode.title)", systemImage: change.mode.icon)
+        Spacer()
+        Button("撤销") { chat.permissionDraft = .inherit }.disabled(chat.busy)
+          .accessibilityIdentifier("permission.undo")
+      }.font(.footnote).foregroundStyle(change.mode == .full ? Color.orange : Color.indigo)
+        .padding(.horizontal, 16)
+    }
     if let choice = chat.nextSpeed, !chat.live {
       HStack {
         Label("仅下一轮使用\(choice.tier.title)", systemImage: choice.tier.icon)
@@ -540,13 +560,15 @@ struct ChatComposer: View {
         )
         .frame(width: 44, height: 44).background(
           primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Circle())
-      }.disabled(!chat.streaming || chat.busy || selection.marked).accessibilityLabel("加入队列")
+      }.disabled(!chat.streaming || chat.busy || selection.marked || chat.permissionDraft == .expired)
+        .accessibilityLabel("加入队列")
         .accessibilityHint("由 Codex 在后续轮次处理").accessibilityIdentifier("chat.enqueue")
     }
     if !chat.live || !chat.draft.isEmpty || !chat.photos.isEmpty {
       let kind = chat.live ? "steer" : "start"
       let ready =
         chat.streaming && !chat.busy && !chat.importing && !selection.marked
+        && chat.permissionDraft != .expired
         && (chat.photos.isEmpty || allowsImages)
         && (!chat.photos.isEmpty
           || !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

@@ -49,7 +49,7 @@ extension Conversation {
     async
   {
     guard !busy, streaming, queue != nil else { return }
-    guard current == expected, kind != "enqueue" || live else {
+    guard current == expected, kind != "enqueue" || (live && permissionDraft == .inherit) else {
       error = LinkFailure.changed.localizedDescription
       return
     }

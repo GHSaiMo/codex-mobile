@@ -109,13 +109,16 @@ class Room(val s: Session, val row: Obj) {
 
     var photos by mutableStateOf<List<Photo>>(emptyList())
 
-    internal fun unsent() = MessageDraft(draft, quotes, photos, skills)
+    internal fun unsent() =
+        MessageDraft(draft, quotes, photos, skills, checkPermission = permissionDraft != PermissionDraft.Inherit)
 
     internal fun restore(value: MessageDraft) {
         draft = value.text
         quotes = value.quotes
         photos = value.photos
         skills = value.skills
+        permissionDraft =
+            if (value.checkPermission) PermissionDraft.Expired else PermissionDraft.Inherit
     }
 
     var importing by mutableStateOf(false)
@@ -125,6 +128,7 @@ class Room(val s: Session, val row: Obj) {
 
     var mode by mutableStateOf("")
     var speed by mutableStateOf("")
+    internal var permissionDraft by mutableStateOf<PermissionDraft>(PermissionDraft.Inherit)
     var follow by mutableStateOf(true)
     var revision by mutableIntStateOf(0)
     var target by mutableStateOf<Document?>(null)
@@ -148,7 +152,7 @@ class Room(val s: Session, val row: Obj) {
         get() = current && timeline.online && !s.busy && !importing
 
     val canSend
-        get() = ready && (draft.isNotBlank() || photos.isNotEmpty())
+        get() = ready && permissionDraft != PermissionDraft.Expired && (draft.isNotBlank() || photos.isNotEmpty())
 
     val speeds
         get() =
@@ -210,6 +214,11 @@ class Room(val s: Session, val row: Obj) {
                     timeline.turns.firstOrNull()?.id != old.turns.firstOrNull()?.id)
         )
             earlier = null
+        if (
+            timeline.current != old.current ||
+                timeline.live ||
+                old.settings.str("permission") != timeline.settings.str("permission")
+        ) permissionDraft = permissionDraft.invalidate()
         if (event.str("kind") in listOf("snapshot", "settings")) {
             if (timeline.settings.str("mode") == mode) mode = ""
             if (
@@ -280,11 +289,13 @@ class Room(val s: Session, val row: Obj) {
                     error = if (fault == Fault.CERTIFICATE) fault.note else "连接中断，正在恢复…"
                 }
                 reconcile?.cancel()
+                permissionDraft = permissionDraft.invalidate()
                 timeline = timeline.disconnected()
                 retry = (retry + 1).coerceAtMost(5)
                 delay(1000L * retry)
             }
         } finally {
+            permissionDraft = permissionDraft.invalidate()
             reconcile?.cancel()
             timeline = timeline.disconnected()
         }
@@ -406,6 +417,13 @@ class Room(val s: Session, val row: Obj) {
                 }
                 fields("tier" to speed, "model" to selected?.model)
             } else null
+        val changePermission =
+            try {
+                permissionDraft.change?.forMessage(kind, s.access)
+            } catch (e: GatewayException) {
+                s.notify(e.notice())
+                return
+            }
         val msg = draft
         val selectedPhotos = photos
         val selectedSkills = skills
@@ -421,13 +439,18 @@ class Room(val s: Session, val row: Obj) {
                 "effort" to choice?.effort,
                 "mode" to modeChange,
                 "speed" to tier,
+                "permission" to changePermission,
                 "skills" to
                     selectedSkills.map { it.id }.takeIf { !stop && !local && it.isNotEmpty() },
                 "images" to selectedPhotos.map { it.jpeg }.takeIf { !stop && it.isNotEmpty() },
             )
-        if (start) speed = ""
+        if (start) {
+            speed = ""
+            permissionDraft = permissionDraft.invalidate()
+        }
         s.post(change) { result ->
             if (!current) return@post
+            if (changePermission != null) permissionDraft = PermissionDraft.Inherit
             if (local) {
                 restore(MessageDraft())
                 s.chat =
