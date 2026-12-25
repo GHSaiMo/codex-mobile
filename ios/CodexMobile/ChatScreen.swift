@@ -20,7 +20,7 @@ enum TranscriptRowKind: Equatable {
 struct TranscriptRow: Identifiable, Equatable {
   let id: String
   let turnId: String
-  let turnAnchorID: String?
+  let isTurnJumpTarget: Bool
   let kind: TranscriptRowKind
 }
 
@@ -68,7 +68,7 @@ enum TranscriptRowBuilder {
       if turn.startedAt > 0 && timestamps {
         rows.append(
           TranscriptRow(
-            id: "ts|\(turn.id)", turnId: turn.id, turnAnchorID: nil,
+            id: "ts|\(turn.id)", turnId: turn.id, isTurnJumpTarget: false,
             kind: .timestamp(startedAt: turn.startedAt)))
       }
 
@@ -107,25 +107,26 @@ enum TranscriptRowBuilder {
             if otherCalls.count > 1 {
               rows.append(
                 TranscriptRow(
-                  id: "tools|\(turn.id)|\(firstCall.id)", turnId: turn.id, turnAnchorID: nil,
+                  id: "tools|\(turn.id)|\(firstCall.id)", turnId: turn.id, isTurnJumpTarget: false,
                   kind: .toolGroup(items: otherCalls)))
             } else {
               rows.append(
                 TranscriptRow(
-                  id: "act|\(turn.id)|\(firstCall.id)", turnId: turn.id, turnAnchorID: nil,
+                  id: "act|\(turn.id)|\(firstCall.id)", turnId: turn.id, isTurnJumpTarget: false,
                   kind: .activity(item: firstCall)))
             }
           }
           if let firstViewed = viewedImages.first {
             rows.append(
               TranscriptRow(
-                id: "imgstrip|\(turn.id)|\(firstViewed.id)", turnId: turn.id, turnAnchorID: nil,
+                id: "imgstrip|\(turn.id)|\(firstViewed.id)", turnId: turn.id,
+                isTurnJumpTarget: false,
                 kind: .imageStrip(items: viewedImages)))
           }
           if let firstGen = generatedImages.first {
             rows.append(
               TranscriptRow(
-                id: "genstrip|\(turn.id)|\(firstGen.id)", turnId: turn.id, turnAnchorID: nil,
+                id: "genstrip|\(turn.id)|\(firstGen.id)", turnId: turn.id, isTurnJumpTarget: false,
                 kind: .imageStrip(items: generatedImages)))
           }
           continue
@@ -143,12 +144,12 @@ enum TranscriptRowBuilder {
           {
             existing.append(item)
             rows[rows.count - 1] = TranscriptRow(
-              id: last.id, turnId: turn.id, turnAnchorID: last.turnAnchorID,
+              id: last.id, turnId: turn.id, isTurnJumpTarget: last.isTurnJumpTarget,
               kind: .imageStrip(items: existing))
           } else {
             rows.append(
               TranscriptRow(
-                id: "imgstrip|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+                id: "imgstrip|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
                 kind: .imageStrip(items: [item])))
           }
           idx += 1
@@ -163,13 +164,13 @@ enum TranscriptRowBuilder {
         if item.changes == true && canReadChanges {
           rows.append(
             TranscriptRow(
-              id: "chg|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+              id: "chg|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
               kind: .changes(item: item)))
         } else if item.role == "compaction" {
           let isLastItem = items.last?.id == item.id
           rows.append(
             TranscriptRow(
-              id: "cmp|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+              id: "cmp|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
               kind: .compaction(
                 item: item,
                 isActive: turn.status == "inProgress" && isLastItem,
@@ -177,21 +178,25 @@ enum TranscriptRowBuilder {
         } else if item.role == "activity" {
           rows.append(
             TranscriptRow(
-              id: "act|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+              id: "act|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
               kind: .activity(item: item)))
         } else {
           if let refs = item.images, !refs.isEmpty {
             rows.append(
               TranscriptRow(
-                id: "photos|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+                id: "photos|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
                 kind: .userPhotos(itemId: item.id, refs: refs, alignTrailing: item.role == "user")))
           }
-          if !item.text.isEmpty {
+          let hasMessageBody =
+            item.role == "user"
+            ? !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            : !item.text.isEmpty
+          if hasMessageBody {
             let isStreaming = turn.status == "inProgress" && items.last?.id == item.id
             let canForkHere = canForkBase && turn.status == "completed" && item.role == "assistant"
             rows.append(
               TranscriptRow(
-                id: "msg|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+                id: "msg|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
                 kind: .message(item: item, streaming: isStreaming, canFork: canForkHere)))
           }
         }
@@ -201,28 +206,43 @@ enum TranscriptRowBuilder {
       if let turnSteps = steps[turn.id], !turnSteps.isEmpty {
         rows.append(
           TranscriptRow(
-            id: "plan|\(turn.id)", turnId: turn.id, turnAnchorID: nil,
+            id: "plan|\(turn.id)", turnId: turn.id, isTurnJumpTarget: false,
             kind: .planSteps(steps: turnSteps, running: turn.status == "inProgress")))
       }
 
       if turn.status == "inProgress" {
         rows.append(
           TranscriptRow(
-            id: "active|\(turn.id)", turnId: turn.id, turnAnchorID: nil,
+            id: "active|\(turn.id)", turnId: turn.id, isTurnJumpTarget: false,
             kind: .activeStatus(turn: turn)))
       } else if turn.status == "interrupted" {
         rows.append(
           TranscriptRow(
-            id: "int|\(turn.id)", turnId: turn.id, turnAnchorID: nil,
+            id: "int|\(turn.id)", turnId: turn.id, isTurnJumpTarget: false,
             kind: .interrupted))
       }
 
-      // Stamp the turn anchor on the first visual row of this turn so TurnNavigator jumping
-      // and UIKit turn-frame probing require zero extra spacing rows and zero GeometryReaders.
+      // Pin the turn jump anchor directly on the turn's user prompt bubble (matching Multigravity),
+      // falling back to trailing user photos, first non-timestamp row, or first row.
       if startIndex < rows.count {
-        let first = rows[startIndex]
-        rows[startIndex] = TranscriptRow(
-          id: first.id, turnId: first.turnId, turnAnchorID: turn.id, kind: first.kind)
+        let slice = startIndex..<rows.count
+        let targetIdx =
+          slice.first(where: { idx in
+            if case .message(let item, _, _) = rows[idx].kind { return item.role == "user" }
+            return false
+          })
+          ?? slice.first(where: { idx in
+            if case .userPhotos(_, _, let alignTrailing) = rows[idx].kind { return alignTrailing }
+            return false
+          })
+          ?? slice.first(where: { idx in
+            if case .timestamp = rows[idx].kind { return false }
+            return true
+          })
+          ?? startIndex
+        let chosen = rows[targetIdx]
+        rows[targetIdx] = TranscriptRow(
+          id: chosen.id, turnId: chosen.turnId, isTurnJumpTarget: true, kind: chosen.kind)
       }
     }
 
@@ -708,6 +728,13 @@ private struct ChatTranscriptScrollView: View, Equatable {
   let read: (ReadingTarget) -> Void
   let fork: (String) -> Void
   let viewChanges: (ChangeReference) -> Void
+  @State private var highlightedRowID: String? = nil
+  @State private var highlightClearTask: Task<Void, Never>? = nil
+
+  private func jumpTargetRowID(for turnId: String, in rows: [TranscriptRow]) -> String? {
+    rows.first(where: { $0.turnId == turnId && $0.isTurnJumpTarget })?.id
+      ?? rows.first(where: { $0.turnId == turnId })?.id
+  }
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.chat === rhs.chat
@@ -737,11 +764,11 @@ private struct ChatTranscriptScrollView: View, Equatable {
   ) -> some View {
     if !cursor.isEmpty {
       Button {
-        let first = transcript.turns.first?.id
+        let anchorRowID = rows.first?.id
         scrollHUD.enterUserBrowsing()
         Task {
           await chat.loadOlder()
-          if let first { scroll.scrollTo(first, anchor: .top) }
+          if let anchorRowID { scroll.scrollTo(anchorRowID, anchor: .top) }
         }
       } label: {
         if paging {
@@ -766,8 +793,9 @@ private struct ChatTranscriptScrollView: View, Equatable {
     }
 
     ForEach(rows) { row in
-      let content = EquatableTranscriptRow(
+      EquatableTranscriptRow(
         row: row,
+        isHighlighted: highlightedRowID == row.id,
         device: chat.device,
         threadId: chat.chat.id,
         canReadWorkspace: canReadWorkspace,
@@ -778,19 +806,10 @@ private struct ChatTranscriptScrollView: View, Equatable {
         loadImages: { await chat.inlineImages($0) },
         fork: { fork(row.turnId) },
         viewChanges: viewChanges
-      ).equatable()
-
-      if let anchor = row.turnAnchorID {
-        VStack(spacing: 0) {
-          Color.clear
-            .frame(height: 0)
-            .id(anchor)
-          content
-            .background(ModexTurnProbe(turnId: anchor, hud: scrollHUD))
-        }
-      } else {
-        content
-      }
+      )
+      .equatable()
+      .background(ModexRowProbe(rowId: row.id, turnId: row.turnId, hud: scrollHUD))
+      .id(row.id)
     }
 
     ForEach(reviews) { prompt in
@@ -876,27 +895,71 @@ private struct ChatTranscriptScrollView: View, Equatable {
             scrollHUD.enterFollowingBottom(rearmSettle: true)
           } else {
             scrollHUD.enterUserBrowsing()
+            scrollHUD.isNearBottom = false
           }
           defer { if target == id { setTarget(nil) } }
-          if !wantBottom {
-            while !transcript.turns.contains(where: { $0.id == id }) {
-              guard !Task.isCancelled, !chat.denied, !chat.paging, !chat.cursor.isEmpty else {
-                return
-              }
-              let previous = chat.cursor
-              await chat.loadOlder()
-              if previous == chat.cursor { return }
+          if wantBottom {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            if let pinner = scrollHUD.pinner {
+              pinner.snapToBottom(animated: false)
+            } else {
+              scroll.scrollTo("bottom", anchor: .bottom)
             }
-            scrollHUD.pinnedTurnId = id
-            scrollHUD.visibleTurnId = id
+            return
           }
+          while !transcript.turns.contains(where: { $0.id == id }) {
+            guard !Task.isCancelled, !chat.denied, !chat.paging, !chat.cursor.isEmpty else {
+              return
+            }
+            let previous = chat.cursor
+            await chat.loadOlder()
+            if previous == chat.cursor { return }
+          }
+          scrollHUD.pinnedTurnId = id
+          scrollHUD.visibleTurnId = id
           await Task.yield()
           guard !Task.isCancelled else { return }
-          scroll.scrollTo(id, anchor: wantBottom ? .bottom : .top)
-          try? await Task.sleep(for: .milliseconds(180))
-          if !Task.isCancelled && !scrollHUD.isUserDragging {
-            scroll.scrollTo(id, anchor: wantBottom ? .bottom : .top)
+
+          let latestRows = TranscriptRowBuilder.build(
+            turns: transcript.turns,
+            reviews: reviews,
+            steps: transcript.steps,
+            tools: tools,
+            timestamps: timestamps,
+            canReadChanges: canReadChanges,
+            canForkBase: full && canFork && streaming && !busy
+          )
+          guard let targetRowID = jumpTargetRowID(for: id, in: latestRows) else { return }
+
+          // Pass 1: bring target user bubble into the LazyVStack viewport
+          scroll.scrollTo(targetRowID, anchor: .top)
+
+          // Match Multigravity's indigo outer highlight ring for 1.8s after jumping to a turn
+          highlightClearTask?.cancel()
+          withAnimation(.easeIn(duration: 0.15)) {
+            highlightedRowID = targetRowID
           }
+          highlightClearTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1800))
+            guard !Task.isCancelled, highlightedRowID == targetRowID else { return }
+            withAnimation(.easeOut(duration: 0.3)) {
+              highlightedRowID = nil
+            }
+          }
+
+          // Pass 2 & 3: settle exact UIKit frame alignment once LazyVStack finishes layout measurement
+          for delayMs in [60, 220] {
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, !scrollHUD.isUserDragging else { return }
+            if scrollHUD.pinner?.alignRowToTop(rowId: targetRowID, topPadding: 12) != true {
+              scroll.scrollTo(targetRowID, anchor: .top)
+            }
+          }
+        }
+        .onDisappear {
+          highlightClearTask?.cancel()
+          highlightClearTask = nil
         }
         .sheet(isPresented: Binding(get: { jump }, set: { setJump($0) })) {
           TurnNavigator(
@@ -916,6 +979,7 @@ private struct ChatTranscriptScrollView: View, Equatable {
 
 private struct EquatableTranscriptRow: View, Equatable {
   let row: TranscriptRow
+  let isHighlighted: Bool
   let device: Device
   let threadId: String
   let canReadWorkspace: Bool
@@ -929,6 +993,7 @@ private struct EquatableTranscriptRow: View, Equatable {
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.row == rhs.row
+      && lhs.isHighlighted == rhs.isHighlighted
       && lhs.device.id == rhs.device.id
       && lhs.threadId == rhs.threadId
       && lhs.canReadWorkspace == rhs.canReadWorkspace
@@ -936,6 +1001,23 @@ private struct EquatableTranscriptRow: View, Equatable {
   }
 
   var body: some View {
+    rowContent
+      .overlay {
+        if isHighlighted {
+          RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .stroke(Color.indigo, lineWidth: 2)
+            .shadow(color: Color.indigo.opacity(0.35), radius: 6)
+            .padding(.horizontal, -6)
+            .padding(.vertical, -4)
+            .allowsHitTesting(false)
+            .transition(.opacity)
+        }
+      }
+      .animation(.easeOut(duration: 0.3), value: isHighlighted)
+  }
+
+  @ViewBuilder
+  private var rowContent: some View {
     switch row.kind {
     case .timestamp(let startedAt):
       Text(Date(timeIntervalSince1970: Double(startedAt)), style: .time)
@@ -1159,7 +1241,13 @@ struct MessageBubble: View, Equatable {
       if isUser { Spacer(minLength: 32) }
       Group {
         if isUser {
-          Text(verbatim: item.text)
+          let userText = item.text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          Text(verbatim: userText)
+            .font(.system(size: 15.5))
+            .fixedSize(horizontal: false, vertical: true)
         } else {
           VStack(alignment: .leading, spacing: 10) {
             ChatMarkdown(
@@ -1216,8 +1304,10 @@ struct MessageBubble: View, Equatable {
               }
             }
           }
+          .font(.body)
+          .lineSpacing(3)
         }
-      }.font(isUser ? .system(size: 15.5) : .body).lineSpacing(3)
+      }
         .foregroundStyle(
           isUser ? palette.foreground : item.role == "error" ? Color.orange : Color.primary
         )
@@ -1232,6 +1322,7 @@ struct MessageBubble: View, Equatable {
               border, lineWidth: 0.6)
           }
         }
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
         .contextMenu {
           Button("选择文本", systemImage: "selection.pin.in.out", action: selectText)
           Button("复制全文", systemImage: "doc.on.doc") {

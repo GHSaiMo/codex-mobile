@@ -100,6 +100,8 @@ private struct InlineCodePillTextRenderer: TextRenderer {
 final class InlineMarkdownCache: @unchecked Sendable {
   struct Key: Hashable {
     let raw: String
+    let sizeCenti: Int
+    let baseWeight: Font.Weight
     let isDark: Bool
     let allowDocumentLinks: Bool
   }
@@ -115,6 +117,82 @@ final class InlineMarkdownCache: @unchecked Sendable {
   }
 
   static let shared = InlineMarkdownCache()
+
+  /// Multigravity amber inline code colors (zero magenta)
+  private static let darkInlineCodeColor = Color(red: 229 / 255, green: 192 / 255, blue: 123 / 255)
+  private static let lightInlineCodeColor = Color(red: 217 / 255, green: 119 / 255, blue: 6 / 255)
+  /// Soft amber highlight background for `==highlight==` and `<mark>`
+  private static let darkHighlightBg = Color(red: 1.0, green: 0.84, blue: 0.04).opacity(0.24)
+  private static let lightHighlightBg = Color(red: 1.0, green: 0.84, blue: 0.04).opacity(0.32)
+
+  private static let highlightStartMarker: Character = "\u{E016}"
+  private static let highlightEndMarker: Character = "\u{E017}"
+  private static let highlightStartString = "\u{E016}"
+  private static let highlightEndString = "\u{E017}"
+  private static let cjkDelimiterMarker = "\u{FE50}"
+  private static let codeSpanPlaceholder: Character = "\u{E000}"
+  private static let protectedSpanPlaceholder: Character = "\u{E001}"
+  private static let bareURLPlaceholder: Character = "\u{E002}"
+
+  private static let htmlCommentRegex = try? NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#)
+  private static let htmlBreakRegex = try? NSRegularExpression(
+    pattern: #"[ \t]*<(?:\/br|br\b[^>]*\/?)>[ \t]*\n?"#, options: [.caseInsensitive])
+  private static let htmlAnchorRegex = try? NSRegularExpression(
+    pattern: #"<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>"#,
+    options: [.caseInsensitive])
+  private static let htmlImgRegex = try? NSRegularExpression(
+    pattern: #"<img\b([^>]*?)\/?>"#, options: [.caseInsensitive])
+  private static let htmlAltAttrRegex = try? NSRegularExpression(
+    pattern: #"\balt\s*=\s*(?:"([^"]*)"|'([^']*)')"#, options: [.caseInsensitive])
+  private static let htmlBoldRegex = try? NSRegularExpression(
+    pattern: #"<(b|strong)\b[^>]*>([\s\S]*?)<\/\1>"#, options: [.caseInsensitive])
+  private static let htmlItalicRegex = try? NSRegularExpression(
+    pattern: #"<(i|em)\b[^>]*>([\s\S]*?)<\/\1>"#, options: [.caseInsensitive])
+  private static let htmlStrikeRegex = try? NSRegularExpression(
+    pattern: #"<(s|del|strike)\b[^>]*>([\s\S]*?)<\/\1>"#, options: [.caseInsensitive])
+  private static let htmlCodeRegex = try? NSRegularExpression(
+    pattern: #"<(code|kbd)\b[^>]*>([\s\S]*?)<\/\1>"#, options: [.caseInsensitive])
+  private static let htmlMarkRegex = try? NSRegularExpression(
+    pattern: #"<mark\b[^>]*>([\s\S]*?)<\/mark>"#, options: [.caseInsensitive])
+  private static let htmlUnderlineRegex = try? NSRegularExpression(
+    pattern: #"<(u|ins)\b[^>]*>([\s\S]*?)<\/\1>"#, options: [.caseInsensitive])
+  private static let htmlSupRegex = try? NSRegularExpression(
+    pattern: #"<sup\b[^>]*>([\s\S]*?)<\/sup>"#, options: [.caseInsensitive])
+  private static let htmlSubRegex = try? NSRegularExpression(
+    pattern: #"<sub\b[^>]*>([\s\S]*?)<\/sub>"#, options: [.caseInsensitive])
+  private static let htmlSummaryRegex = try? NSRegularExpression(
+    pattern: #"<summary\b[^>]*>([\s\S]*?)<\/summary>"#, options: [.caseInsensitive])
+  private static let htmlBenignTagRegex = try? NSRegularExpression(
+    pattern:
+      #"<\/?(?:p|div|center|span|small|font|u|ins|sub|sup|summary|details|section|article|header|footer|figure|figcaption|picture|source|table|thead|tbody|tfoot|tr|td|th|a)\b[^>]*>"#,
+    options: [.caseInsensitive])
+  private static let markdownHighlightRegex = try? NSRegularExpression(
+    pattern: #"(?<!=)==([^=\n]+)==(?!=)"#)
+  private static let boldPairRegex = try? NSRegularExpression(
+    pattern: #"(?<!\*)(\*{2,3})((?:[^\*]|\*(?!\*))+?)\1(?!\*)"#)
+  private static let cjkDelimiterPatterns: [NSRegularExpression] = {
+    let patternStrings = [
+      (#"(?<!\*)\*\*\*(?!\*)"#, #"(?:[^\*]|\*(?!\*\*))+?"#, #"(?<!\*)\*\*\*(?!\*)"#),
+      (#"(?<!\*)\*\*(?!\*)"#, #"(?:[^\*]|\*(?!\*))+?"#, #"(?<!\*)\*\*(?!\*)"#),
+      (#"(?<!~)~~(?!~)"#, #"(?:[^~]|~(?!~))+?"#, #"(?<!~)~~(?!~)"#),
+      (#"(?<![A-Za-z0-9_])__(?!_)"#, #"(?:[^_]|_(?!_))+?"#, #"(?<!_)__(?![A-Za-z0-9_])"#),
+      (#"(?<!\*)\*(?!\*)"#, #"[^\*\n]+?"#, #"(?<!\*)\*(?!\*)"#),
+      (#"(?<![A-Za-z0-9_\\\{\}])_(?![_\{])"#, #"[^_\n\{\}]+?"#, #"(?<![_\\\{\}])_(?![A-Za-z0-9_\{])"#),
+    ]
+    return patternStrings.compactMap { openPat, innerPat, closePat in
+      try? NSRegularExpression(pattern: "(\(openPat))(\(innerPat))(\(closePat))")
+    }
+  }()
+  private static let superscriptMap: [Character: Character] = [
+    "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴",
+    "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+    "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ",
+  ]
+  private static let subscriptMap: [Character: Character] = [
+    "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
+    "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+    "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
+  ]
 
   private let lock = NSLock()
   private let maxEntries = 1200
@@ -197,14 +275,14 @@ final class InlineMarkdownCache: @unchecked Sendable {
   private static let openingBrackets: Set<Character> = Set("([{\"'（【「『《")
   private static let closingPunct: Set<Character> = Set(")]}\"',.;:!?）】。，；：！？、」』》")
 
-  /// Fast O(n) UTF-8 byte scan: returns `false` when a paragraph contains zero inline Markdown
-  /// metacharacters (`*`, `_`, `` ` ``, `[`, `~`, `<`, `\`, `@`) or autolink markers (`://`, `www.`),
-  /// letting plain prose bypass Foundation's CommonMark C parser completely (~50x faster).
+  /// Fast O(n) UTF-8 byte scan: returns `false` when a paragraph contains zero inline Markdown,
+  /// HTML, entity, or highlight metacharacters, letting plain prose bypass CommonMark parsing (~50x faster).
   private static func mayContainInlineMarkdown(_ raw: String) -> Bool {
     for b in raw.utf8 {
       switch b {
       case 0x2A /* * */, 0x5F /* _ */, 0x60 /* ` */, 0x5B /* [ */,
-        0x7E /* ~ */, 0x3C /* < */, 0x5C /* \ */, 0x40 /* @ */:
+        0x7E /* ~ */, 0x3C /* < */, 0x5C /* \ */, 0x40 /* @ */,
+        0x26 /* & */, 0x3D /* = */:
         return true
       default:
         continue
@@ -213,60 +291,742 @@ final class InlineMarkdownCache: @unchecked Sendable {
     return raw.contains("://") || raw.contains("www.")
   }
 
+  private static func wrapHighlightMatches(in input: String, using regex: NSRegularExpression) -> String {
+    let ns = input as NSString
+    let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+    guard !matches.isEmpty else { return input }
+    var out = input
+    for m in matches.reversed() {
+      let inner = ns.substring(with: m.range(at: 1))
+      let replacement =
+        inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? inner : "\(highlightStartString)\(inner)\(highlightEndString)"
+      out = (out as NSString).replacingCharacters(in: m.range, with: replacement)
+    }
+    return out
+  }
+
+  private static func replaceHtmlImgTags(in input: String) -> String {
+    guard input.range(of: "<img", options: .caseInsensitive) != nil, let regex = htmlImgRegex else {
+      return input
+    }
+    let ns = input as NSString
+    let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+    guard !matches.isEmpty else { return input }
+    var out = input
+    for m in matches.reversed() {
+      let attrs = ns.substring(with: m.range(at: 1))
+      let attrsNS = attrs as NSString
+      var alt = ""
+      if let altRegex = htmlAltAttrRegex,
+        let altMatch = altRegex.firstMatch(
+          in: attrs, options: [], range: NSRange(location: 0, length: attrsNS.length))
+      {
+        if altMatch.range(at: 1).location != NSNotFound {
+          alt = attrsNS.substring(with: altMatch.range(at: 1))
+        } else if altMatch.range(at: 2).location != NSNotFound {
+          alt = attrsNS.substring(with: altMatch.range(at: 2))
+        }
+      }
+      out = (out as NSString).replacingCharacters(in: m.range, with: alt)
+    }
+    return out
+  }
+
+  private static func replaceHtmlAnchors(in input: String) -> String {
+    guard input.range(of: "<a", options: .caseInsensitive) != nil, let regex = htmlAnchorRegex else {
+      return input
+    }
+    let ns = input as NSString
+    let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+    guard !matches.isEmpty else { return input }
+    var out = input
+    for m in matches.reversed() {
+      let href: String
+      if m.range(at: 1).location != NSNotFound {
+        href = ns.substring(with: m.range(at: 1))
+      } else if m.range(at: 2).location != NSNotFound {
+        href = ns.substring(with: m.range(at: 2))
+      } else {
+        continue
+      }
+      var label = ns.substring(with: m.range(at: 3))
+      label = replaceHtmlImgTags(in: label)
+      if let b = htmlBoldRegex {
+        label = b.stringByReplacingMatches(
+          in: label, options: [], range: NSRange(location: 0, length: (label as NSString).length),
+          withTemplate: "**$2**")
+      }
+      if let it = htmlItalicRegex {
+        label = it.stringByReplacingMatches(
+          in: label, options: [], range: NSRange(location: 0, length: (label as NSString).length),
+          withTemplate: "*$2*")
+      }
+      if let code = htmlCodeRegex {
+        label = code.stringByReplacingMatches(
+          in: label, options: [], range: NSRange(location: 0, length: (label as NSString).length),
+          withTemplate: "`$2`")
+      }
+      if let benign = htmlBenignTagRegex {
+        label = benign.stringByReplacingMatches(
+          in: label, options: [], range: NSRange(location: 0, length: (label as NSString).length),
+          withTemplate: "")
+      }
+      label = label.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let cleanHref = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        .replacingOccurrences(of: " ", with: "%20")
+      let replacement: String
+      if label.isEmpty {
+        replacement = ""
+      } else if cleanHref.isEmpty {
+        replacement = label
+      } else {
+        let safeLabel = label.replacingOccurrences(of: "[", with: "\\[")
+          .replacingOccurrences(of: "]", with: "\\]")
+        replacement = "[\(safeLabel)](\(cleanHref))"
+      }
+      out = (out as NSString).replacingCharacters(in: m.range, with: replacement)
+    }
+    return out
+  }
+
+  private static func convertSimpleScript(_ inner: String, map: [Character: Character]) -> String? {
+    let trimmed = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.count <= 8 else { return nil }
+    var converted = ""
+    for ch in trimmed {
+      guard let mapped = map[ch] else { return nil }
+      converted.append(mapped)
+    }
+    return converted
+  }
+
+  /// Replaces HTML tags, `<a href>`, `<br>`, `==highlight==`, and HTML entities while protecting inline code spans.
+  static func replaceHtmlAndEntities(in text: String) -> String {
+    guard text.contains("<") || text.contains("&") || text.contains("==") else {
+      return text
+    }
+    let transform: (String) -> String = { s in
+      var out = s
+      if out.contains("<") {
+        if let regex = htmlCommentRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "")
+        }
+        if let regex = htmlBreakRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "\n")
+        }
+        out = replaceHtmlAnchors(in: out)
+        out = replaceHtmlImgTags(in: out)
+        if let regex = htmlBoldRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "**$2**")
+        }
+        if let regex = htmlItalicRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "*$2*")
+        }
+        if let regex = htmlStrikeRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "~~$2~~")
+        }
+        if let regex = htmlCodeRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "`$2`")
+        }
+        if let regex = htmlMarkRegex {
+          out = wrapHighlightMatches(in: out, using: regex)
+        }
+        if let regex = htmlUnderlineRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "$2")
+        }
+        if let regex = htmlSupRegex {
+          let ns = out as NSString
+          let matches = regex.matches(in: out, range: NSRange(location: 0, length: ns.length))
+          for m in matches.reversed() {
+            let inner = ns.substring(with: m.range(at: 1))
+            let rep = convertSimpleScript(inner, map: superscriptMap) ?? inner
+            out = (out as NSString).replacingCharacters(in: m.range, with: rep)
+          }
+        }
+        if let regex = htmlSubRegex {
+          let ns = out as NSString
+          let matches = regex.matches(in: out, range: NSRange(location: 0, length: ns.length))
+          for m in matches.reversed() {
+            let inner = ns.substring(with: m.range(at: 1))
+            let rep = convertSimpleScript(inner, map: subscriptMap) ?? inner
+            out = (out as NSString).replacingCharacters(in: m.range, with: rep)
+          }
+        }
+        if let regex = htmlSummaryRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "**▸ $1**\n")
+        }
+        if let regex = htmlBenignTagRegex {
+          out = regex.stringByReplacingMatches(
+            in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length),
+            withTemplate: "")
+        }
+      }
+      if out.contains("=="), let regex = markdownHighlightRegex {
+        out = wrapHighlightMatches(in: out, using: regex)
+      }
+      if out.contains("&") {
+        out = out
+          .replacingOccurrences(of: "&nbsp;", with: "\u{00A0}", options: .caseInsensitive)
+          .replacingOccurrences(of: "&#160;", with: "\u{00A0}")
+          .replacingOccurrences(of: "&mdash;", with: "—")
+          .replacingOccurrences(of: "&ndash;", with: "–")
+          .replacingOccurrences(of: "&hellip;", with: "…")
+          .replacingOccurrences(of: "&rarr;", with: "→")
+          .replacingOccurrences(of: "&larr;", with: "←")
+          .replacingOccurrences(of: "&harr;", with: "↔")
+          .replacingOccurrences(of: "&rArr;", with: "⇒")
+          .replacingOccurrences(of: "&lArr;", with: "⇐")
+          .replacingOccurrences(of: "&hArr;", with: "⇔")
+          .replacingOccurrences(of: "&times;", with: "×")
+          .replacingOccurrences(of: "&divide;", with: "÷")
+          .replacingOccurrences(of: "&plusmn;", with: "±")
+          .replacingOccurrences(of: "&le;", with: "≤")
+          .replacingOccurrences(of: "&ge;", with: "≥")
+          .replacingOccurrences(of: "&ne;", with: "≠")
+          .replacingOccurrences(of: "&approx;", with: "≈")
+          .replacingOccurrences(of: "&equiv;", with: "≡")
+          .replacingOccurrences(of: "&infin;", with: "∞")
+          .replacingOccurrences(of: "&bull;", with: "•")
+          .replacingOccurrences(of: "&middot;", with: "·")
+          .replacingOccurrences(of: "&deg;", with: "°")
+          .replacingOccurrences(of: "&copy;", with: "©")
+          .replacingOccurrences(of: "&reg;", with: "®")
+          .replacingOccurrences(of: "&trade;", with: "™")
+          .replacingOccurrences(of: "&lt;", with: "<")
+          .replacingOccurrences(of: "&gt;", with: ">")
+          .replacingOccurrences(of: "&quot;", with: "\"")
+          .replacingOccurrences(of: "&#39;", with: "'")
+          .replacingOccurrences(of: "&#039;", with: "'")
+          .replacingOccurrences(of: "&apos;", with: "'")
+          .replacingOccurrences(of: "&amp;", with: "&")
+      }
+      return out
+    }
+    guard text.contains("`") else { return transform(text) }
+    return MarkdownContentView.splitCodeSpans(in: text).map {
+      $0.isCode ? $0.content : transform($0.content)
+    }.joined()
+  }
+
+  /// Unwraps bold text mistakenly wrapped in backticks (`** text **` -> **text**).
+  private static func unwrapBacktickBold(in text: String) -> String {
+    guard text.contains("`") && text.contains("**") else { return text }
+    return MarkdownContentView.splitCodeSpans(in: text).map { segment in
+      guard segment.isCode else { return segment.content }
+      var trimmed = segment.content
+      while trimmed.hasPrefix("`") { trimmed.removeFirst() }
+      while trimmed.hasSuffix("`") { trimmed.removeLast() }
+      let innerTrimmed = trimmed.trimmingCharacters(in: .whitespaces)
+      if innerTrimmed.hasPrefix("***") && innerTrimmed.hasSuffix("***") && innerTrimmed.count >= 6 {
+        let body = innerTrimmed.dropFirst(3).dropLast(3).trimmingCharacters(in: .whitespaces)
+        return "***\(body)***"
+      } else if innerTrimmed.hasPrefix("**") && innerTrimmed.hasSuffix("**")
+        && innerTrimmed.count >= 4
+      {
+        let body = innerTrimmed.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespaces)
+        return "**\(body)**"
+      }
+      return segment.content
+    }.joined()
+  }
+
+  /// Normalizes inner whitespace in bold markdown (`** text **` -> ` **text** `).
+  private static func normalizeBoldSpaces(in text: String) -> String {
+    guard text.contains("**"), let regex = boldPairRegex else { return text }
+    let nsText = text as NSString
+    let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+    guard !matches.isEmpty else { return text }
+    var result = ""
+    var lastEnd = 0
+    for match in matches {
+      let fullRange = match.range
+      if fullRange.location > lastEnd {
+        result += nsText.substring(
+          with: NSRange(location: lastEnd, length: fullRange.location - lastEnd))
+      }
+      let stars = nsText.substring(with: match.range(at: 1))
+      let inner = nsText.substring(with: match.range(at: 2))
+      var leadingSpaces = ""
+      var trailingSpaces = ""
+      var trimmed = inner
+      while let first = trimmed.first, first == " " || first == "\t" {
+        leadingSpaces.append(first)
+        trimmed.removeFirst()
+      }
+      while let last = trimmed.last, last == " " || last == "\t" {
+        trailingSpaces.append(last)
+        trimmed.removeLast()
+      }
+      if trimmed.isEmpty {
+        result += nsText.substring(with: fullRange)
+      } else {
+        result += leadingSpaces + stars + trimmed + stars + trailingSpaces
+      }
+      lastEnd = fullRange.location + fullRange.length
+    }
+    if lastEnd < nsText.length {
+      result += nsText.substring(with: NSRange(location: lastEnd, length: nsText.length - lastEnd))
+    }
+    return result
+  }
+
+  /// Fixes CommonMark 0.30 flanking rules for CJK emphasis (`**“中文”**`, `**(说明)**文本`) and range tildes (`1.5~2`).
+  private static func fixCJKDelimiters(in text: String) -> (fixed: String, hasMarkers: Bool) {
+    guard text.contains("*") || text.contains("_") || text.contains("~") else {
+      return (text, false)
+    }
+    guard
+      !text.contains(codeSpanPlaceholder) && !text.contains(protectedSpanPlaceholder)
+        && !text.contains(bareURLPlaceholder)
+    else { return (text, false) }
+
+    let segments = MarkdownContentView.splitCodeSpans(in: text)
+    var codeSpans: [String] = []
+    var masked = ""
+    for segment in segments {
+      if segment.isCode {
+        codeSpans.append(segment.content)
+        masked.append(codeSpanPlaceholder)
+      } else {
+        masked += segment.content
+      }
+    }
+    let (processed, hasMarkers) = processProtectedAndDelimiters(in: masked)
+    var result = ""
+    var idx = 0
+    for ch in processed {
+      if ch == codeSpanPlaceholder, idx < codeSpans.count {
+        result += codeSpans[idx]
+        idx += 1
+      } else {
+        result.append(ch)
+      }
+    }
+    return (result, hasMarkers)
+  }
+
+  private static func processProtectedAndDelimiters(in text: String) -> (String, Bool) {
+    let chars = Array(text)
+    var protectedSpans: [String] = []
+    var masked = ""
+    var anyInnerMarkers = false
+    var i = 0
+    while i < chars.count {
+      if chars[i] == "\\", i + 1 < chars.count {
+        masked.append(chars[i])
+        masked.append(chars[i + 1])
+        i += 2
+        continue
+      }
+      if chars[i] == "[", let linkMatch = scanMarkdownLink(in: chars, from: i) {
+        let (fixedLabel, labelMarkers) = processProtectedAndDelimiters(in: linkMatch.label)
+        if labelMarkers { anyInnerMarkers = true }
+        protectedSpans.append("[\(fixedLabel)]\(linkMatch.destinationWithParens)")
+        masked.append(protectedSpanPlaceholder)
+        i = linkMatch.nextIndex
+        continue
+      }
+      if chars[i] == "<", let autoEnd = scanAngleURL(in: chars, from: i) {
+        protectedSpans.append(String(chars[i..<autoEnd]))
+        masked.append(protectedSpanPlaceholder)
+        i = autoEnd
+        continue
+      }
+      if let bareEnd = scanBareURL(in: chars, from: i) {
+        protectedSpans.append(String(chars[i..<bareEnd]))
+        masked.append(bareURLPlaceholder)
+        i = bareEnd
+        continue
+      }
+      if chars[i] == "~" {
+        var j = i
+        while j < chars.count && chars[j] == "~" { j += 1 }
+        if j - i == 1 {
+          masked.append("\\")
+          masked.append("~")
+        } else {
+          masked.append(contentsOf: chars[i..<j])
+        }
+        i = j
+        continue
+      }
+      masked.append(chars[i])
+      i += 1
+    }
+    let normalized = normalizeBoldSpaces(in: masked)
+    let (processed, outerMarkers) = processDelimitersInSegment(normalized)
+    if protectedSpans.isEmpty { return (processed, outerMarkers || anyInnerMarkers) }
+    var restored = ""
+    var spanIdx = 0
+    for ch in processed {
+      if (ch == protectedSpanPlaceholder || ch == bareURLPlaceholder),
+        spanIdx < protectedSpans.count
+      {
+        restored += protectedSpans[spanIdx]
+        spanIdx += 1
+      } else {
+        restored.append(ch)
+      }
+    }
+    return (restored, outerMarkers || anyInnerMarkers)
+  }
+
+  private static func scanMarkdownLink(
+    in chars: [Character], from start: Int
+  ) -> (label: String, destinationWithParens: String, nextIndex: Int)? {
+    guard start < chars.count, chars[start] == "[" else { return nil }
+    var i = start + 1
+    var bracketDepth = 1
+    while i < chars.count {
+      let ch = chars[i]
+      if ch == "\\", i + 1 < chars.count {
+        i += 2
+        continue
+      }
+      if ch == "[" {
+        bracketDepth += 1
+      } else if ch == "]" {
+        bracketDepth -= 1
+        if bracketDepth == 0 { break }
+      }
+      i += 1
+    }
+    guard bracketDepth == 0, i + 1 < chars.count, chars[i + 1] == "(" else { return nil }
+    let label = String(chars[(start + 1)..<i])
+    let destOpenIdx = i + 1
+    var j = destOpenIdx + 1
+    var parenDepth = 1
+    while j < chars.count {
+      let ch = chars[j]
+      if ch == "\\", j + 1 < chars.count {
+        j += 2
+        continue
+      }
+      if ch == "\n" || ch == "\r" { return nil }
+      if ch == "(" {
+        parenDepth += 1
+      } else if ch == ")" {
+        parenDepth -= 1
+        if parenDepth == 0 {
+          return (label, String(chars[destOpenIdx...j]), j + 1)
+        }
+      }
+      j += 1
+    }
+    return nil
+  }
+
+  private static func scanAngleURL(in chars: [Character], from start: Int) -> Int? {
+    guard start < chars.count, chars[start] == "<" else { return nil }
+    let rest = String(chars[(start + 1)..<min(chars.count, start + 16)]).lowercased()
+    guard
+      rest.hasPrefix("https://") || rest.hasPrefix("http://") || rest.hasPrefix("file://")
+        || rest.hasPrefix("modex-document://")
+    else { return nil }
+    var i = start + 1
+    while i < chars.count {
+      let ch = chars[i]
+      if ch.isWhitespace || ch == "<" { return nil }
+      if ch == ">" { return i + 1 }
+      i += 1
+    }
+    return nil
+  }
+
+  private static func scanBareURL(in chars: [Character], from start: Int) -> Int? {
+    if start > 0 {
+      let prev = chars[start - 1]
+      if prev.isLetter || prev.isNumber || prev == "_" { return nil }
+    }
+    let prefix = String(chars[start..<min(chars.count, start + 10)]).lowercased()
+    let schemeLen: Int
+    if prefix.hasPrefix("https://") {
+      schemeLen = 8
+    } else if prefix.hasPrefix("http://") || prefix.hasPrefix("file://") {
+      schemeLen = 7
+    } else {
+      return nil
+    }
+    var i = start + schemeLen
+    var parenDepth = 0
+    var bracketDepth = 0
+    while i < chars.count {
+      let ch = chars[i]
+      if ch.isWhitespace || ch == "<" || ch == ">" { break }
+      if ch == "(" {
+        parenDepth += 1
+      } else if ch == ")" {
+        if parenDepth == 0 { break }
+        parenDepth -= 1
+      } else if ch == "[" {
+        bracketDepth += 1
+      } else if ch == "]" {
+        if bracketDepth == 0 { break }
+        bracketDepth -= 1
+      }
+      i += 1
+    }
+    return i > start + schemeLen ? i : nil
+  }
+
+  private static func processDelimitersInSegment(_ text: String) -> (String, Bool) {
+    var hasMarkers = false
+    var result = text
+    func isPunctOrSymbol(_ c: Character) -> Bool {
+      c.isPunctuation || (c.isASCII && c.isSymbol) || c == codeSpanPlaceholder
+        || c == protectedSpanPlaceholder
+    }
+    for regex in cjkDelimiterPatterns {
+      let nsText = result as NSString
+      let matches = regex.matches(in: result, range: NSRange(location: 0, length: nsText.length))
+      guard !matches.isEmpty else { continue }
+      var modified = ""
+      var lastEnd = 0
+      for match in matches {
+        let fullRange = match.range
+        if fullRange.location > lastEnd {
+          modified += nsText.substring(
+            with: NSRange(location: lastEnd, length: fullRange.location - lastEnd))
+        }
+        let openDelim = nsText.substring(with: match.range(at: 1))
+        let innerText = nsText.substring(with: match.range(at: 2))
+        let closeDelim = nsText.substring(with: match.range(at: 3))
+        let prevChar: Character? =
+          fullRange.location > 0
+          ? nsText.substring(
+            with: nsText.rangeOfComposedCharacterSequence(at: fullRange.location - 1)
+          ).first : nil
+        let nextCharIndex = fullRange.location + fullRange.length
+        let nextChar: Character? =
+          nextCharIndex < nsText.length
+          ? nsText.substring(with: nsText.rangeOfComposedCharacterSequence(at: nextCharIndex)).first
+          : nil
+        var prefixMarker = ""
+        var openMarker = ""
+        var closeMarker = ""
+        var suffixMarker = ""
+        if let fi = innerText.first {
+          if isPunctOrSymbol(fi) {
+            if let p = prevChar, !p.isWhitespace && !isPunctOrSymbol(p) {
+              prefixMarker = cjkDelimiterMarker
+              hasMarkers = true
+            }
+          } else if !fi.isWhitespace {
+            if let p = prevChar, isPunctOrSymbol(p) {
+              openMarker = cjkDelimiterMarker
+              hasMarkers = true
+            }
+          }
+        }
+        if let li = innerText.last {
+          if isPunctOrSymbol(li) {
+            if let n = nextChar, !n.isWhitespace && !isPunctOrSymbol(n) {
+              suffixMarker = cjkDelimiterMarker
+              hasMarkers = true
+            }
+          } else if !li.isWhitespace {
+            if let n = nextChar, isPunctOrSymbol(n) {
+              closeMarker = cjkDelimiterMarker
+              hasMarkers = true
+            }
+          }
+        }
+        modified +=
+          prefixMarker + openDelim + openMarker + innerText + closeMarker + closeDelim
+          + suffixMarker
+        lastEnd = fullRange.location + fullRange.length
+      }
+      if lastEnd < nsText.length {
+        modified += nsText.substring(
+          with: NSRange(location: lastEnd, length: nsText.length - lastEnd))
+      }
+      result = modified
+    }
+    return (result, hasMarkers)
+  }
+
   static func prepare(
     _ raw: String,
+    fontSize: CGFloat = 15.5,
+    baseWeight: Font.Weight = .regular,
     isDark: Bool,
     allowDocumentLinks: Bool,
     isStreaming: Bool
   ) -> Entry {
-    let key = Key(raw: raw, isDark: isDark, allowDocumentLinks: allowDocumentLinks)
+    let key = Key(
+      raw: raw,
+      sizeCenti: Int(fontSize * 100),
+      baseWeight: baseWeight,
+      isDark: isDark,
+      allowDocumentLinks: allowDocumentLinks
+    )
     if let cached = shared.get(key, isStreaming: isStreaming) {
       return cached
     }
 
     if !mayContainInlineMarkdown(raw) {
+      var plainAttr = AttributedString(raw)
+      if baseWeight != .regular {
+        plainAttr.font = .system(size: fontSize, weight: baseWeight)
+      }
       let plain = Entry(
-        segments: [Segment(attributed: AttributedString(raw), codeSpanID: nil)],
+        segments: [Segment(attributed: plainAttr, codeSpanID: nil)],
         hasInlineCode: false)
       shared.set(key, entry: plain, isStreaming: isStreaming)
       return plain
     }
 
-    let inlineCodeColor =
-      isDark
-      ? Color(red: 0.96, green: 0.66, blue: 0.36)
-      : Color(red: 0.78, green: 0.32, blue: 0.08)
+    let inlineCodeColor = isDark ? darkInlineCodeColor : lightInlineCodeColor
+    let highlightBgColor = isDark ? darkHighlightBg : lightHighlightBg
 
-    let markdown: String
-    if raw.contains("<br") {
-      markdown = raw.replacingOccurrences(of: "<br>", with: "\n")
-        .replacingOccurrences(of: "<br/>", with: "\n")
-    } else {
-      markdown = raw
-    }
+    let cleanedHtml = replaceHtmlAndEntities(in: raw)
+    let unwrapped = unwrapBacktickBold(in: cleanedHtml)
+    let (preprocessed, hasMarkers) = fixCJKDelimiters(in: unwrapped)
 
     var styled =
       (try? AttributedString(
-        markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-      ?? AttributedString(raw)
+        markdown: preprocessed,
+        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+      ?? AttributedString(
+        unwrapped
+          .replacingOccurrences(of: highlightStartString, with: "")
+          .replacingOccurrences(of: highlightEndString, with: "")
+      )
 
-    var hasCode = false
-    for run in styled.runs {
-      if run.inlinePresentationIntent?.contains(.code) == true {
-        hasCode = true
-        styled[run.range].font = .system(size: 13.5, weight: .medium, design: .monospaced)
-        styled[run.range].foregroundColor = inlineCodeColor
-        if #unavailable(iOS 18.0) {
-          styled[run.range].backgroundColor =
-            isDark ? Color.white.opacity(0.11) : Color.primary.opacity(0.07)
+    if hasMarkers {
+      while let range = styled.range(of: cjkDelimiterMarker) {
+        styled.removeSubrange(range)
+      }
+    }
+
+    // Upgrade `==highlight==` / `<mark>` sentinel ranges to soft amber highlights.
+    if unwrapped.contains(highlightStartMarker) || unwrapped.contains(highlightEndMarker) {
+      while let startRange = styled.range(of: highlightStartString) {
+        let tail = styled[startRange.upperBound..<styled.endIndex]
+        guard let endRange = tail.range(of: highlightEndString) else {
+          styled.removeSubrange(startRange)
+          continue
+        }
+        let innerRange = startRange.upperBound..<endRange.lowerBound
+        if styled[innerRange].range(of: highlightStartString) != nil {
+          styled.removeSubrange(startRange)
+          continue
+        }
+        let subRuns = styled[innerRange].runs.map { run in
+          (
+            range: run.range,
+            isCode: run.inlinePresentationIntent?.contains(.code) == true,
+            isBold: (run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+              || baseWeight == .bold,
+            isItalic: run.inlinePresentationIntent?.contains(.emphasized) == true
+          )
+        }
+        for sub in subRuns where !sub.isCode {
+          styled[sub.range].backgroundColor = highlightBgColor
+          let w: Font.Weight = sub.isBold ? .bold : (baseWeight == .regular ? .medium : baseWeight)
+          var f = Font.system(size: fontSize, weight: w)
+          if sub.isItalic { f = f.italic() }
+          styled[sub.range].font = f
+        }
+        if let freshStart = styled.range(of: highlightStartString) {
+          if let freshEnd = styled[freshStart.upperBound..<styled.endIndex].range(
+            of: highlightEndString)
+          {
+            styled.removeSubrange(freshEnd)
+          }
+          if let startToRemove = styled.range(of: highlightStartString) {
+            styled.removeSubrange(startToRemove)
+          }
         }
       }
+      while let strayEnd = styled.range(of: highlightEndString) {
+        styled.removeSubrange(strayEnd)
+      }
+    }
+
+    var hasCode = false
+    let runsSnapshot = styled.runs.map { run in
+      (range: run.range, link: run.link, intent: run.inlinePresentationIntent)
+    }
+    for run in runsSnapshot {
+      let intent = run.intent
+      let isCode = intent?.contains(.code) == true
+      let isBold = (intent?.contains(.stronglyEmphasized) == true) || baseWeight == .bold
+      let isItalic = intent?.contains(.emphasized) == true
+      let isStrike = intent?.contains(.strikethrough) == true
+
       if let link = run.link {
+        let linkWeight: Font.Weight =
+          isBold ? .bold : (baseWeight == .regular ? .medium : baseWeight)
+        var linkFont: Font =
+          isCode
+          ? .system(size: fontSize * 0.88, weight: linkWeight, design: .monospaced)
+          : .system(size: fontSize, weight: linkWeight)
+        if isItalic { linkFont = linkFont.italic() }
+
         if let reference = DocumentReference(url: link) {
-          styled[run.range].link = allowDocumentLinks ? reference.localURL : nil
+          if allowDocumentLinks {
+            styled[run.range].link = reference.localURL
+            styled[run.range].foregroundColor = .blue
+            styled[run.range].font = linkFont
+          } else {
+            styled[run.range].link = nil
+            if isBold || isItalic || baseWeight != .regular {
+              var plainFont = Font.system(size: fontSize, weight: isBold ? .bold : baseWeight)
+              if isItalic { plainFont = plainFont.italic() }
+              styled[run.range].font = plainFont
+            }
+          }
+        } else if ["https", "http"].contains(link.scheme?.lowercased() ?? "") {
           styled[run.range].foregroundColor = .blue
-        } else if !["https", "http"].contains(link.scheme?.lowercased() ?? "") {
+          styled[run.range].font = linkFont
+        } else {
           styled[run.range].link = nil
+          if isBold || isItalic || baseWeight != .regular {
+            var plainFont = Font.system(size: fontSize, weight: isBold ? .bold : baseWeight)
+            if isItalic { plainFont = plainFont.italic() }
+            styled[run.range].font = plainFont
+          }
+        }
+        if isStrike { styled[run.range].strikethroughStyle = .single }
+      } else if isCode {
+        hasCode = true
+        let codeWeight: Font.Weight = isBold ? .bold : .medium
+        styled[run.range].font = .system(
+          size: fontSize * 0.88, weight: codeWeight, design: .monospaced)
+        styled[run.range].foregroundColor = inlineCodeColor
+        if isStrike { styled[run.range].strikethroughStyle = .single }
+        if #unavailable(iOS 18.0) {
+          styled[run.range].backgroundColor =
+            isDark ? Color.white.opacity(0.11) : Color.primary.opacity(0.068)
+        }
+      } else {
+        if isBold || isItalic || baseWeight != .regular {
+          var runFont = Font.system(size: fontSize, weight: isBold ? .bold : baseWeight)
+          if isItalic { runFont = runFont.italic() }
+          styled[run.range].font = runFont
+        }
+        if isStrike {
+          styled[run.range].strikethroughStyle = .single
+          styled[run.range].foregroundColor = .secondary
         }
       }
     }
@@ -298,12 +1058,13 @@ final class InlineMarkdownCache: @unchecked Sendable {
           scale = 0.68
         }
         var s = AttributedString(str)
-        s.font = .system(size: 15.5 * scale, design: .monospaced)
+        s.font = .system(size: fontSize * scale, design: .monospaced)
         buf.append(s)
       }
 
       var pendingPlain = AttributedString()
-      for run in styled.runs where run.inlinePresentationIntent?.contains(.code) == true {
+      for run in styled.runs
+      where run.link == nil && run.inlinePresentationIntent?.contains(.code) == true {
         if plainStart < run.range.lowerBound {
           pendingPlain.append(AttributedString(styled[plainStart..<run.range.lowerBound]))
         }
@@ -481,9 +1242,16 @@ struct ChatMarkdown: View {
   }
 
   @ViewBuilder
-  private func inlineView(_ raw: String, isStreaming: Bool) -> some View {
+  private func inlineView(
+    _ raw: String,
+    fontSize: CGFloat = 15.5,
+    baseWeight: Font.Weight = .regular,
+    isStreaming: Bool
+  ) -> some View {
     let entry = InlineMarkdownCache.prepare(
       raw,
+      fontSize: fontSize,
+      baseWeight: baseWeight,
       isDark: scheme == .dark,
       allowDocumentLinks: openDocument != nil,
       isStreaming: isStreaming
@@ -496,9 +1264,16 @@ struct ChatMarkdown: View {
     }
   }
 
-  private func inline(_ raw: String, isStreaming: Bool) -> Text {
+  private func inline(
+    _ raw: String,
+    fontSize: CGFloat = 15.5,
+    baseWeight: Font.Weight = .regular,
+    isStreaming: Bool
+  ) -> Text {
     let entry = InlineMarkdownCache.prepare(
       raw,
+      fontSize: fontSize,
+      baseWeight: baseWeight,
       isDark: scheme == .dark,
       allowDocumentLinks: openDocument != nil,
       isStreaming: isStreaming
@@ -524,12 +1299,33 @@ struct ChatMarkdown: View {
   ) -> some View {
     switch block {
     case .heading(_, let level, let text):
-      inlineView(text, isStreaming: isStreamingTail)
-        .font(.system(size: [1: 20, 2: 18, 3: 16, 4: 15][level] ?? 14, weight: .bold))
+      let hSize: CGFloat = [1: 20, 2: 18, 3: 16, 4: 15][level] ?? 14
+      inlineView(text, fontSize: hSize, baseWeight: .bold, isStreaming: isStreamingTail)
+        .font(.system(size: hSize, weight: .bold))
         .padding(.top, level <= 2 ? 6 : 2).padding(.bottom, 2)
     case .divider: Divider()
     case .paragraph(_, let text):
-      inlineView(text, isStreaming: isStreamingTail).fixedSize(horizontal: false, vertical: true)
+      let entry = InlineMarkdownCache.prepare(
+        text,
+        fontSize: 15.5,
+        baseWeight: .regular,
+        isDark: scheme == .dark,
+        allowDocumentLinks: openDocument != nil,
+        isStreaming: isStreamingTail
+      )
+      let hasVisibleText = entry.segments.contains {
+        !String($0.attributed.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }
+      if hasVisibleText {
+        let richText = InlineMarkdownCache.buildText(from: entry)
+        if entry.hasInlineCode, #available(iOS 18.0, *) {
+          richText
+            .textRenderer(InlineCodePillTextRenderer(isDark: scheme == .dark))
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+          richText.fixedSize(horizontal: false, vertical: true)
+        }
+      }
     case .list(_, let items, let indents):
       VStack(alignment: .leading, spacing: 7) {
         ForEach(Array(items.enumerated()), id: \.offset) { i, line in
@@ -573,15 +1369,40 @@ struct ChatMarkdown: View {
         DisclosureGroup("元数据") { codePanel("YAML", text, isStreaming: false) }
       }
     case .alert(_, let type, let content):
-      VStack(alignment: .leading, spacing: 7) {
-        Label(type.title, systemImage: type.systemImage).font(.subheadline.bold()).foregroundStyle(
-          type.accentColor)
-        nested(content, isStreaming: isStreamingTail)
-      }.padding(12).background(
-        type.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 6) {
+          Image(systemName: type.systemImage).font(.system(size: 13, weight: .semibold))
+          Text(type.title).font(.system(size: 12.5, weight: .bold))
+        }
+        .foregroundStyle(type.accentColor)
+        if !content.isEmpty {
+          nested(content, isStreaming: isStreamingTail)
+        }
+      }
+      .padding(.leading, 12)
+      .padding(.trailing, 10)
+      .padding(.vertical, 9)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(type.accentColor.opacity(0.08))
+      .overlay(alignment: .leading) {
+        Rectangle().fill(type.accentColor).frame(width: 3.5)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     case .blockquote(_, let content):
-      nested(content, isStreaming: isStreamingTail).foregroundStyle(.secondary).padding(.leading, 13)
-        .overlay(alignment: .leading) { Capsule().fill(Color.indigo.opacity(0.55)).frame(width: 3) }
+      VStack(alignment: .leading, spacing: 0) {
+        if !content.isEmpty {
+          nested(content, isStreaming: isStreamingTail)
+        }
+      }
+      .padding(.leading, 12)
+      .padding(.trailing, 10)
+      .padding(.vertical, 8)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.secondary.opacity(0.06))
+      .overlay(alignment: .leading) {
+        Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: 3.5)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     case .details(_, let summary, let content, let isOpen, _):
       if exporting {
         inlineView(summary, isStreaming: false).bold()
@@ -603,7 +1424,12 @@ struct ChatMarkdown: View {
             ForEach(0..<count, id: \.self) { col in
               let isHeader = index == 0 && !header.isEmpty
               let alignment = alignments.indices.contains(col) ? alignments[col] : .leading
-              inlineView(row.indices.contains(col) ? row[col] : "", isStreaming: isTailRow)
+              inlineView(
+                row.indices.contains(col) ? row[col] : "",
+                fontSize: 13,
+                baseWeight: isHeader ? .bold : .regular,
+                isStreaming: isTailRow
+              )
                 .font(.system(size: 13, weight: isHeader ? .bold : .regular))
                 .multilineTextAlignment(alignment.textAlignment)
                 .lineSpacing(2.5).padding(.horizontal, 12).padding(.vertical, 8)
@@ -733,6 +1559,23 @@ struct ChatMarkdown: View {
           )
         }
         .buttonStyle(.plain)
+      } else if let remoteURL = URL(string: path),
+        ["http", "https"].contains(remoteURL.scheme?.lowercased() ?? "")
+      {
+        let labelText = alt.isEmpty ? (remoteURL.host ?? "打开链接") : alt
+        Link(destination: remoteURL) {
+          HStack(spacing: 5) {
+            Image(systemName: "arrow.up.right.square")
+              .font(.system(size: 11.5, weight: .medium))
+            Text(verbatim: labelText)
+              .font(.system(size: 12.5, weight: .medium))
+              .lineLimit(1)
+          }
+          .foregroundStyle(.blue)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5)
+          .background(Color.blue.opacity(scheme == .dark ? 0.14 : 0.08), in: Capsule())
+        }
       } else {
         Label(alt.isEmpty ? "图片 · 在电脑查看" : alt, systemImage: "photo").foregroundStyle(.secondary)
       }

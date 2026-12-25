@@ -306,6 +306,22 @@ struct WorkspaceFilePreviewSheet: View {
     _isLoading = State(initialValue: false)
   }
 
+  private func resolvedNestedReference(_ ref: DocumentReference) -> DocumentReference {
+    if isReply || ref.path.hasPrefix("/")
+      || ref.path.range(of: #"^[A-Za-z]:/"#, options: .regularExpression) != nil
+    {
+      return ref
+    }
+    let dir = (item.relativePath as NSString).deletingLastPathComponent
+    guard !dir.isEmpty && dir != "." else { return ref }
+    let joined = ((dir as NSString).appendingPathComponent(ref.path) as NSString).standardizingPath
+    let clean = joined.hasPrefix("./") ? String(joined.dropFirst(2)) : joined
+    if let line = ref.line, let resolved = DocumentReference(raw: "\(clean)#L\(line)") {
+      return resolved
+    }
+    return DocumentReference(raw: clean) ?? ref
+  }
+
   private func fetch() async {
     guard !isReply else { return }
     isLoading = true
@@ -320,14 +336,22 @@ struct WorkspaceFilePreviewSheet: View {
             throw LinkFailure.changed
           }
           content = text
+          return
+        } catch LinkFailure.rejected where chat.canReadWorkspace {
+          // Document link came from inside another Markdown file (e.g. sibling README link);
+          // fall through to workspace resolve + preview when workspace preview is authorized.
         } catch LinkFailure.gitUnavailable {
           error = LinkFailure.gitUnavailable.localizedDescription
+          return
         } catch LinkFailure.offline {
           error = LinkFailure.offline.localizedDescription
+          return
         } catch {
-          self.error = "请核对原始回复和文件位置。仅支持不超过 128 KiB 的 UTF-8 文档。"
+          if !chat.canReadWorkspace {
+            self.error = "请核对原始回复和文件位置。仅支持不超过 128 KiB 的 UTF-8 文档。"
+            return
+          }
         }
-        return
       }
       guard chat.canReadWorkspace else { return }
       var hit = item
@@ -380,7 +404,9 @@ struct WorkspaceFilePreviewSheet: View {
         } else if isMarkdownFile && !showRawSource {
           ScrollView(.vertical, showsIndicators: true) {
             ChatMarkdown(
-              source: content, streaming: false, openDocument: isReply ? { nestedLink = $0 } : nil,
+              source: content, streaming: false,
+              openDocument: (isReply || chat.canReadWorkspace)
+                ? { nestedLink = resolvedNestedReference($0) } : nil,
               images: chat.canReadDocuments ? images : [:]
             )
             .textSelection(.enabled)

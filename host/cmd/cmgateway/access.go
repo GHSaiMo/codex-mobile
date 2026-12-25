@@ -150,6 +150,55 @@ func (c *rpc) identity() desktopAccount {
 func (c *rpc) accountKey() string {
 	return c.identity().key()
 }
+const recentThreadTTL = 30 * time.Second
+
+type recentThread struct {
+	account string
+	until   time.Time
+}
+
+func (g *gateway) rememberThread(id, account string) {
+	if id == "" || account == "" {
+		return
+	}
+	now := time.Now()
+	g.recentMu.Lock()
+	defer g.recentMu.Unlock()
+	if g.recentThreads == nil {
+		g.recentThreads = make(map[string]recentThread)
+	}
+	for k, v := range g.recentThreads {
+		if now.After(v.until) {
+			delete(g.recentThreads, k)
+		}
+	}
+	g.recentThreads[id] = recentThread{account: account, until: now.Add(recentThreadTTL)}
+}
+
+func (g *gateway) forgetThread(id string) {
+	if id == "" {
+		return
+	}
+	g.recentMu.Lock()
+	delete(g.recentThreads, id)
+	g.recentMu.Unlock()
+}
+
+func (g *gateway) isRecentThread(id, account string) bool {
+	if id == "" || account == "" {
+		return false
+	}
+	now := time.Now()
+	g.recentMu.Lock()
+	defer g.recentMu.Unlock()
+	entry, ok := g.recentThreads[id]
+	if !ok || now.After(entry.until) {
+		delete(g.recentThreads, id)
+		return false
+	}
+	return entry.account == account
+}
+
 func (c *rpc) visible(id string) bool {
 	return c.checkVisible(id) == nil
 }
@@ -162,6 +211,32 @@ func (c *rpc) checkVisible(id string) error {
 		return errDesktopUnavailable
 	}
 	if len(result.Data) != 1 || result.Data[0].ID != id {
+		return errDenied
+	}
+	return nil
+}
+
+// Bridges the brief indexing lag right after thread/start or thread/fork before
+// thread/list includes the newly created conversation, while preserving strict
+// account and non-archived checks via thread/read + account/read.
+func (g *gateway) checkThreadVisible(c *rpc, a access, id string) error {
+	err := c.checkVisible(id)
+	if err != errDenied || a.Scope != "*" || !g.isRecentThread(id, a.Account) {
+		return err
+	}
+	var detail struct {
+		Thread struct {
+			ID       string
+			Archived bool
+		}
+	}
+	if c.call("thread/read", wire{"threadId": id, "includeTurns": false}, &detail) != nil {
+		return errDenied
+	}
+	if detail.Thread.ID != id || detail.Thread.Archived {
+		return errDenied
+	}
+	if c.accountKey() != a.Account {
 		return errDenied
 	}
 	return nil
@@ -195,7 +270,7 @@ func (g *gateway) connected(a access, thread string) (*rpc, error) {
 	}
 	c.watchingAccount = true
 	if thread != "" {
-		if err := c.checkVisible(thread); err != nil {
+		if err := g.checkThreadVisible(c, a, thread); err != nil {
 			c.ws.Close()
 			return nil, err
 		}

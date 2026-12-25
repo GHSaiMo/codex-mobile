@@ -44,5 +44,6 @@ func (g *gateway) fork(c *rpc, device string, grant access, a action) (response,
 	if len(latest.Data) != 1 || latest.Data[0].ID != a.Turn || latest.Data[0].Status != "completed" || !c.visible(id) || g.access(device) != grant {
 		return none, incomplete
 	}
+	g.rememberThread(id, grant.Account)
 	return response{Thread: id, Turn: a.Turn}, nil
 }

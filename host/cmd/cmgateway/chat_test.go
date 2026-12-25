@@ -355,3 +355,97 @@ func TestDisplayActivitySummaries(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayUserMessageTrimsTrailingBlankLines(t *testing.T) {
+	raw := `{"type":"userMessage","id":"u1","content":[{"type":"text","text":"看看 readme\n\n"},{"type":"text","text":"   \n"}]}`
+	e, ok := display(json.RawMessage(raw), "t1")
+	if !ok || e.Role != "user" || e.Text != "看看 readme" {
+		t.Fatalf("got=(%v,%q) want=(true,%q)", ok, e.Text, "看看 readme")
+	}
+}
+
+func TestCheckThreadVisibleBridgesFreshThreadLag(t *testing.T) {
+	acct := desktopAccount{Type: "chatgpt", Email: "owner@example.test"}.key()
+	otherAcct := desktopAccount{Type: "chatgpt", Email: "other@example.test"}.key()
+
+	makeRPC := func(t *testing.T, archived bool, accountEmail string) (*rpc, func()) {
+		t.Helper()
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			up := websocket.Upgrader{}
+			ws, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer ws.Close()
+			for {
+				var req struct {
+					Method string
+					Params wire
+					ID     int
+				}
+				if ws.ReadJSON(&req) != nil {
+					return
+				}
+				switch req.Method {
+				case "thread/list":
+					ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{}}})
+				case "thread/read":
+					ws.WriteJSON(wire{"id": req.ID, "result": wire{"thread": wire{"id": req.Params["threadId"], "archived": archived}}})
+				case "account/read":
+					ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": wire{"type": "chatgpt", "email": accountEmail}}})
+				}
+			}
+		}))
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+		if err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
+		return &rpc{ws: ws}, func() { ws.Close(); s.Close() }
+	}
+
+	g := &gateway{}
+	fullGrant := access{Scope: "*", Account: acct}
+	singleGrant := access{Scope: "fresh-1", Account: acct}
+
+	// Unregistered thread must stay denied when thread/list returns empty.
+	c1, close1 := makeRPC(t, false, "owner@example.test")
+	defer close1()
+	if err := g.checkThreadVisible(c1, fullGrant, "unknown-1"); err != errDenied {
+		t.Fatalf("unknown thread got %v, want errDenied", err)
+	}
+
+	// Recently created thread under the same full-scope account bridges indexing lag.
+	g.rememberThread("fresh-1", acct)
+	if err := g.checkThreadVisible(c1, fullGrant, "fresh-1"); err != nil {
+		t.Fatalf("fresh thread got %v, want nil", err)
+	}
+
+	// Single-thread scope or different account must remain denied.
+	if err := g.checkThreadVisible(c1, singleGrant, "fresh-1"); err != errDenied {
+		t.Fatalf("single scope got %v, want errDenied", err)
+	}
+	if err := g.checkThreadVisible(c1, access{Scope: "*", Account: otherAcct}, "fresh-1"); err != errDenied {
+		t.Fatalf("other account got %v, want errDenied", err)
+	}
+
+	// Archived thread must be rejected even if remembered.
+	c2, close2 := makeRPC(t, true, "owner@example.test")
+	defer close2()
+	if err := g.checkThreadVisible(c2, fullGrant, "fresh-1"); err != errDenied {
+		t.Fatalf("archived thread got %v, want errDenied", err)
+	}
+
+	// Account switch on desktop must be rejected even if remembered.
+	c3, close3 := makeRPC(t, false, "other@example.test")
+	defer close3()
+	if err := g.checkThreadVisible(c3, fullGrant, "fresh-1"); err != errDenied {
+		t.Fatalf("switched account got %v, want errDenied", err)
+	}
+
+	// Forgetting a thread immediately revokes the temporary bridge.
+	g.forgetThread("fresh-1")
+	if err := g.checkThreadVisible(c1, fullGrant, "fresh-1"); err != errDenied {
+		t.Fatalf("forgotten thread got %v, want errDenied", err)
+	}
+}

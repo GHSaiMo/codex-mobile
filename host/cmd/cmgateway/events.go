@@ -204,6 +204,9 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				return
 			}
 			if n.Method == "account/updated" || ((n.Method == "thread/archived" || n.Method == "thread/deleted") && n.Params.ThreadID == tid) {
+				if n.Method == "thread/archived" || n.Method == "thread/deleted" {
+					g.forgetThread(tid)
+				}
 				g.invalidate()
 				return
 			}

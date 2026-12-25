@@ -95,6 +95,12 @@ final class WeakTurnProbeBox {
 @Observable
 @MainActor
 final class ModexScrollHUD {
+  struct RowProbeEntry {
+    let rowId: String
+    let turnId: String
+    let box: WeakTurnProbeBox
+  }
+
   var isNearBottom: Bool = true
   var visibleTurnId: String? = nil
 
@@ -105,7 +111,7 @@ final class ModexScrollHUD {
   @ObservationIgnored var pinnedTurnId: String? = nil
   @ObservationIgnored var initialSettleDeadline: CFTimeInterval = CACurrentMediaTime() + 0.9
   @ObservationIgnored var lastTurnCheckOffsetY: CGFloat = -.greatestFiniteMagnitude
-  @ObservationIgnored var turnProbes: [String: WeakTurnProbeBox] = [:]
+  @ObservationIgnored var rowProbes: [String: RowProbeEntry] = [:]
   @ObservationIgnored weak var scrollView: UIScrollView? = nil
   @ObservationIgnored weak var pinner: ModexScrollPinner.Coordinator? = nil
 
@@ -141,41 +147,50 @@ final class ModexScrollHUD {
     }
     guard let sv = scrollView, sv.window != nil, sv.bounds.height > 1 else { return }
     let visibleTopY = sv.contentOffset.y + sv.adjustedContentInset.top
-    let threshold = visibleTopY + 48
+    let visibleBottomY = sv.contentOffset.y + sv.bounds.height - sv.adjustedContentInset.bottom
+    let viewportHeight = max(1, visibleBottomY - visibleTopY)
+    // Match Multigravity's upper-middle reading zone (~42% below top inset) across all mounted
+    // rows so multi-screen single turns stay pinned to the active turn while scrolling through them.
+    let anchorY = visibleTopY + viewportHeight * 0.42
 
-    var aboveOrAtTop: (id: String, minY: CGFloat)? = nil
-    var closestBelow: (id: String, minY: CGFloat)? = nil
+    var coveringBest: (turnId: String, dist: CGFloat)? = nil
+    var closestBest: (turnId: String, dist: CGFloat)? = nil
 
-    for turnId in orderedTurnIDs {
-      guard let probe = turnProbes[turnId]?.view,
+    for entry in rowProbes.values {
+      guard let probe = entry.box.view,
         probe.window != nil, probe.isDescendant(of: sv)
       else { continue }
       let rect = probe.convert(probe.bounds, to: sv)
       guard rect.height > 0 else { continue }
-      if rect.minY <= threshold {
-        if aboveOrAtTop == nil || rect.minY > aboveOrAtTop!.minY {
-          aboveOrAtTop = (turnId, rect.minY)
+      if rect.minY <= anchorY && rect.maxY >= anchorY {
+        let midDist = abs(rect.midY - anchorY)
+        if coveringBest == nil || midDist < coveringBest!.dist {
+          coveringBest = (entry.turnId, midDist)
         }
-      } else if closestBelow == nil || rect.minY < closestBelow!.minY {
-        closestBelow = (turnId, rect.minY)
+      } else {
+        let dist = rect.maxY < anchorY ? (anchorY - rect.maxY) : (rect.minY - anchorY)
+        if closestBest == nil || dist < closestBest!.dist {
+          closestBest = (entry.turnId, dist)
+        }
       }
     }
 
-    if let chosen = (aboveOrAtTop ?? closestBelow)?.id, visibleTurnId != chosen {
+    if let chosen = (coveringBest ?? closestBest)?.turnId, visibleTurnId != chosen {
       visibleTurnId = chosen
     }
   }
 
   func reset() {
     gestureFreeze.reset()
-    turnProbes.removeAll()
+    rowProbes.removeAll()
     pinner?.stopChaseAnimation()
   }
 }
 
-// MARK: - Zero-Overhead Turn Frame Probe (Replaces 120Hz GeometryReader + PreferenceKey)
+// MARK: - Zero-Overhead Row Frame Probe (Replaces 120Hz GeometryReader + PreferenceKey)
 
-struct ModexTurnProbe: UIViewRepresentable {
+struct ModexRowProbe: UIViewRepresentable {
+  let rowId: String
   let turnId: String
   let hud: ModexScrollHUD
 
@@ -183,31 +198,36 @@ struct ModexTurnProbe: UIViewRepresentable {
     let view = ProbeView()
     view.isUserInteractionEnabled = false
     view.backgroundColor = .clear
+    view.rowId = rowId
     view.turnId = turnId
     view.hud = hud
-    hud.turnProbes[turnId] = WeakTurnProbeBox(view)
+    hud.rowProbes[rowId] = ModexScrollHUD.RowProbeEntry(
+      rowId: rowId, turnId: turnId, box: WeakTurnProbeBox(view))
     return view
   }
 
   func updateUIView(_ uiView: ProbeView, context: Context) {
-    if uiView.turnId != turnId {
-      if hud.turnProbes[uiView.turnId]?.view === uiView {
-        hud.turnProbes.removeValue(forKey: uiView.turnId)
+    if uiView.rowId != rowId {
+      if hud.rowProbes[uiView.rowId]?.box.view === uiView {
+        hud.rowProbes.removeValue(forKey: uiView.rowId)
       }
-      uiView.turnId = turnId
+      uiView.rowId = rowId
     }
+    uiView.turnId = turnId
     uiView.hud = hud
-    hud.turnProbes[turnId] = WeakTurnProbeBox(uiView)
+    hud.rowProbes[rowId] = ModexScrollHUD.RowProbeEntry(
+      rowId: rowId, turnId: turnId, box: WeakTurnProbeBox(uiView))
   }
 
   static func dismantleUIView(_ uiView: ProbeView, coordinator: ()) {
-    let tid = uiView.turnId
-    if let hud = uiView.hud, hud.turnProbes[tid]?.view === uiView {
-      hud.turnProbes.removeValue(forKey: tid)
+    let rid = uiView.rowId
+    if let hud = uiView.hud, hud.rowProbes[rid]?.box.view === uiView {
+      hud.rowProbes.removeValue(forKey: rid)
     }
   }
 
   final class ProbeView: UIView {
+    var rowId: String = ""
     var turnId: String = ""
     weak var hud: ModexScrollHUD?
   }
@@ -445,6 +465,9 @@ struct ModexScrollPinner: UIViewRepresentable {
       if !isApplyingOffset && (sv.isDragging || sv.isDecelerating) {
         hud.isScrollMoving = true
         hud.gestureFreeze.setActive(true)
+        if sv.isDragging && hud.pinnedTurnId != nil {
+          hud.pinnedTurnId = nil
+        }
         scheduleIdleSettleCheck()
 
         // Pulling upward away from bottom interrupts auto-follow immediately.
@@ -518,6 +541,33 @@ struct ModexScrollPinner: UIViewRepresentable {
       sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: maxY), animated: animated)
       isApplyingOffset = false
       lastOffsetY = sv.contentOffset.y
+    }
+
+    /// Precisely aligns a materialized row's top edge to `topPadding` points below the scroll view's
+    /// top safe inset, correcting LazyVStack height-estimation drift after programmatic turn jumps.
+    @discardableResult
+    func alignRowToTop(rowId: String, topPadding: CGFloat = 12, animated: Bool = false) -> Bool {
+      guard let sv = scrollView, sv.window != nil, sv.bounds.height > 1 else { return false }
+      guard let probe = hud.rowProbes[rowId]?.box.view,
+        probe.window != nil, probe.isDescendant(of: sv)
+      else { return false }
+      let rect = probe.convert(probe.bounds, to: sv)
+      guard rect.height > 0 else { return false }
+      let minY = -sv.adjustedContentInset.top
+      let maxY = bottomOffsetY(for: sv)
+      let desiredY = rect.minY - sv.adjustedContentInset.top - topPadding
+      let clampedY = min(max(desiredY, minY), maxY)
+      if abs(sv.contentOffset.y - clampedY) < 1.0 { return true }
+      stopChaseAnimation()
+      if animated {
+        isApplyingOffset = true
+        sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: clampedY), animated: true)
+        isApplyingOffset = false
+        lastOffsetY = sv.contentOffset.y
+      } else {
+        applyOffsetY(clampedY, on: sv)
+      }
+      return true
     }
 
     private func applyOffsetY(_ y: CGFloat, on sv: UIScrollView) {

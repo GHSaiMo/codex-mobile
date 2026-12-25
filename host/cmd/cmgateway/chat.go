@@ -64,9 +64,13 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		for index, p := range parts {
 			switch p.Type {
 			case "text":
-				lines = append(lines, p.Text)
+				if strings.TrimSpace(p.Text) != "" {
+					lines = append(lines, strings.TrimRight(p.Text, " \t\r\n"))
+				}
 			case "skill", "mention":
-				lines = append(lines, p.Name)
+				if name := strings.TrimSpace(p.Name); name != "" {
+					lines = append(lines, name)
+				}
 			case "image", "localImage":
 				if p.Type == "image" && p.ImageRef != nil && p.ImageRef.ItemID == it.ID && p.ImageRef.TurnID == turnID && p.ImageRef.valid() {
 					e.Images = append(e.Images, *p.ImageRef)
@@ -87,13 +91,13 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 			}
 		}
 		e.Role = "user"
-		e.Text = strings.Join(lines, "\n")
+		e.Text = strings.TrimRight(strings.Join(lines, "\n"), " \t\r\n")
 		if e.answered = parseAnswers(e.Text); len(e.answered) > 0 {
 			var answers []string
 			for _, a := range e.answered {
-				answers = append(answers, a.Answer)
+				answers = append(answers, strings.TrimRight(a.Answer, " \t\r\n"))
 			}
-			e.Text = strings.Join(answers, "\n")
+			e.Text = strings.TrimRight(strings.Join(answers, "\n"), " \t\r\n")
 		}
 	case "agentMessage":
 		e.Role = "assistant"
@@ -530,6 +534,7 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 			g.invalidate()
 			return reply, errors.New("thread created but first message not submitted")
 		}
+		g.rememberThread(req.Thread, a.Account)
 	} else {
 		if req.Mode != nil && !c.supportsModes() {
 			return reply, errChanged
@@ -757,7 +762,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	// A paged traversal or local scan can span an account or thread change.
-	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/image" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline") && !c.visible(id) {
+	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/image" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline") && g.checkThreadVisible(c, a, id) != nil {
 		fail(w, errDenied)
 		return
 	}
