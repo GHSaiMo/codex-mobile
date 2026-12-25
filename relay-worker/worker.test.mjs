@@ -272,3 +272,174 @@ test("rejects unknown hosts, oversized bodies, invalid machine_id, and rate limi
   );
   assert.equal(limited.status, 429);
 });
+
+test("missing per-node secret_env fails closed without falling back to shared RELAY_SIGNING_SECRET and refreshes cache when restored", async () => {
+  resetIsolateCachesForTest();
+  const env = makePoolEnv({
+    RELAY_SIGNING_SECRET: "shared-fallback-secret-000000000000",
+    MODEX_RELAY_SECRET_HK1: "",
+  });
+
+  // hk1-direct explicitly declares secret_env=MODEX_RELAY_SECRET_HK1; with that secret missing,
+  // it must be omitted from /healthz, /api/relay/pool, and /api/tunnel/register rather than
+  // silently signing with RELAY_SIGNING_SECRET.
+  const hz = await (await worker.fetch(makeReq("/healthz"), env)).json();
+  assert.equal(hz.relay_nodes_count, 3);
+
+  const pool = await (await worker.fetch(makeReq("/api/relay/pool", { continent: "AS" }), env)).json();
+  assert.deepEqual(
+    pool.nodes.map((n) => n.id),
+    ["eu1-direct", "usw1-direct", "sg1-cf"]
+  );
+
+  const regRes = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      continent: "AS",
+      body: { machine_id: "modex-machine-id-secret-isolation-01" },
+    }),
+    env
+  );
+  assert.equal(regRes.status, 200);
+  const reg = await regRes.json();
+  assert.equal(reg.relay_nodes.some((n) => n.id === "hk1-direct"), false);
+
+  // Restoring MODEX_RELAY_SECRET_HK1 in the same isolate must invalidate cached config.
+  const restoredEnv = { ...env, MODEX_RELAY_SECRET_HK1: "secret-hk1-restored-111111111111" };
+  const hzAfter = await (await worker.fetch(makeReq("/healthz"), restoredEnv)).json();
+  assert.equal(hzAfter.relay_nodes_count, 4);
+
+  const regAfterRes = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      continent: "AS",
+      ip: "198.51.100.30",
+      body: { machine_id: "modex-machine-id-secret-isolation-01" },
+    }),
+    restoredEnv
+  );
+  assert.equal(regAfterRes.status, 200);
+  const regAfter = await regAfterRes.json();
+  const hkNode = regAfter.relay_nodes.find((n) => n.id === "hk1-direct");
+  assert.ok(hkNode, "hk1-direct should reappear once its dedicated secret_env is set");
+  verifyNodeHmacToken(hkNode.token, restoredEnv.MODEX_RELAY_SECRET_HK1);
+});
+
+test("nodes without any signing secret and pools with RELAY_POLICY=off are not advertised", async () => {
+  resetIsolateCachesForTest();
+  const poolWithUnkeyed = [
+    {
+      id: "unkeyed-node",
+      region: "ap",
+      priority: 5,
+      endpoint: "wss://ctl.unkeyed.modex.page/_modex_tunnel",
+      host_template: "r-{sid}.unkeyed.modex.page",
+      enabled: true,
+    },
+    {
+      id: "keyed-node",
+      region: "us",
+      priority: 10,
+      endpoint: "wss://ctl.keyed.modex.page/_modex_tunnel",
+      host_template: "r-{sid}.keyed.modex.page",
+      secret_env: "MODEX_RELAY_SECRET_KEYED",
+      enabled: true,
+    },
+  ];
+  const envPartial = {
+    BASE_DOMAIN: "modex.page",
+    RELAY_POLICY: "prefer",
+    RELAY_POOL: JSON.stringify(poolWithUnkeyed),
+    MODEX_RELAY_SECRET_KEYED: "secret-keyed-11111111111111111111",
+    RELAY_OWNERS: makeMemoryKV(),
+  };
+
+  const hzPartial = await (await worker.fetch(makeReq("/healthz"), envPartial)).json();
+  assert.equal(hzPartial.relay_nodes_count, 1);
+
+  const poolPartial = await (await worker.fetch(makeReq("/api/relay/pool", { continent: "AS" }), envPartial)).json();
+  assert.deepEqual(poolPartial.nodes.map((n) => n.id), ["keyed-node"]);
+
+  // RELAY_POLICY=off must hide nodes from /healthz and /api/relay/pool as well as /api/tunnel/register.
+  const envOff = makePoolEnv({ RELAY_POLICY: "off" });
+  const hzOff = await (await worker.fetch(makeReq("/healthz"), envOff)).json();
+  assert.equal(hzOff.relay_policy, "off");
+  assert.equal(hzOff.relay_nodes_count, 0);
+
+  const poolOff = await (await worker.fetch(makeReq("/api/relay/pool", { continent: "AS" }), envOff)).json();
+  assert.equal(poolOff.relay_policy, "off");
+  assert.deepEqual(poolOff.nodes, []);
+
+  const regOff = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      body: { machine_id: "modex-machine-id-policy-off-test01" },
+    }),
+    envOff
+  );
+  assert.equal(regOff.status, 503);
+});
+
+test("null, empty, or boolean priority falls back to default order instead of coercing to 0", async () => {
+  resetIsolateCachesForTest();
+  const pool = [
+    {
+      id: "explicit-primary",
+      region: "ap",
+      priority: 5,
+      endpoint: "wss://ctl.p1.modex.page/_modex_tunnel",
+      host_template: "r-{sid}.p1.modex.page",
+      enabled: true,
+    },
+    {
+      id: "null-priority",
+      region: "ap",
+      priority: null,
+      endpoint: "wss://ctl.p2.modex.page/_modex_tunnel",
+      host_template: "r-{sid}.p2.modex.page",
+      enabled: true,
+    },
+    {
+      id: "empty-priority",
+      region: "ap",
+      priority: "   ",
+      endpoint: "wss://ctl.p3.modex.page/_modex_tunnel",
+      host_template: "r-{sid}.p3.modex.page",
+      enabled: true,
+    },
+    {
+      id: "false-priority",
+      region: "ap",
+      priority: false,
+      endpoint: "wss://ctl.p4.modex.page/_modex_tunnel",
+      host_template: "r-{sid}.p4.modex.page",
+      enabled: true,
+    },
+    {
+      id: "zero-priority",
+      region: "ap",
+      priority: 0,
+      endpoint: "wss://ctl.p0.modex.page/_modex_tunnel",
+      host_template: "r-{sid}.p0.modex.page",
+      enabled: true,
+    },
+  ];
+  const env = {
+    BASE_DOMAIN: "modex.page",
+    RELAY_POLICY: "prefer",
+    RELAY_SIGNING_SECRET: "shared-secret-11111111111111111111",
+    RELAY_POOL: JSON.stringify(pool),
+    RELAY_OWNERS: makeMemoryKV(),
+  };
+
+  const res = await (await worker.fetch(makeReq("/api/relay/pool", { continent: "AS" }), env)).json();
+  assert.deepEqual(
+    res.nodes.map((n) => n.id),
+    ["zero-priority", "explicit-primary", "null-priority", "empty-priority", "false-priority"]
+  );
+  assert.equal(res.nodes[0].priority, 0);
+  assert.equal(res.nodes[1].priority, 5);
+  assert.equal(res.nodes[2].priority, 20);
+  assert.equal(res.nodes[3].priority, 30);
+  assert.equal(res.nodes[4].priority, 40);
+});
