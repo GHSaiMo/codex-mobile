@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -289,4 +291,166 @@ func TestHandlerRPCReplayAndStreamSSE(t *testing.T) {
 	if err != nil || !strings.Contains(string(decErr[1:]), `"status":403`) {
 		t.Fatalf("expected encrypted _http_error 403, got err=%v payload=%s", err, string(decErr))
 	}
+}
+
+func TestReplayGuard_BlocksExactTwoWindowBoundaryReplay(t *testing.T) {
+	const window = 5 * time.Minute
+	t0 := time.Unix(1700000000, 250_000)
+	now := t0
+	g := NewReplayGuardWithOptions(window, 16, func() time.Time { return now })
+
+	// Client clock ahead by +window (still valid inside ±window).
+	tsMs := t0.UnixMilli() + window.Milliseconds()
+	if code, _ := g.Check("dev-1", "req-boundary-0001", tsMs); code != "" {
+		t.Fatalf("initial valid request rejected: %s", code)
+	}
+
+	// Replay at exact t0 + 2*window: |nowMs - tsMs| == windowMs is still accepted by the
+	// timestamp check, so the dedup entry MUST still reject the duplicate reqID.
+	now = t0.Add(2 * window)
+	if code, _ := g.Check("dev-1", "req-boundary-0001", tsMs); code != ErrReplayDetected {
+		t.Fatalf("replay at exact t0+2*window got %q, want %q", code, ErrReplayDetected)
+	}
+
+	// Same millisecond with higher sub-millisecond nanoseconds (UnixMilli truncation window).
+	now = t0.Add(2*window + 500*time.Microsecond)
+	if code, _ := g.Check("dev-1", "req-boundary-0001", tsMs); code != ErrReplayDetected {
+		t.Fatalf("replay inside same-ms truncation window got %q, want %q", code, ErrReplayDetected)
+	}
+}
+
+type failingFlushResponseWriter struct {
+	header      http.Header
+	statusCode  int
+	buf         bytes.Buffer
+	flushErr    error
+	failWriteN  int
+	writeCalls  int
+	flushCalls  int
+}
+
+func newFailingFlushResponseWriter(flushErr error, failWriteN int) *failingFlushResponseWriter {
+	return &failingFlushResponseWriter{
+		header:     make(http.Header),
+		flushErr:   flushErr,
+		failWriteN: failWriteN,
+	}
+}
+
+func (w *failingFlushResponseWriter) Header() http.Header { return w.header }
+func (w *failingFlushResponseWriter) WriteHeader(code int) {
+	if w.statusCode == 0 {
+		w.statusCode = code
+	}
+}
+func (w *failingFlushResponseWriter) Write(p []byte) (int, error) {
+	w.writeCalls++
+	if w.writeCalls <= w.failWriteN {
+		return 0, net.ErrClosed
+	}
+	return w.buf.Write(p)
+}
+func (w *failingFlushResponseWriter) Flush() {
+	_ = w.FlushError()
+}
+func (w *failingFlushResponseWriter) FlushError() error {
+	w.flushCalls++
+	return w.flushErr
+}
+
+func makeStreamOpenRequest(t *testing.T, devID string, devKey []byte, tok, reqID string) *http.Request {
+	t.Helper()
+	openBody, _ := json.Marshal(StreamOpenRequest{
+		Thread: "thread-1",
+		Auth:   "Bearer " + tok,
+		TSMs:   time.Now().UnixMilli(),
+		ReqID:  reqID,
+	})
+	openEnc, err := Encrypt(devKey, openBody, FrameAAD(devID, "stream-open"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/e2ee/stream", bytes.NewReader(openEnc))
+	req = req.WithContext(WithRelayTransport(req.Context()))
+	req.Header.Set(HeaderDeviceID, devID)
+	return req
+}
+
+func TestHandleStream_PropagatesFlushErrorAndPreventsFinishCorruptReemit(t *testing.T) {
+	devKey, err := RandomBytes(KeySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		devID = "dev-sse-1"
+		tok   = "tok_123456789012345678901234567890123456789"
+	)
+
+	t.Run("propagates underlying FlushError to inner handler ResponseController", func(t *testing.T) {
+		var encodeErr, flushErr error
+		h := &Handler{
+			StrictReplay:  true,
+			LookupKey:     func(id string) ([]byte, bool) { return devKey, id == devID },
+			ValidateToken: func(raw string) (string, bool) { return devID, raw == tok },
+			InnerHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				encodeErr = json.NewEncoder(w).Encode(map[string]string{"kind": "snapshot"})
+				flushErr = http.NewResponseController(w).Flush()
+			}),
+		}
+
+		fw := newFailingFlushResponseWriter(net.ErrClosed, 0)
+		h.ServeHTTP(fw, makeStreamOpenRequest(t, devID, devKey, tok, "stream-flush-err-1"))
+
+		if !errors.Is(encodeErr, net.ErrClosed) && !errors.Is(flushErr, net.ErrClosed) {
+			t.Fatalf("underlying FlushError was swallowed: encodeErr=%v flushErr=%v (flushCalls=%d)",
+				encodeErr, flushErr, fw.flushCalls)
+		}
+	})
+
+	t.Run("write failure stops finish() from re-emitting stale buffered lines with skipped seq", func(t *testing.T) {
+		var innerWriteErr error
+		h := &Handler{
+			StrictReplay:  true,
+			LookupKey:     func(id string) ([]byte, bool) { return devKey, id == devID },
+			ValidateToken: func(raw string) (string, bool) { return devID, raw == tok },
+			InnerHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, innerWriteErr = io.WriteString(w, "{\"kind\":\"a\"}\n{\"kind\":\"b\"}\n")
+			}),
+		}
+
+		// Fail first underlying Write, succeed if finish() erroneously attempts a second Write.
+		fw := newFailingFlushResponseWriter(nil, 1)
+		h.ServeHTTP(fw, makeStreamOpenRequest(t, devID, devKey, tok, "stream-write-err-1"))
+
+		if !errors.Is(innerWriteErr, net.ErrClosed) {
+			t.Fatalf("expected innerWriteErr=net.ErrClosed, got %v", innerWriteErr)
+		}
+		if fw.buf.Len() != 0 {
+			t.Fatalf("finish() emitted residual/corrupt frame after write failure: %q", fw.buf.String())
+		}
+	})
+
+	t.Run("empty 200 stream still sets SSE response headers", func(t *testing.T) {
+		h := &Handler{
+			StrictReplay:  true,
+			LookupKey:     func(id string) ([]byte, bool) { return devKey, id == devID },
+			ValidateToken: func(raw string) (string, bool) { return devID, raw == tok },
+			InnerHandler:  http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
+		}
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, makeStreamOpenRequest(t, devID, devKey, tok, "stream-empty-200-1"))
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d, want 200", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+			t.Fatalf("empty 200 stream missing text/event-stream Content-Type, got %q", ct)
+		}
+		if caps := rec.Header().Get(HeaderCaps); caps != SupportedCaps {
+			t.Fatalf("empty 200 stream missing %s=%q, got %q", HeaderCaps, SupportedCaps, caps)
+		}
+	})
 }
