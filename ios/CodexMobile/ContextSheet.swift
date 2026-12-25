@@ -19,23 +19,34 @@ struct ContextUsage {
   var fraction: Double { min(1, Double(tokens) / Double(window)) }
   var label: String { fraction > 0 && fraction < 0.01 ? "<1%" : "\(Int(fraction*100))%" }
   var tint: Color { fraction >= 0.95 ? .red : fraction >= 0.75 ? .orange : .green }
+  func ringColor(for scheme: ColorScheme) -> Color {
+    if fraction >= 0.90 {
+      return scheme == .light ? Color(red: 0.78, green: 0.12, blue: 0.12) : .red
+    }
+    if fraction >= 0.70 {
+      return scheme == .light ? Color(red: 0.76, green: 0.38, blue: 0.0) : .orange
+    }
+    return scheme == .light ? Color(red: 0.08, green: 0.52, blue: 0.22) : .green
+  }
 }
 struct ContextMeter: View {
   let usage: ContextUsage
   @Environment(\.colorScheme) private var scheme
   var body: some View {
+    let color = usage.ringColor(for: scheme)
     HStack(spacing: 4) {
       ZStack {
-        Circle().stroke(usage.tint.opacity(0.25), lineWidth: 2)
+        Circle().stroke(color.opacity(scheme == .light ? 0.26 : 0.22), lineWidth: 2)
         Circle().trim(from: 0, to: usage.fraction).stroke(
-          usage.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round)
+          color, style: StrokeStyle(lineWidth: 2, lineCap: .round)
         ).rotationEffect(.degrees(-90))
       }.frame(width: 12, height: 12)
-      Text(usage.label).font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(
-        usage.tint)
+      Text(usage.label).font(.system(size: 10, weight: .bold, design: .monospaced))
+        .monospacedDigit()
+        .foregroundStyle(color)
     }.padding(.horizontal, 6).padding(.vertical, 1.5)
-      .background(usage.tint.opacity(scheme == .light ? 0.14 : 0.12))
-      .overlay(Capsule().stroke(usage.tint.opacity(scheme == .light ? 0.42 : 0.35), lineWidth: 0.6))
+      .background(color.opacity(scheme == .light ? 0.14 : 0.12))
+      .overlay(Capsule().stroke(color.opacity(scheme == .light ? 0.42 : 0.35), lineWidth: 0.6))
       .clipShape(Capsule())
       .accessibilityLabel("上下文占用 \(usage.label)")
   }
@@ -124,15 +135,23 @@ struct ContextSheet: View {
             Text(reason).font(.footnote).foregroundStyle(.secondary)
           }
           if chat.canCompact {
+            let disabled = chat.compactUnavailable != nil
             Button {
               target = chat.current
             } label: {
-              Label("一键压缩", systemImage: "arrow.down.right.and.arrow.up.left").font(
-                .system(size: 13, weight: .semibold)
-              )
-              .frame(maxWidth: .infinity).padding(.vertical, 8)
-            }.buttonStyle(.borderedProminent).tint(.orange).disabled(chat.compactUnavailable != nil)
-              .accessibilityIdentifier("context.compact")
+              Label("一键压缩", systemImage: "arrow.down.right.and.arrow.up.left")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(disabled ? Color.secondary : Color.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(
+                  disabled ? Color(uiColor: .tertiarySystemFill) : Color.orange,
+                  in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .accessibilityIdentifier("context.compact")
           }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
           .onGeometryChange(for: CGFloat.self) {

@@ -76,11 +76,11 @@ struct TurnSpeedMenu: View {
       .padding(.horizontal, 11).frame(height: 32)
       .background(
         selected == nil ? Color(uiColor: .secondarySystemBackground) : Color.indigo.opacity(0.11),
-        in: RoundedRectangle(cornerRadius: 10)
+        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
       )
       .overlay(
-        RoundedRectangle(cornerRadius: 10).stroke(
-          selected == nil ? Color.clear : Color.indigo.opacity(0.25)))
+        RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
+          selected == nil ? Color.secondary.opacity(0.24) : Color.indigo.opacity(0.32), lineWidth: 0.9))
     }
     .disabled(!active)
     .accessibilityIdentifier("chat.speed")

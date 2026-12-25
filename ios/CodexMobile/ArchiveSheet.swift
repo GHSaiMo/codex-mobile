@@ -21,47 +21,71 @@ struct ArchiveSheet: View {
 
   var body: some View {
     NavigationStack {
-      List {
-        if let error = browser.error {
-          VStack(alignment: .leading, spacing: 8) {
-            Text(error).font(.footnote).foregroundStyle(.secondary)
-            Button("刷新列表") { Task { await browser.begin(query, device) } }
-              .disabled(browser.loading || browser.busy)
+      VStack(spacing: 0) {
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass")
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.secondary)
+          TextField("搜索归档会话", text: $search)
+            .font(.system(size: 15))
+            .autocorrectionDisabled()
+            .submitLabel(.search)
+          if !search.isEmpty {
+            Button {
+              search = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.secondary)
+            }.buttonStyle(.plain)
           }
         }
-        ForEach(browser.pages) { chat in
-          row(chat)
-            .modifier(
-              ChatRowManagement(id: chat.id, browser: browser, device: device, refresh: refresh)
-            )
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-              Button("取消归档", systemImage: "tray.and.arrow.up") { browser.organizing = chat }
-                .tint(.indigo)
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        Divider().opacity(0.4)
+
+        List {
+          if let error = browser.error {
+            VStack(alignment: .leading, spacing: 8) {
+              Text(error).font(.footnote).foregroundStyle(.secondary)
+              Button("刷新列表") { Task { await browser.begin(query, device) } }
+                .disabled(browser.loading || browser.busy)
             }
-            .disabled(browser.busy)
+          }
+          ForEach(browser.pages) { chat in
+            row(chat)
+              .modifier(
+                ChatRowManagement(id: chat.id, browser: browser, device: device, refresh: refresh)
+              )
+              .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("取消归档", systemImage: "tray.and.arrow.up") { browser.organizing = chat }
+                  .tint(.indigo)
+              }
+              .disabled(browser.busy)
+          }
+          if browser.loading || browser.busy {
+            ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+          } else if let cursor = browser.cursor, !cursor.isEmpty {
+            Button("加载更多已归档会话") {
+              Task { await browser.fetch(device, query, cursor: cursor) }
+            }.frame(maxWidth: .infinity)
+          }
         }
-        if browser.loading || browser.busy {
-          ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
-        } else if let cursor = browser.cursor, !cursor.isEmpty {
-          Button("加载更多已归档会话") {
-            Task { await browser.fetch(device, query, cursor: cursor) }
-          }.frame(maxWidth: .infinity)
+        .overlay {
+          if browser.pages.isEmpty && !browser.loading && browser.error == nil && browser.cursor == ""
+          {
+            ContentUnavailableView(
+              query.term.isEmpty ? "暂无已归档会话" : "没有匹配的会话",
+              systemImage: query.term.isEmpty ? "archivebox" : "magnifyingglass")
+          }
         }
-      }
-      .overlay {
-        if browser.pages.isEmpty && !browser.loading && browser.error == nil && browser.cursor == ""
-        {
-          ContentUnavailableView(
-            query.term.isEmpty ? "暂无已归档会话" : "没有匹配的会话",
-            systemImage: query.term.isEmpty ? "archivebox" : "magnifyingglass")
-        }
+        .refreshable { await browser.begin(query, device) }
       }
       .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-      .searchable(
-        text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索归档会话"
-      )
       .task(id: query) { await browser.begin(query, device) }
-      .refreshable { await browser.begin(query, device) }
     }
     .interactiveDismissDisabled(browser.busy)
     .modexPage()
@@ -80,7 +104,7 @@ struct ArchiveSheet: View {
           .fontDesign(chat.project.isEmpty ? .default : .monospaced).lineLimit(1)
           if let updated = chat.updated, updated > 0 {
             Text("·")
-            Text(Date(timeIntervalSince1970: Double(updated)), style: .relative).lineLimit(1)
+            Text(CompactRelativeTime.string(for: updated)).monospacedDigit().lineLimit(1)
           }
         }.font(.system(size: 12)).foregroundStyle(.secondary)
       }
@@ -90,8 +114,9 @@ struct ArchiveSheet: View {
         browser.organizing = chat
       } label: {
         Text("取消归档").font(.system(size: 12, weight: .medium))
+          .foregroundStyle(.indigo)
           .padding(.horizontal, 10).padding(.vertical, 5)
-          .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+          .background(Color.indigo.opacity(0.11), in: Capsule())
       }.buttonStyle(.borderless).accessibilityIdentifier("archive.restore")
     }.padding(.vertical, 3)
   }

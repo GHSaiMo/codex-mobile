@@ -71,7 +71,7 @@ func (r speedRules) allowed(tier string) bool {
 }
 func effortName(name string) bool {
 	switch name {
-	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent":
 		return true
 	}
 	return false

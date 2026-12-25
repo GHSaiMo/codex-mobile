@@ -80,6 +80,10 @@ struct NewConversationSheet: View {
           Color(uiColor: .secondarySystemBackground),
           in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
+        .overlay(
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+        )
         .contentShape(Rectangle())
     }.buttonStyle(.plain).disabled(project.unavailable == true)
       .accessibilityIdentifier(independent ? "new.independent" : "new.project")

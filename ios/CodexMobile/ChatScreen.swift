@@ -66,8 +66,20 @@ struct ChatScreen: View {
           if let first { scroll.scrollTo(first, anchor: .top) }
         }
       } label: {
-        if chat.paging { ProgressView() } else { Text("加载更早的消息").font(.footnote) }
+        if chat.paging {
+          ProgressView().controlSize(.small).padding(.vertical, 6)
+        } else {
+          Label("加载更早的消息", systemImage: "clock.arrow.circlepath")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+            .overlay(Capsule().stroke(Color.indigo.opacity(0.22), lineWidth: 0.7))
+        }
       }
+      .buttonStyle(.plain)
+      .padding(.top, 4)
       .disabled(chat.paging).accessibilityIdentifier("chat.earlier")
     }
     if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
@@ -143,7 +155,10 @@ struct ChatScreen: View {
             follow = true
             withAnimation { scroll.scrollTo("bottom", anchor: .bottom) }
           } label: {
-            Image(systemName: "chevron.down.2").frame(width: 42, height: 42)
+            Image(systemName: "chevron.down.2")
+              .font(.system(size: 15, weight: .semibold))
+              .foregroundStyle(.indigo)
+              .frame(width: 42, height: 42)
           }.mgyGlassCapsule().padding(15).accessibilityLabel("跳到最新")
         }
       }
@@ -227,13 +242,24 @@ struct ChatScreen: View {
               }
             }
           } label: {
-            Image(systemName: "sidebar.trailing").foregroundStyle(.primary)
+            HStack(spacing: 4) {
+              if chat.live {
+                Circle()
+                  .fill(Color.green)
+                  .frame(width: 6.5, height: 6.5)
+              }
+              Image(systemName: "sidebar.trailing")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.indigo)
+            }
           } primaryAction: {
             UIApplication.shared.sendAction(
               #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) { overview.toggle() }
-          }.accessibilityLabel(overview ? "收起概览" : "会话概览").accessibilityIdentifier("chat.overview")
+          }
+          .tint(.indigo)
+          .accessibilityLabel(overview ? "收起概览" : "会话概览").accessibilityIdentifier("chat.overview")
         }
         ToolbarItem(placement: .principal) {
           VStack(spacing: 2) {
@@ -266,16 +292,26 @@ struct ChatScreen: View {
                   ContextMeter(usage: u)
                 } else {
                   HStack(spacing: 4) {
-                    Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
-                      .system(size: 7))
+                    if chat.live && chat.streaming && chat.reviews.isEmpty {
+                      ProgressView()
+                        .controlSize(.mini)
+                        .tint(.green)
+                    } else {
+                      Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
+                        .system(size: 6.5))
+                    }
                     Text(
                       chat.denied
                         ? "未授权"
                         : !chat.streaming
                           ? "连接中" : !chat.reviews.isEmpty ? "等待确认" : chat.live ? "运行中" : "已连接")
-                  }.font(.caption2.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 1)
-                    .background(.green.opacity(0.1), in: Capsule()).foregroundStyle(
-                      chat.streaming ? Color.green : .secondary)
+                  }.font(.system(size: 10, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 1.5)
+                    .background(
+                      (chat.reviews.isEmpty ? Color.green : Color.orange).opacity(0.12), in: Capsule()
+                    )
+                    .foregroundStyle(
+                      !chat.streaming
+                        ? Color.secondary : !chat.reviews.isEmpty ? Color.orange : Color.green)
                 }
               }.buttonStyle(.plain).accessibilityIdentifier("context.meter").accessibilityHint(
                 "查看上下文用量与压缩选项")
@@ -536,16 +572,43 @@ struct TurnBlock: View, Equatable {
               Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
           }.buttonStyle(.plain).accessibilityIdentifier("review.changes")
         } else if item.role == "compaction" {
-          HStack(spacing: 8) {
-            Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
-            Label(
-              turn.status == "completed"
-                ? "上下文已压缩" : turn.status == "inProgress" ? "正在压缩上下文" : "上下文压缩未完成",
-              systemImage: "arrow.down.right.and.arrow.up.left"
+          let isActivelyCompacting = turn.status == "inProgress" && turn.items.last?.id == item.id
+          HStack(spacing: 10) {
+            Rectangle()
+              .fill(Color.secondary.opacity(0.24))
+              .frame(maxWidth: .infinity, maxHeight: 0.6)
+            HStack(spacing: 5) {
+              if isActivelyCompacting {
+                ProgressView()
+                  .controlSize(.mini)
+                  .tint(.indigo)
+              } else {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                  .font(.system(size: 10, weight: .semibold))
+              }
+              Text(
+                isActivelyCompacting
+                  ? "正在压缩上下文…"
+                  : (turn.status == "failed" && turn.items.last?.id == item.id)
+                    ? "上下文压缩未完成" : "上下文已压缩"
+              )
+              .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(isActivelyCompacting ? Color.indigo : Color.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+              (isActivelyCompacting ? Color.indigo.opacity(0.08) : Color(uiColor: .secondarySystemBackground)),
+              in: Capsule()
             )
-            .font(.caption.weight(.medium)).foregroundStyle(.secondary).fixedSize()
-            Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
-          }.accessibilityIdentifier("context.item")
+            .fixedSize()
+            Rectangle()
+              .fill(Color.secondary.opacity(0.24))
+              .frame(maxWidth: .infinity, maxHeight: 0.6)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 4)
+          .accessibilityIdentifier("context.item")
         } else if item.role == "activity" {
           ActivityRow(item: item)
         } else {
@@ -567,11 +630,7 @@ struct TurnBlock: View, Equatable {
       }
       if !steps.isEmpty { StepPlanCardView(steps: steps, running: turn.status == "inProgress") }
       if turn.status == "inProgress" {
-        HStack {
-          ProgressView().controlSize(.mini)
-          Text("运行中").font(.caption).accessibilityIdentifier("active." + turn.id)
-          Spacer()
-        }.foregroundStyle(.secondary)
+        ActiveTurnStatusPill(turn: turn)
       } else if turn.status == "interrupted" {
         Label("已中断", systemImage: "stop.circle").font(.caption).foregroundStyle(.secondary).frame(
           maxWidth: .infinity, alignment: .leading)
@@ -593,10 +652,18 @@ struct MessageBubble: View {
   @State private var images: [String: UIImage] = [:]
   var isUser: Bool { item.role == "user" }
   private var showsImages: Bool {
-    canReadDocuments && !streaming && item.role == "assistant" && item.text.contains("![")
+    canReadDocuments && !streaming && item.role == "assistant"
+      && (item.text.contains("![")
+        || (item.text.contains("](")
+          && !DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true)
+            .isEmpty))
+  }
+  private var explicitInlineImagePaths: Set<String> {
+    Set(DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: false).map(\.path))
   }
   var body: some View {
     let palette = bubbleStyle.palette(for: scheme)
+    let inlinePaths = explicitInlineImagePaths
     HStack(alignment: .bottom, spacing: 0) {
       if isUser { Spacer(minLength: 32) }
       Group {
@@ -619,12 +686,13 @@ struct MessageBubble: View {
             if item.role == "assistant" && !streaming {
               ForEach(
                 DocumentReference.links(in: item.text).filter {
-                  !showsImages || images[$0.path] == nil
+                  !(inlinePaths.contains($0.path) && images[$0.path] != nil)
                 }
               ) { ref in
                 ArtifactPreviewCard(
                   reference: ref,
-                  canRead: ref.canPreview(documents: canReadDocuments, workspace: canReadWorkspace)
+                  canRead: ref.canPreview(documents: canReadDocuments, workspace: canReadWorkspace),
+                  thumbnail: ref.isImage ? images[ref.path] : nil
                 ) { read(.link(ref)) }
               }
             }
@@ -671,6 +739,68 @@ struct MessageBubble: View {
   }
 }
 
+private struct ActiveTurnStatusPill: View {
+  let turn: ChatTurn
+
+  private func elapsedText(at now: Date) -> String? {
+    guard turn.startedAt > 0 else { return nil }
+    let secs = max(0, Int(now.timeIntervalSince1970) - turn.startedAt)
+    guard secs >= 2 else { return nil }
+    let h = secs / 3600
+    let m = (secs % 3600) / 60
+    let s = secs % 60
+    if h > 0 { return "\(h)时\(m)分" }
+    if m > 0 { return "\(m)分\(s)秒" }
+    return "\(s)秒"
+  }
+
+  private var phaseLabel: String {
+    guard let last = turn.items.last else { return "处理中" }
+    if last.role == "compaction" { return "正在压缩上下文" }
+    if last.role == "activity" && last.status == "inProgress" {
+      switch last.text {
+      case "运行命令": return "正在运行命令"
+      case "读取文件": return "正在读取文件"
+      case "浏览目录": return "正在浏览目录"
+      case "搜索代码": return "正在搜索代码"
+      case "查看图像": return "正在查看图像"
+      case "生成图像": return "正在生成图像"
+      case "搜索网页": return "正在搜索网页"
+      case "子代理任务": return "子代理运行中"
+      default: return "运行中"
+      }
+    }
+    return "处理中"
+  }
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 1)) { context in
+      HStack(spacing: 7) {
+        ProgressView()
+          .controlSize(.mini)
+          .tint(.indigo)
+        Text(phaseLabel)
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(.primary.opacity(0.85))
+          .accessibilityIdentifier("active." + turn.id)
+        if let elapsed = elapsedText(at: context.date) {
+          Text("·")
+            .foregroundStyle(.tertiary)
+          Text(elapsed)
+            .font(.system(size: 11.5, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+      }
+      .padding(.horizontal, 11)
+      .padding(.vertical, 6)
+      .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+      .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 0.6))
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
 extension ChatItem {
   fileprivate var activityFailed: Bool {
     ["failed", "declined", "denied", "error"].contains(status ?? "")
@@ -679,7 +809,12 @@ extension ChatItem {
     if changes == true { return "doc.text" }
     switch text {
     case "运行命令": return "terminal"
+    case "读取文件": return "doc.text.magnifyingglass"
+    case "浏览目录": return "folder"
+    case "搜索代码": return "magnifyingglass"
+    case "查看图像", "生成图像": return "photo"
     case "搜索网页": return "globe"
+    case "等待": return "clock"
     case "子代理任务": return "person.2"
     default: return "puzzlepiece.extension"
     }
@@ -689,42 +824,132 @@ private struct ActivityRow: View {
   let item: ChatItem
   var body: some View {
     HStack(spacing: 7) {
-      Image(systemName: item.activitySymbol).font(.caption)
-      Text(verbatim: item.text).lineLimit(2)
+      Image(systemName: item.activitySymbol)
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(item.activityFailed ? Color.orange : Color.secondary)
+        .frame(width: 15)
+      Text(verbatim: item.text)
+        .font(.system(size: 12.5))
+        .foregroundStyle(item.activityFailed ? Color.primary : Color.secondary)
+        .lineLimit(2)
       if item.status == "inProgress" {
-        ProgressView().controlSize(.mini)
+        ProgressView().controlSize(.mini).tint(.indigo)
       } else if item.activityFailed {
-        Label(
-          ["declined", "denied"].contains(item.status ?? "") ? "已拒绝" : "失败",
-          systemImage: "exclamationmark.circle"
-        ).foregroundStyle(.orange).fixedSize()
+        HStack(spacing: 3) {
+          Image(systemName: "exclamationmark.circle.fill").font(.system(size: 10.5))
+          Text(["declined", "denied"].contains(item.status ?? "") ? "已拒绝" : "失败")
+            .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(.orange)
+        .padding(.horizontal, 6.5)
+        .padding(.vertical, 2)
+        .background(Color.orange.opacity(0.12), in: Capsule())
+        .fixedSize()
       } else if item.status == "completed" {
-        Image(systemName: "checkmark").font(.caption2).accessibilityLabel("已完成")
+        Image(systemName: "checkmark")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.green.opacity(0.8))
+          .accessibilityLabel("已完成")
       }
       Spacer()
-    }.font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 3)
   }
 }
 private struct ToolSummary: View {
   let items: [ChatItem]
   @State private var expanded = false
+
+  private var summaryTitle: String {
+    var cmd = 0
+    var read = 0
+    var search = 0
+    var image = 0
+    var web = 0
+    var subagent = 0
+    var other = 0
+    for it in items {
+      switch it.text {
+      case "运行命令": cmd += 1
+      case "读取文件", "浏览目录": read += 1
+      case "搜索代码": search += 1
+      case "查看图像", "生成图像": image += 1
+      case "搜索网页": web += 1
+      case "子代理任务": subagent += 1
+      default: other += 1
+      }
+    }
+    var parts: [String] = []
+    if cmd > 0 { parts.append("运行 \(cmd) 条命令") }
+    if read > 0 { parts.append("探索 \(read) 处文件") }
+    if search > 0 { parts.append("检索 \(search) 次") }
+    if image > 0 { parts.append("查看 \(image) 张图像") }
+    if web > 0 { parts.append("搜索网页 \(web) 次") }
+    if subagent > 0 { parts.append("子代理 \(subagent) 次") }
+    if other > 0 { parts.append("\(other) 项工具") }
+    let joined = parts.joined(separator: " · ")
+    let active = items.contains(where: { $0.status == "inProgress" })
+    return active ? "正在\(joined)…" : "已\(joined)"
+  }
+
+  private var leadIcon: String {
+    let unique = Set(items.map(\.activitySymbol))
+    return unique.count == 1 ? (unique.first ?? "wrench.and.screwdriver") : "sparkles"
+  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 9) {
+    let isRunning = items.contains(where: { $0.status == "inProgress" })
+    VStack(alignment: .leading, spacing: 6) {
       Button {
-        withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy(duration: 0.22, extraBounce: 0)) { expanded.toggle() }
       } label: {
-        HStack(spacing: 7) {
-          Image(systemName: "wrench.and.screwdriver").font(.caption)
-          Text("\(items.count) 次工具调用")
-          if items.contains(where: { $0.status == "inProgress" }) {
-            ProgressView().controlSize(.mini)
+        HStack(spacing: 6) {
+          if isRunning {
+            ProgressView().controlSize(.mini).tint(.indigo)
+          } else {
+            Image(systemName: leadIcon)
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(.secondary)
           }
-          Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2)
-          Spacer()
-        }.font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 6)
-          .frame(minHeight: 32).contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityIdentifier("tools.summary")
-      if expanded { ForEach(items) { item in ActivityRow(item: item).padding(.leading, 16) } }
+          Text(summaryTitle)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+          Image(systemName: "chevron.right")
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(.secondary.opacity(0.7))
+            .rotationEffect(.degrees(expanded ? 90 : 0))
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .frame(minHeight: 30)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityIdentifier("tools.summary")
+
+      if expanded {
+        VStack(alignment: .leading, spacing: 2) {
+          ForEach(items) { item in
+            ActivityRow(item: item)
+          }
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 4)
+        .background(
+          Color(uiColor: .secondarySystemBackground).opacity(0.65),
+          in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+        )
+        .padding(.leading, 8)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+      }
     }
   }
 }

@@ -416,9 +416,11 @@ struct ModelSlidePickerOverlay: View {
       ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
         let rowColor = Color.indigo
         let isHovered = state.hoveredRowIndex == index
-        let isCurrentActive = row.variantsTopToBottom.contains(where: {
-          $0.id.caseInsensitiveCompare(state.activeModelID) == .orderedSame
-        })
+        let isCurrentActive =
+          row.variantsTopToBottom.contains(where: {
+            $0.id.caseInsensitiveCompare(state.activeModelID) == .orderedSame
+          })
+          || state.activeModelID.lowercased().hasPrefix(row.id.lowercased() + "\u{1f}")
 
         Button {
           if !row.hasSubmenu, let only = row.variantsTopToBottom.first {
@@ -616,7 +618,7 @@ struct ModelChip: View {
   let fallback: () -> Void
   var body: some View {
     let active = deck.active(chat)
-    let special = ["xhigh", "ultra", "max"].contains(active.effort)
+    let special = ["xhigh", "ultra", "max", "persistent"].contains(active.effort.lowercased())
     let tint = Color.indigo
     Text(verbatim: deck.label(active))
       .font(.system(size: 13, weight: special ? .semibold : .medium)).foregroundColor(tint)
@@ -629,9 +631,14 @@ struct ModelChip: View {
             special
               ? AnyShapeStyle(
                 LinearGradient(
-                  colors: [.indigo, .cyan, .purple, .indigo], startPoint: .topLeading,
+                  colors: [
+                    Color(red: 0.23, green: 0.51, blue: 0.96),
+                    Color(red: 0.02, green: 0.71, blue: 0.83),
+                    Color.indigo,
+                    Color(red: 0.23, green: 0.51, blue: 0.96),
+                  ], startPoint: .topLeading,
                   endPoint: .bottomTrailing)) : AnyShapeStyle(tint.opacity(0.25)),
-            lineWidth: special ? 1.6 : 1)
+            lineWidth: special ? 1.5 : 1)
       }
       .scaleEffect(pressing ? 0.96 : 1).animation(.easeOut(duration: 0.12), value: pressing)
       .contentShape(Rectangle())

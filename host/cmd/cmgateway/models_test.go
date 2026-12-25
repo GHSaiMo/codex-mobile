@@ -27,7 +27,7 @@ func TestCatalogProjection(t *testing.T) {
 			cursors = append(cursors, cursor)
 			switch cursor {
 			case "":
-				return json.Unmarshal([]byte(`{"data":[{"id":"a","model":"primary","displayName":"Model A","isDefault":true,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"high"},{"reasoningEffort":"unknown"}],"serviceTiers":[{"id":"priority","description":"private sentinel"},{"id":"priority"},{"id":"ultrafast"},{"id":"special"}],"inputModalities":["text","image"]},{"model":"secret","hidden":true}],"nextCursor":"next"}`), out)
+				return json.Unmarshal([]byte(`{"data":[{"id":"a","model":"primary","displayName":"Model A","isDefault":true,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"high"},{"reasoningEffort":"persistent"},{"reasoningEffort":"unknown"}],"serviceTiers":[{"id":"priority","description":"private sentinel"},{"id":"priority"},{"id":"ultrafast"},{"id":"special"}],"inputModalities":["text","image"]},{"model":"secret","hidden":true}],"nextCursor":"next"}`), out)
 			case "next":
 				return json.Unmarshal([]byte(`{"data":[{"model":"primary"},{"id":"text","inputModalities":["text"]},{"id":"legacy"}]}`), out)
 			}
@@ -39,7 +39,7 @@ func TestCatalogProjection(t *testing.T) {
 	if err != nil || len(v) != 3 || requirements != 1 || !reflect.DeepEqual(cursors, []string{"", "next"}) {
 		t.Fatalf("rows=%d cursors=%v requirements=%d err=%v", len(v), cursors, requirements, err)
 	}
-	if v[0].ID != "primary" || !v[0].Enabled || v[0].Default != "high" || len(v[0].Options) != 1 || len(v[0].Speeds) != 1 || v[0].Speeds[0] != "priority" || v[0].Images == nil || !*v[0].Images {
+	if v[0].ID != "primary" || !v[0].Enabled || v[0].Default != "high" || !reflect.DeepEqual(v[0].Options, []string{"high", "persistent"}) || len(v[0].Speeds) != 1 || v[0].Speeds[0] != "priority" || v[0].Images == nil || !*v[0].Images {
 		t.Fatal(v[0])
 	}
 	if v[1].Name != "text" || v[1].Images == nil || *v[1].Images || v[2].Images != nil {

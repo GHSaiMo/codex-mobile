@@ -44,14 +44,14 @@ extension Conversation {
     return result
   }
 
-  // Load only the first few explicit local Markdown images. No external
-  // resource loading or unbounded original-size bitmaps in the transcript.
+  // Load only the first few explicit local Markdown images or image links.
+  // No external resource loading or unbounded original-size bitmaps in the transcript.
   func inlineImages(_ item: ChatItem) async -> [String: UIImage] {
-    guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("!["),
+    guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("]("),
       let turn = turns.last(where: { $0.items.contains(item) })
     else { return [:] }
     var images: [String: UIImage] = [:]
-    for ref in DocumentReference.links(in: item.text, imagesOnly: true).prefix(3) {
+    for ref in DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true).prefix(4) {
       guard !Task.isCancelled, !denied, canReadDocuments else { return [:] }
       guard let file = try? await linkedFile(ref, turn: turn.id, item: item.id),
         let bitmap = await Task.detached(operation: {

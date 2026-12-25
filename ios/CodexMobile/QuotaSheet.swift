@@ -82,10 +82,13 @@ struct QuotaSheet: View {
       .toolbar {
         if (!history || !showHistory) && namesAvailable {
           ToolbarItem(placement: .topBarLeading) {
-            Button(
-              hideLabels ? "显示脱敏账号" : "隐藏账号",
-              systemImage: hideLabels ? "eye.slash" : "eye"
-            ) { hideLabels.toggle() }
+            Button {
+              hideLabels.toggle()
+            } label: {
+              Image(systemName: hideLabels ? "eye.slash" : "eye")
+                .foregroundStyle(.indigo)
+            }
+            .accessibilityLabel(hideLabels ? "显示脱敏账号" : "隐藏账号")
             .accessibilityIdentifier("quota.privacy")
           }
         }
@@ -94,9 +97,14 @@ struct QuotaSheet: View {
             if store.loading || loading {
               ProgressView().controlSize(.small).accessibilityLabel("刷新中")
             } else {
-              Button("刷新配额", systemImage: "arrow.clockwise") {
+              Button {
                 Task { await refresh() }
-              }.accessibilityIdentifier("quota.refresh")
+              } label: {
+                Image(systemName: "arrow.clockwise")
+                  .foregroundStyle(.indigo)
+              }
+              .accessibilityLabel("刷新配额")
+              .accessibilityIdentifier("quota.refresh")
             }
           }
         }
@@ -329,33 +337,38 @@ private struct QuotaMetric: View {
     TimelineView(.periodic(from: .now, by: 60)) { context in
       let expired = limit.reset.map { $0 <= context.date } ?? false
       let tint = stale || expired ? Color.secondary : limit.tint
-      VStack(alignment: .leading, spacing: 6) {
+      let pace = (stale || expired) ? nil : limit.pace(at: context.date)
+      VStack(alignment: .leading, spacing: 7) {
         HStack(spacing: 4) {
-          Text("Codex · \(limit.interval)").font(.caption.weight(.medium)).foregroundStyle(
-            .secondary)
+          Text("Codex · \(limit.interval)")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
           Spacer(minLength: 0)
-          Text("\(limit.remaining)%").font(.caption.weight(.bold).monospacedDigit())
+          Text("\(limit.remaining)%")
+            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+            .monospacedDigit()
             .foregroundStyle(tint)
             .accessibilityLabel("剩余 \(limit.remaining)%")
         }
-        ProgressView(value: Double(limit.remaining), total: 100).tint(tint)
-        if let reset = limit.reset {
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) {
-              if expired {
-                Text("重置时间已过")
-              } else {
-                Text(reset, style: .relative)
-                Text("后重置")
-              }
-              Text(reset, format: .dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
-            }
-            Text(reset, format: .dateTime.month().day().hour().minute())
-          }.font(.caption2).foregroundStyle(.secondary)
+        QuotaProgressBar(remainingPercent: limit.remaining, tint: tint, pace: pace, height: 6)
+        if let resetText = expired ? "重置时间已过" : limit.compactResetText(at: context.date, includeClock: true) {
+          Text(resetText)
+            .font(.system(size: 11))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
         }
-      }.padding(10)
-        .background(
-          Color(uiColor: .systemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
+      }
+      .padding(11)
+      .background(
+        Color(uiColor: .systemGroupedBackground),
+        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 11, style: .continuous)
+          .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+      )
     }
   }
 }

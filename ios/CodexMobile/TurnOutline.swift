@@ -65,6 +65,28 @@ struct TurnNavigator: View {
   let current: String?
   let select: (String) -> Void
   @State private var search = ""
+
+  private func cleanPreview(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let plain = MarkdownPlainText.convert(trimmed)
+    var text = plain.isEmpty ? trimmed : plain
+    // Gateway outline summaries flatten newlines, so inline markdown links or
+    // mid-line heading/bold markers may survive block parsing.
+    text = text.replacingOccurrences(
+      of: #"\[([^\]\r\n]+)\]\([^)\r\n]+\)"#, with: "$1", options: .regularExpression)
+    text = text.replacingOccurrences(
+      of: #"(?:^|\s)#{1,6}\s+"#, with: " ", options: .regularExpression)
+    text = text.replacingOccurrences(of: "**", with: "")
+    text = text.replacingOccurrences(of: "__", with: "")
+    return text.components(separatedBy: .newlines)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
+      .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   var body: some View {
     let turns = (chat.earlier ?? []) + chat.turns.map(OutlineRow.init)
     let matches = turns.indices.filter { idx in
@@ -76,46 +98,88 @@ struct TurnNavigator: View {
         }) == true
     }
     NavigationStack {
-      ScrollViewReader { proxy in
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 0) {
-            if !chat.knownTotal {
-              Button("加载更早的消息") { Task { await chat.loadOlder() } }.disabled(chat.paging).padding()
-            }
-            if matches.isEmpty { ContentUnavailableView.search(text: search) }
-            ForEach(matches, id: \.self) { index in
-              let turn = turns[index]
-              Button {
-                select(turn.id)
-              } label: {
-                row(turn, index: index, first: index == matches.first, last: index == matches.last)
-              }.buttonStyle(.plain).id(turn.id).accessibilityIdentifier("outline.\(index+1)")
-            }
-          }.padding(.horizontal, 16).padding(.vertical, 10)
+      VStack(spacing: 0) {
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass")
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.secondary)
+          TextField("搜索问题和回复", text: $search)
+            .font(.system(size: 15))
+            .autocorrectionDisabled()
+            .submitLabel(.search)
+          if !search.isEmpty {
+            Button {
+              search = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.secondary)
+            }.buttonStyle(.plain)
+          }
         }
-        .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        Divider().opacity(0.4)
+
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+              if !chat.knownTotal {
+                Button("加载更早的消息") { Task { await chat.loadOlder() } }
+                  .font(.footnote.weight(.medium))
+                  .foregroundStyle(.indigo)
+                  .disabled(chat.paging)
+                  .padding(.vertical, 8)
+              }
+              if matches.isEmpty { ContentUnavailableView.search(text: search) }
+              ForEach(matches, id: \.self) { index in
+                let turn = turns[index]
+                Button {
+                  select(turn.id)
+                } label: {
+                  row(turn, index: index, first: index == matches.first, last: index == matches.last)
+                }.buttonStyle(.plain).id(turn.id).accessibilityIdentifier("outline.\(index+1)")
+              }
+            }.padding(.horizontal, 16).padding(.vertical, 10)
+          }
+          .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
+        }
       }
       .safeAreaInset(edge: .bottom) {
         HStack {
-          Button("跳到开头", systemImage: "arrow.up.to.line") {
+          Button {
             if let first = turns.first { select(first.id) }
-          }.accessibilityIdentifier("outline.first").disabled(!chat.knownTotal || turns.isEmpty)
+          } label: {
+            Label("跳到开头", systemImage: "arrow.up.to.line")
+          }
+          .foregroundStyle(.indigo)
+          .accessibilityIdentifier("outline.first").disabled(!chat.knownTotal || turns.isEmpty)
           Spacer()
-          Text(search.isEmpty ? "\(turns.count) 轮" : "\(matches.count) 个结果").foregroundStyle(
-            .secondary)
+          Text(search.isEmpty ? "\(turns.count) 轮" : "\(matches.count) 个结果")
+            .font(.footnote.weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
           Spacer()
-          Button("跳到最新", systemImage: "arrow.down.to.line") { select("bottom") }
-            .accessibilityIdentifier("outline.last")
+          Button {
+            select("bottom")
+          } label: {
+            Label("跳到最新", systemImage: "arrow.down.to.line")
+          }
+          .foregroundStyle(.indigo)
+          .accessibilityIdentifier("outline.last")
         }.font(.subheadline.weight(.medium)).padding(.horizontal, 20).padding(.vertical, 12)
           .background(.bar)
       }
       .navigationTitle("对话大纲与步骤导轨").navigationBarTitleDisplayMode(.inline)
-      .searchable(
-        text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索问题和回复")
     }.modexPage()
   }
   private func row(_ turn: OutlineRow, index: Int, first: Bool, last: Bool) -> some View {
     let selected = turn.id == current
+    let promptText = cleanPreview(turn.prompt)
+    let replyText = cleanPreview(turn.reply)
     return HStack(alignment: .top, spacing: 12) {
       VStack(spacing: 0) {
         Rectangle().fill(first ? Color.clear : Color.indigo.opacity(0.22)).frame(
@@ -144,16 +208,25 @@ struct TurnNavigator: View {
             Text("失败").foregroundStyle(.orange)
           }
           if selected { Text("当前位置").foregroundStyle(.indigo) }
-          Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+          Image(systemName: "chevron.right").foregroundStyle(.secondary.opacity(0.6))
         }.font(.caption2)
-        Text(turn.prompt.isEmpty ? "任务" : turn.prompt).font(.subheadline.weight(.medium)).lineLimit(
-          2)
-        if !turn.reply.isEmpty {
-          Text(turn.reply).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        Text(promptText.isEmpty ? "任务" : promptText)
+          .font(.subheadline.weight(.medium))
+          .foregroundStyle(.primary)
+          .lineLimit(2)
+        if !replyText.isEmpty {
+          Text(replyText)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
         }
       }.padding(13).background(
         selected ? Color.indigo.opacity(0.09) : Color(uiColor: .secondarySystemBackground),
-        in: RoundedRectangle(cornerRadius: 14)
+        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .stroke(selected ? Color.indigo.opacity(0.28) : Color.primary.opacity(0.05), lineWidth: 0.6)
       )
       .padding(.vertical, 6)
     }.fixedSize(horizontal: false, vertical: true).contentShape(Rectangle())

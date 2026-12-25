@@ -44,6 +44,7 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		ID, Type, Text, Status, Tool, Server, Name, Query, Phase string
 		Content                                                  json.RawMessage
 		Changes                                                  []json.RawMessage
+		CommandActions                                           []struct{ Type string }
 	}
 	if json.Unmarshal(raw, &it) != nil || it.ID == "" {
 		return entry{}, false
@@ -114,7 +115,13 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		e.Role = "plan"
 		e.Text = it.Text
 	case "commandExecution":
-		e.Text = "运行命令"
+		e.Text = commandActionLabel(it.CommandActions)
+	case "imageView":
+		e.Text = "查看图像"
+	case "imageGeneration":
+		e.Text = "生成图像"
+	case "sleep":
+		e.Text = "等待"
 	case "webSearch":
 		e.Text = "搜索网页"
 	case "fileChange":
@@ -143,6 +150,28 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		return entry{}, false
 	}
 	return e, e.Text != "" || len(e.Images) > 0
+}
+
+func commandActionLabel(actions []struct{ Type string }) string {
+	if len(actions) == 0 {
+		return "运行命令"
+	}
+	first := actions[0].Type
+	for _, act := range actions[1:] {
+		if act.Type != first {
+			return "运行命令"
+		}
+	}
+	switch first {
+	case "read":
+		return "读取文件"
+	case "listFiles":
+		return "浏览目录"
+	case "search":
+		return "搜索代码"
+	default:
+		return "运行命令"
+	}
 }
 func (t rawTurn) view() turn {
 	v := turn{ID: t.ID, Status: t.Status, StartedAt: t.StartedAt, Items: []entry{}}

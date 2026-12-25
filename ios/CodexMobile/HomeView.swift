@@ -163,55 +163,85 @@ struct HomeView: View {
       .refreshable { await reload() }
       .safeAreaInset(edge: .bottom) {
         if snapshot?.accountChanged != true {
-          HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("搜索会话或工作区…", text: $search).focused($focused).submitLabel(.search)
-              .autocorrectionDisabled()
-            if !search.isEmpty {
-              Button {
-                search = ""
+          let hasActiveFilter = project != nil || grouping != .none || (statusBar && filter != .all)
+          GlassEffectContainerCompat(spacing: 10) {
+            HStack(spacing: 10) {
+              Menu {
+                Picker("列表分组", selection: $grouping) {
+                  ForEach(ConversationGrouping.allCases) { option in
+                    Text(option.rawValue).tag(option)
+                  }
+                }.pickerStyle(.menu)
+                Toggle("状态筛选", systemImage: "line.3.horizontal.decrease", isOn: $statusBar)
+                if snapshot?.workspace == true {
+                  Toggle("分支标签", systemImage: "arrow.triangle.branch", isOn: $branchLabels)
+                }
+                Divider()
+                Button("全部对话", systemImage: project == nil ? "checkmark" : "tray.full") {
+                  project = nil
+                  filter = .all
+                }
+                if snapshot?.full == true {
+                  Button(
+                    ungroupedName,
+                    systemImage: project == "" ? "checkmark" : "bubble.left.and.bubble.right"
+                  ) { project = "" }
+                  Button("已归档", systemImage: "archivebox") {
+                    focused = false
+                    showArchive = true
+                  }.accessibilityIdentifier("home.archive")
+                }
+                ForEach(projects) { p in
+                  let number = loaded.lazy.filter { $0.project == p.id }.count
+                  let suffix = !partial ? "  \(number)" : (number == 0 ? "" : "  \(number)+")
+                  Button(p.name + suffix, systemImage: project == p.id ? "checkmark" : "folder") {
+                    project = p.id
+                  }
+                }
+                Divider()
+                Button("刷新", systemImage: "arrow.clockwise") { Task { await reload() } }
               } label: {
-                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                ZStack(alignment: .topTrailing) {
+                  Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(hasActiveFilter ? Color.indigo : Color.primary)
+                  if hasActiveFilter {
+                    Circle()
+                      .fill(Color.indigo)
+                      .frame(width: 7, height: 7)
+                      .offset(x: 4, y: -3)
+                  }
+                }
+                .frame(width: 48, height: 48)
+                .mgyGlassCapsule(interactive: true)
               }
+              .accessibilityLabel("项目筛选").accessibilityIdentifier("home.filter")
+
+              HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                  .font(.system(size: 15, weight: .medium))
+                  .foregroundStyle(.secondary)
+                TextField("搜索会话或工作区…", text: $search)
+                  .focused($focused)
+                  .submitLabel(.search)
+                  .autocorrectionDisabled()
+                if !search.isEmpty {
+                  Button {
+                    search = ""
+                  } label: {
+                    Image(systemName: "xmark.circle.fill")
+                      .foregroundStyle(.secondary)
+                  }
+                }
+              }
+              .padding(.horizontal, 15)
+              .frame(height: 48)
+              .frame(maxWidth: .infinity)
+              .mgyGlassCapsule(interactive: false)
             }
-            Menu {
-              Picker("列表分组", selection: $grouping) {
-                ForEach(ConversationGrouping.allCases) { option in
-                  Text(option.rawValue).tag(option)
-                }
-              }.pickerStyle(.menu)
-              Toggle("状态筛选", systemImage: "line.3.horizontal.decrease", isOn: $statusBar)
-              if snapshot?.workspace == true {
-                Toggle("分支标签", systemImage: "arrow.triangle.branch", isOn: $branchLabels)
-              }
-              Divider()
-              Button("全部对话", systemImage: project == nil ? "checkmark" : "tray.full") {
-                project = nil
-                filter = .all
-              }
-              if snapshot?.full == true {
-                Button(
-                  ungroupedName,
-                  systemImage: project == "" ? "checkmark" : "bubble.left.and.bubble.right"
-                ) { project = "" }
-                Button("已归档", systemImage: "archivebox") {
-                  focused = false
-                  showArchive = true
-                }.accessibilityIdentifier("home.archive")
-              }
-              ForEach(projects) { p in
-                let number = loaded.lazy.filter { $0.project == p.id }.count
-                let suffix = !partial ? "  \(number)" : (number == 0 ? "" : "  \(number)+")
-                Button(p.name + suffix, systemImage: project == p.id ? "checkmark" : "folder") {
-                  project = p.id
-                }
-              }
-              Button("刷新", systemImage: "arrow.clockwise") { Task { await reload() } }
-            } label: {
-              Image(systemName: "line.3.horizontal.decrease.circle").font(.title3)
-            }.accessibilityLabel("项目筛选").accessibilityIdentifier("home.filter")
-          }.padding(.horizontal, 16).frame(height: 49).mgyGlassCapsule(interactive: false)
-            .padding(.horizontal, 28).padding(.vertical, 6)
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 6)
         }
       }
       .overlay(alignment: .bottomTrailing) {
@@ -219,8 +249,11 @@ struct HomeView: View {
           Button {
             withAnimation { reader.scrollTo("end") }
           } label: {
-            Image(systemName: "chevron.down.2").frame(width: 42, height: 42)
-          }.mgyGlassCapsule().padding(.bottom, 66).padding(.trailing, 16).accessibilityLabel("跳到末尾")
+            Image(systemName: "chevron.down.2")
+              .font(.system(size: 15, weight: .semibold))
+              .foregroundStyle(.indigo)
+              .frame(width: 42, height: 42)
+          }.mgyGlassCapsule().padding(.bottom, 68).padding(.trailing, 16).accessibilityLabel("跳到末尾")
         }
       }
     }
@@ -361,16 +394,29 @@ struct HomeView: View {
             focused = false
             showRunning = true
           } label: {
-            HStack(spacing: 7) {
-              Image(systemName: "terminal.fill").foregroundStyle(Color.indigo)
+            HStack(spacing: 8) {
+              ProgressView()
+                .controlSize(.mini)
+                .tint(.green)
               Text((snapshot.cursor ?? "").isEmpty ? "\(count) 个对话运行中" : "最近有 \(count) 个对话运行中")
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.primary)
-              Spacer()
-              Text("查看").foregroundStyle(Color.indigo)
-              Image(systemName: "chevron.right").foregroundStyle(Color.indigo)
-            }.font(.caption.weight(.medium)).padding(.horizontal, 13).frame(height: 32)
-              .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-              .overlay(Capsule().stroke(Color.indigo.opacity(0.3)))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+              Spacer(minLength: 4)
+              HStack(spacing: 3) {
+                Text("查看")
+                  .font(.system(size: 11.5, weight: .semibold))
+                Image(systemName: "chevron.right")
+                  .font(.system(size: 9.5, weight: .bold))
+              }
+              .foregroundStyle(Color.indigo)
+              .fixedSize()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+            .overlay(Capsule().stroke(Color.indigo.opacity(0.28), lineWidth: 0.8))
           }.buttonStyle(.plain).accessibilityIdentifier("home.running")
         }
         if statusBar && !snapshot.chats.isEmpty {
@@ -379,16 +425,70 @@ struct HomeView: View {
             more: partial && project == nil)
         }
         if let project {
-          Button {
-            self.project = nil
-          } label: {
-            Label(
-              (project.isEmpty
-                ? ungroupedName : snapshot.projects.first { $0.id == project }?.name ?? "项目")
-                + " · 清除筛选",
-              systemImage: "xmark.circle.fill"
-            ).font(.footnote)
-          }.frame(maxWidth: .infinity, alignment: .leading)
+          let activeProjectName =
+            project.isEmpty
+            ? ungroupedName : snapshot.projects.first { $0.id == project }?.name ?? "项目"
+          HStack(spacing: 8) {
+            Menu {
+              Button("全部对话", systemImage: "tray.full") {
+                self.project = nil
+                self.filter = .all
+              }
+              Divider()
+              if snapshot.full {
+                Button(
+                  ungroupedName,
+                  systemImage: project.isEmpty ? "checkmark" : "bubble.left.and.bubble.right"
+                ) { self.project = "" }
+              }
+              ForEach(projectOrder.sorted(snapshot.projects, by: \.id)) { p in
+                Button(p.name, systemImage: project == p.id ? "checkmark" : "folder") {
+                  self.project = p.id
+                }
+              }
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: project.isEmpty ? "bubble.left.fill" : "folder.fill")
+                  .font(.system(size: 11.5, weight: .semibold))
+                  .foregroundStyle(.indigo)
+                Text(activeProjectName)
+                  .font(
+                    .system(
+                      size: 12.5, weight: .semibold,
+                      design: project.isEmpty ? .default : .monospaced)
+                  )
+                  .foregroundStyle(.primary)
+                  .lineLimit(1)
+                Image(systemName: "chevron.down")
+                  .font(.system(size: 9.5, weight: .bold))
+                  .foregroundStyle(.secondary)
+              }
+              .padding(.vertical, 2)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .tint(.primary)
+            Spacer(minLength: 4)
+            Text(partial ? "\(matches.count)+ 个会话" : "\(matches.count) 个会话")
+              .font(.system(size: 11.5, weight: .medium))
+              .foregroundStyle(.secondary)
+              .fixedSize()
+            Button {
+              self.project = nil
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 2)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("退出项目筛选")
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 8)
+          .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+          .overlay(Capsule().stroke(Color.indigo.opacity(0.28), lineWidth: 0.8))
         }
 
         if groups.count > 1 {
@@ -548,35 +648,90 @@ struct HomeView: View {
     Button {
       limits = true
     } label: {
-      HStack(spacing: 7) {
-        Image(systemName: "bolt.fill").foregroundStyle(online ? Color.green : Color.orange)
-        if let limit = quotas.current?.firstWindow, online {
-          Text((quotas.current?.planLabel ?? "Codex") + " · " + limit.interval)
-          if quotas.current?.spendLimited == true || quotas.current?.ordinaryAllowed == false {
-            Spacer()
-            Text("用量受限").foregroundStyle(.orange)
-          } else if let reset = limit.reset, reset <= Date() {
-            Spacer()
-            Text("等待更新").foregroundStyle(.secondary)
-          } else {
-            ProgressView(value: Double(limit.remaining), total: 100).tint(limit.tint)
-            Text("\(limit.remaining)%").foregroundStyle(limit.tint).monospacedDigit()
-            if let reset = limit.reset {
-              Text(reset, style: .relative).foregroundStyle(.secondary).lineLimit(1)
+      TimelineView(.periodic(from: .now, by: 60)) { context in
+        HStack(spacing: 6) {
+          let activeLimit = online ? quotas.current?.firstWindow : nil
+          let boltColor: Color =
+            if !online { Color.orange }
+            else if quotas.current?.spendLimited == true || quotas.current?.ordinaryAllowed == false { Color.orange }
+            else if let activeLimit { activeLimit.tint }
+            else { Color.green }
+
+          Image(systemName: "bolt.fill")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(boltColor)
+
+          if let limit = activeLimit {
+            Text((quotas.current?.planLabel ?? "Codex") + " · " + limit.interval)
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+              .layoutPriority(1)
+            if quotas.current?.spendLimited == true || quotas.current?.ordinaryAllowed == false {
+              Spacer(minLength: 4)
+              Text("用量受限")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.orange)
+            } else if let reset = limit.reset, reset <= context.date {
+              Spacer(minLength: 4)
+              Text("等待更新")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            } else {
+              QuotaProgressBar(
+                remainingPercent: limit.remaining,
+                tint: limit.tint,
+                pace: limit.pace(at: context.date),
+                height: 6
+              )
+              Text("\(limit.remaining)%")
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(limit.tint)
+                .lineLimit(1)
+                .layoutPriority(1)
+              if let countdown = limit.compactResetText(at: context.date, includeClock: true) {
+                Text(countdown)
+                  .font(.system(size: 10))
+                  .monospacedDigit()
+                  .foregroundStyle(.secondary)
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.82)
+                  .layoutPriority(0.8)
+              }
             }
+          } else {
+            Text(device.displayName)
+              .font(.system(size: 12, weight: .medium))
+              .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(
+              snapshot?.accountChanged == true
+                ? "授权已暂停" : online ? "已连接共享服务" : (error != nil ? "网关离线" : "等待共享桌面")
+            )
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
           }
-        } else {
-          Text(device.displayName).lineLimit(1)
-          Spacer()
-          Text(
-            snapshot?.accountChanged == true
-              ? "授权已暂停" : online ? "已连接共享服务" : (error != nil ? "网关离线" : "等待共享桌面")
-          ).foregroundStyle(.secondary)
+
+          Circle()
+            .fill(online ? Color.green : Color.orange)
+            .frame(width: 7, height: 7)
+            .padding(3.5)
+            .background((online ? Color.green : Color.orange).opacity(0.18), in: Circle())
         }
-        Circle().fill(online ? Color.green : Color.orange).frame(width: 8, height: 8).padding(3)
-          .background(.secondary.opacity(0.2), in: Circle())
-      }.font(.caption.weight(.medium)).padding(.horizontal, 12).frame(height: 34).background(
-        Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 13))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
+      }
     }.buttonStyle(.plain).accessibilityIdentifier(online ? "host.online" : "host.offline")
   }
 }
@@ -590,73 +745,132 @@ struct ConversationCard: View {
   let open: () -> Void
   let focusProject: (() -> Void)?
   @State private var tagFrame = CGRect.null
+  private var formattedModel: String? {
+    guard let raw = item.model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
+    else { return nil }
+    return ModelChoice.formatModelName(raw)
+  }
   var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      HStack(spacing: 8) {
-        if item.unread == true {
-          Circle().fill(.indigo).frame(width: 7, height: 7).accessibilityLabel("桌面未读")
-        }
-        if branch {
-          Image(systemName: "arrow.triangle.branch").font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.indigo).accessibilityLabel("分叉会话")
-        }
-        if pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.orange) }
-        Text(item.title).font(.body.weight(.semibold)).lineLimit(1).frame(
-          maxWidth: .infinity, alignment: .leading)
-        if let badge = item.badge {
-          let tint = item.category.tint
-          Label(
-            badge,
-            systemImage: item.category == .error
-              ? "exclamationmark.circle"
-              : item.category == .attention ? "hand.raised.fill" : "circle.dotted"
-          )
-          .font(.caption.weight(.semibold)).foregroundStyle(tint)
-          .padding(.horizontal, 9).padding(.vertical, 3).background(
-            tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
-        }
-        if locked {
-          Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      HStack(spacing: 6) {
-        let tag = HStack(spacing: 6) {
-          Image(systemName: item.project.isEmpty ? "bubble.left.and.bubble.right" : "folder")
-          Text(project).fontDesign(item.project.isEmpty ? .default : .monospaced).lineLimit(1)
-        }
-        if focusProject != nil {
-          tag.onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .named(item.id))
-          } action: {
-            tagFrame = $0
+    TimelineView(.periodic(from: .now, by: 60)) { context in
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 7) {
+          if item.unread == true {
+            Circle().fill(.indigo).frame(width: 7, height: 7).accessibilityLabel("桌面未读")
           }
+          if branch {
+            Image(systemName: "arrow.triangle.branch").font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(.indigo).accessibilityLabel("分叉会话")
+          }
+          if pinned { Image(systemName: "pin.fill").font(.system(size: 11)).foregroundStyle(.orange) }
+          Text(item.title)
+            .font(.system(size: 16, weight: .semibold))
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          if let badge = item.badge {
+            let tint = item.category.tint
+            HStack(spacing: 4) {
+              if item.category == .running {
+                ProgressView()
+                  .controlSize(.mini)
+                  .tint(tint)
+              } else {
+                Image(
+                  systemName: item.category == .error
+                    ? "exclamationmark.circle.fill" : "hand.raised.fill"
+                )
+                .font(.system(size: 10, weight: .semibold))
+              }
+              Text(badge)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .fixedSize()
+          }
+          if locked {
+            Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        HStack(spacing: 6) {
+          let tag = HStack(spacing: 5) {
+            Image(systemName: item.project.isEmpty ? "bubble.left.and.bubble.right" : "folder")
+              .font(.system(size: 11.5))
+            Text(project)
+              .font(.system(size: 12.5, design: item.project.isEmpty ? .default : .monospaced))
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+          .layoutPriority(2)
+          if focusProject != nil {
+            tag.onGeometryChange(for: CGRect.self) { proxy in
+              proxy.frame(in: .named(item.id))
+            } action: {
+              tagFrame = $0
+            }
+          } else {
+            tag
+          }
+          if showBranch, let ref = item.branch, !ref.isEmpty {
+            HStack(spacing: 3) {
+              Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5))
+              Text(verbatim: ref)
+                .font(.system(size: 11.5, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            }
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 1.5)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+            .layoutPriority(0.5)
+          }
+          Spacer(minLength: 4)
+          HStack(spacing: 4) {
+            if let model = formattedModel {
+              Text(model)
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(0.6)
+            }
+            if let date = item.updated, date > 0 {
+              if formattedModel != nil {
+                Text("·").font(.system(size: 12))
+              }
+              Text(CompactRelativeTime.string(for: date, now: context.date))
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(2)
+            }
+          }
+        }
+        .foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 12.5)
+      .background(
+        Color(uiColor: .secondarySystemBackground),
+        in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 15, style: .continuous)
+          .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+      )
+      .coordinateSpace(name: item.id)
+      .contentShape(Rectangle())
+      .onTapGesture(coordinateSpace: .local) { location in
+        // Nested gestures expand the small tag's hit target into the title.
+        if let focusProject, !tagFrame.isNull,
+          tagFrame.insetBy(dx: -4, dy: -2).contains(location)
+        {
+          focusProject()
         } else {
-          tag
+          open()
         }
-        if showBranch, let ref = item.branch, !ref.isEmpty {
-          Image(systemName: "arrow.triangle.branch").font(.caption2)
-          Text(verbatim: ref).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
-        }
-        Spacer()
-        if let model = item.model, !model.isEmpty { Text(model + " ·").lineLimit(1) }
-        if let date = item.updated, date > 0 {
-          Text(Date(timeIntervalSince1970: Double(date)), style: .relative).lineLimit(1)
-        }
-      }.foregroundStyle(.secondary).font(.footnote)
-    }.padding(.horizontal, 15).padding(.vertical, 13).background(
-      Color(uiColor: .secondarySystemBackground),
-      in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-    )
-    .coordinateSpace(name: item.id)
-    .contentShape(Rectangle())
-    .onTapGesture(coordinateSpace: .local) { location in
-      // Nested gestures expand the small tag's hit target into the title.
-      if let focusProject, !tagFrame.isNull,
-        tagFrame.insetBy(dx: -4, dy: -2).contains(location)
-      {
-        focusProject()
-      } else {
-        open()
       }
     }
   }

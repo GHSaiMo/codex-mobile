@@ -8,17 +8,60 @@ struct Quotas: Decodable {
     var id: Int { number }
   }
   struct Limit: Decodable {
+    struct PaceInfo {
+      let expectedRemainingPercent: Double
+      let isOverPacing: Bool
+    }
     let usedPercent, windowDurationMins, resetsAt: Int
     var remaining: Int { min(100, max(0, 100 - usedPercent)) }
     var tint: Color { remaining <= 10 ? .red : remaining <= 30 ? .orange : .green }
     var interval: String {
       let minutes = windowDurationMins
       if minutes <= 0 { return "当前周期" }
-      if minutes.isMultiple(of: 1440) { return "\(minutes / 1440) 天" }
-      if minutes.isMultiple(of: 60) { return "\(minutes / 60) 小时" }
-      return "\(minutes) 分钟"
+      if minutes.isMultiple(of: 1440) { return "\(minutes / 1440)天" }
+      if minutes.isMultiple(of: 60) { return "\(minutes / 60)小时" }
+      return "\(minutes)分钟"
     }
     var reset: Date? { resetsAt > 0 ? Date(timeIntervalSince1970: Double(resetsAt)) : nil }
+    func pace(at now: Date) -> PaceInfo? {
+      guard windowDurationMins >= 60, let reset else { return nil }
+      let totalSecs = Double(windowDurationMins) * 60.0
+      let remainingSecs = reset.timeIntervalSince(now)
+      guard remainingSecs > 0, remainingSecs <= totalSecs else { return nil }
+      let expectedRemaining = min(100, max(0, (remainingSecs / totalSecs) * 100.0))
+      return PaceInfo(
+        expectedRemainingPercent: expectedRemaining,
+        isOverPacing: Double(remaining) + 5.0 < expectedRemaining
+      )
+    }
+    private static let clockFormatter: DateFormatter = {
+      let df = DateFormatter()
+      df.locale = Locale(identifier: "en_US_POSIX")
+      df.dateFormat = "MM/dd HH:mm"
+      return df
+    }()
+    func compactResetText(at now: Date, includeClock: Bool = true) -> String? {
+      guard let reset else { return nil }
+      let secs = Int(reset.timeIntervalSince(now))
+      if secs <= 0 { return "等待更新" }
+      let days = secs / 86400
+      let hours = (secs % 86400) / 3600
+      let mins = (secs % 3600) / 60
+      let countdown: String
+      if days > 0 {
+        countdown = hours > 0 ? "\(days)天\(hours)时" : "\(days)天"
+      } else if hours > 0 {
+        countdown = mins > 0 ? "\(hours)时\(mins)分" : "\(hours)小时"
+      } else {
+        countdown = "\(max(1, mins))分钟"
+      }
+      if includeClock {
+        let formatter = Self.clockFormatter
+        formatter.timeZone = .current
+        return "\(countdown) (\(formatter.string(from: reset)))"
+      }
+      return countdown
+    }
   }
   let primary, secondary: Limit?
   let plan: String?
@@ -91,5 +134,60 @@ final class QuotaStore: ObservableObject {
       refreshed = nil
       self.error = "暂时无法读取当前配额，请检查电脑上的 Codex 登录状态。"
     }
+  }
+}
+
+/// Multigravity-aligned 6pt capsule quota bar with optional linear pace needle.
+struct QuotaProgressBar: View {
+  let remainingPercent: Int
+  let tint: Color
+  let pace: Quotas.Limit.PaceInfo?
+  var height: CGFloat = 6
+
+  var body: some View {
+    let clamped = min(100, max(0, Double(remainingPercent)))
+    GeometryReader { geo in
+      ZStack(alignment: .leading) {
+        Capsule()
+          .fill(Color.primary.opacity(0.08))
+        Capsule()
+          .fill(tint)
+          .frame(width: max(0, min(geo.size.width, geo.size.width * CGFloat(clamped / 100.0))))
+        if let pace {
+          let expectedFrac = CGFloat(pace.expectedRemainingPercent / 100.0)
+          let needleOffset = max(0, min(geo.size.width - 1.5, geo.size.width * expectedFrac - 0.75))
+          let needleColor = pace.isOverPacing ? Color.orange : Color.white.opacity(0.92)
+          RoundedRectangle(cornerRadius: 0.75, style: .continuous)
+            .fill(needleColor)
+            .frame(width: 1.5, height: height + 3)
+            .shadow(color: Color.black.opacity(0.35), radius: 1, x: 0, y: 0.5)
+            .offset(x: needleOffset, y: -1.5)
+        }
+      }
+    }
+    .frame(height: height)
+    .frame(minWidth: 28)
+  }
+}
+
+enum CompactRelativeTime {
+  private static let shortDateFormatter: DateFormatter = {
+    let df = DateFormatter()
+    df.locale = Locale(identifier: "en_US_POSIX")
+    df.dateFormat = "MM/dd"
+    return df
+  }()
+
+  static func string(for timestamp: Int, now: Date = Date()) -> String {
+    guard timestamp > 0 else { return "" }
+    let date = Date(timeIntervalSince1970: Double(timestamp))
+    let delta = Int(now.timeIntervalSince(date))
+    if delta < 60 { return "刚刚" }
+    if delta < 3600 { return "\(delta / 60)分钟前" }
+    if delta < 86400 { return "\(delta / 3600)小时前" }
+    if delta < 86400 * 30 { return "\(delta / 86400)天前" }
+    let formatter = shortDateFormatter
+    formatter.timeZone = .current
+    return formatter.string(from: date)
   }
 }

@@ -2,6 +2,97 @@
 // See ../../Multigravity-LICENSE.txt.
 import SwiftUI
 
+@available(iOS 18.0, *)
+private struct InlineCodePillAttribute: TextAttribute {
+  let spanID: Int
+}
+
+/// Renders Multigravity's soft neutral rounded capsules behind inline code spans on iOS 18+.
+@available(iOS 18.0, *)
+private struct InlineCodePillTextRenderer: TextRenderer {
+  let isDark: Bool
+
+  func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+    let fillColor = isDark ? Color.white.opacity(0.11) : Color.primary.opacity(0.068)
+    let borderColor = isDark ? Color.white.opacity(0.09) : Color.primary.opacity(0.075)
+    let hPad: CGFloat = 3.5
+    let wrapContPad: CGFloat = 2.5
+    let maxCornerRadius: CGFloat = 4.8
+
+    var spanLineBounds: [Int: (firstLine: Int, lastLine: Int)] = [:]
+    for (lineIdx, line) in layout.enumerated() {
+      for run in line {
+        if let attr = run[InlineCodePillAttribute.self] {
+          if let existing = spanLineBounds[attr.spanID] {
+            spanLineBounds[attr.spanID] = (
+              min(existing.firstLine, lineIdx),
+              max(existing.lastLine, lineIdx)
+            )
+          } else {
+            spanLineBounds[attr.spanID] = (lineIdx, lineIdx)
+          }
+        }
+      }
+    }
+
+    for (lineIdx, line) in layout.enumerated() {
+      var activeSpanID: Int? = nil
+      var groupMinX: CGFloat = 0
+      var groupMaxX: CGFloat = 0
+      var groupMinY: CGFloat = 0
+      var groupMaxY: CGFloat = 0
+
+      func flushPill() {
+        guard let spanID = activeSpanID else { return }
+        defer { activeSpanID = nil }
+        guard groupMaxX > groupMinX, groupMaxY > groupMinY else { return }
+        let bounds = spanLineBounds[spanID] ?? (lineIdx, lineIdx)
+        let isFirstSeg = (lineIdx == bounds.firstLine)
+        let isLastSeg = (lineIdx == bounds.lastLine)
+        let left = groupMinX - (isFirstSeg ? hPad : wrapContPad)
+        let right = groupMaxX + (isLastSeg ? hPad : wrapContPad)
+        let lineRect = line.typographicBounds.rect
+        let pillTop = max(lineRect.minY - 0.3, groupMinY - 1.2)
+        let pillBottom = min(lineRect.maxY + 0.3, groupMaxY + 1.2)
+        let pillHeight = pillBottom - pillTop
+        guard pillHeight > 1 else { return }
+        let r = min(maxCornerRadius, pillHeight * 0.28)
+        let leftR = isFirstSeg ? r : r * 0.35
+        let rightR = isLastSeg ? r : r * 0.35
+        let rect = CGRect(x: left, y: pillTop, width: right - left, height: pillHeight)
+        let radii = RectangleCornerRadii(
+          topLeading: leftR, bottomLeading: leftR, bottomTrailing: rightR, topTrailing: rightR)
+        let path = UnevenRoundedRectangle(cornerRadii: radii, style: .continuous).path(in: rect)
+        ctx.fill(path, with: .color(fillColor))
+        ctx.stroke(path, with: .color(borderColor), lineWidth: 0.5)
+      }
+
+      for run in line {
+        if let attr = run[InlineCodePillAttribute.self] {
+          let r = run.typographicBounds.rect
+          if activeSpanID == attr.spanID {
+            groupMinX = min(groupMinX, r.minX)
+            groupMaxX = max(groupMaxX, r.maxX)
+            groupMinY = min(groupMinY, r.minY)
+            groupMaxY = max(groupMaxY, r.maxY)
+          } else {
+            flushPill()
+            activeSpanID = attr.spanID
+            groupMinX = r.minX
+            groupMaxX = r.maxX
+            groupMinY = r.minY
+            groupMaxY = r.maxY
+          }
+        } else {
+          flushPill()
+        }
+      }
+      flushPill()
+      ctx.draw(line)
+    }
+  }
+}
+
 struct ChatMarkdown: View {
   let source: String
   let streaming: Bool
@@ -10,6 +101,12 @@ struct ChatMarkdown: View {
   var images: [String: UIImage] = [:]
   @Environment(\.isShareExport) private var exporting
   @Environment(\.colorScheme) private var scheme
+
+  private var inlineCodeColor: Color {
+    scheme == .dark
+      ? Color(red: 0.96, green: 0.66, blue: 0.36)
+      : Color(red: 0.78, green: 0.32, blue: 0.08)
+  }
 
   var body: some View {
     let blocks =
@@ -34,17 +131,35 @@ struct ChatMarkdown: View {
         return .discarded
       })
   }
+  @ViewBuilder
+  private func inlineView(_ raw: String) -> some View {
+    let (richText, hasInlineCode) = buildInlineText(raw)
+    if hasInlineCode, #available(iOS 18.0, *) {
+      richText.textRenderer(InlineCodePillTextRenderer(isDark: scheme == .dark))
+    } else {
+      richText
+    }
+  }
   private func inline(_ raw: String) -> Text {
+    buildInlineText(raw).0
+  }
+  private func buildInlineText(_ raw: String) -> (Text, Bool) {
     let markdown = raw.replacingOccurrences(of: "<br>", with: "\n").replacingOccurrences(
       of: "<br/>", with: "\n")
     var styled =
       (try? AttributedString(
         markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
       ?? AttributedString(raw)
+    var hasCode = false
     for run in styled.runs {
       if run.inlinePresentationIntent?.contains(.code) == true {
+        hasCode = true
         styled[run.range].font = .system(size: 13.5, weight: .medium, design: .monospaced)
-        styled[run.range].backgroundColor = Color.secondary.opacity(0.12)
+        styled[run.range].foregroundColor = inlineCodeColor
+        if #unavailable(iOS 18.0) {
+          styled[run.range].backgroundColor =
+            scheme == .dark ? Color.white.opacity(0.11) : Color.primary.opacity(0.07)
+        }
       }
       if let link = run.link {
         if let reference = DocumentReference(url: link) {
@@ -55,7 +170,64 @@ struct ChatMarkdown: View {
         }
       }
     }
-    return Text(styled)
+    guard hasCode, #available(iOS 18.0, *) else {
+      return (Text(styled), false)
+    }
+    var segments: [Text] = []
+    var spanID = 0
+    var plainStart = styled.startIndex
+    let chars = styled.characters
+
+    func appendSpacer(_ neighbor: Character, isLeading: Bool, into buf: inout AttributedString) {
+      let opening: Set<Character> = Set("([{\"'（【「『《")
+      let closing: Set<Character> = Set(")]}\"',.;:!?）】。，；：！？、」』》")
+      let str: String
+      let scale: CGFloat
+      if neighbor.isWhitespace {
+        str = " "
+        scale = 0.35
+      } else if (isLeading && opening.contains(neighbor)) || (!isLeading && closing.contains(neighbor)) {
+        str = "\u{00A0}"
+        scale = 0.60
+      } else {
+        str = " "
+        scale = 0.68
+      }
+      var s = AttributedString(str)
+      s.font = .system(size: 15.5 * scale, design: .monospaced)
+      buf.append(s)
+    }
+
+    var pendingPlain = AttributedString()
+    for run in styled.runs where run.inlinePresentationIntent?.contains(.code) == true {
+      if plainStart < run.range.lowerBound {
+        pendingPlain.append(AttributedString(styled[plainStart..<run.range.lowerBound]))
+      }
+      if run.range.lowerBound > chars.startIndex {
+        appendSpacer(chars[chars.index(before: run.range.lowerBound)], isLeading: true, into: &pendingPlain)
+      }
+      if !pendingPlain.characters.isEmpty {
+        segments.append(Text(pendingPlain))
+        pendingPlain = AttributedString()
+      }
+      segments.append(
+        Text(AttributedString(styled[run.range]))
+          .customAttribute(InlineCodePillAttribute(spanID: spanID))
+      )
+      spanID += 1
+      if run.range.upperBound < chars.endIndex {
+        appendSpacer(chars[run.range.upperBound], isLeading: false, into: &pendingPlain)
+      }
+      plainStart = run.range.upperBound
+    }
+    if plainStart < styled.endIndex {
+      pendingPlain.append(AttributedString(styled[plainStart..<styled.endIndex]))
+    }
+    if !pendingPlain.characters.isEmpty {
+      segments.append(Text(pendingPlain))
+    }
+    let combined = segments.dropFirst().reduce(segments.first ?? Text("")) { $0 + $1 }
+    return (combined, true)
   }
   @ViewBuilder private func nested(_ text: String) -> some View {
     if depth < 4 {
@@ -63,16 +235,16 @@ struct ChatMarkdown: View {
         source: text, streaming: streaming, openDocument: openDocument, depth: depth + 1,
         images: images)
     } else {
-      inline(text)
+      inlineView(text)
     }
   }
   @ViewBuilder private func render(_ block: MarkdownBlock) -> some View {
     switch block {
     case .heading(_, let level, let text):
-      inline(text).font(.system(size: [1: 20, 2: 18, 3: 16, 4: 15][level] ?? 14, weight: .bold))
+      inlineView(text).font(.system(size: [1: 20, 2: 18, 3: 16, 4: 15][level] ?? 14, weight: .bold))
         .padding(.top, level <= 2 ? 6 : 2).padding(.bottom, 2)
     case .divider: Divider()
-    case .paragraph(_, let text): inline(text).fixedSize(horizontal: false, vertical: true)
+    case .paragraph(_, let text): inlineView(text).fixedSize(horizontal: false, vertical: true)
     case .list(_, let items, let indents):
       VStack(alignment: .leading, spacing: 7) {
         ForEach(Array(items.enumerated()), id: \.offset) { i, line in
@@ -85,11 +257,11 @@ struct ChatMarkdown: View {
               )
               .font(.system(size: 14)).foregroundStyle(mark == "[x] " ? Color.green : .secondary)
               .accessibilityLabel(mark == "[x] " ? "已完成" : mark == "[ ] " ? "待完成" : "进行中")
-              inline(String(line.dropFirst(4)))
+              inlineView(String(line.dropFirst(4)))
             } else {
               Text(indents.indices.contains(i) && indents[i] > 0 ? "◦" : "•").fontWeight(.semibold)
                 .foregroundStyle(.secondary)
-              inline(line)
+              inlineView(line)
             }
           }.padding(.leading, CGFloat(min(5, indents.indices.contains(i) ? indents[i] : 0)) * 10)
         }
@@ -99,7 +271,7 @@ struct ChatMarkdown: View {
         ForEach(Array(items.enumerated()), id: \.offset) { i, line in
           HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(String(start &+ i) + ".").monospacedDigit().foregroundStyle(.secondary)
-            inline(line)
+            inlineView(line)
           }
         }
       }
@@ -120,10 +292,10 @@ struct ChatMarkdown: View {
         type.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     case .blockquote(_, let content):
       nested(content).foregroundStyle(.secondary).padding(.leading, 13)
-        .overlay(alignment: .leading) { Capsule().fill(.secondary.opacity(0.5)).frame(width: 3) }
+        .overlay(alignment: .leading) { Capsule().fill(Color.indigo.opacity(0.55)).frame(width: 3) }
     case .details(_, let summary, let content, let isOpen, _):
       if exporting {
-        inline(summary).bold()
+        inlineView(summary).bold()
         nested(content)
       } else {
         DetailBlock(summary: inline(summary), initial: isOpen) { nested(content) }
@@ -137,7 +309,7 @@ struct ChatMarkdown: View {
             ForEach(0..<count, id: \.self) { col in
               let isHeader = index == 0 && !header.isEmpty
               let alignment = alignments.indices.contains(col) ? alignments[col] : .leading
-              inline(row.indices.contains(col) ? row[col] : "")
+              inlineView(row.indices.contains(col) ? row[col] : "")
                 .font(.system(size: 13, weight: isHeader ? .bold : .regular))
                 .multilineTextAlignment(alignment.textAlignment)
                 .lineSpacing(2.5).padding(.horizontal, 12).padding(.vertical, 8)
@@ -189,7 +361,7 @@ struct ChatMarkdown: View {
     case .carousel(_, let slides):
       ForEach(slides) { slide in
         if exporting {
-          inline(slide.title ?? "内容").bold()
+          inlineView(slide.title ?? "内容").bold()
           nested(slide.content)
         } else {
           DisclosureGroup(slide.title ?? "内容") { nested(slide.content) }
@@ -202,6 +374,7 @@ struct ChatMarkdown: View {
       HStack(spacing: 8) {
         Circle().fill(Color.indigo).frame(width: 7, height: 7)
         Text(lang.isEmpty ? "代码" : lang).font(.system(size: 11, weight: .bold, design: .monospaced))
+          .foregroundStyle(.secondary)
           .lineLimit(1)
         Spacer()
         if !exporting {
@@ -210,14 +383,14 @@ struct ChatMarkdown: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             CopiedHUD.show("已复制代码")
           } label: {
-            Label("复制", systemImage: "doc.on.doc").font(.system(size: 11)).foregroundStyle(
+            Label("复制", systemImage: "doc.on.doc").font(.system(size: 11, weight: .medium)).foregroundStyle(
               .secondary)
           }
           .buttonStyle(.plain).accessibilityLabel("复制代码")
         }
-      }.padding(.horizontal, 12).padding(.vertical, 6).background(
-        Color(uiColor: .tertiarySystemBackground).opacity(0.8))
-      Divider()
+      }.padding(.horizontal, 12).padding(.vertical, 7).background(
+        Color(uiColor: .tertiarySystemBackground).opacity(0.85))
+      Divider().opacity(0.4)
       ExportAwareHorizontalScroll {
         Text(
           CodeSyntaxHighlighter.highlight(
@@ -226,9 +399,11 @@ struct ChatMarkdown: View {
         .font(.system(size: 12.5, design: .monospaced)).fixedSize(horizontal: false, vertical: true)
         .padding(12)
       }
-    }.background(Color(uiColor: .tertiarySystemBackground).opacity(0.5))
-      .clipShape(RoundedRectangle(cornerRadius: 12))
-      .overlay(RoundedRectangle(cornerRadius: 12).stroke(.secondary.opacity(0.2)))
+    }.background(Color(uiColor: .tertiarySystemBackground).opacity(0.55))
+      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .stroke(Color.primary.opacity(scheme == .dark ? 0.12 : 0.08), lineWidth: 0.7))
   }
 }
 

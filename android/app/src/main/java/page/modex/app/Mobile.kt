@@ -52,14 +52,15 @@ data class Choice(val model: String, val effort: String = "") {
 }
 
 fun effortName(value: String) =
-    when (value) {
+    when (value.lowercase()) {
         "" -> "默认"
         "xhigh" -> "XHigh"
+        "persistent" -> "Persistent"
         else -> value.replaceFirstChar { it.uppercase() }
     }
 
 fun Obj.variants(): List<Choice> {
-    val order = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+    val order = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
     return order
         .filter { it in strings("options") }
         .ifEmpty { listOf(str("preferred").takeIf { it in order }.orEmpty()) }

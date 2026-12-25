@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main struct MobileApp: App {
-  var body: some Scene { WindowGroup { MainView().tint(.accentColor) } }
+  var body: some Scene { WindowGroup { MainView().tint(.indigo) } }
 }
 
 struct MainView: View {

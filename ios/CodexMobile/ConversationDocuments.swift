@@ -10,6 +10,7 @@ struct DocumentReference: Identifiable, Hashable {
   var id: String { path + "#" + String(line ?? 0) }
   var title: String { (path as NSString).lastPathComponent }
   var ext: String { (title as NSString).pathExtension.lowercased() }
+  var isImage: Bool { ["jpg", "jpeg", "png"].contains(ext) }
   var binary: Bool { ["pdf", "docx", "pptx", "xlsx", "jpg", "jpeg", "png"].contains(ext) }
   var textDocument: Bool {
     ["md", "mdx", "markdown", "rmd", "rst", "txt", "csv", "tsv", "htm", "html"].contains(ext)
@@ -80,13 +81,13 @@ struct DocumentReference: Identifiable, Hashable {
     }
   }
 
-  static func links(in text: String, imagesOnly: Bool = false) -> [Self] {
+  static func links(in text: String, imagesOnly: Bool = false, includeImageLinks: Bool = false) -> [Self] {
     guard text.contains("](") || text.contains("]["), text.utf8.count <= 128 * 1024,
       let rich = try? AttributedString(markdown: text)
     else { return [] }
     var seen = Set<String>()
     return rich.runs.compactMap { run in
-      guard let url = imagesOnly ? run.imageURL : (run.link ?? run.imageURL),
+      guard let url = (imagesOnly && !includeImageLinks) ? run.imageURL : (run.link ?? run.imageURL),
         let ref = Self(url: url),
         !imagesOnly || ["png", "jpg", "jpeg"].contains(ref.ext),
         seen.insert(ref.id).inserted
@@ -101,37 +102,54 @@ struct DocumentReference: Identifiable, Hashable {
 struct ArtifactPreviewCard: View {
   let reference: DocumentReference
   let canRead: Bool
+  var thumbnail: UIImage? = nil
   let action: () -> Void
   var body: some View {
     Button {
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
       action()
     } label: {
-      VStack(alignment: .leading, spacing: 6) {
-        HStack(spacing: 7) {
-          Image(systemName: reference.icon).font(.system(size: 13.5, weight: .medium))
-            .foregroundStyle(
-              reference.ext == "pdf" ? Color.red : Color.indigo)
-          Text(verbatim: reference.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-            .truncationMode(.middle)
-          Spacer(minLength: 3)
-          Image(systemName: canRead ? "chevron.right" : "lock").font(.caption2).foregroundStyle(
-            .secondary)
+      VStack(alignment: .leading, spacing: 0) {
+        if let thumbnail {
+          Image(uiImage: thumbnail)
+            .resizable()
+            .scaledToFill()
+            .frame(maxWidth: .infinity)
+            .frame(height: 156)
+            .clipped()
+          Divider().opacity(0.3)
         }
-        Text(
-          canRead
-            ? "预览并分享原件"
-            : (reference.binary || reference.textDocument
-              ? "请更新电脑上的 Modex 网关" : "需在电脑上开启项目内容预览")
-        )
-        .font(.system(size: 12.5)).foregroundStyle(.secondary)
-      }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-          Color(uiColor: .tertiarySystemBackground).opacity(0.95),
-          in: RoundedRectangle(cornerRadius: 12)
-        )
-        .overlay(
-          RoundedRectangle(cornerRadius: 12).stroke(Color.secondary.opacity(0.18), lineWidth: 0.8))
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 7) {
+            Image(systemName: reference.icon).font(.system(size: 13.5, weight: .medium))
+              .foregroundStyle(
+                reference.ext == "pdf" ? Color.red : Color.indigo)
+            Text(verbatim: reference.title).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
+              .truncationMode(.middle)
+            Spacer(minLength: 3)
+            Image(systemName: canRead ? "chevron.right" : "lock").font(.caption2).foregroundStyle(
+              .secondary)
+          }
+          Text(
+            canRead
+              ? "预览并分享原件"
+              : (reference.binary || reference.textDocument
+                ? "请更新电脑上的 Modex 网关" : "需在电脑上开启项目内容预览")
+          )
+          .font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        Color(uiColor: .tertiarySystemBackground).opacity(0.95),
+        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+      )
+      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .stroke(Color.primary.opacity(0.08), lineWidth: 0.7))
     }.buttonStyle(.plain).accessibilityIdentifier("document.card")
   }
 }

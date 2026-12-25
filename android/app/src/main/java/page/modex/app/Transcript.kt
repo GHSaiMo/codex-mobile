@@ -107,6 +107,39 @@ fun TurnContent(room: Room, turn: Turn) {
     }
 }
 
+private fun summarizeActivities(entries: List<Obj>): String {
+    var cmd = 0
+    var read = 0
+    var search = 0
+    var image = 0
+    var web = 0
+    var subagent = 0
+    var other = 0
+    for (entry in entries) {
+        when (entry.str("text")) {
+            "运行命令" -> cmd++
+            "读取文件", "浏览目录" -> read++
+            "搜索代码" -> search++
+            "查看图像", "生成图像" -> image++
+            "搜索网页" -> web++
+            "子代理任务" -> subagent++
+            else -> other++
+        }
+    }
+    val parts = buildList {
+        if (cmd > 0) add("运行 $cmd 条命令")
+        if (read > 0) add("探索 $read 处文件")
+        if (search > 0) add("检索 $search 次")
+        if (image > 0) add("查看 $image 张图像")
+        if (web > 0) add("搜索网页 $web 次")
+        if (subagent > 0) add("子代理 $subagent 次")
+        if (other > 0) add("$other 项工具")
+    }
+    val running = entries.any { it.str("status") == "inProgress" }
+    val joined = parts.joinToString(" · ")
+    return if (running) "正在$joined…" else "已$joined"
+}
+
 @Composable
 private fun ActivityRows(room: Room, turn: String, entries: List<Obj>, expand: Boolean) {
     var open by remember(expand) { mutableStateOf(expand) }
@@ -119,7 +152,7 @@ private fun ActivityRows(room: Room, turn: String, entries: List<Obj>, expand: B
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Glyph(RI.Terminal, paint.muted, 16)
-            Label("${entries.size} 次工具调用" + if (changes) " · 有文件改动" else "", 13, paint.sub)
+            Label(summarizeActivities(entries) + if (changes) " · 有文件改动" else "", 13, paint.sub)
             Glyph(RI.ExpandMore, paint.muted, 15)
         }
     } else {

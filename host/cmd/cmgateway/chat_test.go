@@ -330,3 +330,28 @@ func TestHistoryAcrossRPC(t *testing.T) {
 		t.Fatal(h, err)
 	}
 }
+
+func TestDisplayActivitySummaries(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`{"type":"imageView","id":"i1","path":"/private/secret/shot.png"}`, "查看图像"},
+		{`{"type":"imageGeneration","id":"i2","savedPath":"/private/out.png","status":"completed"}`, "生成图像"},
+		{`{"type":"sleep","id":"i3","durationMs":1500}`, "等待"},
+		{`{"type":"commandExecution","id":"c1","command":"cat /private","commandActions":[{"type":"read","path":"/private"}]}`, "读取文件"},
+		{`{"type":"commandExecution","id":"c2","command":"ls /private","commandActions":[{"type":"listFiles","path":"/private"}]}`, "浏览目录"},
+		{`{"type":"commandExecution","id":"c3","command":"rg secret","commandActions":[{"type":"search","query":"secret"}]}`, "搜索代码"},
+		{`{"type":"commandExecution","id":"c4","command":"mix","commandActions":[{"type":"read"},{"type":"search"}]}`, "运行命令"},
+	}
+	for _, tc := range cases {
+		e, ok := display(json.RawMessage(tc.raw), "t1")
+		if !ok || e.Role != "activity" || e.Text != tc.want {
+			t.Fatalf("raw=%s got=(%v,%+v) want=%q", tc.raw, ok, e, tc.want)
+		}
+		out, _ := json.Marshal(e)
+		if strings.Contains(string(out), "private") || strings.Contains(string(out), "secret") {
+			t.Fatalf("leaked private detail: %s", out)
+		}
+	}
+}

@@ -91,7 +91,7 @@ struct ChatComposer: View {
       if expanded {
         header
       } else {
-        if !floating { Divider() }
+        if !floating { Divider().opacity(0.45) }
         if let q = chat.queue, !q.items.isEmpty { QueueCard(chat: chat, queue: q) }
       }
       notices
@@ -146,10 +146,10 @@ struct ChatComposer: View {
           if floating {
             RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.regularMaterial)
               .overlay(
-                RoundedRectangle(cornerRadius: 24).strokeBorder(
+                RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(
                   .secondary.opacity(0.18), lineWidth: 0.8)
               )
-              .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+              .shadow(color: .black.opacity(0.10), radius: 10, y: 3)
           }
         }
         .padding(.horizontal, floating ? 10 : 0)
@@ -158,7 +158,8 @@ struct ChatComposer: View {
         }
       }
     }
-    .padding(.bottom, expanded ? 0 : 6).background(.background)
+    .padding(.bottom, expanded ? 0 : 6)
+    .background(floating && !expanded ? Color.clear : Color(uiColor: .systemBackground))
     .onAppear { if chat.chat.localDraft && autofocus { writing = true } }
     .onChange(of: speedRow?.id) { _, model in
       if chat.nextSpeed?.model != model { chat.nextSpeed = nil }
@@ -434,11 +435,11 @@ struct ChatComposer: View {
               .foregroundStyle(plan ? Color.indigo : Color.primary)
               .background(
                 plan ? Color.indigo.opacity(0.11) : Color(uiColor: .secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 10)
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
               )
               .overlay(
-                RoundedRectangle(cornerRadius: 10).stroke(
-                  plan ? Color.indigo.opacity(0.25) : Color.clear))
+                RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
+                  plan ? Color.indigo.opacity(0.32) : Color.secondary.opacity(0.24), lineWidth: 0.9))
           }.buttonStyle(.plain).disabled(chat.live || chat.busy || !chat.streaming)
             .accessibilityIdentifier("chat.mode").accessibilityHint("轻点切换。发送下一条消息时，同步更改电脑上的会话模式。")
         }
@@ -447,22 +448,34 @@ struct ChatComposer: View {
           Button {
             show("/")
           } label: {
-            Image(systemName: "slash.circle").font(.system(size: 16, weight: .medium))
+            Image(systemName: "slash.circle").font(.system(size: 15.5, weight: .medium))
               .foregroundStyle(.indigo)
               .frame(width: 34, height: 32).background(
-                Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10)
+                Color(uiColor: .secondarySystemBackground),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
               )
-              .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
+              .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  .stroke(Color.secondary.opacity(0.24), lineWidth: 0.9))
           }.buttonStyle(.plain).accessibilityLabel("斜杠命令与技能").accessibilityIdentifier(
             "composer.slash")
         }
         if full && !chat.chat.localDraft {
-          Button("技能") {
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             writing = false
             open(.skills)
-          }.font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
-            .padding(.horizontal, 11).frame(height: 32).background(
-              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+          } label: {
+            Text("技能")
+              .font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+              .padding(.horizontal, 12).frame(height: 32).background(
+                Color(uiColor: .secondarySystemBackground),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  .stroke(Color.secondary.opacity(0.24), lineWidth: 0.9))
+          }.buttonStyle(.plain)
         }
         if chat.canReadChanges || chat.canSearchFiles {
           Button {
@@ -472,17 +485,17 @@ struct ChatComposer: View {
           } label: {
             Text(chat.canReadChanges ? "文件改动" : "搜索文件")
               .font(.system(size: 13, weight: .medium)).foregroundColor(.primary)
-              .padding(.horizontal, 14).frame(height: 32)
+              .padding(.horizontal, 12).frame(height: 32)
               .background(
                 Color(uiColor: .secondarySystemBackground),
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
               )
               .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
-                  Color.secondary.opacity(0.25), lineWidth: 1))
+                  Color.secondary.opacity(0.24), lineWidth: 0.9))
           }.buttonStyle(.plain).accessibilityIdentifier("workspace.open")
         }
-      }.padding(.horizontal, 16).padding(.top, 6)
+      }.padding(.horizontal, floating ? 10 : 16).padding(.top, floating ? 2 : 6)
     }
   }
   @ViewBuilder private var notices: some View {
@@ -563,7 +576,13 @@ struct ChatComposer: View {
           )
           .frame(width: 44, height: 44).background(
             ready && !primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground),
-            in: Circle())
+            in: Circle()
+          )
+          .overlay {
+            if !(ready && !primaryQueue) {
+              Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8)
+            }
+          }
       }.disabled(!ready).accessibilityLabel(chat.live ? "追加到本轮" : "发送").accessibilityIdentifier(
         chat.live ? "chat.steer" : "chat.send")
     }
@@ -573,6 +592,7 @@ struct ChatComposer: View {
       } label: {
         Image(systemName: "stop.fill").foregroundStyle(.red).frame(width: 44, height: 44)
           .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+          .overlay(Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8))
       }.accessibilityLabel("停止").accessibilityIdentifier("chat.stop").disabled(
         !chat.streaming || chat.busy || stopGuard)
     }
