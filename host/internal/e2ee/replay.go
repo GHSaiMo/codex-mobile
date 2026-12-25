@@ -58,7 +58,9 @@ func NewReplayGuardWithOptions(window time.Duration, maxEntries int, nowFunc fun
 	}
 	return &ReplayGuard{
 		window:     window,
-		ttl:        window * 2,
+		// Cover the inclusive ±window acceptance range plus UnixMilli() truncation
+		// so a timestamp accepted at t0+window cannot be replayed at t0+2*window.
+		ttl:        window*2 + time.Second,
 		maxEntries: maxEntries,
 		nowFunc:    nowFunc,
 		order:      list.New(),

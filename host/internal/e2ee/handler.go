@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -861,6 +862,8 @@ type encryptedSSEWriter struct {
 	statusCode  int
 	wroteHeader bool
 	committed   bool
+	failed      bool
+	writeErr    error
 	aead        cipher.AEAD
 	deviceID    string
 	allowFlate  bool
@@ -890,7 +893,30 @@ func (s *encryptedSSEWriter) commitSSEHeaders() {
 	s.w.WriteHeader(http.StatusOK)
 }
 
+func (s *encryptedSSEWriter) fail(err error) error {
+	s.failed = true
+	s.writeErr = err
+	s.lineBuf.Reset()
+	return err
+}
+
+func (s *encryptedSSEWriter) FlushError() error {
+	if s.failed {
+		return s.writeErr
+	}
+	if !s.committed {
+		return nil
+	}
+	if err := http.NewResponseController(s.w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return s.fail(err)
+	}
+	return nil
+}
+
 func (s *encryptedSSEWriter) emitEncryptedFrame(jsonLine []byte) error {
+	if s.failed {
+		return s.writeErr
+	}
 	s.commitSSEHeaders()
 	var payload []byte
 	if s.allowFlate && len(jsonLine) >= compressMinBytes {
@@ -908,20 +934,23 @@ func (s *encryptedSSEWriter) emitEncryptedFrame(jsonLine []byte) error {
 	aad := FrameSeqAAD(s.deviceID, "stream-s2c", s.seq)
 	enc, err := EncryptWithAEAD(s.aead, payload, aad)
 	if err != nil {
+		return s.fail(err)
+	}
+	b64 := base64.RawURLEncoding.EncodeToString(enc)
+	if _, err := io.WriteString(s.w, "data: "+b64+"\n\n"); err != nil {
+		return s.fail(err)
+	}
+	if err := s.FlushError(); err != nil {
 		return err
 	}
 	s.seq++
-	b64 := base64.RawURLEncoding.EncodeToString(enc)
-	if _, err := io.WriteString(s.w, "data: "+b64+"\n\n"); err != nil {
-		return err
-	}
-	if f, ok := s.w.(http.Flusher); ok {
-		f.Flush()
-	}
 	return nil
 }
 
 func (s *encryptedSSEWriter) Write(p []byte) (int, error) {
+	if s.failed {
+		return 0, s.writeErr
+	}
 	if !s.wroteHeader {
 		s.WriteHeader(http.StatusOK)
 	}
@@ -948,14 +977,13 @@ func (s *encryptedSSEWriter) Write(p []byte) (int, error) {
 }
 
 func (s *encryptedSSEWriter) Flush() {
-	if s.committed {
-		if f, ok := s.w.(http.Flusher); ok {
-			f.Flush()
-		}
-	}
+	_ = s.FlushError()
 }
 
 func (s *encryptedSSEWriter) finish() {
+	if s.failed {
+		return
+	}
 	if s.statusCode != http.StatusOK && !s.committed {
 		errEvent, _ := json.Marshal(map[string]any{
 			"kind":   "_http_error",
@@ -966,6 +994,11 @@ func (s *encryptedSSEWriter) finish() {
 	}
 	if rem := bytes.TrimSpace(s.lineBuf.Bytes()); len(rem) > 0 {
 		_ = s.emitEncryptedFrame(rem)
+		return
+	}
+	if !s.committed {
+		s.commitSSEHeaders()
+		_ = s.FlushError()
 	}
 }
 
