@@ -325,7 +325,7 @@ struct WorkspaceFilePreviewSheet: View {
         } catch LinkFailure.offline {
           error = LinkFailure.offline.localizedDescription
         } catch {
-          self.error = "请核对原始回复和文件位置。仅支持当前 Git 工作目录中不超过 128 KiB 的 UTF-8 文档。"
+          self.error = "请核对原始回复和文件位置。仅支持不超过 128 KiB 的 UTF-8 文档。"
         }
         return
       }

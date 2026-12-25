@@ -48,7 +48,9 @@ struct DocumentReference: Identifiable, Hashable {
       else { return nil }
       raw = value
     case nil, "file", "sandbox":
-      guard (c.host ?? "").isEmpty, c.query == nil else { return nil }
+      let host = c.host ?? ""
+      let validHost = host.isEmpty || (c.scheme?.lowercased() == "file" && host.lowercased() == "localhost")
+      guard validHost, c.query == nil else { return nil }
       raw = c.path
     case let drive? where drive.utf8.count == 1:
       // Foundation parses a Windows drive letter as the URL scheme.

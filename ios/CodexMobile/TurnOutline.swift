@@ -1,7 +1,7 @@
 // Adapted from Multigravity's ConversationNavigatorSheet. See ../Multigravity-LICENSE.txt.
 import SwiftUI
 
-struct OutlineRow: Decodable, Identifiable {
+struct OutlineRow: Codable, Identifiable, Equatable {
   let id, status: String
   let startedAt: Int
   let prompt, reply: String
@@ -44,19 +44,14 @@ extension Conversation {
     }
   }
   var knownTotal: Bool { cursor.isEmpty || earlier != nil }
-  var turnCount: Int { (earlier?.count ?? 0) + turns.count }
+  var turnCount: Int { (earlier?.count ?? 0) + transcript.turnIDs.count }
   func turnLabel(at id: String?) -> String {
-    guard knownTotal else { return "最近 \(turns.count) 轮" }
-    let position = id.flatMap { key in turns.firstIndex { $0.id == key } }.map {
+    let ids = transcript.turnIDs
+    guard knownTotal else { return "最近 \(ids.count) 轮" }
+    let position = id.flatMap { key in ids.firstIndex(of: key) }.map {
       $0 + 1 + (earlier?.count ?? 0)
     }
     return "第 \(position ?? turnCount)/\(turnCount) 轮"
-  }
-}
-struct TurnPositions: PreferenceKey {
-  static var defaultValue: [String: CGFloat] { [:] }
-  static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-    value.merge(nextValue(), uniquingKeysWith: { _, new in new })
   }
 }
 

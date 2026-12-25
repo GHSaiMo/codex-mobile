@@ -220,7 +220,9 @@ func hasNonOpaqueAlpha(img image.Image) bool {
 	return false
 }
 
-func safeLocalImageRelative(rel string) bool {
+// safeLocalFileRelative validates a relative path beneath an allowed root for
+// verified links (images and documents) from saved Codex replies.
+func safeLocalFileRelative(rel string) bool {
 	if len(rel) == 0 || len(rel) > 1024 || !filepath.IsLocal(rel) || filepath.ToSlash(filepath.Clean(rel)) != rel {
 		return false
 	}
@@ -237,11 +239,16 @@ func safeLocalImageRelative(rel string) bool {
 				strings.HasPrefix(lower, "id_") || strings.HasPrefix(lower, "auth.") {
 				return false
 			}
+			switch strings.ToLower(filepath.Ext(seg)) {
+			case ".pem", ".p12", ".pfx", ".key", ".env", ".mobileprovision", ".keystore", ".jks":
+				return false
+			}
 			continue
 		}
 		switch lower {
 		case ".ssh", ".gnupg", ".aws", ".azure", ".gcp", ".kube", ".docker", ".password-store",
 			".mgy-secrets", ".codex-mobile", ".git", ".config",
+			"node_modules", "vendor", "private-docs", "private_docs",
 			"keychain", "keychains", "cookies", "secrets", "credentials", "passwords":
 			return false
 		}
@@ -256,6 +263,10 @@ func safeLocalImageRelative(rel string) bool {
 		}
 	}
 	return true
+}
+
+func safeLocalImageRelative(rel string) bool {
+	return safeLocalFileRelative(rel)
 }
 
 func allowedImageRoots(cwd string) []string {
@@ -313,22 +324,35 @@ func normalizeTempPrefix(clean string) string {
 	return clean
 }
 
-// validateVerifiedImagePath normalizes and checks an image path that was already
-// verified against a saved Codex thread item (agentMessage link, imageView path,
-// or imageGeneration savedPath).
-func validateVerifiedImagePath(rawPath, cwd string) (cleanPath, rootDir, relSlash string, err error) {
+// validateVerifiedLocalPath normalizes and checks a local path already verified
+// against a saved Codex thread item, enforcing allowed roots, sensitive-segment
+// screening, and the caller's extension predicate.
+func validateVerifiedLocalPath(rawPath, cwd string, allowExt func(string) bool) (cleanPath, rootDir, relSlash string, err error) {
 	p := strings.TrimSpace(rawPath)
 	if len(p) == 0 || len(p) > 2048 {
 		return "", "", "", errDenied
 	}
-	if strings.HasPrefix(strings.ToLower(p), "file://") || strings.HasPrefix(strings.ToLower(p), "sandbox:") {
+	lower := strings.ToLower(p)
+	if strings.HasPrefix(lower, "file://") || strings.HasPrefix(lower, "sandbox:") {
 		u, parseErr := url.Parse(p)
-		if parseErr != nil || u.Host != "" || u.User != nil || u.RawQuery != "" {
+		if parseErr != nil || u.User != nil || u.RawQuery != "" {
+			return "", "", "", errDenied
+		}
+		if u.Host != "" && !(strings.EqualFold(u.Scheme, "file") && strings.EqualFold(u.Host, "localhost")) {
 			return "", "", "", errDenied
 		}
 		p = fileRef(u.Path)
 	}
-	p = filepath.FromSlash(fileRef(p))
+	p = fileRef(p)
+	if strings.HasPrefix(p, "~/") {
+		home, homeErr := os.UserHomeDir()
+		if homeErr != nil || home == "" {
+			return "", "", "", errDenied
+		}
+		p = filepath.Join(home, filepath.FromSlash(strings.TrimPrefix(p, "~/")))
+	} else {
+		p = filepath.FromSlash(p)
+	}
 	if !filepath.IsAbs(p) {
 		if cwd == "" || !filepath.IsAbs(cwd) {
 			return "", "", "", errDenied
@@ -336,7 +360,7 @@ func validateVerifiedImagePath(rawPath, cwd string) (cleanPath, rootDir, relSlas
 		p = filepath.Join(cwd, p)
 	}
 	clean := filepath.Clean(p)
-	if !validReference(filepath.ToSlash(clean)) || !isImageExt(filepath.Ext(clean)) {
+	if !validReference(filepath.ToSlash(clean)) || !allowExt(filepath.Ext(clean)) {
 		return "", "", "", errDenied
 	}
 	clean = normalizeTempPrefix(clean)
@@ -352,10 +376,17 @@ func validateVerifiedImagePath(rawPath, cwd string) (cleanPath, rootDir, relSlas
 			bestRel = filepath.ToSlash(rel)
 		}
 	}
-	if bestRoot == "" || !safeLocalImageRelative(bestRel) {
+	if bestRoot == "" || !safeLocalFileRelative(bestRel) {
 		return "", "", "", errDenied
 	}
 	return clean, bestRoot, bestRel, nil
+}
+
+// validateVerifiedImagePath normalizes and checks an image path that was already
+// verified against a saved Codex thread item (agentMessage link, imageView path,
+// or imageGeneration savedPath).
+func validateVerifiedImagePath(rawPath, cwd string) (cleanPath, rootDir, relSlash string, err error) {
+	return validateVerifiedLocalPath(rawPath, cwd, isImageExt)
 }
 
 // loadVerifiedLocalImage opens an already-verified local image directly via os.OpenRoot.

@@ -2,8 +2,8 @@ import CryptoKit
 import Foundation
 import Security
 
-struct Snapshot: Codable {
-  struct Project: Codable, Identifiable {
+struct Snapshot: Codable, Equatable {
+  struct Project: Codable, Identifiable, Equatable {
     let id, name: String
     var unavailable: Bool?
   }
@@ -121,6 +121,139 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unche
   }
 }
 
+/// Thread-safe pinned URLSession pool & short-TTL LAN route cache.
+/// Preserves exact leaf-certificate SHA-256 pinning, zero cookies, zero URLCache, and TLS 1.3
+/// while reusing HTTP/2 keep-alive connections across images, history, outline, and state RPCs.
+final class ModexConnectionPool: @unchecked Sendable {
+  static let shared = ModexConnectionPool()
+
+  private struct RouteEntry {
+    let ip: String?  // nil == negative cache (LAN unreachable)
+    let recordedAt: TimeInterval
+  }
+
+  private let lock = NSLock()
+  private var lanSessions: [String: URLSession] = [:]
+  private var probeSessions: [String: URLSession] = [:]
+  private var sharedRelaySession: URLSession?
+  private var lanRoutes: [String: RouteEntry] = [:]
+
+  private static let positiveReadTTL: TimeInterval = 15.0
+  private static let positiveWriteTTL: TimeInterval = 5.0
+  private static let negativeTTL: TimeInterval = 6.0
+
+  private init() {}
+
+  func lanSession(pin: String) -> URLSession {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = lanSessions[pin] { return existing }
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 20
+    config.timeoutIntervalForResource = 25
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.httpMaximumConnectionsPerHost = 6
+    config.tlsMinimumSupportedProtocolVersion = .TLSv13
+    let session = URLSession(configuration: config, delegate: PinnedSession(pin), delegateQueue: nil)
+    lanSessions[pin] = session
+    return session
+  }
+
+  func probeSession(pin: String) -> URLSession {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = probeSessions[pin] { return existing }
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 1.8
+    config.timeoutIntervalForResource = 2.5
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.httpMaximumConnectionsPerHost = 4
+    config.tlsMinimumSupportedProtocolVersion = .TLSv13
+    let session = URLSession(configuration: config, delegate: PinnedSession(pin), delegateQueue: nil)
+    probeSessions[pin] = session
+    return session
+  }
+
+  func relaySession() -> URLSession {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = sharedRelaySession { return existing }
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 25
+    config.timeoutIntervalForResource = 30
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.httpMaximumConnectionsPerHost = 6
+    config.tlsMinimumSupportedProtocolVersion = .TLSv12
+    let session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+    sharedRelaySession = session
+    return session
+  }
+
+  private func routeKey(for host: Host) -> String {
+    host.pin + "|" + String(host.port) + "|" + host.addresses.filter(Host.lan).joined(separator: ",")
+  }
+
+  enum CachedLANLookup {
+    case hit(String)
+    case unreachable
+    case miss
+  }
+
+  func cachedLANRoute(for host: Host, writing: Bool) -> CachedLANLookup {
+    let key = routeKey(for: host)
+    let now = ProcessInfo.processInfo.systemUptime
+    lock.lock()
+    defer { lock.unlock() }
+    guard let entry = lanRoutes[key] else { return .miss }
+    let age = now - entry.recordedAt
+    if let ip = entry.ip {
+      let ttl = writing ? Self.positiveWriteTTL : Self.positiveReadTTL
+      if age <= ttl { return .hit(ip) }
+    } else if age <= Self.negativeTTL {
+      return .unreachable
+    }
+    lanRoutes.removeValue(forKey: key)
+    return .miss
+  }
+
+  func recordLANRoute(for host: Host, ip: String?) {
+    let key = routeKey(for: host)
+    let now = ProcessInfo.processInfo.systemUptime
+    lock.lock()
+    lanRoutes[key] = RouteEntry(ip: ip, recordedAt: now)
+    lock.unlock()
+  }
+
+  func invalidateLANRoute(for host: Host) {
+    let key = routeKey(for: host)
+    lock.lock()
+    lanRoutes.removeValue(forKey: key)
+    lock.unlock()
+  }
+
+  func clearRouteCache() {
+    lock.lock()
+    lanRoutes.removeAll()
+    lock.unlock()
+  }
+
+  func invalidate(pin: String) {
+    lock.lock()
+    let lan = lanSessions.removeValue(forKey: pin)
+    let probe = probeSessions.removeValue(forKey: pin)
+    lanRoutes = lanRoutes.filter { !$0.key.hasPrefix(pin + "|") }
+    lock.unlock()
+    lan?.finishTasksAndInvalidate()
+    probe?.finishTasksAndInvalidate()
+  }
+}
+
 enum API {
   private static func makeLANSession(_ pin: String, requestTimeout: TimeInterval = 20) -> URLSession {
     let config = URLSessionConfiguration.ephemeral
@@ -147,8 +280,7 @@ enum API {
   private static func probeLANAddress(_ mac: Host, timeout: TimeInterval = 1.8) async -> String? {
     let addrs = mac.addresses.filter(Host.lan)
     guard !addrs.isEmpty else { return nil }
-    let session = makeLANSession(mac.pin, requestTimeout: timeout)
-    defer { session.finishTasksAndInvalidate() }
+    let session = ModexConnectionPool.shared.probeSession(pin: mac.pin)
     for ip in addrs {
       guard let url = URL(string: "https://\(ip):\(mac.port)/v1/state") else { continue }
       var req = URLRequest(url: url, timeoutInterval: timeout)
@@ -259,36 +391,50 @@ enum API {
     let hasRelay = current.host.relayURL != nil && current.e2eeKeyData != nil
     let writing = method != "GET"
 
-    // 1. Prefer LAN when addresses are configured.
+    // 1. Prefer LAN when addresses are configured, reusing pinned keep-alive sessions & short-TTL route cache.
     if !current.host.addresses.filter(Host.lan).isEmpty {
       if hasRelay {
-        // Fast probe so being away from home switches to E2EE relay in < 1.8s without ever double-sending a write.
-        if let reachableIP = await probeLANAddress(current.host, timeout: 1.8) {
+        let lanIP: String?
+        switch ModexConnectionPool.shared.cachedLANRoute(for: current.host, writing: writing) {
+        case .hit(let ip):
+          lanIP = ip
+        case .unreachable:
+          lanIP = nil
+        case .miss:
+          let probed = await probeLANAddress(current.host, timeout: 1.8)
+          ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: probed)
+          lanIP = probed
+        }
+        if let reachableIP = lanIP {
           var singleHost = current.host
           singleHost.addresses = [reachableIP]
-          let session = makeLANSession(current.host.pin)
-          defer { session.finishTasksAndInvalidate() }
+          let session = ModexConnectionPool.shared.lanSession(pin: current.host.pin)
           var cloudHdr: String?
           let request = GatewayRequest(
             host: singleHost, path: path, method: method, body: body,
             token: current.token, grantVersion: grantVersion)
-          let (data, ip) = try await request.send { req in
-            let (d, r) = try await session.data(for: req)
-            if let http = r as? HTTPURLResponse,
-              let h = http.value(forHTTPHeaderField: ModexE2EE.cloudURLHeader)
-            {
-              cloudHdr = h
+          do {
+            let (data, ip) = try await request.send { req in
+              let (d, r) = try await session.data(for: req)
+              if let http = r as? HTTPURLResponse,
+                let h = http.value(forHTTPHeaderField: ModexE2EE.cloudURLHeader)
+              {
+                cloudHdr = h
+              }
+              return (d, r)
             }
-            return (d, r)
+            ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: ip)
+            if let cloudHdr {
+              applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
+            }
+            return (data, ip)
+          } catch LinkFailure.offline {
+            // Host left LAN (pre-dispatch connect failure); invalidate route cache and fall through to relay.
+            ModexConnectionPool.shared.invalidateLANRoute(for: current.host)
           }
-          if let cloudHdr {
-            applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
-          }
-          return (data, ip)
         }
       } else {
-        let session = makeLANSession(current.host.pin)
-        defer { session.finishTasksAndInvalidate() }
+        let session = ModexConnectionPool.shared.lanSession(pin: current.host.pin)
         var cloudHdr: String?
         let request = GatewayRequest(
           host: current.host, path: path, method: method, body: body,
@@ -302,6 +448,7 @@ enum API {
           }
           return (d, r)
         }
+        ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: ip)
         if let cloudHdr {
           applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
         }
@@ -324,8 +471,7 @@ enum API {
     body: Data?, grantVersion: String?, writing: Bool,
     allowClockRetry: Bool = true, allowPoolFailover: Bool = true
   ) async throws -> (Data, String) {
-    let session = makeRelaySession()
-    defer { session.finishTasksAndInvalidate() }
+    let session = ModexConnectionPool.shared.relaySession()
 
     let outerReq = try ModexE2EE.shared.buildEncryptedRPCRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key, token: device.token,
@@ -536,21 +682,33 @@ enum API {
 }
 
 extension API {
-  @MainActor static func events(_ device: Device, _ id: String, receive: (ChatEvent) async -> Void)
-    async throws
-  {
+  /// Runs SSE stream reading, E2EE decryption, and JSON decoding off `@MainActor` so rapid
+  /// streaming tokens never block UI rendering or touch handling on the main thread.
+  nonisolated static func events(
+    _ device: Device, _ id: String, receive: @escaping @Sendable (ChatEvent) async -> Void
+  ) async throws {
     let current = ModexE2EE.shared.latestDevice(device)
     let hasRelay = current.host.relayURL != nil && current.e2eeKeyData != nil
     let endpoint = path("events", ["thread": id])
     let mac = current.host
     var lanAddresses = mac.addresses.filter(Host.lan)
     if !lanAddresses.isEmpty && hasRelay {
-      if let reachable = await probeLANAddress(mac, timeout: 1.8) {
-        lanAddresses = [reachable]
-      } else {
+      switch ModexConnectionPool.shared.cachedLANRoute(for: mac, writing: false) {
+      case .hit(let ip):
+        lanAddresses = [ip]
+      case .unreachable:
         lanAddresses = []
+      case .miss:
+        if let reachable = await probeLANAddress(mac, timeout: 1.8) {
+          ModexConnectionPool.shared.recordLANRoute(for: mac, ip: reachable)
+          lanAddresses = [reachable]
+        } else {
+          ModexConnectionPool.shared.recordLANRoute(for: mac, ip: nil)
+          lanAddresses = []
+        }
       }
     }
+    let decoder = JSONDecoder()
     for address in lanAddresses {
       try Task.checkCancellation()
       let config = URLSessionConfiguration.ephemeral
@@ -575,12 +733,17 @@ extension API {
         case 403: throw LinkFailure.denied
         default: throw LinkFailure.rejected
         }
+        ModexConnectionPool.shared.recordLANRoute(for: mac, ip: address)
         for try await line in bytes.lines {
           try Task.checkCancellation()
-          await receive(try JSONDecoder().decode(ChatEvent.self, from: Data(line.utf8)))
+          let event = try decoder.decode(ChatEvent.self, from: Data(line.utf8))
+          await receive(event)
         }
         return
-      } catch is URLError { continue }
+      } catch is URLError {
+        ModexConnectionPool.shared.invalidateLANRoute(for: mac)
+        continue
+      }
     }
 
     guard let relayURL = current.host.relayURL, let key = current.e2eeKeyData else {
@@ -591,9 +754,10 @@ extension API {
       allowClockRetry: true, allowFailover: true, receive: receive)
   }
 
-  @MainActor private static func relayEvents(
+  nonisolated private static func relayEvents(
     device: Device, relayURL: String, key: Data, threadID: String,
-    allowClockRetry: Bool, allowFailover: Bool, receive: (ChatEvent) async -> Void
+    allowClockRetry: Bool, allowFailover: Bool,
+    receive: @escaping @Sendable (ChatEvent) async -> Void
   ) async throws {
     try Task.checkCancellation()
     let session = makeRelaySession(requestTimeout: 30, resourceTimeout: 300)
@@ -665,6 +829,7 @@ extension API {
       let status: Int?
     }
 
+    let decoder = JSONDecoder()
     var seq: UInt64 = 0
     for try await line in bytes.lines {
       try Task.checkCancellation()
@@ -674,7 +839,7 @@ extension API {
       let payload = try ModexE2EE.decryptStreamEventLine(
         b64Frame: b64, deviceID: device.id, key: key, seq: seq)
       seq += 1
-      if let errFrame = try? JSONDecoder().decode(InnerStreamError.self, from: payload),
+      if let errFrame = try? decoder.decode(InnerStreamError.self, from: payload),
         errFrame.kind == "_http_error"
       {
         switch errFrame.status {
@@ -683,7 +848,8 @@ extension API {
         default: throw LinkFailure.rejected
         }
       }
-      await receive(try JSONDecoder().decode(ChatEvent.self, from: payload))
+      let event = try decoder.decode(ChatEvent.self, from: payload)
+      await receive(event)
     }
   }
 }

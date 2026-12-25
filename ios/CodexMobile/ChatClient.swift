@@ -1,3 +1,5 @@
+import Observation
+import QuartzCore
 import SwiftUI
 
 struct ChatItem: Codable, Identifiable, Equatable {
@@ -17,12 +19,12 @@ struct ChatPage: Decodable {
   let turns: [ChatTurn]
   let cursor: String
 }
-struct ChatSettings: Decodable, Equatable {
+struct ChatSettings: Codable, Equatable {
   let mode, model, effort: String
   var speed: String?
 }
 struct ModeChange: Encodable { let from, to: String }
-struct ChatEvent: Decodable {
+struct ChatEvent: Decodable, @unchecked Sendable {
   let textStart: Bool?
   let settings: ChatSettings?
   let canSwitchMode, canFork, isFork: Bool?
@@ -103,15 +105,173 @@ extension API {
     return result
   }
 }
+/// Isolated high-frequency transcript model so streaming text updates only invalidate
+/// the message list (never `ChatComposer` or unrelated controls), and typing in `draft`
+/// never invalidates the message list.
+@Observable
+@MainActor
+final class TranscriptState {
+  var turns: [ChatTurn] = [] {
+    didSet {
+      let nextLive = turns.last?.status == "inProgress"
+      if isLive != nextLive { isLive = nextLive }
+      let nextCurrent = turns.last?.id ?? ""
+      if currentTurnID != nextCurrent { currentTurnID = nextCurrent }
+      let nextIDs = turns.map(\.id)
+      if turnIDs != nextIDs { turnIDs = nextIDs }
+    }
+  }
+  var steps: [String: [PlanStep]] = [:]
+  var revision: Int = 0
+  private(set) var isLive: Bool = false
+  private(set) var currentTurnID: String = ""
+  private(set) var turnIDs: [String] = []
+}
+
+/// Frame-fenced VSync coalescer adapted from Multigravity's `StreamDisplayLinkFence`.
+/// Accumulates rapid streaming `delta` tokens and applies them at most once per 50ms (~20Hz)
+/// aligned to CoreAnimation VSync, while flushing immediately ahead of structural/urgent events.
+@MainActor
+final class StreamEventCoalescer {
+  private final class WeakProxy: NSObject {
+    weak var owner: StreamEventCoalescer?
+    init(_ owner: StreamEventCoalescer) { self.owner = owner }
+    @objc func handleVSync(_ link: CADisplayLink) {
+      if let owner {
+        MainActor.assumeIsolated { owner.onVSync(link) }
+      } else {
+        link.invalidate()
+      }
+    }
+  }
+
+  private struct PendingDelta {
+    let turnId: String
+    let itemId: String
+    let role: String
+    var text: String
+    var status: String?
+    var changes: Bool?
+    var images: [ChatImageRef]?
+  }
+
+  private var displayLink: CADisplayLink?
+  private var isFrameLocked = false
+  private var lastApplyAt: CFTimeInterval = 0
+  private var pendingDeltas: [PendingDelta] = []
+  private var pendingDeltaIndex: [String: Int] = [:]
+  private let coalesceInterval: CFTimeInterval = 0.05
+
+  var onApplyDeltas: (([(turnId: String, item: ChatItem)]) -> Void)?
+
+  deinit {
+    displayLink?.invalidate()
+  }
+
+  func enqueueDelta(turnId: String, item: ChatItem) {
+    let key = turnId + "\u{0}" + item.id
+    if let idx = pendingDeltaIndex[key] {
+      pendingDeltas[idx].text += item.text
+      if let s = item.status { pendingDeltas[idx].status = s }
+      if let c = item.changes { pendingDeltas[idx].changes = c }
+      if let imgs = item.images { pendingDeltas[idx].images = imgs }
+    } else {
+      pendingDeltaIndex[key] = pendingDeltas.count
+      pendingDeltas.append(
+        PendingDelta(
+          turnId: turnId, itemId: item.id, role: item.role, text: item.text,
+          status: item.status, changes: item.changes, images: item.images))
+    }
+
+    let now = CACurrentMediaTime()
+    if !isFrameLocked && (now - lastApplyAt) >= coalesceInterval {
+      flushLocked(now: now)
+      return
+    }
+    ensureDisplayLink()
+  }
+
+  func flushImmediately() {
+    guard !pendingDeltas.isEmpty else { return }
+    flushLocked(now: CACurrentMediaTime())
+  }
+
+  func reset() {
+    displayLink?.invalidate()
+    displayLink = nil
+    isFrameLocked = false
+    pendingDeltas.removeAll(keepingCapacity: false)
+    pendingDeltaIndex.removeAll(keepingCapacity: false)
+  }
+
+  private func flushLocked(now: CFTimeInterval) {
+    guard !pendingDeltas.isEmpty else { return }
+    let batch = pendingDeltas.map { d in
+      (
+        turnId: d.turnId,
+        item: ChatItem(
+          id: d.itemId, role: d.role, text: d.text, status: d.status,
+          changes: d.changes, images: d.images)
+      )
+    }
+    pendingDeltas.removeAll(keepingCapacity: true)
+    pendingDeltaIndex.removeAll(keepingCapacity: true)
+    isFrameLocked = true
+    lastApplyAt = now
+    ensureDisplayLink()
+    onApplyDeltas?(batch)
+  }
+
+  private func ensureDisplayLink() {
+    guard displayLink == nil else { return }
+    let proxy = WeakProxy(self)
+    let link = CADisplayLink(target: proxy, selector: #selector(WeakProxy.handleVSync(_:)))
+    link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 60, preferred: 60)
+    link.add(to: .main, forMode: .common)
+    displayLink = link
+  }
+
+  private func onVSync(_ link: CADisplayLink) {
+    isFrameLocked = false
+    guard !pendingDeltas.isEmpty else {
+      link.invalidate()
+      if displayLink === link { displayLink = nil }
+      return
+    }
+    let now = CACurrentMediaTime()
+    if (now - lastApplyAt) >= coalesceInterval {
+      flushLocked(now: now)
+    }
+  }
+}
+
+private final class WeakConversationBox: @unchecked Sendable {
+  weak var value: Conversation?
+  init(_ value: Conversation) { self.value = value }
+}
+
 @MainActor
 final class Conversation: ObservableObject {
-  @Published var turns: [ChatTurn] = []
+  let transcript = TranscriptState()
+  var turns: [ChatTurn] {
+    get { transcript.turns }
+    set { transcript.turns = newValue }
+  }
+  var steps: [String: [PlanStep]] {
+    get { transcript.steps }
+    set { transcript.steps = newValue }
+  }
+  var revision: Int {
+    get { transcript.revision }
+    set { transcript.revision = newValue }
+  }
   @Published var draft = ""
   var draftDefault: ModelChoice?
   var onCreated: ((Snapshot.Chat) -> Void)?
   @Published var quotes: [QuotedText] = []
   @Published var error: String?
   @Published var streaming = false
+  @Published var isShowingCached = false
   @Published var denied = false
   @Published var busy = false
   @Published var paging = false
@@ -131,7 +291,6 @@ final class Conversation: ObservableObject {
   @Published var canSwitchMode = false
   @Published var proposedMode: String?
   @Published var nextSpeed: TurnSpeed?
-  @Published var steps: [String: [PlanStep]] = [:]
   var effectiveMode: String { proposedMode ?? settings?.mode ?? "" }
   var modelLabel: String {
     if !model.isEmpty { return effort.isEmpty ? model : model + " · " + effort }
@@ -151,7 +310,7 @@ final class Conversation: ObservableObject {
       model = ""
       effort = ""
     }
-    settings = s
+    if settings != s { settings = s }
   }
   @Published var model = "" {
     didSet { if !model.isEmpty && nextSpeed?.model != model { nextSpeed = nil } }
@@ -163,14 +322,63 @@ final class Conversation: ObservableObject {
   @Published var queue: PendingQueue?
   @Published var queueRevision = 0
   @Published var detailsRevision = 0
-  @Published var revision = 0
   let device: Device
   let chat: Snapshot.Chat
-  var live: Bool { turns.last?.status == "inProgress" }
-  var current: String { turns.last?.id ?? "" }
+  var live: Bool { transcript.isLive }
+  var current: String { transcript.currentTurnID }
+  private let streamCoalescer = StreamEventCoalescer()
+
   init(_ device: Device, _ chat: Snapshot.Chat) {
     self.device = device
     self.chat = chat
+    streamCoalescer.onApplyDeltas = { [weak self] batch in
+      self?.applyCoalescedDeltas(batch)
+    }
+    // Instant O(1) L1 memory hydration for zero-blank entry (mirroring Multigravity CacheManager).
+    if !chat.localDraft,
+      let cached = ModexSessionCache.shared.loadMemory(deviceID: device.id, threadID: chat.id),
+      !cached.turns.isEmpty
+    {
+      hydrateFromCache(cached)
+    }
+  }
+
+  private func hydrateFromCache(_ cached: CachedModexSession) {
+    guard turns.isEmpty else { return }
+    turns = cached.turns
+    cursor = cached.cursor
+    earlier = cached.earlier
+    settings = cached.settings
+    canReadWorkspace = cached.canReadWorkspace
+    canReadDocuments = cached.canReadDocuments
+    canSearchFiles = cached.canSearchFiles
+    canReadChanges = cached.canReadChanges
+    canFork = cached.canFork
+    canSwitchMode = cached.canSwitchMode
+    canCompact = cached.canCompact
+    isShowingCached = true
+    revision += 1
+  }
+
+  private func persistSessionSnapshot() {
+    guard !chat.localDraft, !denied, !turns.isEmpty else { return }
+    let snapshot = CachedModexSession(
+      deviceID: device.id,
+      threadID: chat.id,
+      turns: turns,
+      cursor: cursor,
+      earlier: earlier,
+      settings: settings,
+      canReadWorkspace: canReadWorkspace,
+      canReadDocuments: canReadDocuments,
+      canSearchFiles: canSearchFiles,
+      canReadChanges: canReadChanges,
+      canFork: canFork,
+      canSwitchMode: canSwitchMode,
+      canCompact: canCompact,
+      savedAt: Date()
+    )
+    ModexSessionCache.shared.save(snapshot, isStreaming: live)
   }
 
   func loadOlder() async {
@@ -188,42 +396,96 @@ final class Conversation: ObservableObject {
       }
       cursor = page.cursor
       if cursor.isEmpty { earlier = nil }
+      persistSessionSnapshot()
     } catch { self.error = error.localizedDescription }
   }
   func apply(_ page: ChatPage) {
+    let nextTurns: [ChatTurn]
+    var nextCursor = cursor
+    var resetEarlier = false
     if let first = page.turns.first, let offset = turns.firstIndex(where: { $0.id == first.id }),
       offset > 0
     {
-      turns = Array(turns.prefix(offset)) + page.turns
+      nextTurns = Array(turns.prefix(offset)) + page.turns
     } else {
-      if turns.first?.id != page.turns.first?.id || page.cursor.isEmpty { earlier = nil }
-      turns = page.turns
-      cursor = page.cursor
+      if turns.first?.id != page.turns.first?.id || page.cursor.isEmpty { resetEarlier = true }
+      nextTurns = page.turns
+      nextCursor = page.cursor
     }
-    revision += 1
+    if resetEarlier && earlier != nil { earlier = nil }
+    if cursor != nextCursor { cursor = nextCursor }
+    if turns != nextTurns {
+      turns = nextTurns
+      revision += 1
+    }
+    persistSessionSnapshot()
   }
+
+  private func applyCoalescedDeltas(_ batch: [(turnId: String, item: ChatItem)]) {
+    guard !batch.isEmpty, !denied else { return }
+    var mutated = false
+    var updated = turns
+    for entry in batch {
+      let tid = entry.turnId
+      let item = entry.item
+      if !updated.contains(where: { $0.id == tid }) {
+        updated.append(
+          ChatTurn(
+            id: tid, status: "inProgress", startedAt: Int(Date().timeIntervalSince1970), items: []))
+      }
+      guard let turnIdx = updated.lastIndex(where: { $0.id == tid }) else { continue }
+      if let itemIdx = updated[turnIdx].items.firstIndex(where: { $0.id == item.id }) {
+        updated[turnIdx].items[itemIdx].text += item.text
+      } else {
+        updated[turnIdx].items.append(item)
+      }
+      mutated = true
+    }
+    if mutated {
+      turns = updated
+      revision += 1
+      persistSessionSnapshot()
+    }
+  }
+
   func receive(_ event: ChatEvent) {
+    if event.kind == "delta" {
+      guard let tid = event.turnId, let item = event.item else { return }
+      streamCoalescer.enqueueDelta(turnId: tid, item: item)
+      return
+    }
+    // Preserve exact event ordering before applying any non-delta event.
+    streamCoalescer.flushImmediately()
+
     switch event.kind {
     case "snapshot":
       if let history = event.history {
         if history.turns.last?.id != turns.last?.id || history.turns.last?.status == "inProgress" {
           nextSpeed = nil
         }
-        reviews = []
-        awaiting = []
-        canCompact = event.canCompact == true
-        canReadWorkspace = event.canReadWorkspace == true
-        canReadDocuments = event.canReadDocuments == true
-        canSearchFiles = event.canSearchFiles == true
-        canReadChanges = event.canReadChanges == true
-        canFork = event.canFork == true
+        if !reviews.isEmpty { reviews = [] }
+        if !awaiting.isEmpty { awaiting = [] }
+        let nextCompact = event.canCompact == true
+        if canCompact != nextCompact { canCompact = nextCompact }
+        let nextWorkspace = event.canReadWorkspace == true
+        if canReadWorkspace != nextWorkspace { canReadWorkspace = nextWorkspace }
+        let nextDocs = event.canReadDocuments == true
+        if canReadDocuments != nextDocs { canReadDocuments = nextDocs }
+        let nextSearch = event.canSearchFiles == true
+        if canSearchFiles != nextSearch { canSearchFiles = nextSearch }
+        let nextChanges = event.canReadChanges == true
+        if canReadChanges != nextChanges { canReadChanges = nextChanges }
+        let nextFork = event.canFork == true
+        if canFork != nextFork { canFork = nextFork }
         if event.isFork == true { BranchHints.record(device, chat.id) }
-        canSwitchMode = event.canSwitchMode == true
+        let nextSwitch = event.canSwitchMode == true
+        if canSwitchMode != nextSwitch { canSwitchMode = nextSwitch }
         updateSettings(event.settings)
-        steps = [:]
+        if !steps.isEmpty { steps = [:] }
         apply(history)
-        streaming = true
-        denied = false
+        if !streaming { streaming = true }
+        if isShowingCached { isShowingCached = false }
+        if denied { denied = false }
         queueRevision += 1
         detailsRevision += 1
       }
@@ -232,8 +494,10 @@ final class Conversation: ObservableObject {
       updateSettings(event.settings)
     case "plan":
       if let id = event.turnId, id == current, let items = event.steps {
-        steps[id] = items
-        revision += 1
+        if steps[id] != items {
+          steps[id] = items
+          revision += 1
+        }
       }
     case "review":
       guard let r = event.review, live, r.turn == current else { return }
@@ -253,19 +517,25 @@ final class Conversation: ObservableObject {
       }
       if let index = turns.firstIndex(where: { $0.id == t.id }) {
         // Notifications may contain only the final answer or the latest tool call.
-        turns[index].status = t.status
+        var copy = turns[index]
+        copy.status = t.status
         for item in t.items {
-          if let position = turns[index].items.firstIndex(where: { $0.id == item.id }) {
-            turns[index].items[position] = item
+          if let position = copy.items.firstIndex(where: { $0.id == item.id }) {
+            copy.items[position] = item
           } else {
-            turns[index].items.append(item)
+            copy.items.append(item)
           }
+        }
+        if turns[index] != copy {
+          turns[index] = copy
+          revision += 1
         }
       } else {
         turns.append(t)
+        revision += 1
       }
-      revision += 1
-    case "textStart", "item", "delta":
+      persistSessionSnapshot()
+    case "textStart", "item":
       guard let tid = event.turnId, let item = event.item else { return }
       if event.kind == "textStart" || event.textStart == true {
         // A restarted reply belongs after the new steering message. Never
@@ -289,26 +559,29 @@ final class Conversation: ObservableObject {
       }
       guard let turn = turns.lastIndex(where: { $0.id == tid }) else { return }
       if let index = turns[turn].items.firstIndex(where: { $0.id == item.id }) {
-        if event.kind == "delta" {
-          turns[turn].items[index].text += item.text
-        } else {
+        if turns[turn].items[index] != item {
           turns[turn].items[index] = item
+          revision += 1
         }
       } else {
         turns[turn].items.append(item)
+        revision += 1
       }
-      revision += 1
+      persistSessionSnapshot()
     case "queue": queueRevision += 1
     case "goal": detailsRevision += 1
     case "usage":
       if event.turnId == nil || event.turnId == current {
-        usage = ContextUsage(event)
+        let next = ContextUsage(event)
+        if usage != next { usage = next }
       }
     default: break
     }
   }
   private var reconciliation: Task<Void, Never>?
   private var subscriptionID = UUID()
+  private var isCurrentChecker: (() -> Bool)?
+  private var streamRetry = 0
 
   // Merge completed turns in one read after a burst. Keep the event reader
   // free to receive new text, requests or a desktop interruption meanwhile.
@@ -328,42 +601,76 @@ final class Conversation: ObservableObject {
         turns[i] = settled
         changed = true
       }
-      if changed { revision += 1 }
+      if changed {
+        revision += 1
+        persistSessionSnapshot()
+      }
     }
   }
   private func disconnected() {
+    streamCoalescer.reset()
     reconciliation?.cancel()
     reconciliation = nil
-    streaming = false
+    if streaming { streaming = false }
     usage = nil
     canCompact = false
-    reviews = []
-    awaiting = []
+    if !reviews.isEmpty { reviews = [] }
+    if !awaiting.isEmpty { awaiting = [] }
   }
-  func subscribe(while isCurrent: () -> Bool) async {
+  private func handleStreamEvent(_ event: ChatEvent, serial: UUID) {
+    guard serial == subscriptionID, !Task.isCancelled, isCurrentChecker?() == true else {
+      return
+    }
+    receive(event)
+    if event.kind == "snapshot" {
+      streamRetry = 0
+      if error != nil { error = nil }
+    }
+    if let finished = event.turn, finished.status != "inProgress" {
+      scheduleHistoryRefresh()
+    }
+  }
+  func subscribe(while isCurrent: @escaping () -> Bool) async {
     guard isCurrent(), !Task.isCancelled else { return }
     let serial = UUID()
     subscriptionID = serial
+    isCurrentChecker = isCurrent
+    streamRetry = 0
     disconnected()
-    defer { if serial == subscriptionID { disconnected() } }
-    var retry = 0
+    defer {
+      if serial == subscriptionID {
+        isCurrentChecker = nil
+        disconnected()
+      }
+    }
+
+    // Warm from L2 disk cache off-main-thread while SSE establishes if L1 memory missed.
+    if !chat.localDraft && turns.isEmpty {
+      let devID = device.id
+      let tid = chat.id
+      Task { @MainActor [weak self] in
+        guard let self, self.turns.isEmpty, !self.denied else { return }
+        if let disk = await ModexSessionCache.shared.loadAsync(deviceID: devID, threadID: tid),
+          self.turns.isEmpty, !self.denied, !self.streaming, serial == self.subscriptionID
+        {
+          self.hydrateFromCache(disk)
+        }
+      }
+    }
+
+    let weakBox = WeakConversationBox(self)
     while !Task.isCancelled && serial == subscriptionID && isCurrent() {
       do {
         try await API.events(device, chat.id) { event in
-          guard serial == subscriptionID, !Task.isCancelled, isCurrent() else { return }
-          self.receive(event)
-          if event.kind == "snapshot" {
-            retry = 0
-            self.error = nil
-          }
-          if let finished = event.turn, finished.status != "inProgress" {
-            scheduleHistoryRefresh()
+          await MainActor.run {
+            weakBox.value?.handleStreamEvent(event, serial: serial)
           }
         }
       } catch let e as LinkFailure where e == .denied || e == .revoked {
         guard serial == subscriptionID else { return }
         self.error = e.localizedDescription
         denied = true
+        isShowingCached = false
         steps = [:]
         settings = nil
         proposedMode = nil
@@ -383,6 +690,11 @@ final class Conversation: ObservableObject {
         draft = ""
         quotes = []
         photos = []
+        ModexSessionCache.shared.clearThread(deviceID: device.id, threadID: chat.id)
+        if e == .revoked {
+          ModexSessionCache.shared.clear(deviceID: device.id)
+          ModexMediaDiskCache.shared.clear(deviceID: device.id)
+        }
         return
       } catch {
         if Task.isCancelled || serial != subscriptionID { return }
@@ -390,8 +702,8 @@ final class Conversation: ObservableObject {
       }
       guard serial == subscriptionID else { return }
       disconnected()
-      retry = min(retry + 1, 5)
-      try? await Task.sleep(for: .seconds(retry))
+      streamRetry = min(streamRetry + 1, 5)
+      try? await Task.sleep(for: .seconds(streamRetry))
     }
   }
   func submit(_ kind: String, expected: String) async {

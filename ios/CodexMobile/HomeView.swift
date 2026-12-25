@@ -158,6 +158,15 @@ struct HomeView: View {
       .onAppear {
         branches = BranchHints.list(device)
         projectOrder = .load(device)
+        if let chats = snapshot?.chats, !chats.isEmpty {
+          ModexSessionCache.shared.prewarmSessions(
+            deviceID: device.id, threadIDs: Array(chats.prefix(6).map(\.id)))
+        }
+      }
+      .onChange(of: snapshot?.chats.prefix(6).map(\.id) ?? []) { _, topIDs in
+        if !topIDs.isEmpty {
+          ModexSessionCache.shared.prewarmSessions(deviceID: device.id, threadIDs: topIDs)
+        }
       }
       .onChange(of: projectOrder) { _, order in order.save(device) }
       .refreshable { await reload() }

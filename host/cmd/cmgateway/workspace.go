@@ -143,19 +143,26 @@ func sourceText(root *os.Root, path string) ([]byte, bool) {
 	return indexedText(root, path)
 }
 
-func indexedText(root *os.Root, path string) ([]byte, bool) {
-	data, ok := indexedData(root, path, 128<<10)
-	if !ok || !utf8.Valid(data) || bytes.Count(data, []byte{'\n'})+bytes.Count(data, []byte{'\r'})-bytes.Count(data, []byte("\r\n")) > 3000 {
-		return nil, false
+func validTextDocumentBytes(data []byte) bool {
+	if len(data) > 128<<10 || !utf8.Valid(data) || bytes.Count(data, []byte{'\n'})+bytes.Count(data, []byte{'\r'})-bytes.Count(data, []byte("\r\n")) > 3000 {
+		return false
 	}
 	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 		if len(line) > 8192 {
-			return nil, false
+			return false
 		}
 	}
 	if bytes.IndexFunc(data, func(r rune) bool {
 		return unicode.In(r, unicode.Bidi_Control) || (unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n')
 	}) >= 0 {
+		return false
+	}
+	return true
+}
+
+func indexedText(root *os.Root, path string) ([]byte, bool) {
+	data, ok := indexedData(root, path, 128<<10)
+	if !ok || !validTextDocumentBytes(data) {
 		return nil, false
 	}
 	return data, true
@@ -303,21 +310,27 @@ func (g *gateway) workspaceRead(ctx context.Context, c *rpc, thread string, q ur
 		}
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		var dir string
-		var before os.FileInfo
-		// Verified image links read directly through Codex App Server RPC
-		// (fs/getMetadata + fs/readFile) without touching workspace Git/TCC.
-		if !isImageExt(filepath.Ext(q.Get("q"))) {
-			if d, dirErr := c.workspaceRoot(thread); dirErr == nil {
-				if st, err := os.Lstat(d); err == nil && st.IsDir() {
-					dir = d
-					before = st
-				}
-			}
+		// Verified document & image links read directly through Codex App Server RPC
+		// (fs/getMetadata + fs/readFile) first, avoiding LaunchAgent TCC hangs on ~/Documents.
+		// Only fall back to Git workspace indexing if the RPC path fails.
+		result, _, err := c.readDocumentScoped(ctx, thread, "", q)
+		if err == nil {
+			return result, nil
 		}
-		result, usedWorkspace, err := c.readDocumentScoped(ctx, thread, dir, q)
-		if err != nil {
+		if err == errInput {
 			return nil, err
+		}
+		dir, dirErr := c.workspaceRoot(thread)
+		if dirErr != nil {
+			return nil, err
+		}
+		before, statErr := os.Lstat(dir)
+		if statErr != nil || !before.IsDir() {
+			return nil, err
+		}
+		result, usedWorkspace, fallbackErr := c.readDocumentScoped(ctx, thread, dir, q)
+		if fallbackErr != nil {
+			return nil, fallbackErr
 		}
 		if usedWorkspace {
 			current, err := c.workspaceRoot(thread)

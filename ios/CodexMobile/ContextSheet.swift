@@ -1,7 +1,7 @@
 // Context ring and usage card adapted from Multigravity. See ../Multigravity-LICENSE.txt.
 import SwiftUI
 
-struct ContextUsage {
+struct ContextUsage: Equatable {
   let tokens, window: Int
   let input, cached, output, reasoning, total: Int?
   init?(_ event: ChatEvent) {

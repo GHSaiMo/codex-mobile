@@ -165,6 +165,22 @@ enum ModexImageLoader {
     source: GalleryImageSource,
     tier: Tier
   ) async throws -> (data: Data, name: String) {
+    let key = cacheKey(device: device, threadId: threadId, source: source, tier: tier)
+    let devID = device.id
+    let fallbackDefaultName = source.defaultFilename
+    if let diskData = await Task.detached(priority: .userInitiated, operation: {
+      ModexMediaDiskCache.shared.readDataSync(deviceID: devID, cacheKey: key)
+    }).value {
+      let inferredName: String
+      if case .document(let ref, _, _) = source {
+        inferredName = ref.title
+      } else {
+        inferredName = diskData.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "Modex.png" : fallbackDefaultName
+      }
+      return (diskData, inferredName)
+    }
+
+    let fetched: (data: Data, name: String)
     switch source {
     case .chatImage(let ref):
       var args = [
@@ -180,7 +196,7 @@ enum ModexImageLoader {
         throw LinkFailure.changed
       }
       let fallbackName = reply.image.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "Modex.png" : "Modex.jpg"
-      return (reply.image, reply.name ?? fallbackName)
+      fetched = (reply.image, reply.name ?? fallbackName)
 
     case .document(let ref, let turnId, let itemId):
       var args = [
@@ -195,8 +211,10 @@ enum ModexImageLoader {
       guard file.name == ref.title, !file.data.isEmpty, file.data.count <= 10 << 20 else {
         throw LinkFailure.changed
       }
-      return (file.data, file.name)
+      fetched = (file.data, file.name)
     }
+    ModexMediaDiskCache.shared.store(fetched.data, deviceID: devID, cacheKey: key)
+    return fetched
   }
 
   static func loadImage(
@@ -215,18 +233,52 @@ enum ModexImageLoader {
     {
       return higher
     }
-    let (data, _) = try await fetchBytes(device: device, threadId: threadId, source: source, tier: tier)
-    try Task.checkCancellation()
+    let key = cacheKey(device: device, threadId: threadId, source: source, tier: tier)
+    let devID = device.id
+    let fullKey = cacheKey(device: device, threadId: threadId, source: source, tier: .full)
+    let previewKey = cacheKey(device: device, threadId: threadId, source: source, tier: .preview)
     let maxPx = tier.maxPixelSize
-    let decoded = await Task.detached(priority: .userInitiated) {
-      ModexImageCache.downsampleSync(data: data, maxPixelSize: maxPx)
-    }.value
-    guard let decoded else {
-      throw LinkFailure.rejected
+
+    return try await ModexImageRequestCoalescer.shared.load(key: key) {
+      if let cached = ModexImageCache.shared.image(forKey: key) {
+        return cached
+      }
+      // Check L2 persistent disk cache off-main-thread before touching the network.
+      let diskData: Data? = await Task.detached(priority: .userInitiated) {
+        if let exact = ModexMediaDiskCache.shared.readDataSync(deviceID: devID, cacheKey: key) {
+          return exact
+        }
+        if tier != .full {
+          if let full = ModexMediaDiskCache.shared.readDataSync(deviceID: devID, cacheKey: fullKey) {
+            return full
+          }
+          if tier == .thumb,
+            let preview = ModexMediaDiskCache.shared.readDataSync(deviceID: devID, cacheKey: previewKey)
+          {
+            return preview
+          }
+        }
+        return nil
+      }.value
+
+      let bytes: Data
+      if let diskData {
+        bytes = diskData
+      } else {
+        let (fetched, _) = try await fetchBytes(
+          device: device, threadId: threadId, source: source, tier: tier)
+        bytes = fetched
+      }
+      try Task.checkCancellation()
+      let decoded = await Task.detached(priority: .userInitiated) {
+        ModexImageCache.downsampleSync(data: bytes, maxPixelSize: maxPx)
+      }.value
+      guard let decoded else {
+        throw LinkFailure.rejected
+      }
+      ModexImageCache.shared.insert(decoded, forKey: key)
+      return decoded
     }
-    ModexImageCache.shared.insert(
-      decoded, forKey: cacheKey(device: device, threadId: threadId, source: source, tier: tier))
-    return decoded
   }
 }
 

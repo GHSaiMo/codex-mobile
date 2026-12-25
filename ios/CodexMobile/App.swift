@@ -126,11 +126,15 @@ struct MainView: View {
         Task { @MainActor in persistRelayUpdate(updated) }
       }
       guard phase == .active else { return }
+      ModexConnectionPool.shared.clearRouteCache()
       if catalog == nil { catalog = try? Keychain.read() }
       guard peer != nil else { return }
       while !Task.isCancelled {
         await refresh()
-        try? await Task.sleep(for: .seconds(6))
+        // Slow down home-list background polling while actively inside a chat so
+        // root snapshot updates don't compete with chat scrolling or streaming.
+        let interval: Int = path.isEmpty ? 6 : 20
+        try? await Task.sleep(for: .seconds(interval))
       }
     }
     .sheet(isPresented: $settings, onDismiss: finishHostSheet) {
@@ -266,6 +270,12 @@ struct MainView: View {
   @MainActor private func remove(_ device: Device, notify: Bool) {
     guard var next = catalog, next.devices.contains(where: { $0.id == device.id }) else { return }
     ModexE2EE.shared.forgetDevice(device.id)
+    ModexConnectionPool.shared.invalidate(pin: device.host.pin)
+    ModexSessionCache.shared.clear(deviceID: device.id)
+    ModexMediaDiskCache.shared.clear(deviceID: device.id)
+    ModexImageCache.shared.clearAll()
+    DocumentLinkCache.shared.clearAll()
+    InlineMarkdownCache.shared.clearAll()
     next.remove(device.id)
     do {
       try replace(next)
@@ -334,7 +344,11 @@ struct MainView: View {
     settings = false
     accessEpoch += 1
     MarkdownBlockCache.shared.clearAll()
+    InlineMarkdownCache.shared.clearAll()
     CodeSyntaxHighlighter.clearCache()
+    ModexImageCache.shared.clearAll()
+    DocumentLinkCache.shared.clearAll()
+    ModexSessionCache.shared.clearMemoryOnly()
   }
   @MainActor private func refresh() async {
     guard let device = peer else { return }
@@ -372,8 +386,12 @@ struct MainView: View {
       } else if let old = snapshot?.scope, !old.isEmpty, old != next.scope && next.scope != "*" {
         clearPrivateViews()
       }
-      snapshot = next
-      message = nil
+      if snapshot != next {
+        snapshot = next
+      }
+      if message != nil {
+        message = nil
+      }
 
     } catch {
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }

@@ -224,6 +224,7 @@ final class ChatBrowser: ObservableObject {
       if kind == "delete" {
         removePin(chat)
         pages.removeAll { $0.id == chat.id }
+        ModexSessionCache.shared.clearThread(deviceID: device.id, threadID: chat.id)
       }
       UINotificationFeedbackGenerator().notificationOccurred(.success)
       await refresh()

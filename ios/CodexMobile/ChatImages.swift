@@ -60,13 +60,17 @@ struct ChatImageRef: Codable, Identifiable, Equatable, Hashable {
 }
 
 /// Codex Desktop-parity `已查看 N 张图像 ⌄` header + horizontal thumbnail strip.
-struct ImageViewStripView: View {
+struct ImageViewStripView: View, Equatable {
   let items: [ChatItem]
   let device: Device
   let threadId: String
   let openGallery: (GalleryPresentation) -> Void
   @Environment(\.colorScheme) private var scheme
   @State private var expanded = true
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.items == rhs.items && lhs.device.id == rhs.device.id && lhs.threadId == rhs.threadId
+  }
 
   private var refs: [(item: ChatItem, ref: ChatImageRef)] {
     items.compactMap { it in
@@ -156,12 +160,17 @@ struct ImageViewStripView: View {
 }
 
 /// Crisp inline thumbnail strip for user-uploaded photos in a user message.
-struct UserPhotoStripView: View {
+struct UserPhotoStripView: View, Equatable {
   let refs: [ChatImageRef]
   let device: Device
   let threadId: String
   let alignTrailing: Bool
   let openGallery: (GalleryPresentation) -> Void
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.refs == rhs.refs && lhs.device.id == rhs.device.id && lhs.threadId == rhs.threadId
+      && lhs.alignTrailing == rhs.alignTrailing
+  }
 
   private func open(at index: Int) {
     let items = refs.map { GalleryImageItem(title: "", source: .chatImage($0)) }
@@ -298,6 +307,8 @@ private struct RemoteThumbnailTile: View {
   let action: () -> Void
 
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.modexGestureFreeze) private var gestureFreeze
+  @State private var freezeToken = ModexGestureFreezeToken()
   @State private var image: UIImage?
   @State private var failed = false
 
@@ -346,18 +357,24 @@ private struct RemoteThumbnailTile: View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
           .stroke(Color.primary.opacity(scheme == .dark ? 0.16 : 0.10), lineWidth: 0.6)
       )
-      .shadow(color: .black.opacity(scheme == .dark ? 0.25 : 0.06), radius: 3, y: 1)
     }
     .buttonStyle(.plain)
+    .onDisappear { freezeToken.cancel() }
     .task(id: source.cacheIdentifier) {
       if image != nil { return }
       failed = false
       do {
         let loaded = try await ModexImageLoader.loadImage(
           device: device, threadId: threadId, source: source, tier: tier)
-        if !Task.isCancelled { image = loaded }
+        guard !Task.isCancelled else { return }
+        freezeToken.waitForIdle(on: gestureFreeze) {
+          image = loaded
+        }
       } catch {
-        if !Task.isCancelled { failed = true }
+        guard !Task.isCancelled else { return }
+        freezeToken.waitForIdle(on: gestureFreeze) {
+          failed = true
+        }
       }
     }
   }

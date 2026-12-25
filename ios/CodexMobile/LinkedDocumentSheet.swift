@@ -14,8 +14,13 @@ extension Conversation {
   // checks all three against this conversation before it looks up a file.
   func linkedFile(_ ref: DocumentReference) async throws -> LinkedFile {
     for turn in turns.reversed() {
-      for item in turn.items.reversed() where item.role == "assistant" && item.text.contains("](") {
-        if DocumentReference.links(in: item.text).contains(where: { $0.path == ref.path }) {
+      for item in turn.items.reversed()
+      where (item.role == "assistant" || item.role == "plan")
+        && (item.text.contains("](") || item.text.contains("]["))
+      {
+        if DocumentLinkCache.shared.analyze(item.text).allLinks.contains(where: {
+          $0.path == ref.path
+        }) {
           return try await linkedFile(ref, turn: turn.id, item: item.id)
         }
       }
@@ -34,7 +39,8 @@ extension Conversation {
     let result = try await API.fetch(LinkedFile.self, device, API.path("workspace", args))
     try Task.checkCancellation()
     guard !denied, canReadDocuments else { throw LinkFailure.denied }
-    guard result.name == ref.title, result.data.count <= (ref.textDocument ? 128 << 10 : 10 << 20),
+    guard result.name.caseInsensitiveCompare(ref.title) == .orderedSame,
+      result.data.count <= (ref.textDocument ? 128 << 10 : 10 << 20),
       ref.textDocument || !result.data.isEmpty
     else {
       throw LinkFailure.changed
@@ -46,8 +52,9 @@ extension Conversation {
     guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("](") else {
       return [:]
     }
+    let refs = DocumentLinkCache.shared.analyze(item.text).allImageRefs.prefix(16)
     var images: [String: UIImage] = [:]
-    for ref in DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true).prefix(16) {
+    for ref in refs {
       let src = GalleryImageSource.document(ref, turnId: turnId, itemId: item.id)
       if let hit = ModexImageLoader.cachedBestImage(device: device, threadId: chat.id, source: src) {
         images[ref.path] = hit
@@ -57,13 +64,12 @@ extension Conversation {
   }
 
   // Load verified local Markdown images or image links at mobile preview resolution
-  // with bounded concurrency and in-memory caching.
+  // with bounded concurrency, persistent disk cache, and request deduplication.
   func inlineImages(_ item: ChatItem) async -> [String: UIImage] {
     guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("]("),
       let turn = turns.last(where: { $0.items.contains(item) })
     else { return [:] }
-    let refs = Array(
-      DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true).prefix(16))
+    let refs = Array(DocumentLinkCache.shared.analyze(item.text).allImageRefs.prefix(16))
     guard !refs.isEmpty else { return [:] }
     let dev = device
     let tid = chat.id
@@ -186,7 +192,7 @@ struct LinkedDocumentSheet: View {
     } catch LinkFailure.offline {
       self.error = LinkFailure.offline.localizedDescription
     } catch {
-      self.error = "请核对原始回复和文件位置。仅支持当前 Git 工作目录中不超过 10 MiB 的 PDF、Office 文档和 PNG、JPEG 图片。"
+      self.error = "请核对原始回复和文件位置。仅支持不超过 10 MiB 的 PDF、Office 文档和常见图片。"
     }
   }
 }

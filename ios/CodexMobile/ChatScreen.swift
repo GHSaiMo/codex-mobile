@@ -1,8 +1,240 @@
 import PhotosUI
 import SwiftUI
 
+// MARK: - Flat Transcript Row Model (Row-Level Virtualization & Equatable Isolation)
+
+enum TranscriptRowKind: Equatable {
+  case timestamp(startedAt: Int)
+  case imageStrip(items: [ChatItem])
+  case toolGroup(items: [ChatItem])
+  case changes(item: ChatItem)
+  case compaction(item: ChatItem, isActive: Bool, isFailed: Bool)
+  case activity(item: ChatItem)
+  case userPhotos(itemId: String, refs: [ChatImageRef], alignTrailing: Bool)
+  case message(item: ChatItem, streaming: Bool, canFork: Bool)
+  case planSteps(steps: [PlanStep], running: Bool)
+  case activeStatus(turn: ChatTurn)
+  case interrupted
+}
+
+struct TranscriptRow: Identifiable, Equatable {
+  let id: String
+  let turnId: String
+  let turnAnchorID: String?
+  let kind: TranscriptRowKind
+}
+
+enum TranscriptRowBuilder {
+  private static func isImageViewActivity(_ item: ChatItem) -> Bool {
+    item.role == "activity"
+      && (item.text == "查看图像" || item.text == "生成图像")
+      && !(item.images ?? []).isEmpty
+      && !item.activityFailed
+  }
+
+  static func build(
+    turns: [ChatTurn],
+    reviews: [ReviewPrompt],
+    steps: [String: [PlanStep]],
+    tools: ToolDisplay,
+    timestamps: Bool,
+    canReadChanges: Bool,
+    canForkBase: Bool
+  ) -> [TranscriptRow] {
+    let pendingQuestionsByTurn: [String: Set<String>] = {
+      guard !reviews.isEmpty else { return [:] }
+      var map: [String: Set<String>] = [:]
+      for r in reviews where r.kind == "questions" {
+        if let src = r.sourceItem {
+          map[r.turn, default: []].insert(src)
+        }
+      }
+      return map
+    }()
+
+    var rows: [TranscriptRow] = []
+    rows.reserveCapacity(turns.count * 4)
+
+    for turn in turns {
+      let startIndex = rows.count
+      let pending = turn.status == "inProgress" ? pendingQuestionsByTurn[turn.id] : nil
+      let items: [ChatItem]
+      if let pending, !pending.isEmpty {
+        items = turn.items.filter { !($0.role == "assistant" && pending.contains($0.id)) }
+      } else {
+        items = turn.items
+      }
+
+      if turn.startedAt > 0 && timestamps {
+        rows.append(
+          TranscriptRow(
+            id: "ts|\(turn.id)", turnId: turn.id, turnAnchorID: nil,
+            kind: .timestamp(startedAt: turn.startedAt)))
+      }
+
+      var idx = 0
+      while idx < items.count {
+        let item = items[idx]
+        let isSummarizableActivity =
+          item.role == "activity"
+          && !(canReadChanges && item.changes == true)
+          && !item.activityFailed
+          && (item.status != "inProgress" || tools != .hidden)
+
+        if isSummarizableActivity && tools == .summary {
+          var otherCalls: [ChatItem] = []
+          var viewedImages: [ChatItem] = []
+          var generatedImages: [ChatItem] = []
+          while idx < items.count {
+            let cur = items[idx]
+            let ok =
+              cur.role == "activity"
+              && !(canReadChanges && cur.changes == true)
+              && !cur.activityFailed
+            if !ok { break }
+            if isImageViewActivity(cur) {
+              if cur.text == "生成图像" {
+                generatedImages.append(cur)
+              } else {
+                viewedImages.append(cur)
+              }
+            } else {
+              otherCalls.append(cur)
+            }
+            idx += 1
+          }
+          if let firstCall = otherCalls.first {
+            if otherCalls.count > 1 {
+              rows.append(
+                TranscriptRow(
+                  id: "tools|\(turn.id)|\(firstCall.id)", turnId: turn.id, turnAnchorID: nil,
+                  kind: .toolGroup(items: otherCalls)))
+            } else {
+              rows.append(
+                TranscriptRow(
+                  id: "act|\(turn.id)|\(firstCall.id)", turnId: turn.id, turnAnchorID: nil,
+                  kind: .activity(item: firstCall)))
+            }
+          }
+          if let firstViewed = viewedImages.first {
+            rows.append(
+              TranscriptRow(
+                id: "imgstrip|\(turn.id)|\(firstViewed.id)", turnId: turn.id, turnAnchorID: nil,
+                kind: .imageStrip(items: viewedImages)))
+          }
+          if let firstGen = generatedImages.first {
+            rows.append(
+              TranscriptRow(
+                id: "genstrip|\(turn.id)|\(firstGen.id)", turnId: turn.id, turnAnchorID: nil,
+                kind: .imageStrip(items: generatedImages)))
+          }
+          continue
+        }
+
+        if isImageViewActivity(item) {
+          if tools == .hidden {
+            idx += 1
+            continue
+          }
+          if let last = rows.last,
+            last.turnId == turn.id,
+            case .imageStrip(var existing) = last.kind,
+            existing.first?.text == item.text
+          {
+            existing.append(item)
+            rows[rows.count - 1] = TranscriptRow(
+              id: last.id, turnId: turn.id, turnAnchorID: last.turnAnchorID,
+              kind: .imageStrip(items: existing))
+          } else {
+            rows.append(
+              TranscriptRow(
+                id: "imgstrip|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+                kind: .imageStrip(items: [item])))
+          }
+          idx += 1
+          continue
+        }
+
+        if isSummarizableActivity && tools == .hidden {
+          idx += 1
+          continue
+        }
+
+        if item.changes == true && canReadChanges {
+          rows.append(
+            TranscriptRow(
+              id: "chg|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+              kind: .changes(item: item)))
+        } else if item.role == "compaction" {
+          let isLastItem = items.last?.id == item.id
+          rows.append(
+            TranscriptRow(
+              id: "cmp|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+              kind: .compaction(
+                item: item,
+                isActive: turn.status == "inProgress" && isLastItem,
+                isFailed: turn.status == "failed" && isLastItem)))
+        } else if item.role == "activity" {
+          rows.append(
+            TranscriptRow(
+              id: "act|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+              kind: .activity(item: item)))
+        } else {
+          if let refs = item.images, !refs.isEmpty {
+            rows.append(
+              TranscriptRow(
+                id: "photos|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+                kind: .userPhotos(itemId: item.id, refs: refs, alignTrailing: item.role == "user")))
+          }
+          if !item.text.isEmpty {
+            let isStreaming = turn.status == "inProgress" && items.last?.id == item.id
+            let canForkHere = canForkBase && turn.status == "completed" && item.role == "assistant"
+            rows.append(
+              TranscriptRow(
+                id: "msg|\(turn.id)|\(item.id)", turnId: turn.id, turnAnchorID: nil,
+                kind: .message(item: item, streaming: isStreaming, canFork: canForkHere)))
+          }
+        }
+        idx += 1
+      }
+
+      if let turnSteps = steps[turn.id], !turnSteps.isEmpty {
+        rows.append(
+          TranscriptRow(
+            id: "plan|\(turn.id)", turnId: turn.id, turnAnchorID: nil,
+            kind: .planSteps(steps: turnSteps, running: turn.status == "inProgress")))
+      }
+
+      if turn.status == "inProgress" {
+        rows.append(
+          TranscriptRow(
+            id: "active|\(turn.id)", turnId: turn.id, turnAnchorID: nil,
+            kind: .activeStatus(turn: turn)))
+      } else if turn.status == "interrupted" {
+        rows.append(
+          TranscriptRow(
+            id: "int|\(turn.id)", turnId: turn.id, turnAnchorID: nil,
+            kind: .interrupted))
+      }
+
+      // Stamp the turn anchor on the first visual row of this turn so TurnNavigator jumping
+      // and UIKit turn-frame probing require zero extra spacing rows and zero GeometryReaders.
+      if startIndex < rows.count {
+        let first = rows[startIndex]
+        rows[startIndex] = TranscriptRow(
+          id: first.id, turnId: first.turnId, turnAnchorID: turn.id, kind: first.kind)
+      }
+    }
+
+    return rows
+  }
+}
+
+// MARK: - ChatScreen
+
 struct ChatScreen: View {
   @StateObject private var chat: Conversation
+  @State private var scrollHUD = ModexScrollHUD()
   let full: Bool
   let isCurrent: () -> Bool
   let showSettings: () -> Void
@@ -25,12 +257,11 @@ struct ChatScreen: View {
   @State private var showSkills = false
   @AppStorage("chat.showContext") private var showMeter = true
   @AppStorage("chat.tools") private var tools = ToolDisplay.summary
-  @State private var visible: String?
-  @State private var pinned: String?
-  @State private var follow = true
+  @AppStorage("chat.timestamps") private var timestamps = true
   @State private var target: String?
   @State private var expanded = false
   @Environment(\.scenePhase) private var phase
+
   init(
     _ device: Device, _ item: Snapshot.Chat, full: Bool,
     isCurrent: @escaping () -> Bool,
@@ -45,19 +276,15 @@ struct ChatScreen: View {
     _chat = StateObject(wrappedValue: Conversation(device, item))
     self.full = full
   }
+
   private func openDocumentOrImage(_ target: ReadingTarget) {
     if case .link(let ref) = target, ref.isImage {
       for turn in chat.turns.reversed() {
         for item in turn.items.reversed() where item.role == "assistant" && item.text.contains("](") {
-          let refs = DocumentReference.links(
-            in: item.text, imagesOnly: true, includeImageLinks: true)
-          if let idx = refs.firstIndex(where: { $0.path == ref.path }) {
-            let captions = Dictionary(
-              DocumentReference.imageBlocks(in: item.text).map { ($0.ref.path, $0.alt) },
-              uniquingKeysWith: { first, _ in first }
-            )
-            let items = refs.map { r in
-              let caption = captions[r.path] ?? ""
+          let analysis = DocumentLinkCache.shared.analyze(item.text)
+          if let idx = analysis.allImageRefs.firstIndex(where: { $0.path == ref.path }) {
+            let items = analysis.allImageRefs.map { r in
+              let caption = analysis.imageCaptions[r.path] ?? ""
               return GalleryImageItem(
                 title: caption.isEmpty ? r.title : caption,
                 source: .document(r, turnId: turn.id, itemId: item.id)
@@ -72,288 +299,107 @@ struct ChatScreen: View {
     }
     reading = target
   }
-  private func transcriptTurn(_ original: ChatTurn) -> ChatTurn {
-    guard original.status == "inProgress", !chat.reviews.isEmpty else { return original }
-    let pending = Set(
-      chat.reviews.filter { $0.turn == original.id && $0.kind == "questions" }
-        .compactMap(\.sourceItem))
-    guard !pending.isEmpty else { return original }
-    var copy = original
-    copy.items.removeAll { $0.role == "assistant" && pending.contains($0.id) }
-    return copy
-  }
-  @ViewBuilder
-  private func messages(_ scroll: ScrollViewProxy) -> some View {
-    if !chat.cursor.isEmpty {
-      Button {
-        let first = chat.turns.first?.id
-        follow = false
-        Task {
-          await chat.loadOlder()
-          if let first { scroll.scrollTo(first, anchor: .top) }
-        }
-      } label: {
-        if chat.paging {
-          ProgressView().controlSize(.small).padding(.vertical, 6)
+
+  private var followBinding: Binding<Bool> {
+    Binding(
+      get: { scrollHUD.isAutoFollowing },
+      set: { enabled in
+        if enabled {
+          target = nil
+          scrollHUD.enterFollowingBottom(rearmSettle: true)
+          scrollHUD.pinner?.snapToBottom(animated: true)
         } else {
-          Label("加载更早的消息", systemImage: "clock.arrow.circlepath")
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(.indigo)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-            .overlay(Capsule().stroke(Color.indigo.opacity(0.22), lineWidth: 0.7))
+          scrollHUD.enterUserBrowsing()
         }
       }
-      .buttonStyle(.plain)
-      .padding(.top, 4)
-      .disabled(chat.paging).accessibilityIdentifier("chat.earlier")
-    }
-    if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
-    ForEach(chat.turns) { turn in
-      TurnBlock(
-        device: chat.device, threadId: chat.chat.id,
-        selectText: { selecting = $0 }, openGallery: { gallery = $0 },
-        read: { openDocumentOrImage($0) }, loadImages: { await chat.inlineImages($0) },
-        canReadWorkspace: chat.canReadWorkspace,
-        canReadDocuments: chat.canReadDocuments,
-        canFork: full && chat.canFork && chat.streaming && !chat.busy
-          && turn.status == "completed", fork: { forkTurn = turn.id },
-        viewChanges: { patch = $0 },
-        tools: tools, canReadChanges: chat.canReadChanges, steps: chat.steps[turn.id] ?? [],
-        turn: transcriptTurn(turn)
-      ).equatable().background {
-        GeometryReader { proxy in
-          Color.clear.preference(
-            key: TurnPositions.self, value: [turn.id: proxy.frame(in: .named("transcript")).minY])
-        }
-      }.id(turn.id)
-    }
-    ForEach(chat.reviews.filter { $0.kind != "questions" }) { prompt in
-      ReviewCard(chat: chat, prompt: prompt).id(prompt.id + prompt.version)
-    }
-    Color.clear.frame(height: 2).id("bottom").onAppear {
-      if pinned == nil && target == nil { follow = true }
-    }
+    )
   }
-  private var transcript: some View {
-    ScrollViewReader { scroll in
-      ScrollView {
-        // Short conversations can shrink below the viewport after interruption.
-        // Keep their rows mounted while the scroll anchor is settling.
-        Group {
-          if chat.turns.count <= 3 && chat.cursor.isEmpty {
-            VStack(spacing: 14) { messages(scroll) }
-          } else {
-            LazyVStack(spacing: 14) { messages(scroll) }
-          }
-        }.padding(.horizontal, 16).padding(.bottom, 12)
-          .onGeometryChange(for: Int.self) {
-            Int($0.size.height.rounded())
-          } action: { height in
-            // A lazy review row may finish layout after the stream event.
-            if height > 0 && follow && !chat.paging && !expanded {
-              scroll.scrollTo("bottom", anchor: .bottom)
-            }
-          }
-      }
-      .coordinateSpace(name: "transcript")
-      .onPreferenceChange(TurnPositions.self) { locations in
-        let atTop =
-          locations.filter { $0.value <= 45 }.max { $0.value < $1.value }
-          ?? locations.min { $0.value < $1.value }
-        if let id = atTop?.key, visible != id { visible = id }
-      }
-      .defaultScrollAnchor(.bottom)
-      .simultaneousGesture(
-        DragGesture(minimumDistance: 12).onChanged { movement in
-          if abs(movement.translation.height) > 12 {
-            target = nil
-            pinned = nil
-          }
-          if movement.translation.height > 12 { follow = false }
-        }
-      )
-      .scrollDismissesKeyboard(.interactively)
-      .overlay(alignment: .bottomTrailing) {
-        if !follow && !chat.turns.isEmpty {
-          Button {
-            target = nil
-            pinned = nil
-            follow = true
-            withAnimation { scroll.scrollTo("bottom", anchor: .bottom) }
-          } label: {
-            Image(systemName: "chevron.down.2")
-              .font(.system(size: 15, weight: .semibold))
-              .foregroundStyle(.indigo)
-              .frame(width: 42, height: 42)
-          }.mgyGlassCapsule().padding(15).accessibilityLabel("跳到最新")
-        }
-      }
-      .onGeometryChange(for: Int.self) {
-        Int($0.size.height.rounded())
-      } action: { height in
-        if height > 0 && follow && !chat.paging && !expanded {
-          scroll.scrollTo("bottom", anchor: .bottom)
-        }
-      }
-      .onChange(of: chat.revision) { _, _ in
-        if follow && !chat.paging { scroll.scrollTo("bottom", anchor: .bottom) }
-      }
-      // After the final delta a lazy stack can resize again, especially when a
-      // progress row becomes a compaction marker. Re-anchor once layout settles.
-      .task(id: chat.revision) {
-        guard follow, !chat.paging, !expanded else { return }
-        try? await Task.sleep(for: .milliseconds(180))
-        guard !Task.isCancelled, follow, !expanded, !chat.paging else { return }
-        scroll.scrollTo("bottom", anchor: .bottom)
-        if chat.turns.last?.status == "interrupted" {
-          try? await Task.sleep(for: .milliseconds(380))
-          if !Task.isCancelled && follow && !expanded && !chat.paging {
-            scroll.scrollTo("bottom", anchor: .bottom)
-          }
-        }
-      }
-      .task(id: target) {
-        guard let id = target else { return }
-        follow = id == "bottom"
-        defer { if target == id { target = nil } }
-        if !follow {
-          while !chat.turns.contains(where: { $0.id == id }) {
-            guard !Task.isCancelled, !chat.denied, !chat.paging, !chat.cursor.isEmpty else {
-              return
-            }
-            let previous = chat.cursor
-            await chat.loadOlder()
-            if previous == chat.cursor { return }
-          }
-          pinned = id
-        } else {
-          pinned = nil
-        }
-        await Task.yield()
-        guard !Task.isCancelled else { return }
-        scroll.scrollTo(id, anchor: follow ? .bottom : .top)
-        try? await Task.sleep(for: .milliseconds(210))
-        if !Task.isCancelled { scroll.scrollTo(id, anchor: follow ? .bottom : .top) }
-      }
-      .sheet(isPresented: $jump) {
-        TurnNavigator(chat: chat, current: position) { id in
-          jump = false
-          target = id
-        }
-      }
-    }
-  }
-  private var position: String? { follow ? chat.turns.last?.id : pinned ?? visible }
+
   private var titledTranscript: some View {
-    transcript.navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          Menu {
-            Button("对话导航", systemImage: "list.bullet") {
-              overview = false
-              jump = true
-            }
-            Button("设置", systemImage: "gearshape") {
-              overview = false
-              showSettings()
-            }.accessibilityIdentifier("chat.settings")
-            Button("复制会话 ID", systemImage: "doc.on.doc") {
-              UIPasteboard.general.string = chat.chat.id
-              CopiedHUD.show("已复制会话 ID")
-            }
-            if full {
-              Button("打开插件与任务中心", systemImage: "puzzlepiece.extension") {
-                overview = false
-                showSkills = true
-              }
-            }
-          } label: {
-            HStack(spacing: 4) {
-              if chat.live {
-                Circle()
-                  .fill(Color.green)
-                  .frame(width: 6.5, height: 6.5)
-              }
-              Image(systemName: "sidebar.trailing")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.indigo)
-            }
-          } primaryAction: {
-            UIApplication.shared.sendAction(
-              #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) { overview.toggle() }
+    ChatTranscriptScrollView(
+      chat: chat,
+      transcript: chat.transcript,
+      scrollHUD: scrollHUD,
+      cursor: chat.cursor,
+      paging: chat.paging,
+      hasError: chat.error != nil,
+      reviews: chat.reviews,
+      canReadWorkspace: chat.canReadWorkspace,
+      canReadDocuments: chat.canReadDocuments,
+      canReadChanges: chat.canReadChanges,
+      canFork: chat.canFork,
+      streaming: chat.streaming,
+      busy: chat.busy,
+      full: full,
+      tools: tools,
+      timestamps: timestamps,
+      expanded: expanded,
+      target: target,
+      jump: jump,
+      setTarget: { target = $0 },
+      setJump: { jump = $0 },
+      selectText: { selecting = $0 },
+      openGallery: { gallery = $0 },
+      read: { openDocumentOrImage($0) },
+      fork: { forkTurn = $0 },
+      viewChanges: { patch = $0 }
+    )
+    .equatable()
+    .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        Menu {
+          Button("对话导航", systemImage: "list.bullet") {
+            overview = false
+            jump = true
           }
-          .tint(.indigo)
-          .accessibilityLabel(overview ? "收起概览" : "会话概览").accessibilityIdentifier("chat.overview")
-        }
-        ToolbarItem(placement: .principal) {
-          VStack(spacing: 2) {
-            Button {
-              jump = true
-            } label: {
-              Text(chat.chat.title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
-                .foregroundStyle(.primary)
-            }.buttonStyle(.plain)
-            HStack(spacing: 8) {
-              if !chat.turns.isEmpty {
-                Button {
-                  jump = true
-                } label: {
-                  HStack(spacing: 3) {
-                    Text(chat.turnLabel(at: position)).monospacedDigit()
-                    Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
-                  }.font(.system(size: 10, weight: .semibold)).padding(.horizontal, 6).padding(
-                    .vertical, 1.5
-                  )
-                  .foregroundStyle(.indigo).background(.indigo.opacity(0.09), in: Capsule())
-                  .contentShape(Rectangle().inset(by: -4))
-                }.buttonStyle(.plain).accessibilityLabel(chat.turnLabel(at: position))
-                  .accessibilityIdentifier("chat.timeline")
-              }
-              Button {
-                showContext = true
-              } label: {
-                if let u = chat.usage, showMeter || u.fraction >= 0.70 {
-                  ContextMeter(usage: u)
-                } else {
-                  HStack(spacing: 4) {
-                    if chat.live && chat.streaming && chat.reviews.isEmpty {
-                      ProgressView()
-                        .controlSize(.mini)
-                        .tint(.green)
-                    } else {
-                      Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
-                        .system(size: 6.5))
-                    }
-                    Text(
-                      chat.denied
-                        ? "未授权"
-                        : !chat.streaming
-                          ? "连接中" : !chat.reviews.isEmpty ? "等待确认" : chat.live ? "运行中" : "已连接")
-                  }.font(.system(size: 10, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 1.5)
-                    .background(
-                      (chat.reviews.isEmpty ? Color.green : Color.orange).opacity(0.12), in: Capsule()
-                    )
-                    .foregroundStyle(
-                      !chat.streaming
-                        ? Color.secondary : !chat.reviews.isEmpty ? Color.orange : Color.green)
-                }
-              }.buttonStyle(.plain).accessibilityIdentifier("context.meter").accessibilityHint(
-                "查看上下文用量与压缩选项")
-              if let usage = chat.usage, showMeter || usage.fraction >= 0.70,
-                chat.live || !chat.reviews.isEmpty
-              {
-                Text(chat.reviews.isEmpty ? "运行中" : "等待确认").font(.caption2).foregroundStyle(
-                  .secondary)
-              }
+          Button("设置", systemImage: "gearshape") {
+            overview = false
+            showSettings()
+          }.accessibilityIdentifier("chat.settings")
+          Button("复制会话 ID", systemImage: "doc.on.doc") {
+            UIPasteboard.general.string = chat.chat.id
+            CopiedHUD.show("已复制会话 ID")
+          }
+          if full {
+            Button("打开插件与任务中心", systemImage: "puzzlepiece.extension") {
+              overview = false
+              showSkills = true
             }
           }
+        } label: {
+          HStack(spacing: 4) {
+            if chat.live {
+              Circle()
+                .fill(Color.green)
+                .frame(width: 6.5, height: 6.5)
+            }
+            Image(systemName: "sidebar.trailing")
+              .font(.system(size: 16, weight: .medium))
+              .foregroundStyle(.indigo)
+          }
+        } primaryAction: {
+          UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) { overview.toggle() }
         }
+        .tint(.indigo)
+        .accessibilityLabel(overview ? "收起概览" : "会话概览").accessibilityIdentifier("chat.overview")
       }
+      ToolbarItem(placement: .principal) {
+        ChatToolbarPrincipal(
+          chat: chat,
+          transcript: chat.transcript,
+          scrollHUD: scrollHUD,
+          showMeter: showMeter,
+          onOpenJump: { jump = true },
+          onOpenContext: { showContext = true }
+        )
+      }
+    }
   }
+
   var body: some View {
     VStack(spacing: 0) {
       titledTranscript
@@ -363,7 +409,7 @@ struct ChatScreen: View {
       if !expanded, chat.reviews.contains(where: { $0.kind == "questions" }) {
         QuestionPanel(chat: chat)
       }
-      ChatComposer(chat: chat, full: full, expanded: $expanded, follow: $follow) { action in
+      ChatComposer(chat: chat, full: full, expanded: $expanded, follow: followBinding) { action in
         switch action {
         case .changes: showWorkspace = true
         case .model: chooseModel = true
@@ -417,8 +463,12 @@ struct ChatScreen: View {
       Text("将复制到选中轮次结束为止的对话，保留原会话。两个会话共用工作目录，文件不会回退。")
     }
     .onDisappear {
-      MarkdownBlockCache.shared.clearAll()
-      CodeSyntaxHighlighter.clearCache()
+      // Keep warm Markdown / syntax / image LRU caches and live turn probes across
+      // modal presentations (e.g. full-screen image gallery); stop transient scroll
+      // animations and flush pending session writes cleanly.
+      scrollHUD.gestureFreeze.setActive(false)
+      scrollHUD.pinner?.stopChaseAnimation()
+      ModexSessionCache.shared.flushPendingWrites()
     }
     .onChange(of: chat.denied) { _, denied in
       if denied {
@@ -435,8 +485,10 @@ struct ChatScreen: View {
         pendingQuote = nil
         showSkills = false
         MarkdownBlockCache.shared.clearAll()
+        InlineMarkdownCache.shared.clearAll()
         CodeSyntaxHighlighter.clearCache()
         ModexImageCache.shared.clearAll()
+        DocumentLinkCache.shared.clearAll()
       }
     }
     .task(id: phase) { if phase == .active { await chat.subscribe(while: isCurrent) } }
@@ -508,6 +560,7 @@ struct ChatScreen: View {
       }.modexPage()
     }
   }
+
   private func forkConversation(_ id: String) async {
     guard full, chat.canFork, chat.streaming, !chat.busy, !chat.denied,
       chat.turns.contains(where: { $0.id == id && $0.status == "completed" })
@@ -527,209 +580,468 @@ struct ChatScreen: View {
           active: false, updated: nil, model: nil))
     } catch { chat.error = error.localizedDescription }
   }
-
 }
-struct TurnBlock: View, Equatable {
+
+// MARK: - Isolated Toolbar & Floating Button Subviews (Zero Transcript Invalidation)
+
+private struct ChatToolbarPrincipal: View {
+  @ObservedObject var chat: Conversation
+  let transcript: TranscriptState
+  let scrollHUD: ModexScrollHUD
+  let showMeter: Bool
+  let onOpenJump: () -> Void
+  let onOpenContext: () -> Void
+
+  var body: some View {
+    let turnIDs = transcript.turnIDs
+    let position = scrollHUD.positionTurnID(latestTurnID: turnIDs.last)
+    VStack(spacing: 2) {
+      Button(action: onOpenJump) {
+        Text(chat.chat.title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+          .foregroundStyle(.primary)
+      }.buttonStyle(.plain)
+      HStack(spacing: 8) {
+        if !turnIDs.isEmpty {
+          Button(action: onOpenJump) {
+            HStack(spacing: 3) {
+              Text(chat.turnLabel(at: position)).monospacedDigit()
+              Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
+            }.font(.system(size: 10, weight: .semibold)).padding(.horizontal, 6).padding(
+              .vertical, 1.5
+            )
+            .foregroundStyle(.indigo).background(.indigo.opacity(0.09), in: Capsule())
+            .contentShape(Rectangle().inset(by: -4))
+          }.buttonStyle(.plain).accessibilityLabel(chat.turnLabel(at: position))
+            .accessibilityIdentifier("chat.timeline")
+        }
+        Button(action: onOpenContext) {
+          if let u = chat.usage, showMeter || u.fraction >= 0.70 {
+            ContextMeter(usage: u)
+          } else {
+            HStack(spacing: 4) {
+              if (transcript.isLive && chat.streaming && chat.reviews.isEmpty)
+                || (chat.isShowingCached && !chat.streaming && !chat.denied)
+              {
+                ProgressView()
+                  .controlSize(.mini)
+                  .tint(chat.streaming ? .green : .secondary)
+              } else {
+                Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
+                  .system(size: 6.5))
+              }
+              Text(
+                chat.denied
+                  ? "未授权"
+                  : !chat.streaming
+                    ? (chat.isShowingCached ? "同步中" : "连接中")
+                    : !chat.reviews.isEmpty ? "等待确认" : transcript.isLive ? "运行中" : "已连接")
+            }.font(.system(size: 10, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 1.5)
+              .background(
+                (chat.reviews.isEmpty ? Color.green : Color.orange).opacity(0.12), in: Capsule()
+              )
+              .foregroundStyle(
+                !chat.streaming
+                  ? Color.secondary : !chat.reviews.isEmpty ? Color.orange : Color.green)
+          }
+        }.buttonStyle(.plain).accessibilityIdentifier("context.meter").accessibilityHint(
+          "查看上下文用量与压缩选项")
+        if let usage = chat.usage, showMeter || usage.fraction >= 0.70,
+          transcript.isLive || !chat.reviews.isEmpty
+        {
+          Text(chat.reviews.isEmpty ? "运行中" : "等待确认").font(.caption2).foregroundStyle(
+            .secondary)
+        }
+      }
+    }
+  }
+}
+
+private struct ChatJumpToBottomButton: View {
+  let scrollHUD: ModexScrollHUD
+  let hasTurns: Bool
+  let onTap: () -> Void
+
+  var body: some View {
+    if !scrollHUD.isNearBottom && hasTurns {
+      Button(action: onTap) {
+        Image(systemName: "chevron.down.2")
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(.indigo)
+          .frame(width: 42, height: 42)
+      }
+      .mgyGlassCapsule()
+      .padding(15)
+      .accessibilityLabel("跳到最新")
+    }
+  }
+}
+
+// MARK: - Isolated Transcript Scroll Container (Zero PreferenceKeys, Flat LazyVStack Rows)
+
+private struct ChatTranscriptScrollView: View, Equatable {
+  // Note: `chat` is passed as a plain reference (NOT `@ObservedObject`) and this view
+  // conforms to `Equatable`, so typing into `chat.draft` NEVER invalidates the transcript list.
+  // High-frequency updates come strictly from `@Observable transcript` inside `body`.
+  let chat: Conversation
+  let transcript: TranscriptState
+  let scrollHUD: ModexScrollHUD
+  let cursor: String
+  let paging: Bool
+  let hasError: Bool
+  let reviews: [ReviewPrompt]
+  let canReadWorkspace: Bool
+  let canReadDocuments: Bool
+  let canReadChanges: Bool
+  let canFork: Bool
+  let streaming: Bool
+  let busy: Bool
+  let full: Bool
+  let tools: ToolDisplay
+  let timestamps: Bool
+  let expanded: Bool
+  let target: String?
+  let jump: Bool
+  let setTarget: (String?) -> Void
+  let setJump: (Bool) -> Void
+  let selectText: (ChatItem) -> Void
+  let openGallery: (GalleryPresentation) -> Void
+  let read: (ReadingTarget) -> Void
+  let fork: (String) -> Void
+  let viewChanges: (ChangeReference) -> Void
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.chat === rhs.chat
+      && lhs.cursor == rhs.cursor
+      && lhs.paging == rhs.paging
+      && lhs.hasError == rhs.hasError
+      && lhs.reviews == rhs.reviews
+      && lhs.canReadWorkspace == rhs.canReadWorkspace
+      && lhs.canReadDocuments == rhs.canReadDocuments
+      && lhs.canReadChanges == rhs.canReadChanges
+      && lhs.canFork == rhs.canFork
+      && lhs.streaming == rhs.streaming
+      && lhs.busy == rhs.busy
+      && lhs.full == rhs.full
+      && lhs.tools == rhs.tools
+      && lhs.timestamps == rhs.timestamps
+      && lhs.expanded == rhs.expanded
+      && lhs.target == rhs.target
+      && lhs.jump == rhs.jump
+  }
+
+  @ViewBuilder
+  private func rowList(
+    _ rows: [TranscriptRow],
+    reviews: [ReviewPrompt],
+    scroll: ScrollViewProxy
+  ) -> some View {
+    if !cursor.isEmpty {
+      Button {
+        let first = transcript.turns.first?.id
+        scrollHUD.enterUserBrowsing()
+        Task {
+          await chat.loadOlder()
+          if let first { scroll.scrollTo(first, anchor: .top) }
+        }
+      } label: {
+        if paging {
+          ProgressView().controlSize(.small).padding(.vertical, 6)
+        } else {
+          Label("加载更早的消息", systemImage: "clock.arrow.circlepath")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+            .overlay(Capsule().stroke(Color.indigo.opacity(0.22), lineWidth: 0.7))
+        }
+      }
+      .buttonStyle(.plain)
+      .padding(.top, 4)
+      .disabled(paging).accessibilityIdentifier("chat.earlier")
+    }
+
+    if transcript.turns.isEmpty && !hasError {
+      ProgressView().padding()
+    }
+
+    ForEach(rows) { row in
+      let content = EquatableTranscriptRow(
+        row: row,
+        device: chat.device,
+        threadId: chat.chat.id,
+        canReadWorkspace: canReadWorkspace,
+        canReadDocuments: canReadDocuments,
+        selectText: selectText,
+        openGallery: openGallery,
+        read: read,
+        loadImages: { await chat.inlineImages($0) },
+        fork: { fork(row.turnId) },
+        viewChanges: viewChanges
+      ).equatable()
+
+      if let anchor = row.turnAnchorID {
+        VStack(spacing: 0) {
+          Color.clear
+            .frame(height: 0)
+            .id(anchor)
+          content
+            .background(ModexTurnProbe(turnId: anchor, hud: scrollHUD))
+        }
+      } else {
+        content
+      }
+    }
+
+    ForEach(reviews) { prompt in
+      ReviewCard(chat: chat, prompt: prompt).id(prompt.id + prompt.version)
+    }
+
+    Color.clear.frame(height: 2).id("bottom")
+  }
+
+  var body: some View {
+    let turns = transcript.turns
+    let nonQuestionReviews = reviews.filter { $0.kind != "questions" }
+    let canForkBase = full && canFork && streaming && !busy
+    let rows = TranscriptRowBuilder.build(
+      turns: turns,
+      reviews: reviews,
+      steps: transcript.steps,
+      tools: tools,
+      timestamps: timestamps,
+      canReadChanges: canReadChanges,
+      canForkBase: canForkBase
+    )
+    let orderedTurnIDs = turns.map(\.id)
+
+    GeometryReader { geo in
+      let bubbleWidth = max(min(geo.size.width, 820) - 88, 200)
+      ScrollViewReader { scroll in
+        ScrollView {
+          // Only use eager VStack for truly tiny (<= 6 rows) short conversations;
+          // long single-turn or multi-turn chats ALWAYS use LazyVStack virtualization.
+          Group {
+            if rows.count <= 6 && cursor.isEmpty {
+              VStack(spacing: 12) { rowList(rows, reviews: nonQuestionReviews, scroll: scroll) }
+            } else {
+              LazyVStack(spacing: 12) { rowList(rows, reviews: nonQuestionReviews, scroll: scroll) }
+            }
+          }
+          .padding(.horizontal, 16)
+          .padding(.bottom, 12)
+          .environment(\.markdownAvailableWidth, bubbleWidth)
+          .environment(\.modexGestureFreeze, scrollHUD.gestureFreeze)
+          .background(
+            ModexScrollPinner(
+              hud: scrollHUD,
+              orderedTurnIDs: orderedTurnIDs,
+              isPaging: paging,
+              isExpanded: expanded,
+              onUserInterruptFollow: {
+                if target != nil { setTarget(nil) }
+              }
+            )
+          )
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollDismissesKeyboard(.interactively)
+        .overlay(alignment: .bottomTrailing) {
+          ChatJumpToBottomButton(scrollHUD: scrollHUD, hasTurns: !turns.isEmpty) {
+            setTarget(nil)
+            scrollHUD.enterFollowingBottom(rearmSettle: true)
+            if scrollHUD.pinner != nil {
+              scrollHUD.pinner?.snapToBottom(animated: true)
+            } else {
+              withAnimation { scroll.scrollTo("bottom", anchor: .bottom) }
+            }
+          }
+        }
+        .onChange(of: transcript.revision) { _, _ in
+          guard scrollHUD.isAutoFollowing, !paging, !expanded else { return }
+          if scrollHUD.pinner == nil {
+            scroll.scrollTo("bottom", anchor: .bottom)
+          }
+        }
+        .onChange(of: streaming) { wasStreaming, isStreaming in
+          if !wasStreaming && isStreaming && scrollHUD.isAutoFollowing && !scrollHUD.isUserDragging {
+            scrollHUD.extendInitialSettle(0.75)
+            scrollHUD.pinner?.snapToBottom(animated: false)
+          }
+        }
+        .task(id: target) {
+          guard let id = target else { return }
+          let wantBottom = id == "bottom"
+          if wantBottom {
+            scrollHUD.enterFollowingBottom(rearmSettle: true)
+          } else {
+            scrollHUD.enterUserBrowsing()
+          }
+          defer { if target == id { setTarget(nil) } }
+          if !wantBottom {
+            while !transcript.turns.contains(where: { $0.id == id }) {
+              guard !Task.isCancelled, !chat.denied, !chat.paging, !chat.cursor.isEmpty else {
+                return
+              }
+              let previous = chat.cursor
+              await chat.loadOlder()
+              if previous == chat.cursor { return }
+            }
+            scrollHUD.pinnedTurnId = id
+            scrollHUD.visibleTurnId = id
+          }
+          await Task.yield()
+          guard !Task.isCancelled else { return }
+          scroll.scrollTo(id, anchor: wantBottom ? .bottom : .top)
+          try? await Task.sleep(for: .milliseconds(180))
+          if !Task.isCancelled && !scrollHUD.isUserDragging {
+            scroll.scrollTo(id, anchor: wantBottom ? .bottom : .top)
+          }
+        }
+        .sheet(isPresented: Binding(get: { jump }, set: { setJump($0) })) {
+          TurnNavigator(
+            chat: chat,
+            current: scrollHUD.positionTurnID(latestTurnID: turns.last?.id)
+          ) { id in
+            setJump(false)
+            setTarget(id)
+          }
+        }
+      }
+    }
+  }
+}
+
+// MARK: - Equatable Row Renderer
+
+private struct EquatableTranscriptRow: View, Equatable {
+  let row: TranscriptRow
   let device: Device
   let threadId: String
+  let canReadWorkspace: Bool
+  let canReadDocuments: Bool
   let selectText: (ChatItem) -> Void
   let openGallery: (GalleryPresentation) -> Void
   let read: (ReadingTarget) -> Void
   let loadImages: (ChatItem) async -> [String: UIImage]
-  let canReadWorkspace: Bool
-  let canReadDocuments: Bool
-  let canFork: Bool
   let fork: () -> Void
   let viewChanges: (ChangeReference) -> Void
-  let tools: ToolDisplay
-  let canReadChanges: Bool
-  let steps: [PlanStep]
+
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.canReadDocuments == rhs.canReadDocuments && lhs.canReadWorkspace == rhs.canReadWorkspace
-      && lhs.canFork == rhs.canFork
-      && lhs.turn == rhs.turn && lhs.canReadChanges == rhs.canReadChanges
-      && lhs.steps == rhs.steps && lhs.tools == rhs.tools
+    lhs.row == rhs.row
+      && lhs.device.id == rhs.device.id
+      && lhs.threadId == rhs.threadId
+      && lhs.canReadWorkspace == rhs.canReadWorkspace
+      && lhs.canReadDocuments == rhs.canReadDocuments
   }
-  let turn: ChatTurn
-  @AppStorage("chat.timestamps") private var timestamps = true
-  private struct Part: Identifiable {
-    let first: ChatItem
-    var calls: [ChatItem] = []
-    var imageViews: [ChatItem] = []
-    var isGroup: Bool { calls.count > 1 }
-    var isImageStrip: Bool { !imageViews.isEmpty }
-    var id: String { first.id }
-  }
-  private func isImageViewActivity(_ item: ChatItem) -> Bool {
-    item.role == "activity"
-      && (item.text == "查看图像" || item.text == "生成图像")
-      && !(item.images ?? []).isEmpty
-      && !item.activityFailed
-  }
-  private var parts: [Part] {
-    var rows: [Part] = []
-    var idx = 0
-    while idx < turn.items.count {
-      let item = turn.items[idx]
-      let isSummarizableActivity =
-        item.role == "activity"
-        && !(canReadChanges && item.changes == true)
-        && !item.activityFailed
-        && (item.status != "inProgress" || tools != .hidden)
 
-      if isSummarizableActivity && tools == .summary {
-        var otherCalls: [ChatItem] = []
-        var viewedImages: [ChatItem] = []
-        var generatedImages: [ChatItem] = []
-        while idx < turn.items.count {
-          let cur = turn.items[idx]
-          let ok =
-            cur.role == "activity"
-            && !(canReadChanges && cur.changes == true)
-            && !cur.activityFailed
-          if !ok { break }
-          if isImageViewActivity(cur) {
-            if cur.text == "生成图像" {
-              generatedImages.append(cur)
-            } else {
-              viewedImages.append(cur)
-            }
-          } else {
-            otherCalls.append(cur)
-          }
-          idx += 1
-        }
-        if let firstCall = otherCalls.first {
-          rows.append(Part(first: firstCall, calls: otherCalls))
-        }
-        if let firstViewed = viewedImages.first {
-          rows.append(Part(first: firstViewed, imageViews: viewedImages))
-        }
-        if let firstGen = generatedImages.first {
-          rows.append(Part(first: firstGen, imageViews: generatedImages))
-        }
-        continue
-      }
-
-      if isImageViewActivity(item) {
-        if tools == .hidden {
-          idx += 1
-          continue
-        }
-        if rows.last?.isImageStrip == true, rows.last?.first.text == item.text {
-          rows[rows.count - 1].imageViews.append(item)
-        } else {
-          rows.append(Part(first: item, imageViews: [item]))
-        }
-        idx += 1
-        continue
-      }
-      if isSummarizableActivity && tools == .hidden {
-        idx += 1
-        continue
-      }
-      rows.append(Part(first: item))
-      idx += 1
-    }
-    return rows
-  }
   var body: some View {
-    VStack(spacing: 13) {
-      if turn.startedAt > 0 && timestamps {
-        Text(Date(timeIntervalSince1970: Double(turn.startedAt)), style: .time).font(.caption2)
-          .foregroundStyle(.secondary).padding(.vertical, 5).accessibilityIdentifier(
-            "turn." + turn.id)
-      }
-      ForEach(parts) { part in
-        let item = part.first
-        if part.isImageStrip {
-          ImageViewStripView(
-            items: part.imageViews, device: device, threadId: threadId, openGallery: openGallery)
-        } else if part.isGroup {
-          ToolSummary(items: part.calls)
-        } else if item.changes == true && canReadChanges {
-          Button {
-            viewChanges(ChangeReference(turn: turn.id, item: item.id))
-          } label: {
-            HStack(spacing: 8) {
-              Image(systemName: "doc.text.fill").foregroundStyle(Color.accentColor)
-              Text(item.text).font(.subheadline.weight(.medium))
-              Spacer()
-              Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(
-                .secondary)
-            }.padding(12).background(
-              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-          }.buttonStyle(.plain).accessibilityIdentifier("review.changes")
-        } else if item.role == "compaction" {
-          let isActivelyCompacting = turn.status == "inProgress" && turn.items.last?.id == item.id
-          HStack(spacing: 10) {
-            Rectangle()
-              .fill(Color.secondary.opacity(0.24))
-              .frame(maxWidth: .infinity, maxHeight: 0.6)
-            HStack(spacing: 5) {
-              if isActivelyCompacting {
-                ProgressView()
-                  .controlSize(.mini)
-                  .tint(.indigo)
-              } else {
-                Image(systemName: "arrow.down.right.and.arrow.up.left")
-                  .font(.system(size: 10, weight: .semibold))
-              }
-              Text(
-                isActivelyCompacting
-                  ? "正在压缩上下文…"
-                  : (turn.status == "failed" && turn.items.last?.id == item.id)
-                    ? "上下文压缩未完成" : "上下文已压缩"
-              )
-              .font(.system(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(isActivelyCompacting ? Color.indigo : Color.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(
-              (isActivelyCompacting ? Color.indigo.opacity(0.08) : Color(uiColor: .secondarySystemBackground)),
-              in: Capsule()
-            )
-            .fixedSize()
-            Rectangle()
-              .fill(Color.secondary.opacity(0.24))
-              .frame(maxWidth: .infinity, maxHeight: 0.6)
+    switch row.kind {
+    case .timestamp(let startedAt):
+      Text(Date(timeIntervalSince1970: Double(startedAt)), style: .time)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("turn." + row.turnId)
+
+    case .imageStrip(let items):
+      ImageViewStripView(
+        items: items, device: device, threadId: threadId, openGallery: openGallery
+      ).equatable()
+
+    case .toolGroup(let items):
+      ToolSummary(items: items).equatable()
+
+    case .changes(let item):
+      Button {
+        viewChanges(ChangeReference(turn: row.turnId, item: item.id))
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: "doc.text.fill").foregroundStyle(Color.accentColor)
+          Text(item.text).font(.subheadline.weight(.medium))
+          Spacer()
+          Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(
+            .secondary)
+        }.padding(12).background(
+          Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+      }.buttonStyle(.plain).accessibilityIdentifier("review.changes")
+
+    case .compaction(_, let isActive, let isFailed):
+      HStack(spacing: 10) {
+        Rectangle()
+          .fill(Color.secondary.opacity(0.24))
+          .frame(maxWidth: .infinity, maxHeight: 0.6)
+        HStack(spacing: 5) {
+          if isActive {
+            ProgressView()
+              .controlSize(.mini)
+              .tint(.indigo)
+          } else {
+            Image(systemName: "arrow.down.right.and.arrow.up.left")
+              .font(.system(size: 10, weight: .semibold))
           }
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 4)
-          .accessibilityIdentifier("context.item")
-        } else if item.role == "activity" {
-          ActivityRow(item: item)
-        } else {
-          if let refs = item.images, !refs.isEmpty {
-            UserPhotoStripView(
-              refs: refs, device: device, threadId: threadId, alignTrailing: item.role == "user",
-              openGallery: openGallery)
-          }
-          if !item.text.isEmpty {
-            MessageBubble(
-              device: device, threadId: threadId, turnId: turn.id,
-              item: item, read: read, openGallery: openGallery, loadImages: loadImages,
-              canReadWorkspace: canReadWorkspace,
-              canReadDocuments: canReadDocuments,
-              selectText: { selectText(item) },
-              fork: canFork && item.role == "assistant" ? fork : nil,
-              streaming: turn.status == "inProgress" && turn.items.last?.id == item.id)
-          }
+          Text(
+            isActive
+              ? "正在压缩上下文…"
+              : isFailed ? "上下文压缩未完成" : "上下文已压缩"
+          )
+          .font(.system(size: 11.5, weight: .medium))
         }
+        .foregroundStyle(isActive ? Color.indigo : Color.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(
+          (isActive ? Color.indigo.opacity(0.08) : Color(uiColor: .secondarySystemBackground)),
+          in: Capsule()
+        )
+        .fixedSize()
+        Rectangle()
+          .fill(Color.secondary.opacity(0.24))
+          .frame(maxWidth: .infinity, maxHeight: 0.6)
       }
-      if !steps.isEmpty { StepPlanCardView(steps: steps, running: turn.status == "inProgress") }
-      if turn.status == "inProgress" {
-        ActiveTurnStatusPill(turn: turn)
-      } else if turn.status == "interrupted" {
-        Label("已中断", systemImage: "stop.circle").font(.caption).foregroundStyle(.secondary).frame(
-          maxWidth: .infinity, alignment: .leading)
-      }
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 4)
+      .accessibilityIdentifier("context.item")
+
+    case .activity(let item):
+      ActivityRow(item: item).equatable()
+
+    case .userPhotos(_, let refs, let alignTrailing):
+      UserPhotoStripView(
+        refs: refs, device: device, threadId: threadId, alignTrailing: alignTrailing,
+        openGallery: openGallery
+      ).equatable()
+
+    case .message(let item, let streaming, let canFork):
+      MessageBubble(
+        device: device, threadId: threadId, turnId: row.turnId,
+        item: item, read: read, openGallery: openGallery, loadImages: loadImages,
+        canReadWorkspace: canReadWorkspace,
+        canReadDocuments: canReadDocuments,
+        selectText: { selectText(item) },
+        fork: canFork ? fork : nil,
+        hasFork: canFork,
+        streaming: streaming
+      ).equatable()
+
+    case .planSteps(let steps, let running):
+      StepPlanCardView(steps: steps, running: running)
+
+    case .activeStatus(let turn):
+      ActiveTurnStatusPill(turn: turn)
+
+    case .interrupted:
+      Label("已中断", systemImage: "stop.circle").font(.caption).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 }
-struct MessageBubble: View {
+
+// MARK: - MessageBubble (Cached Link Analysis + Frame-0 Cached Images + Gesture Freeze)
+
+struct MessageBubble: View, Equatable {
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.modexGestureFreeze) private var gestureFreeze
   @AppStorage("chat.bubbleStyle") private var bubbleStyle = UserBubbleStyle.indigo
   let device: Device
   let threadId: String
@@ -742,29 +1054,74 @@ struct MessageBubble: View {
   let canReadDocuments: Bool
   let selectText: () -> Void
   let fork: (() -> Void)?
+  let hasFork: Bool
   let streaming: Bool
-  @State private var images: [String: UIImage] = [:]
+
+  @State private var images: [String: UIImage]
   @State private var loadingImages = false
   @State private var imageRetry = 0
+  @State private var freezeToken = ModexGestureFreezeToken()
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.device.id == rhs.device.id
+      && lhs.threadId == rhs.threadId
+      && lhs.turnId == rhs.turnId
+      && lhs.item == rhs.item
+      && lhs.canReadWorkspace == rhs.canReadWorkspace
+      && lhs.canReadDocuments == rhs.canReadDocuments
+      && lhs.hasFork == rhs.hasFork
+      && lhs.streaming == rhs.streaming
+  }
+
+  init(
+    device: Device,
+    threadId: String,
+    turnId: String,
+    item: ChatItem,
+    read: @escaping (ReadingTarget) -> Void,
+    openGallery: @escaping (GalleryPresentation) -> Void,
+    loadImages: @escaping (ChatItem) async -> [String: UIImage],
+    canReadWorkspace: Bool,
+    canReadDocuments: Bool,
+    selectText: @escaping () -> Void,
+    fork: (() -> Void)?,
+    hasFork: Bool,
+    streaming: Bool
+  ) {
+    self.device = device
+    self.threadId = threadId
+    self.turnId = turnId
+    self.item = item
+    self.read = read
+    self.openGallery = openGallery
+    self.loadImages = loadImages
+    self.canReadWorkspace = canReadWorkspace
+    self.canReadDocuments = canReadDocuments
+    self.selectText = selectText
+    self.fork = fork
+    self.hasFork = hasFork
+    self.streaming = streaming
+
+    // Seed L1 cached images synchronously in init so warm scroll-back renders frame 0 without flashes.
+    var initial: [String: UIImage] = [:]
+    if canReadDocuments && !streaming && item.role == "assistant" && item.text.contains("](") {
+      let analysis = DocumentLinkCache.shared.analyze(item.text)
+      for ref in analysis.allImageRefs.prefix(16) {
+        let src = GalleryImageSource.document(ref, turnId: turnId, itemId: item.id)
+        if let hit = ModexImageLoader.cachedBestImage(device: device, threadId: threadId, source: src) {
+          initial[ref.path] = hit
+        }
+      }
+    }
+    _images = State(initialValue: initial)
+  }
+
   var isUser: Bool { item.role == "user" }
-  private var allImageRefs: [DocumentReference] {
-    guard item.role == "assistant", item.text.contains("](") else { return [] }
-    return DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true)
-  }
-  private var showsImages: Bool {
-    canReadDocuments && !streaming && !allImageRefs.isEmpty
-  }
-  private var explicitInlineImagePaths: Set<String> {
-    Set(DocumentReference.imageBlocks(in: item.text).map(\.ref.path))
-  }
-  private func openMessageImage(_ tapped: DocumentReference) {
-    let captions = Dictionary(
-      DocumentReference.imageBlocks(in: item.text).map { ($0.ref.path, $0.alt) },
-      uniquingKeysWith: { first, _ in first }
-    )
-    let refs = allImageRefs.isEmpty ? [tapped] : allImageRefs
+
+  private func openMessageImage(_ tapped: DocumentReference, analysis: AnalyzedMessageLinks) {
+    let refs = analysis.allImageRefs.isEmpty ? [tapped] : analysis.allImageRefs
     let galleryItems = refs.map { ref in
-      let caption = captions[ref.path] ?? ""
+      let caption = analysis.imageCaptions[ref.path] ?? ""
       return GalleryImageItem(
         title: caption.isEmpty ? ref.title : caption,
         source: .document(ref, turnId: turnId, itemId: item.id)
@@ -775,10 +1132,10 @@ struct MessageBubble: View {
       GalleryPresentation(
         items: galleryItems, initialIndex: idx, device: device, threadId: threadId))
   }
-  private func seedCachedImages() {
-    guard showsImages else { return }
+
+  private func seedCachedImages(from refs: [DocumentReference]) -> [String: UIImage] {
     var seeded = images
-    for ref in allImageRefs.prefix(16) {
+    for ref in refs.prefix(16) {
       if seeded[ref.path] == nil {
         let src = GalleryImageSource.document(ref, turnId: turnId, itemId: item.id)
         if let hit = ModexImageLoader.cachedBestImage(device: device, threadId: threadId, source: src) {
@@ -786,14 +1143,18 @@ struct MessageBubble: View {
         }
       }
     }
-    if seeded.count != images.count { images = seeded }
+    return seeded
   }
+
   var body: some View {
     let palette = bubbleStyle.palette(for: scheme)
-    let inlinePaths = explicitInlineImagePaths
-    let allLinks = item.role == "assistant" && !streaming ? DocumentReference.links(in: item.text) : []
-    let linkedImages = allLinks.filter { $0.isImage && !inlinePaths.contains($0.path) }
-    let nonImageDocs = allLinks.filter { !$0.isImage }
+    // Single O(1) LRU cache hit replacing 3 redundant full-text AttributedString(markdown:) scans.
+    let analysis: AnalyzedMessageLinks =
+      (item.role == "assistant" && !streaming)
+      ? DocumentLinkCache.shared.analyze(item.text)
+      : .empty
+    let showsImages = canReadDocuments && !streaming && !analysis.allImageRefs.isEmpty
+
     HStack(alignment: .bottom, spacing: 0) {
       if isUser { Spacer(minLength: 32) }
       Group {
@@ -804,40 +1165,50 @@ struct MessageBubble: View {
             ChatMarkdown(
               source: item.text, streaming: streaming,
               openDocument: { ref in
-                if ref.isImage { openMessageImage(ref) } else { read(.link(ref)) }
+                if ref.isImage {
+                  openMessageImage(ref, analysis: analysis)
+                } else {
+                  read(.link(ref))
+                }
               },
-              openImage: { openMessageImage($0) },
+              openImage: { openMessageImage($0, analysis: analysis) },
               images: canReadDocuments ? images : [:],
               loadingImages: loadingImages,
               onRetryImages: showsImages ? { imageRetry += 1 } : nil
             )
-            .onAppear { seedCachedImages() }
-            .task(id: showsImages ? "\(item.text.hashValue)#\(imageRetry)" : "none") {
+            .onDisappear { freezeToken.cancel() }
+            .task(id: showsImages ? "\(item.id)#\(item.text.utf8.count)#\(imageRetry)" : "none") {
               guard showsImages else {
                 if !images.isEmpty { images = [:] }
                 loadingImages = false
                 return
               }
-              seedCachedImages()
-              let allAlreadyCached = allImageRefs.prefix(16).allSatisfy { images[$0.path] != nil }
+              let seeded = seedCachedImages(from: analysis.allImageRefs)
+              if seeded.count != images.count {
+                images = seeded
+              }
+              let allAlreadyCached = analysis.allImageRefs.prefix(16).allSatisfy {
+                seeded[$0.path] != nil
+              }
               if allAlreadyCached && imageRetry == 0 {
                 loadingImages = false
                 return
               }
               loadingImages = true
               let loaded = await loadImages(item)
-              if !Task.isCancelled {
+              guard !Task.isCancelled else { return }
+              freezeToken.waitForIdle(on: gestureFreeze) {
                 images = loaded
                 loadingImages = false
               }
             }
-            if !linkedImages.isEmpty && canReadDocuments {
+            if !analysis.linkedImages.isEmpty && canReadDocuments {
               InlineLinkedImagesRow(
-                refs: linkedImages, images: images, loading: loadingImages,
-                openImage: { openMessageImage($0) })
+                refs: analysis.linkedImages, images: images, loading: loadingImages,
+                openImage: { openMessageImage($0, analysis: analysis) })
             }
-            if !nonImageDocs.isEmpty {
-              ForEach(nonImageDocs) { ref in
+            if !analysis.nonImageDocs.isEmpty {
+              ForEach(analysis.nonImageDocs) { ref in
                 ArtifactPreviewCard(
                   reference: ref,
                   canRead: ref.canPreview(documents: canReadDocuments, workspace: canReadWorkspace)
@@ -886,6 +1257,8 @@ struct MessageBubble: View {
     }
   }
 }
+
+// MARK: - Activity, Tool Summary, Active Status Pill
 
 private struct ActiveTurnStatusPill: View {
   let turn: ChatTurn
@@ -968,8 +1341,11 @@ extension ChatItem {
     }
   }
 }
-private struct ActivityRow: View {
+
+private struct ActivityRow: View, Equatable {
   let item: ChatItem
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item }
+
   var body: some View {
     HStack(spacing: 7) {
       Image(systemName: item.activitySymbol)
@@ -1005,9 +1381,12 @@ private struct ActivityRow: View {
     .padding(.vertical, 3)
   }
 }
-private struct ToolSummary: View {
+
+private struct ToolSummary: View, Equatable {
   let items: [ChatItem]
   @State private var expanded = false
+
+  static func == (lhs: Self, rhs: Self) -> Bool { lhs.items == rhs.items }
 
   private var summaryTitle: String {
     var cmd = 0
@@ -1082,7 +1461,7 @@ private struct ToolSummary: View {
       if expanded {
         VStack(alignment: .leading, spacing: 2) {
           ForEach(items) { item in
-            ActivityRow(item: item)
+            ActivityRow(item: item).equatable()
           }
         }
         .padding(.vertical, 6)

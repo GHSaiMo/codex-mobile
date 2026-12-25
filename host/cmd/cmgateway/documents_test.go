@@ -252,7 +252,19 @@ func TestReadDocumentStandaloneVerifiedImage(t *testing.T) {
 	if err := os.WriteFile(pdfPath, []byte("%PDF-1.7\n%%EOF\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	replyText := "![测试渲染图](" + filepath.ToSlash(spaced) + ")\n[计划](" + filepath.ToSlash(pdfPath) + ")"
+	readmePath := filepath.Join(dir, "README.md")
+	if err := os.WriteFile(readmePath, []byte("# Standalone Docs\nhello\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(dir, "credentials.md")
+	if err := os.WriteFile(secretPath, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(dir, "main.swift")
+	if err := os.WriteFile(sourcePath, []byte("print(1)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	replyText := "![测试渲染图](" + filepath.ToSlash(spaced) + ")\n[计划](" + filepath.ToSlash(pdfPath) + ")\n[README.md](README.md)\n[s](" + filepath.ToSlash(secretPath) + ")\n[code](" + filepath.ToSlash(sourcePath) + ")"
 	if !linkedDocument(replyText, filepath.ToSlash(spaced)) {
 		t.Fatalf("expected spaced image link to match")
 	}
@@ -281,6 +293,8 @@ func TestReadDocumentStandaloneVerifiedImage(t *testing.T) {
 				if ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{item}}}) != nil {
 					return
 				}
+			case "thread/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"thread": wire{"id": "thread", "cwd": dir}}})
 			case "fs/getMetadata":
 				st, err := os.Lstat(req.Params.Path)
 				if err != nil {
@@ -319,12 +333,21 @@ func TestReadDocumentStandaloneVerifiedImage(t *testing.T) {
 	if err != nil || cfg.Width != 1280 || cfg.Height != 720 {
 		t.Fatalf("unexpected preview size: %+v err=%v", cfg, err)
 	}
-	// 2. Non-image PDF still rejected without a Git workspace
-	if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(pdfPath)}}); err != errDenied {
-		t.Fatalf("expected errDenied for standalone PDF, got %v", err)
+	// 2. Standalone thread can read verified PDF and relative README.md via App Server fs/readFile
+	if doc, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(pdfPath)}}); err != nil || doc.Name != "plan.pdf" {
+		t.Fatalf("standalone verified PDF failed: %v (%+v)", err, doc)
 	}
-	// 3. Unlinked image path rejected
-	if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(filepath.Join(dir, "other.jpg"))}}); err != errDenied {
-		t.Fatalf("expected errDenied for unlinked image, got %v", err)
+	if doc, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {"README.md"}}); err != nil || doc.Name != "README.md" || string(doc.Data) != "# Standalone Docs\nhello\n" {
+		t.Fatalf("standalone verified README.md failed: %v (%q)", err, string(doc.Data))
+	}
+	// 3. Sensitive document names, non-document source files, and unlinked files are still rejected
+	for _, blocked := range []string{
+		filepath.ToSlash(secretPath),
+		filepath.ToSlash(sourcePath),
+		filepath.ToSlash(filepath.Join(dir, "other.jpg")),
+	} {
+		if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {blocked}}); err != errDenied {
+			t.Fatalf("expected errDenied for %s, got %v", blocked, err)
+		}
 	}
 }

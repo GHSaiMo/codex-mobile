@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,15 +29,20 @@ func textDocument(name string) bool {
 	return false
 }
 
+func isDocumentExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".pdf", ".pptx", ".docx", ".xlsx", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+		".md", ".mdx", ".markdown", ".rmd", ".rst", ".txt", ".csv", ".tsv", ".htm", ".html":
+		return true
+	}
+	return false
+}
+
 func documentPath(name string) bool {
 	if !eligiblePath(name) {
 		return false
 	}
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".pdf", ".pptx", ".docx", ".xlsx", ".png", ".jpg", ".jpeg", ".gif", ".webp":
-		return true
-	}
-	return textDocument(name)
+	return isDocumentExt(filepath.Ext(name))
 }
 
 func documentFormat(name string, data []byte) bool {
@@ -71,10 +77,11 @@ func documentFormat(name string, data []byte) bool {
 	return types && root
 }
 
-// Read only links in the specified saved assistant item. The client cannot
+// Read only links in the specified saved assistant or plan item. The client cannot
 // select a different turn or use a filename from a search result as proof.
 var documentLink = regexp.MustCompile(`\[[^\]\r\n]*\]\(\s*(?:<([^<>\r\n]+)>|((?:[^\s<>()]|\([^\s<>()]*\))+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)`)
-var spacedImageLink = regexp.MustCompile(`(?i)\[[^\]\r\n]*\]\(\s*((?:file:///|sandbox:)?(?:[A-Za-z]:[/\\]|/)[^()<>\r\n]+\.(?:png|jpe?g|gif|webp))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)`)
+var spacedDocumentLink = regexp.MustCompile(`(?i)\[[^\]\r\n]*\]\(\s*((?:file:///|file://localhost/|sandbox:|~/)?(?:[A-Za-z]:[/\\]|/)?[^()<>\r\n]+\.(?:png|jpe?g|gif|webp|md|mdx|markdown|rmd|rst|txt|csv|tsv|htm|html|pdf|docx|pptx|xlsx))(?:#[^()\s<>\r\n]*)?(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)`)
+var refDefDocumentLink = regexp.MustCompile(`(?m)^\s*\[[^\]\r\n]+\]:\s*(?:<([^<>\r\n]+)>|(\S+))`)
 
 func matchDocumentCandidate(raw, ref string) bool {
 	raw = strings.TrimSpace(raw)
@@ -85,7 +92,10 @@ func matchDocumentCandidate(raw, ref string) bool {
 		raw = "file:///" + filepath.ToSlash(raw)
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host != "" || u.User != nil || u.RawQuery != "" || (u.Scheme != "" && u.Scheme != "file" && u.Scheme != "sandbox") {
+	if err != nil || u.User != nil || u.RawQuery != "" || (u.Scheme != "" && u.Scheme != "file" && u.Scheme != "sandbox") {
+		return false
+	}
+	if u.Host != "" && !(strings.EqualFold(u.Scheme, "file") && strings.EqualFold(u.Host, "localhost")) {
 		return false
 	}
 	return fileRef(strings.TrimPrefix(u.Path, "./")) == fileRef(ref)
@@ -100,14 +110,74 @@ func linkedDocument(text, ref string) bool {
 			return true
 		}
 	}
-	if isImageExt(filepath.Ext(ref)) {
-		for _, m := range spacedImageLink.FindAllStringSubmatch(text, 64) {
+	if isDocumentExt(filepath.Ext(ref)) {
+		for _, m := range spacedDocumentLink.FindAllStringSubmatch(text, 64) {
 			if matchDocumentCandidate(m[1], ref) {
 				return true
 			}
 		}
 	}
+	if strings.Contains(text, "]:") {
+		for _, m := range refDefDocumentLink.FindAllStringSubmatch(text, 64) {
+			if matchDocumentCandidate(m[1]+m[2], ref) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// readVerifiedDocumentViaRPC reads an already-verified non-image document through the
+// shared Codex App Server (`fs/getMetadata` + `fs/readFile`), avoiding LaunchAgent macOS
+// TCC prompts on ~/Documents and supporting standalone / cross-repo verified links.
+func (c *rpc) readVerifiedDocumentViaRPC(rawPath, cwd string) (documentFile, error) {
+	var none documentFile
+	clean, _, bestRel, err := validateVerifiedLocalPath(rawPath, cwd, isDocumentExt)
+	if err != nil {
+		return none, err
+	}
+	isText := textDocument(bestRel)
+	maxBytes := int64(documentLimit)
+	if isText {
+		maxBytes = 128 << 10
+	}
+	var meta struct {
+		IsDirectory bool   `json:"isDirectory"`
+		IsFile      bool   `json:"isFile"`
+		IsSymlink   bool   `json:"isSymlink"`
+		SizeBytes   *int64 `json:"sizeBytes"`
+	}
+	if err := c.call("fs/getMetadata", wire{"path": clean}, &meta); err != nil {
+		return none, err
+	}
+	if !meta.IsFile || meta.IsDirectory || meta.IsSymlink {
+		return none, errDenied
+	}
+	if meta.SizeBytes != nil && (*meta.SizeBytes > maxBytes || (!isText && *meta.SizeBytes <= 0)) {
+		return none, errChanged
+	}
+	var out struct {
+		DataBase64 string `json:"dataBase64"`
+	}
+	if err := c.call("fs/readFile", wire{"path": clean}, &out); err != nil {
+		return none, err
+	}
+	maxB64 := int((maxBytes*4)/3) + 64
+	if len(out.DataBase64) > maxB64 || (!isText && len(out.DataBase64) == 0) {
+		return none, errChanged
+	}
+	data, err := base64.StdEncoding.DecodeString(out.DataBase64)
+	if err != nil || int64(len(data)) > maxBytes {
+		return none, errChanged
+	}
+	if isText {
+		if !validTextDocumentBytes(data) {
+			return none, errChanged
+		}
+	} else if !documentFormat(bestRel, data) {
+		return none, errChanged
+	}
+	return documentFile{Name: filepath.Base(bestRel), Data: data}, nil
 }
 
 func (c *rpc) readDocument(ctx context.Context, thread, dir string, q url.Values) (documentFile, error) {
@@ -135,14 +205,15 @@ func (c *rpc) readDocumentScoped(ctx context.Context, thread, dir string, q url.
 		return none, false, errDenied
 	}
 	source := result.Data[0].Item
-	if source.Type != "agentMessage" || source.ID != item || !linkedDocument(source.Text, ref) {
+	if (source.Type != "agentMessage" && source.Type != "plan") || source.ID != item || !linkedDocument(source.Text, ref) {
 		return none, false, errDenied
 	}
+	cwd := dir
+	normalizedRef := fileRef(ref)
+	if cwd == "" && !filepath.IsAbs(filepath.FromSlash(normalizedRef)) && !strings.HasPrefix(normalizedRef, "~/") {
+		cwd = c.threadCwd(thread)
+	}
 	if isImageExt(filepath.Ext(ref)) {
-		cwd := dir
-		if cwd == "" && !filepath.IsAbs(filepath.FromSlash(fileRef(ref))) {
-			cwd = c.threadCwd(thread)
-		}
 		if name, data, err := c.readVerifiedImageViaRPC(ref, cwd, sizeMode); err == nil {
 			return documentFile{Name: name, Data: data}, false, nil
 		}
@@ -156,14 +227,15 @@ func (c *rpc) readDocumentScoped(ctx context.Context, thread, dir string, q url.
 		}
 		return none, false, errDenied
 	}
-	if dir == "" {
-		return none, false, errDenied
+	if file, err := c.readVerifiedDocumentViaRPC(ref, cwd); err == nil {
+		return file, false, nil
 	}
-	file, err := loadDocument(ctx, dir, ref)
-	if err != nil {
-		return none, false, err
+	if dir != "" {
+		if file, err := loadDocument(ctx, dir, ref); err == nil {
+			return file, true, nil
+		}
 	}
-	return file, true, nil
+	return none, false, errDenied
 }
 
 func loadDocument(ctx context.Context, dir, ref string) (documentFile, error) {
