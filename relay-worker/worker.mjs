@@ -214,6 +214,19 @@ export function detectClientRegion(request) {
   }
 }
 
+function parsePriority(rawPriority, fallback) {
+  if (typeof rawPriority === "number") {
+    return Number.isFinite(rawPriority) ? rawPriority : fallback;
+  }
+  if (typeof rawPriority === "string") {
+    const trimmed = rawPriority.trim();
+    if (trimmed === "") return fallback;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  return fallback;
+}
+
 export function parseRelayPool(env) {
   const nodes = [];
   const seenIds = new Set();
@@ -262,10 +275,12 @@ export function parseRelayPool(env) {
     if (seenIds.has(id)) continue;
     seenIds.add(id);
 
-    const priority = Number.isFinite(Number(raw.priority)) ? Number(raw.priority) : (nodes.length + 1) * 10;
+    const priority = parsePriority(raw.priority, (nodes.length + 1) * 10);
     const healthUrl = String(raw.health_url || raw.healthUrl || "").trim() || deriveHealthUrl(endpoint);
     const secretEnv = String(raw.secret_env || raw.secretEnv || "").trim();
-    const signingSecret = (secretEnv && String(env[secretEnv] || "").trim()) || String(env.RELAY_SIGNING_SECRET || "").trim();
+    const signingSecret = secretEnv
+      ? String(env[secretEnv] || "").trim()
+      : String(env.RELAY_SIGNING_SECRET || "").trim();
 
     nodes.push({
       id,
@@ -330,18 +345,19 @@ export function readWorkerConfig(env) {
   const normPolicy = String(rawRelayPolicy || "prefer").trim().toLowerCase();
   const relayPolicy = normPolicy === "off" ? "off" : "prefer";
   const relaySigningSecret = String(rawRelaySigningSecret).trim();
-  const relayPool = parseRelayPool(env);
+  const parsedPool = parseRelayPool(env);
 
   const secretEnvChecks = [];
   const seenSecretKeys = new Set();
-  for (const n of relayPool) {
+  for (const n of parsedPool) {
     if (n.secretEnv && !seenSecretKeys.has(n.secretEnv)) {
       seenSecretKeys.add(n.secretEnv);
       secretEnvChecks.push([n.secretEnv, env[n.secretEnv] || ""]);
     }
   }
 
-  const hasDispatchableRelay = relayPolicy !== "off" && relayPool.some((n) => Boolean(n.signingSecret || relaySigningSecret));
+  const relayPool = relayPolicy === "off" ? [] : parsedPool.filter((n) => Boolean(n.signingSecret));
+  const hasDispatchableRelay = relayPool.length > 0;
   const cfg = {
     baseDomain,
     relayPolicy,
@@ -474,7 +490,7 @@ async function buildRelayV1Response(cfg, shortId, ownerHash, region) {
   const signTasks = [];
   let primaryBaseDomain = "";
   for (const node of ordered) {
-    const secret = node.signingSecret || cfg.relaySigningSecret;
+    const secret = node.signingSecret;
     if (!secret) continue;
     if (!primaryBaseDomain) primaryBaseDomain = node.baseDomain;
     const subdomain = `${node.subdomainPrefix}${shortId}.${node.baseDomain}`;
