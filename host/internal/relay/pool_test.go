@@ -123,6 +123,7 @@ func TestRunNodeEpoch_Auth401RefreshSurvivesEpochCancelAndRecovers(t *testing.T)
 		v2UpOnce        sync.Once
 		refreshStarted  = make(chan struct{})
 		refreshStart1   sync.Once
+		releaseRefresh  = make(chan struct{})
 		refreshCanceled atomic.Int32
 	)
 
@@ -194,14 +195,11 @@ func TestRunNodeEpoch_Auth401RefreshSurvivesEpochCancelAndRecovers(t *testing.T)
 		RefreshFunc: func(rctx context.Context) ([]NodeConfig, error) {
 			refreshCalls.Add(1)
 			refreshStart1.Do(func() { close(refreshStarted) })
-			// Simulate realistic dispatcher RTT (~1.5s or until canceled by epochCancel).
-			timer := time.NewTimer(900 * time.Millisecond)
-			defer timer.Stop()
 			select {
 			case <-rctx.Done():
 				refreshCanceled.Add(1)
 				return nil, rctx.Err()
-			case <-timer.C:
+			case <-releaseRefresh:
 				return []NodeConfig{makeNode("tok-v2")}, nil
 			}
 		},
@@ -209,30 +207,36 @@ func TestRunNodeEpoch_Auth401RefreshSurvivesEpochCancelAndRecovers(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewPoolProvider: %v", err)
 	}
+	p.setActiveNode(makeNode("tok-v1"), 10*time.Millisecond)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if err := p.Start(ctx); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer p.Stop()
+	var releaseRefreshOnce sync.Once
+	defer releaseRefreshOnce.Do(func() { close(releaseRefresh) })
+
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	defer parentCancel()
+
+	epochDone := make(chan struct{})
+	go func() {
+		defer close(epochDone)
+		_, _ = p.runNodeEpoch(parentCtx, makeNode("tok-v1"))
+	}()
 
 	select {
 	case <-slot0Up:
-	case <-time.After(2 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for slot 0 to connect")
 	}
 
-	// Wait until staggered slot 1 receives 401 and begins in-flight RefreshFunc.
+	// Wait until staggered slot 1 receives 401 and blocks inside RefreshFunc.
 	select {
 	case <-refreshStarted:
-	case <-time.After(2 * time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for 401 RefreshFunc to start")
 	}
 
-	// Drop slot 0 while RefreshFunc is in flight; remaining slots quickly hit 401 and
-	// trip allDownFailures>=3 -> epochCancel(), which must NOT abort the in-flight refresh
-	// or poison authRefreshCooldown.
+	// Drop slot 0 while RefreshFunc is paused; remaining slots hit 401 and trip
+	// allDownFailures>=3 -> epochCancel(), exiting runNodeEpoch deterministically
+	// BEFORE RefreshFunc is released.
 	mu.Lock()
 	c0 := slot0Conn
 	mu.Unlock()
@@ -241,10 +245,49 @@ func TestRunNodeEpoch_Auth401RefreshSurvivesEpochCancelAndRecovers(t *testing.T)
 	}
 
 	select {
+	case <-epochDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for old epoch to cancel and exit")
+	}
+
+	if got := refreshCanceled.Load(); got != 0 {
+		t.Fatalf("in-flight 401 RefreshFunc was canceled %d times when old epoch exited", got)
+	}
+
+	// Release the paused RefreshFunc only after the old epoch has exited.
+	releaseRefreshOnce.Do(func() { close(releaseRefresh) })
+
+	// refreshOnAuthRejected holds authRefreshMu until applyRefreshedNodes finishes.
+	p.authRefreshMu.Lock()
+	p.authRefreshMu.Unlock()
+
+	if got := refreshCalls.Load(); got != 1 {
+		t.Fatalf("refreshCalls = %d, want 1", got)
+	}
+	if got := refreshCanceled.Load(); got != 0 {
+		t.Fatalf("refreshCanceled = %d, want 0", got)
+	}
+	if got := p.ActiveNode().Token; got != "tok-v2" {
+		t.Fatalf("active token = %q, want tok-v2", got)
+	}
+
+	// Verify the rotated token connects cleanly in the next epoch.
+	nextCtx, nextCancel := context.WithCancel(parentCtx)
+	nextDone := make(chan struct{})
+	go func() {
+		defer close(nextDone)
+		_, _ = p.runNodeEpoch(nextCtx, p.ActiveNode())
+	}()
+	select {
 	case <-v2Up:
 	case <-time.After(3 * time.Second):
-		t.Fatalf("pool failed to recover with tok-v2 after 401 (refreshCalls=%d, refreshCanceled=%d, activeToken=%s)",
-			refreshCalls.Load(), refreshCanceled.Load(), p.ActiveNode().Token)
+		t.Fatal("timed out waiting for next epoch to connect with tok-v2")
+	}
+	nextCancel()
+	select {
+	case <-nextDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for v2 epoch to stop")
 	}
 }
 
@@ -528,5 +571,375 @@ func TestRunNodeEpoch_SkipsStaleNodeAfterConcurrentActiveSwitch(t *testing.T) {
 	}
 	if outage || err != nil {
 		t.Fatalf("stale runNodeEpoch returned outage=%v err=%v, want (false, nil)", outage, err)
+	}
+}
+
+func TestRefreshOnAuthRejected_StaleResponseDoesNotOverrideUpdatedNodes(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	var (
+		muA            sync.Mutex
+		rejectA        bool
+		slot0UpA       = make(chan struct{})
+		slot0UpAOnce   sync.Once
+		slot0ClosedA   = make(chan struct{})
+		slot0Closed1   sync.Once
+		bConnected     = make(chan struct{})
+		bConnectedOnce sync.Once
+		bClosed        atomic.Int32
+		refreshStarted = make(chan struct{})
+		refreshStart1  sync.Once
+		releaseRefresh = make(chan struct{})
+	)
+
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		muA.Lock()
+		reject := rejectA
+		if !reject {
+			rejectA = true
+		}
+		muA.Unlock()
+		if reject {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		hdr := http.Header{}
+		hdr.Set(HeaderPoolMaxConns, "2")
+		ws, err := upgrader.Upgrade(w, r, hdr)
+		if err != nil {
+			return
+		}
+		wsc := newWSNetConnWithOptions(ws, wsConnOptions{})
+		sess, err := yamux.Server(wsc, defaultYamuxConfig())
+		if err != nil {
+			_ = wsc.Close()
+			return
+		}
+		slot0UpAOnce.Do(func() { close(slot0UpA) })
+		defer func() {
+			_ = sess.Close()
+			_ = wsc.Close()
+			slot0Closed1.Do(func() { close(slot0ClosedA) })
+		}()
+		for {
+			if _, err := sess.AcceptStream(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srvA.Close()
+
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hdr := http.Header{}
+		hdr.Set(HeaderPoolMaxConns, "2")
+		ws, err := upgrader.Upgrade(w, r, hdr)
+		if err != nil {
+			return
+		}
+		wsc := newWSNetConnWithOptions(ws, wsConnOptions{})
+		sess, err := yamux.Server(wsc, defaultYamuxConfig())
+		if err != nil {
+			_ = wsc.Close()
+			return
+		}
+		bConnectedOnce.Do(func() { close(bConnected) })
+		defer func() {
+			bClosed.Add(1)
+			_ = sess.Close()
+			_ = wsc.Close()
+		}()
+		for {
+			if _, err := sess.AcceptStream(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srvB.Close()
+
+	nodeA := NodeConfig{
+		ID:        "node-a",
+		Region:    "ap",
+		Priority:  5,
+		Endpoint:  "ws" + strings.TrimPrefix(srvA.URL, "http") + "/_modex_tunnel",
+		HealthURL: srvA.URL + "/healthz",
+		URL:       "https://r-test.a.modex.page",
+		Token:     "tok-a",
+	}
+	nodeB := NodeConfig{
+		ID:        "node-b",
+		Region:    "us",
+		Priority:  5,
+		Endpoint:  "ws" + strings.TrimPrefix(srvB.URL, "http") + "/_modex_tunnel",
+		HealthURL: srvB.URL + "/healthz",
+		URL:       "https://r-test.b.modex.page",
+		Token:     "tok-b",
+	}
+
+	ln := NewStreamListener()
+	defer ln.Close()
+
+	p, err := NewPoolProvider(PoolConfig{
+		Nodes:               []NodeConfig{nodeA},
+		Listener:            ln,
+		ConnsPerNode:        2,
+		AuthRefreshCooldown: 30 * time.Second,
+		ProbeClient:         &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return httpOKResponse(r), nil })},
+		RefreshFunc: func(rctx context.Context) ([]NodeConfig, error) {
+			refreshStart1.Do(func() { close(refreshStarted) })
+			select {
+			case <-rctx.Done():
+				return nil, rctx.Err()
+			case <-releaseRefresh:
+				return []NodeConfig{nodeA}, nil
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPoolProvider: %v", err)
+	}
+
+	var releaseRefreshOnce sync.Once
+	defer releaseRefreshOnce.Do(func() { close(releaseRefresh) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := p.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer p.Stop()
+
+	select {
+	case <-slot0UpA:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for node-a slot 0")
+	}
+	select {
+	case <-refreshStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for 401 RefreshFunc on node-a")
+	}
+
+	// Simulate periodic refresh replacing nodes with only node-b while node-a's 401 refresh is in flight.
+	if !p.applyRefreshedNodes(ctx, []NodeConfig{nodeB}, "pool_refresh", true) {
+		t.Fatal("applyRefreshedNodes([nodeB]) returned false")
+	}
+
+	select {
+	case <-slot0ClosedA:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for node-a epoch to exit")
+	}
+	select {
+	case <-bConnected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for node-b to connect")
+	}
+
+	// Release stale 401 refresh response containing only node-a.
+	releaseRefreshOnce.Do(func() { close(releaseRefresh) })
+	p.authRefreshMu.Lock()
+	staleAuthRefreshRecorded := !p.lastAuthRefresh.IsZero()
+	p.authRefreshMu.Unlock()
+
+	if got := p.ActiveNode().ID; got != nodeB.ID {
+		t.Fatalf("active node reverted to %q after stale 401 refresh, want %q", got, nodeB.ID)
+	}
+	if got := p.PublicURL(); got != nodeB.URL {
+		t.Fatalf("PublicURL() = %q, want %q", got, nodeB.URL)
+	}
+	if staleAuthRefreshRecorded {
+		t.Fatal("stale 401 refresh wrote lastAuthRefresh, poisoning cooldown for updated node")
+	}
+	if got := bClosed.Load(); got != 0 {
+		t.Fatalf("node-b sessions were closed %d times by stale 401 refresh", got)
+	}
+}
+
+func TestRestart_StaleEpochExitDoesNotClearNewEpochCancel(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	var (
+		aDials             atomic.Int32
+		firstDialBlocked   = make(chan struct{})
+		releaseFirstDial   = make(chan struct{})
+		releaseFirstOnce   sync.Once
+		aConnsUp           atomic.Int32
+		twoAConnsUp        = make(chan struct{})
+		twoAConnsUpOnce    sync.Once
+		migrated           atomic.Bool
+		postMigrateTarget  = make(chan string, 8)
+		bConnected         = make(chan struct{})
+		bConnectedOnce     sync.Once
+	)
+
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if migrated.Load() {
+			select {
+			case postMigrateTarget <- "node-a":
+			default:
+			}
+		}
+		if aDials.Add(1) == 1 {
+			// Send a non-101 status header and flush, then stall the error body read in dialSlot
+			// so Stop() times out waiting for the old epoch before we restart on the same node.
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			close(firstDialBlocked)
+			<-releaseFirstDial
+			return
+		}
+		hdr := http.Header{}
+		hdr.Set(HeaderPoolMaxConns, "2")
+		ws, err := upgrader.Upgrade(w, r, hdr)
+		if err != nil {
+			return
+		}
+		wsc := newWSNetConnWithOptions(ws, wsConnOptions{})
+		sess, err := yamux.Server(wsc, defaultYamuxConfig())
+		if err != nil {
+			_ = wsc.Close()
+			return
+		}
+		if aConnsUp.Add(1) >= 2 {
+			twoAConnsUpOnce.Do(func() { close(twoAConnsUp) })
+		}
+		defer func() {
+			_ = sess.Close()
+			_ = wsc.Close()
+		}()
+		for {
+			if _, err := sess.AcceptStream(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srvA.Close()
+
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if migrated.Load() {
+			select {
+			case postMigrateTarget <- "node-b":
+			default:
+			}
+		}
+		hdr := http.Header{}
+		hdr.Set(HeaderPoolMaxConns, "2")
+		ws, err := upgrader.Upgrade(w, r, hdr)
+		if err != nil {
+			return
+		}
+		wsc := newWSNetConnWithOptions(ws, wsConnOptions{})
+		sess, err := yamux.Server(wsc, defaultYamuxConfig())
+		if err != nil {
+			_ = wsc.Close()
+			return
+		}
+		bConnectedOnce.Do(func() { close(bConnected) })
+		defer func() {
+			_ = sess.Close()
+			_ = wsc.Close()
+		}()
+		for {
+			if _, err := sess.AcceptStream(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srvB.Close()
+
+	nodeA := NodeConfig{
+		ID:        "node-a",
+		Region:    "ap",
+		Priority:  5,
+		Endpoint:  "ws" + strings.TrimPrefix(srvA.URL, "http") + "/_modex_tunnel",
+		HealthURL: srvA.URL + "/healthz",
+		URL:       "https://r-test.a.modex.page",
+		Token:     "tok-a",
+	}
+	nodeB := NodeConfig{
+		ID:        "node-b",
+		Region:    "us",
+		Priority:  5,
+		Endpoint:  "ws" + strings.TrimPrefix(srvB.URL, "http") + "/_modex_tunnel",
+		HealthURL: srvB.URL + "/healthz",
+		URL:       "https://r-test.b.modex.page",
+		Token:     "tok-b",
+	}
+
+	ln := NewStreamListener()
+	defer ln.Close()
+
+	p, err := NewPoolProvider(PoolConfig{
+		Nodes:        []NodeConfig{nodeA},
+		Listener:     ln,
+		ConnsPerNode: 2,
+		ProbeClient:  &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return httpOKResponse(r), nil })},
+	})
+	if err != nil {
+		t.Fatalf("NewPoolProvider: %v", err)
+	}
+
+	defer releaseFirstOnce.Do(func() { close(releaseFirstDial) })
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	if err := p.Start(ctx1); err != nil {
+		t.Fatalf("first Start: %v", err)
+	}
+
+	p.mu.RLock()
+	oldDone := p.done
+	p.mu.RUnlock()
+
+	select {
+	case <-firstDialBlocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first handshake to block")
+	}
+
+	// Stop times out waiting for the blocked old epoch, then we restart on the same node-a.
+	p.Stop()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	if err := p.Start(ctx2); err != nil {
+		t.Fatalf("second Start: %v", err)
+	}
+	defer p.Stop()
+
+	select {
+	case <-twoAConnsUp:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for two restarted connections on node-a")
+	}
+
+	// Now let the stale first handshake fail and wait until the old supervise/epoch defer finishes.
+	releaseFirstOnce.Do(func() { close(releaseFirstDial) })
+	select {
+	case <-oldDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for stale first epoch to exit")
+	}
+
+	// Migrate to node-b; closeAllSessions must still cancel the new epoch so slots do not redial node-a.
+	migrated.Store(true)
+	if !p.applyRefreshedNodes(ctx2, []NodeConfig{nodeB}, "pool_refresh", true) {
+		t.Fatal("applyRefreshedNodes([nodeB]) returned false")
+	}
+
+	select {
+	case target := <-postMigrateTarget:
+		if target != "node-b" {
+			t.Fatalf("first post-migration dial targeted %q while PublicURL()=%q, want node-b", target, p.PublicURL())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first post-migration dial")
+	}
+
+	select {
+	case <-bConnected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for node-b to connect after migration")
 	}
 }
