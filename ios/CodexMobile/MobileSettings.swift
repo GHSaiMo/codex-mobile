@@ -153,6 +153,8 @@ struct MobileSettings: View {
           access("命令审批与回答", snapshot?.review)
           access("压缩上下文", snapshot?.compact)
           access("单轮速度选择", snapshot?.turnSpeed)
+          access("切换会话权限", snapshot?.permissionModes)
+          access("选择完全访问", snapshot?.fullAccess)
           access("查看后台命令", snapshot?.terminalCommands)
           access("停止后台任务", snapshot?.terminalStop)
           access("账号 Token 历史", snapshot?.usageHistory)

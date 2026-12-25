@@ -37,18 +37,19 @@ type reviewFields struct {
 	Questions                                             []question
 }
 type review struct {
-	ID          string     `json:"id"`
-	Version     string     `json:"version"`
-	Turn        string     `json:"turn"`
-	Kind        string     `json:"kind"`
-	Command     string     `json:"command,omitempty"`
-	Directory   string     `json:"directory,omitempty"`
-	Reason      string     `json:"reason,omitempty"`
-	Choices     []string   `json:"choices,omitempty"`
-	Questions   []question `json:"questions,omitempty"`
-	rawID       json.RawMessage
-	patchItemID string
-	SourceItem  string `json:"sourceItem,omitempty"`
+	MissingGrant string     `json:"missingGrant,omitempty"`
+	ID           string     `json:"id"`
+	Version      string     `json:"version"`
+	Turn         string     `json:"turn"`
+	Kind         string     `json:"kind"`
+	Command      string     `json:"command,omitempty"`
+	Directory    string     `json:"directory,omitempty"`
+	Reason       string     `json:"reason,omitempty"`
+	Choices      []string   `json:"choices,omitempty"`
+	Questions    []question `json:"questions,omitempty"`
+	rawID        json.RawMessage
+	patchItemID  string
+	SourceItem   string `json:"sourceItem,omitempty"`
 }
 type reviewReply struct {
 	PatchVersion string            `json:"patchVersion,omitempty"`
@@ -119,9 +120,7 @@ func (n notification) prompt(thread string, grant access, pid int) (review, bool
 	if n.Method == fileReview {
 		return n.patchPrompt(r, grant, pid), true
 	}
-	if !grant.Review {
-		return r, true
-	}
+	reminder := r
 	switch n.Method {
 	case commandReview:
 		if p.Kind != "command" || p.EnvironmentID != "local" || !printable(p.Command) || !printable(p.Cwd) ||
@@ -163,6 +162,12 @@ func (n notification) prompt(thread string, grant access, pid int) (review, bool
 		r.Questions = p.Questions
 	default:
 		return r, true
+	}
+	if !grant.Review {
+		// Only suggest a grant for a supported request. Keep all content,
+		// reply choices and the version off the unprivileged device.
+		reminder.MissingGrant = "review"
+		return reminder, true
 	}
 	data, _ := json.Marshal([]any{pid, n.Method, p.ThreadID, p.ItemID, p.ApprovalID, p.StartedAtMs, r})
 	r.Version = digest(data)

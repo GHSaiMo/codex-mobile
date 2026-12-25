@@ -40,7 +40,7 @@ func TestAccountChangeClearsOverview(t *testing.T) {
 		return s
 	}
 	for _, scope := range []string{"test", "*"} {
-		if err := g.grantAccess(id, access{Scope: scope, CockpitQuotas: true, TurnSpeed: true}); err != nil {
+		if err := g.grantAccess(id, access{Scope: scope, CockpitQuotas: true, TurnSpeed: true, PermissionModes: true, FullAccess: true}); err != nil {
 			t.Fatal(err)
 		}
 		grant := g.access(id)
@@ -50,14 +50,15 @@ func TestAccountChangeClearsOverview(t *testing.T) {
 		g.cached.Cursor = "private cursor"
 		g.cached.ProjectsPartial = true
 		s := state()
-		if !s.AccountChanged || s.Scope != "" || s.Connected || s.Cursor != "" || s.CockpitQuotas || s.TurnSpeed ||
+		if !s.AccountChanged || s.Scope != "" || s.Connected || s.Cursor != "" || s.CockpitQuotas || s.TurnSpeed || s.PermissionModes || s.FullAccess ||
 			s.ProjectsPartial || len(s.Chats) != 0 || len(s.Projects) != 0 || g.access(id) != grant {
 			t.Fatal("data or capabilities exposed after account change")
 		}
 		g.cached = Overview{Connected: true, desktop: true, account: owner.key(), Projects: []Project{}, Chats: []Chat{{ID: "test"}}}
 		s = state()
 		if s.AccountChanged || !s.Connected || s.Scope != scope || len(s.Chats) != 1 ||
-			s.CockpitQuotas != (scope == "*") || s.TurnSpeed != (scope == "*") {
+			s.CockpitQuotas != (scope == "*") || s.TurnSpeed != (scope == "*") ||
+			s.PermissionModes != (scope == "*") || s.FullAccess != (scope == "*") {
 			t.Fatal("did not restore original scope")
 		}
 	}

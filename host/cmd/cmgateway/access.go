@@ -11,6 +11,7 @@ import (
 // Existing pairings stay at overview-only. Only the local panel can authorize
 // a conversation, or opt a device into the entire signed-in desktop account.
 type access struct {
+	PermissionModes, FullAccess                           bool
 	TurnSpeed                                             bool
 	Workspace                                             bool
 	PatchApproval                                         bool
@@ -78,6 +79,7 @@ func (g *gateway) grantAccess(id string, a access) error {
 		a.ScheduleAdmin = false
 	}
 	if scope != "*" {
+		a.PermissionModes = false
 		a.MemoryAdmin = false
 		a.Schedules = false
 		a.ScheduleAdmin = false
@@ -89,6 +91,9 @@ func (g *gateway) grantAccess(id string, a access) error {
 		a.TurnSpeed = false
 		a.PluginLifecycle = false
 		a.PluginAdmin = false
+	}
+	if !a.PermissionModes {
+		a.FullAccess = false
 	}
 	if scope == "" {
 		a = access{}
@@ -117,7 +122,10 @@ func (g *gateway) grantAccess(id string, a access) error {
 		if p.ID == id {
 			if a.Account != "" {
 				a.Binding = p.Access.Binding
-				if p.Access.Account != a.Account {
+				// Withdrawing and restoring a permission grant must not revive
+				// an outstanding selection, even for the same account.
+				if p.Access.Account != a.Account || p.Access.PermissionModes != a.PermissionModes ||
+					p.Access.FullAccess != a.FullAccess {
 					a.Binding = random(16)
 				}
 			}

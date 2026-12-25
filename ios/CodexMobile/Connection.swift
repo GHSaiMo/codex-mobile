@@ -33,6 +33,7 @@ struct Snapshot: Codable {
   let mcpAdmin, memoryAdmin: Bool?
   let schedules, scheduleAdmin: Bool?
   let usageHistory, cockpitQuotas, turnSpeed: Bool?
+  let permissionModes, fullAccess: Bool?
   let pluginLifecycle: Bool?
   let pluginAdmin: Bool?
   let compact: Bool?

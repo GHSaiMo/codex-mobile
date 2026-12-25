@@ -10,6 +10,7 @@ internal data class MessageDraft(
     val quotes: List<String> = emptyList(),
     val photos: List<Photo> = emptyList(),
     val skills: List<Obj> = emptyList(),
+    val checkPermission: Boolean = false,
 ) {
     val empty
         get() = text.isBlank() && quotes.isEmpty() && photos.isEmpty() && skills.isEmpty()

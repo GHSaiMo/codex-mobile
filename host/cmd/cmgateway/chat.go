@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -183,6 +184,7 @@ func (c *rpc) resume(tid string) error {
 }
 
 type action struct {
+	Permission                                                  *permissionChange
 	Speed                                                       *turnSpeed
 	Goal                                                        *goalChange
 	Mode                                                        *modeChange
@@ -200,6 +202,9 @@ type response struct {
 }
 
 func (a action) validate() error {
+	if err := a.validatePermission(); err != nil {
+		return err
+	}
 	if err := a.validateSpeed(); err != nil {
 		return err
 	}
@@ -360,6 +365,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if g.access(device) != a || !a.permits(req.Thread) {
 		return reply, errDenied
 	}
+	if req.Permission != nil && (a.Scope != "*" || !a.PermissionModes || (req.Permission.Mode == "full" && !a.FullAccess)) {
+		return reply, errDenied
+	}
 	if req.Speed != nil && (a.Scope != "*" || !a.TurnSpeed) {
 		return reply, errDenied
 	}
@@ -450,7 +458,28 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if err != nil {
 		return reply, err
 	}
+	return g.submit(c, device, a, req, input)
+}
+
+func (g *gateway) submit(c *rpc, device string, a access, req action, input []wire) (response, error) {
+	var reply response
+	var err error
 	var mode wire
+	var permission permissionPreset
+	changed := false
+	if req.Permission != nil {
+		// A desktop change while we are validating the preview invalidates
+		// the pending selection even if the latest turn ID stayed the same.
+		c.observe = func(n notification) {
+			if req.Thread != "" && n.Params.ThreadID == req.Thread {
+				switch n.Method {
+				case "thread/settings/updated", "thread/queue/changed", "turn/started", "thread/archived":
+					changed = true
+				}
+			}
+		}
+		defer func() { c.observe = nil }()
+	}
 	if req.Kind == "create" || req.Kind == "standalone" {
 		if err = c.checkModel(req, threadSettings{}); err != nil {
 			return reply, err
@@ -459,10 +488,29 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		if err != nil {
 			return reply, err
 		}
-		if err = g.checkOwner(c, device, a); err != nil {
+		cwd := args["cwd"].(string)
+		if req.Permission != nil {
+			permission, err = c.checkPermission(a, req, permissionSettings{Cwd: cwd})
+		}
+		if err == nil {
+			err = g.checkOwner(c, device, a)
+		}
+		if err != nil {
+			if req.Kind == "standalone" {
+				// Only the empty, private directory allocated above. Never
+				// remove anything once thread/start may have been received.
+				_ = os.Remove(cwd)
+			}
 			return reply, err
 		}
-		var created struct{ Thread struct{ ID string } }
+		var created struct {
+			Thread struct {
+				ID     string
+				Status struct{ Type string }
+				Turns  []json.RawMessage
+			}
+			permissionSettings
+		}
 		if err = c.call("thread/start", args, &created); err != nil {
 			return reply, err
 		}
@@ -470,7 +518,21 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 			return reply, errChanged
 		}
 		req.Thread = created.Thread.ID
-		if err = g.checkOwner(c, device, a); err != nil {
+		// Before the first message the App Server cannot list turns yet.
+		// Require a fresh idle creation receipt and an empty queue.
+		if req.Permission != nil {
+			if len(created.ActivePermissionProfile) == 0 || len(created.ApprovalPolicy) == 0 ||
+				canonicalIfPresent(created.Cwd) != canonicalIfPresent(cwd) || created.Thread.Status.Type != "idle" ||
+				created.Thread.Turns == nil || len(created.Thread.Turns) > 0 {
+				g.invalidate()
+				return reply, errors.New("thread created but permission support not confirmed")
+			}
+			err = c.requireEmptyQueue(req.Thread)
+		}
+		if err == nil {
+			err = g.checkOwner(c, device, a)
+		}
+		if err != nil {
 			g.invalidate()
 			return reply, errors.New("thread created but first message not submitted")
 		}
@@ -493,14 +555,17 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		}
 		var latest struct{ Data []rawTurn }
 		query := wire{"threadId": req.Thread, "itemsView": "notLoaded", "limit": 1, "sortDirection": "desc"}
-		if req.Kind == "compact" {
-			q, err := c.queue(req.Thread)
-			if err != nil {
+		if req.Permission != nil {
+			if permission, err = c.checkPermission(a, req, settings.permissionSettings); err != nil {
 				return reply, err
 			}
-			if q.More || len(q.Items) != 0 {
-				return reply, errChanged
+		}
+		if req.Kind == "compact" || req.Permission != nil {
+			if err := c.requireEmptyQueue(req.Thread); err != nil {
+				return reply, err
 			}
+		}
+		if req.Kind == "compact" {
 			query["itemsView"] = "full"
 			query["deferImages"] = true
 		}
@@ -510,9 +575,15 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		if err = c.call("thread/turns/list", query, &latest); err != nil {
 			return reply, err
 		}
+		if req.Permission != nil && (latest.Data == nil || len(latest.Data) > 1) {
+			return reply, errChanged
+		}
 		var current rawTurn
 		if len(latest.Data) > 0 {
 			current = latest.Data[0]
+			if req.Permission != nil && (current.ID == "" || !settled(current.Status)) {
+				return reply, errChanged
+			}
 		}
 		if err = req.check(current); err != nil {
 			return reply, err
@@ -520,6 +591,9 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	if g.access(device) != a {
 		return reply, errDenied
+	}
+	if changed {
+		return reply, errChanged
 	}
 	reply.Thread = req.Thread
 	defer g.invalidate()
@@ -557,6 +631,12 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	if req.Speed != nil {
 		params["serviceTierForTurn"] = req.Speed.Tier
+	}
+	// Change this conversation only with the message, never by a separate
+	// settings write or by changing the desktop's global configuration.
+	if req.Permission != nil {
+		params["permissions"] = permission.profile
+		params["approvalPolicy"] = permission.policy
 	}
 	var started struct{ Turn struct{ ID string } }
 	if err = c.call("turn/start", params, &started); err != nil {
@@ -615,9 +695,20 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			fail(w, errDenied)
 			return
 		}
-		kind := r.URL.Query().Get("kind")
-		if r.URL.Path != "/v1/library" || (kind != "skills" && kind != "mcp" && kind != "terminals" && kind != "scheduling") {
+		if r.URL.Path == "/v1/threads" {
 			id = ""
+		} else {
+			switch query.Get("kind") {
+			case "permissions":
+				if !a.PermissionModes {
+					fail(w, errDenied)
+					return
+				}
+			case "skills", "mcp", "terminals", "scheduling":
+				// These catalogs can also target a specific thread.
+			default:
+				id = ""
+			}
 		}
 	} else if id == "" {
 		fail(w, errInput)
@@ -640,7 +731,9 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	var value any
 	if r.URL.Path == "/v1/library" {
-		if kind := r.URL.Query().Get("kind"); kind == "usage" {
+		if kind := r.URL.Query().Get("kind"); kind == "permissions" {
+			value, err = c.previewPermissions(a, id, query.Get("project"))
+		} else if kind == "usage" {
 			value, err = c.usageHistory(a)
 		} else if kind == "cockpit" {
 			value, err = g.cockpitQuotas(r.Context(), c, a)
@@ -712,10 +805,12 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	jsonOut(w, value)
 }
 
+func settled(status string) bool {
+	return status == "completed" || status == "interrupted" || status == "failed"
+}
+
 func canCompactAfter(t turn) bool {
-	switch t.Status {
-	case "completed", "interrupted", "failed":
-	default:
+	if !settled(t.Status) {
 		return false
 	}
 	if t.Status == "completed" {

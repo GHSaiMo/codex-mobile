@@ -38,6 +38,8 @@ type Overview struct {
 	MCPAdmin        bool   `json:"mcpAdmin"`
 	MCPDetails      bool   `json:"mcpDetails"`
 	TurnSpeed       bool   `json:"turnSpeed"`
+	PermissionModes bool   `json:"permissionModes"`
+	FullAccess      bool   `json:"fullAccess"`
 	CockpitQuotas   bool   `json:"cockpitQuotas"`
 	UsageHistory    bool   `json:"usageHistory"`
 	PluginLifecycle bool   `json:"pluginLifecycle"`

@@ -95,6 +95,7 @@ fun ExpandedComposer(room: Room, mode: String, expected: String) {
                 withFrameNanos {}
                 requester.requestFocus()
             }
+            PermissionNotice(room)
             if (!short && room.quotes.isNotEmpty()) QuoteStrip(room)
             val meta =
                 listOfNotNull(

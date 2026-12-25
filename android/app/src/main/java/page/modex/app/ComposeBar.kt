@@ -45,6 +45,13 @@ fun ComposeBar(room: Room) {
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val expected = t.current
+    val currentPermission = t.settings.str("permission")
+    var permissionSheet by remember(room, t.live, expected, currentPermission, t.online, s.mobile.foreground) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(s.mobile.foreground) {
+        if (!s.mobile.foreground) room.permissionDraft = room.permissionDraft.invalidate()
+    }
     var speedMenu by remember { mutableStateOf(false) }
     var speedPick by remember(t.live, expected, room.selected) { mutableStateOf("") }
     var delivery by remember(expected, t.live) { mutableStateOf(false) }
@@ -131,6 +138,7 @@ fun ComposeBar(room: Room) {
         Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        PermissionNotice(room)
         if (!compact) {
             if (room.quotes.isNotEmpty()) QuoteStrip(room)
             if (t.live && room.model != null)
@@ -268,6 +276,18 @@ fun ComposeBar(room: Room) {
                     }
                 }
                 ModelChip(room)
+                if (room.full && "permissionModes" in s.snapshot.raw)
+                    Chip(
+                        room.permissionDraft.change?.mode?.title ?: permissionTitle(currentPermission),
+                        RI.Security,
+                        room.permissionDraft.change != null,
+                        room.ready,
+                        desc = "会话权限",
+                        warning = (room.permissionDraft.change?.mode?.key ?: currentPermission) == "full",
+                    ) {
+                        focus.clearFocus()
+                        permissionSheet = true
+                    }
                 if (!t.live && s.access.allows("turnSpeed") && room.speeds.isNotEmpty())
                     Box {
                         Chip(
@@ -436,6 +456,7 @@ fun ComposeBar(room: Room) {
         }
     }
     if (room.expanded) ExpandedComposer(room, mode, expected)
+    if (permissionSheet) PermissionSheet(room) { permissionSheet = false }
     if (speedPick.isNotBlank())
         Confirm(
             "本轮使用${speedName(speedPick)}速度？",
@@ -448,6 +469,25 @@ fun ComposeBar(room: Room) {
         }
 }
 
+@Composable
+internal fun PermissionNotice(room: Room) {
+    val pending = room.permissionDraft.change
+    val expired = room.permissionDraft == PermissionDraft.Expired
+    if (room.s.busy || pending == null && !expired) return
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Label(
+            if (expired) "权限选择已失效，请重新选择或沿用当前权限。" else "发送后本会话将使用" + pending?.mode?.title,
+            12,
+            if (expired || pending?.mode == PermissionMode.Full) paint.orange else paint.accent,
+            modifier = Modifier.weight(1f),
+        )
+        Pill(
+            if (expired) "沿用当前权限" else "撤销",
+            click = if (room.ready) ({ room.permissionDraft = PermissionDraft.Inherit }) else null,
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Chip(
@@ -457,14 +497,20 @@ private fun Chip(
     enabled: Boolean = true,
     desc: String? = null,
     hold: (() -> Unit)? = null,
+    warning: Boolean = false,
     onClick: () -> Unit,
 ) {
     val color =
-        if (!enabled) paint.muted else if (active || text.isBlank()) paint.accent else paint.ink
+        when {
+            !enabled -> paint.muted
+            warning -> paint.orange
+            active || text.isBlank() -> paint.accent
+            else -> paint.ink
+        }
     Row(
         Modifier.height(35.dp)
             .clip(RoundedCornerShape(11.dp))
-            .background(if (active) paint.accent.copy(.13f) else paint.soft)
+            .background(if (active) color.copy(.13f) else paint.soft)
             .combinedClickable(
                 enabled = enabled,
                 onClick = onClick,
