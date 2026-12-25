@@ -23,17 +23,15 @@ extension Conversation {
     throw LinkFailure.rejected
   }
 
-  private func linkedFile(_ ref: DocumentReference, turn: String, item: String) async throws
-    -> LinkedFile
-  {
+  private func linkedFile(
+    _ ref: DocumentReference, turn: String, item: String, size: String? = nil
+  ) async throws -> LinkedFile {
     guard !denied, canReadDocuments else { throw LinkFailure.denied }
-    let result = try await API.fetch(
-      LinkedFile.self, device,
-      API.path(
-        "workspace",
-        [
-          "thread": chat.id, "kind": "document", "q": ref.path, "turn": turn, "item": item,
-        ]))
+    var args = [
+      "thread": chat.id, "kind": "document", "q": ref.path, "turn": turn, "item": item,
+    ]
+    if let size, !size.isEmpty { args["size"] = size }
+    let result = try await API.fetch(LinkedFile.self, device, API.path("workspace", args))
     try Task.checkCancellation()
     guard !denied, canReadDocuments else { throw LinkFailure.denied }
     guard result.name == ref.title, result.data.count <= (ref.textDocument ? 128 << 10 : 10 << 20),
@@ -44,21 +42,66 @@ extension Conversation {
     return result
   }
 
-  // Load only the first few explicit local Markdown images or image links.
-  // No external resource loading or unbounded original-size bitmaps in the transcript.
+  func cachedInlineImages(_ item: ChatItem, turnId: String) -> [String: UIImage] {
+    guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("](") else {
+      return [:]
+    }
+    var images: [String: UIImage] = [:]
+    for ref in DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true).prefix(16) {
+      let src = GalleryImageSource.document(ref, turnId: turnId, itemId: item.id)
+      if let hit = ModexImageLoader.cachedBestImage(device: device, threadId: chat.id, source: src) {
+        images[ref.path] = hit
+      }
+    }
+    return images
+  }
+
+  // Load verified local Markdown images or image links at mobile preview resolution
+  // with bounded concurrency and in-memory caching.
   func inlineImages(_ item: ChatItem) async -> [String: UIImage] {
     guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("]("),
       let turn = turns.last(where: { $0.items.contains(item) })
     else { return [:] }
+    let refs = Array(
+      DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true).prefix(16))
+    guard !refs.isEmpty else { return [:] }
+    let dev = device
+    let tid = chat.id
+    let turnId = turn.id
+    let itemId = item.id
     var images: [String: UIImage] = [:]
-    for ref in DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true).prefix(4) {
-      guard !Task.isCancelled, !denied, canReadDocuments else { return [:] }
-      guard let file = try? await linkedFile(ref, turn: turn.id, item: item.id),
-        let bitmap = await Task.detached(operation: {
-          PhotoDraft.resize(file.data, limit: 1024)
-        }).value
-      else { continue }
-      images[ref.path] = UIImage(cgImage: bitmap)
+    var pending: [DocumentReference] = []
+    for ref in refs {
+      let src = GalleryImageSource.document(ref, turnId: turnId, itemId: itemId)
+      if let hit = ModexImageLoader.cachedBestImage(device: dev, threadId: tid, source: src) {
+        images[ref.path] = hit
+      } else {
+        pending.append(ref)
+      }
+    }
+    guard !pending.isEmpty else { return images }
+    await withTaskGroup(of: (String, UIImage?).self) { group in
+      var next = 0
+      let maxConcurrent = 3
+      func enqueue(_ ref: DocumentReference) {
+        group.addTask {
+          let src = GalleryImageSource.document(ref, turnId: turnId, itemId: itemId)
+          let img = try? await ModexImageLoader.loadImage(
+            device: dev, threadId: tid, source: src, tier: .preview)
+          return (ref.path, img)
+        }
+      }
+      while next < min(maxConcurrent, pending.count) {
+        enqueue(pending[next])
+        next += 1
+      }
+      for await (path, img) in group {
+        if let img { images[path] = img }
+        if next < pending.count && !Task.isCancelled {
+          enqueue(pending[next])
+          next += 1
+        }
+      }
     }
     return !Task.isCancelled && canReadDocuments && !denied ? images : [:]
   }

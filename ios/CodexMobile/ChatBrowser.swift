@@ -1,5 +1,8 @@
+// Adapted from Multigravity's ConversationRowConfirmation, swipe circle badges,
+// and MoveConversationToProjectSheet. See ../Multigravity-LICENSE.txt.
 import CryptoKit
 import SwiftUI
+import UIKit
 
 // This App Server can omit fork origins from thread/list. Remember a
 // bounded set of branch fingerprints learned on open, without storing titles.
@@ -30,6 +33,70 @@ struct ChatQuery: Equatable {
   let partialProjects: Bool
 }
 
+enum ChatSwipeBadge {
+  private static let slateGray = UIColor(red: 0.39, green: 0.45, blue: 0.55, alpha: 1.0)
+
+  private static func makeCircle(fill: UIColor, symbol: String, pointSize: CGFloat = 15) -> UIImage {
+    let size: CGFloat = 40
+    let diameter: CGFloat = 38
+    let format = UIGraphicsImageRendererFormat()
+    format.opaque = false
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size), format: format)
+    let img = renderer.image { ctx in
+      let inset = (size - diameter) / 2
+      fill.setFill()
+      ctx.cgContext.fillEllipse(in: CGRect(x: inset, y: inset, width: diameter, height: diameter))
+      let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+      if let base = UIImage(systemName: symbol, withConfiguration: cfg) {
+        let tinted = base.withTintColor(.white, renderingMode: .alwaysOriginal)
+        tinted.draw(at: CGPoint(x: (size - tinted.size.width) / 2, y: (size - tinted.size.height) / 2))
+      }
+    }
+    return img.withRenderingMode(.alwaysOriginal)
+  }
+
+  static let trash: UIImage = makeCircle(fill: .systemRed, symbol: "trash", pointSize: 16)
+  private static let pinActive: UIImage = makeCircle(fill: .systemGray, symbol: "pin.slash.fill")
+  private static let pinInactive: UIImage = makeCircle(fill: .systemOrange, symbol: "pin.fill")
+  private static let archiveActive: UIImage = makeCircle(fill: .systemIndigo, symbol: "tray.and.arrow.up.fill")
+  private static let archiveInactive: UIImage = makeCircle(fill: slateGray, symbol: "archivebox.fill")
+
+  static func pin(isPinned: Bool) -> UIImage { isPinned ? pinActive : pinInactive }
+  static func archive(isArchived: Bool) -> UIImage { isArchived ? archiveActive : archiveInactive }
+}
+
+enum ChatRowConfirmation: Equatable {
+  case pin(Snapshot.Chat, isPinned: Bool)
+  case archive(Snapshot.Chat, isArchived: Bool)
+  case delete(Snapshot.Chat, isArchived: Bool)
+
+  var chat: Snapshot.Chat {
+    switch self {
+    case .pin(let c, _), .archive(let c, _), .delete(let c, _):
+      return c
+    }
+  }
+
+  var targetId: String { chat.id }
+
+  var title: String {
+    switch self {
+    case .pin(_, let isPinned):
+      return isPinned
+        ? "确定取消置顶此会话吗？"
+        : "确定置顶此会话吗？\n置顶后该会话将固定显示在会话列表顶部。"
+    case .archive(_, let isArchived):
+      return isArchived
+        ? "确定取消归档此会话吗？"
+        : "确定归档此会话吗？\n归档后该会话将移入「已归档」，随时可查看或恢复。"
+    case .delete(_, let isArchived):
+      return isArchived
+        ? "确定永久删除此归档会话吗？\n此操作将永久删除会话记录且无法撤销。"
+        : "确定删除此会话吗？\n此操作将永久删除会话记录且无法撤销。"
+    }
+  }
+}
+
 @MainActor
 final class ChatBrowser: ObservableObject {
   struct Page: Decodable {
@@ -42,14 +109,16 @@ final class ChatBrowser: ObservableObject {
   @Published var busy = false
   @Published var error: String?
   @Published var renaming: Snapshot.Chat?
-  @Published var pinning: Snapshot.Chat?
-  @Published var organizing: Snapshot.Chat?
+  @Published var movingProject: Snapshot.Chat?
+  @Published var confirmation: ChatRowConfirmation?
   @Published var name = ""
   private(set) var archived = false
   @Published private var pins: Set<String> = []
   private var generation = 0
   private var query: ChatQuery?
   private var key: String = ""
+  private var pendingConfirmTask: Task<Void, Never>?
+
   func isPinned(_ chat: Snapshot.Chat) -> Bool { pins.contains(fingerprint(chat.id)) }
   func fingerprint(_ value: String) -> String {
     Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
@@ -59,6 +128,32 @@ final class ChatBrowser: ObservableObject {
     if pins.contains(id) { pins.remove(id) } else { pins.insert(id) }
     UserDefaults.standard.set(Array(pins), forKey: key)
   }
+  func removePin(_ chat: Snapshot.Chat) {
+    let id = fingerprint(chat.id)
+    if pins.remove(id) != nil {
+      UserDefaults.standard.set(Array(pins), forKey: key)
+    }
+  }
+  func presentConfirmation(_ next: ChatRowConfirmation, delay: TimeInterval = 0) {
+    pendingConfirmTask?.cancel()
+    pendingConfirmTask = nil
+    if delay <= 0 {
+      confirmation = next
+      return
+    }
+    pendingConfirmTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(Int(delay * 1000)))
+      guard !Task.isCancelled else { return }
+      self?.confirmation = next
+    }
+  }
+  func dismissConfirmation(for id: String? = nil) {
+    if let id, confirmation?.targetId != id { return }
+    pendingConfirmTask?.cancel()
+    pendingConfirmTask = nil
+    confirmation = nil
+  }
+
   // Navigating back from a conversation starts the view task again. Keep
   // older rows and their cursor until the user refreshes or changes scope.
   func resume(_ q: ChatQuery, _ device: Device) async {
@@ -79,8 +174,9 @@ final class ChatBrowser: ObservableObject {
     loading = false
     guard q.full else {
       archived = false
-      organizing = nil
+      confirmation = nil
       renaming = nil
+      movingProject = nil
       return
     }
     guard !q.term.isEmpty || q.archived else { return }
@@ -115,18 +211,27 @@ final class ChatBrowser: ObservableObject {
     }
   }
   func organize(
-    _ kind: String, chat: Snapshot.Chat, title: String = "", device: Device,
+    _ kind: String, chat: Snapshot.Chat, title: String = "", project: String = "", device: Device,
     refresh: () async -> Void
   ) async {
     guard !busy, query?.full == true else { return }
     busy = true
     defer { busy = false }
     do {
-      let r = try await API.mutate(device, Mutation(kind: kind, thread: chat.id, text: title))
+      let r = try await API.mutate(
+        device, Mutation(kind: kind, thread: chat.id, text: title, project: project))
       guard r.thread == chat.id else { throw LinkFailure.unknown }
+      if kind == "delete" {
+        removePin(chat)
+        pages.removeAll { $0.id == chat.id }
+      }
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
       await refresh()
       if let query { await begin(query, device) }
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      self.error = error.localizedDescription
+    }
   }
 }
 
@@ -137,61 +242,169 @@ struct ChatRowManagement: ViewModifier {
   @ObservedObject var browser: ChatBrowser
   let device: Device
   let refresh: () async -> Void
-  private func presented(_ key: ReferenceWritableKeyPath<ChatBrowser, Snapshot.Chat?>) -> Binding<
-    Bool
-  > {
+
+  private var isRenamingThisRow: Binding<Bool> {
     Binding(
-      get: { browser[keyPath: key]?.id == id },
+      get: { browser.renaming?.id == id },
       set: { visible in
-        if !visible && browser[keyPath: key]?.id == id { browser[keyPath: key] = nil }
+        if !visible && browser.renaming?.id == id { browser.renaming = nil }
       })
   }
+
+  private var activeConfirmation: ChatRowConfirmation? {
+    browser.confirmation?.targetId == id ? browser.confirmation : nil
+  }
+
   func body(content: Content) -> some View {
-    content.alert(
-      "重命名对话",
-      isPresented: presented(\.renaming),
-      presenting: browser.renaming
-    ) { chat in
-      TextField("标题", text: $browser.name)
-      Button("取消", role: .cancel) {}
-      Button("保存") {
-        let name = browser.name
-        Task {
-          await browser.organize(
-            "rename", chat: chat, title: name, device: device, refresh: refresh)
+    content
+      .alert(
+        "重命名会话",
+        isPresented: isRenamingThisRow,
+        presenting: browser.renaming
+      ) { chat in
+        TextField("输入新标题", text: $browser.name)
+        Button("取消", role: .cancel) {}
+        Button("保存") {
+          let name = browser.name
+          Task {
+            await browser.organize(
+              "rename", chat: chat, title: name, device: device, refresh: refresh)
+          }
+        }.disabled(browser.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+      .confirmationDialog(
+        activeConfirmation?.title ?? "",
+        isPresented: Binding(
+          get: { activeConfirmation != nil },
+          set: { isPresented in
+            if !isPresented { browser.dismissConfirmation(for: id) }
+          }
+        ),
+        titleVisibility: .visible,
+        presenting: activeConfirmation
+      ) { active in
+        switch active {
+        case .pin(let chat, let isPinned):
+          Button(isPinned ? "取消置顶" : "置顶会话") {
+            browser.dismissConfirmation(for: id)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            withAnimation(.snappy) { browser.pin(chat) }
+          }
+        case .archive(let chat, let isArchived):
+          Button(isArchived ? "取消归档" : "归档会话") {
+            browser.dismissConfirmation(for: id)
+            let kind = isArchived ? "unarchive" : "archive"
+            Task { await browser.organize(kind, chat: chat, device: device, refresh: refresh) }
+          }
+        case .delete(let chat, _):
+          Button("删除", role: .destructive) {
+            browser.dismissConfirmation(for: id)
+            Task { await browser.organize("delete", chat: chat, device: device, refresh: refresh) }
+          }
         }
-      }.disabled(browser.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-    }
-    .confirmationDialog(
-      browser.pinning.map { browser.isPinned($0) ? "在此设备取消置顶？" : "在此设备置顶对话？" } ?? "",
-      isPresented: presented(\.pinning),
-      titleVisibility: .visible, presenting: browser.pinning
-    ) { chat in
-      Button(browser.isPinned(chat) ? "取消置顶" : "置顶") {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        withAnimation(.snappy) { browser.pin(chat) }
+        Button("取消", role: .cancel) {
+          browser.dismissConfirmation(for: id)
+        }
       }
-      Button("取消", role: .cancel) {}
-    } message: { chat in
-      Text(chat.title)
-    }
-    .confirmationDialog(
-      browser.archived ? "将此对话恢复到电脑和手机？" : "在电脑和手机上归档此对话？",
-      isPresented: presented(\.organizing),
-      titleVisibility: .visible, presenting: browser.organizing
-    ) { chat in
-      Button(browser.archived ? "取消归档" : "归档对话") {
-        let kind = browser.archived ? "unarchive" : "archive"
-        Task { await browser.organize(kind, chat: chat, device: device, refresh: refresh) }
+      .onDisappear {
+        if browser.renaming?.id == id { browser.renaming = nil }
+        browser.dismissConfirmation(for: id)
       }
-      Button("取消", role: .cancel) {}
-    } message: { chat in
-      Text(chat.title)
-    }
-    .onDisappear {
-      for key in [\ChatBrowser.renaming, \ChatBrowser.pinning, \ChatBrowser.organizing] {
-        if browser[keyPath: key]?.id == id { browser[keyPath: key] = nil }
+  }
+}
+
+struct MoveChatToProjectSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  let chat: Snapshot.Chat
+  let projects: [Snapshot.Project]
+  let onSelectProjectId: (String) -> Void
+
+  private var selectableProjects: [Snapshot.Project] {
+    projects.filter { !$0.id.isEmpty && $0.unavailable != true }
+  }
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if !chat.project.isEmpty {
+          Section {
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              onSelectProjectId("")
+              dismiss()
+            } label: {
+              HStack(spacing: 12) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                  .foregroundStyle(.secondary)
+                  .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("移出项目")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.primary)
+                  Text("转为不关联项目的独立会话")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+              }
+            }
+            .buttonStyle(.plain)
+          }
+        }
+
+        Section {
+          if selectableProjects.isEmpty {
+            Text("暂无可移入的项目")
+              .font(.system(size: 14))
+              .foregroundStyle(.secondary)
+              .frame(maxWidth: .infinity, alignment: .center)
+              .padding(.vertical, 16)
+          } else {
+            ForEach(selectableProjects) { project in
+              let isCurrent = !chat.project.isEmpty && chat.project == project.id
+              Button {
+                guard !isCurrent else {
+                  dismiss()
+                  return
+                }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onSelectProjectId(project.id)
+                dismiss()
+              } label: {
+                HStack(spacing: 12) {
+                  Image(systemName: "folder")
+                    .foregroundStyle(isCurrent ? Color.indigo : Color.secondary)
+                    .frame(width: 22)
+                  Text(project.name)
+                    .font(.system(size: 15, weight: isCurrent ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                  Spacer(minLength: 8)
+                  if isCurrent {
+                    Image(systemName: "checkmark")
+                      .font(.system(size: 13, weight: .semibold))
+                      .foregroundStyle(.indigo)
+                  }
+                }
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        } header: {
+          Text("选择目标项目")
+        }
+      }
+      .listStyle(.insetGrouped)
+      .navigationTitle("移至项目")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }
+        }
       }
     }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
+    .modexPage()
   }
 }

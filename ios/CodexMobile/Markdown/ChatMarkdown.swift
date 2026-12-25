@@ -97,8 +97,11 @@ struct ChatMarkdown: View {
   let source: String
   let streaming: Bool
   var openDocument: ((DocumentReference) -> Void)? = nil
+  var openImage: ((DocumentReference) -> Void)? = nil
   var depth = 0
   var images: [String: UIImage] = [:]
+  var loadingImages = false
+  var onRetryImages: (() -> Void)? = nil
   @Environment(\.isShareExport) private var exporting
   @Environment(\.colorScheme) private var scheme
 
@@ -124,9 +127,15 @@ struct ChatMarkdown: View {
       OpenURLAction { url in
         // The transcript may contain desktop paths and app-specific links.
         if ["https", "http"].contains(url.scheme?.lowercased() ?? "") { return .systemAction }
-        if let ref = DocumentReference(url: url), let openDocument {
-          openDocument(ref)
-          return .handled
+        if let ref = DocumentReference(url: url) {
+          if ref.isImage, let openImage {
+            openImage(ref)
+            return .handled
+          }
+          if let openDocument {
+            openDocument(ref)
+            return .handled
+          }
         }
         return .discarded
       })
@@ -232,8 +241,9 @@ struct ChatMarkdown: View {
   @ViewBuilder private func nested(_ text: String) -> some View {
     if depth < 4 {
       ChatMarkdown(
-        source: text, streaming: streaming, openDocument: openDocument, depth: depth + 1,
-        images: images)
+        source: text, streaming: streaming, openDocument: openDocument, openImage: openImage,
+        depth: depth + 1, images: images, loadingImages: loadingImages,
+        onRetryImages: onRetryImages)
     } else {
       inlineView(text)
     }
@@ -335,24 +345,110 @@ struct ChatMarkdown: View {
         }.padding(.vertical, 4)
       }
     case .image(_, let alt, let path):
-      if let url = URL(string: path), let ref = DocumentReference(url: url),
-        let image = images[ref.path]
-      {
-        let picture = Image(uiImage: image).resizable().scaledToFit()
-          .frame(maxHeight: exporting ? 340 : 244)
-          .clipShape(RoundedRectangle(cornerRadius: 12))
-          .frame(maxWidth: .infinity)
-          .accessibilityLabel(alt.isEmpty ? ref.title : alt)
-        if let openDocument, !exporting {
+      let resolvedRef = DocumentReference(raw: path)
+      if let ref = resolvedRef, let image = images[ref.path] {
+        let picture = VStack(alignment: .leading, spacing: 5) {
+          Image(uiImage: image)
+            .resizable()
+            .scaledToFit()
+            .frame(maxWidth: .infinity, maxHeight: exporting ? 340 : 280)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(scheme == .dark ? 0.14 : 0.08), lineWidth: 0.6)
+            )
+            .accessibilityLabel(alt.isEmpty ? ref.title : alt)
+          if !alt.isEmpty {
+            Text(verbatim: alt)
+              .font(.system(size: 12))
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+          }
+        }
+        if !exporting, let tapHandler = openImage ?? openDocument {
           Button {
-            openDocument(ref)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            tapHandler(ref)
           } label: {
             picture
           }
-          .buttonStyle(.plain).accessibilityIdentifier("document.image")
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("document.image")
+          .contextMenu {
+            Button("查看大图", systemImage: "arrow.up.left.and.arrow.down.right") {
+              tapHandler(ref)
+            }
+            Button("保存到相册", systemImage: "square.and.arrow.down") {
+              Task { await ModexImageActions.saveWithFeedback(data: nil, fallbackImage: image) }
+            }
+            Button("拷贝图片", systemImage: "doc.on.doc") {
+              UIPasteboard.general.image = image
+              UINotificationFeedbackGenerator().notificationOccurred(.success)
+              CopiedHUD.show("已拷贝图片")
+            }
+          }
         } else {
           picture
         }
+      } else if resolvedRef != nil && loadingImages && !exporting {
+        VStack(alignment: .leading, spacing: 5) {
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color(uiColor: .tertiarySystemBackground).opacity(0.85))
+            .frame(maxWidth: .infinity)
+            .frame(height: 156)
+            .overlay {
+              ProgressView().controlSize(.small)
+            }
+            .overlay(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
+            )
+          if !alt.isEmpty {
+            Text(verbatim: alt)
+              .font(.system(size: 12))
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+          }
+        }
+      } else if let ref = resolvedRef, !exporting {
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          if let onRetryImages {
+            onRetryImages()
+          } else if let tapHandler = openImage ?? openDocument {
+            tapHandler(ref)
+          }
+        } label: {
+          HStack(spacing: 8) {
+            Image(systemName: "photo")
+              .font(.system(size: 14, weight: .medium))
+              .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(verbatim: alt.isEmpty ? ref.title : alt)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+              Text(onRetryImages != nil ? "轻点重新加载图片" : "图片暂时无法读取")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: onRetryImages != nil ? "arrow.clockwise" : "chevron.right")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 10)
+          .background(
+            Color(uiColor: .tertiarySystemBackground).opacity(0.9),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .stroke(Color.primary.opacity(0.08), lineWidth: 0.6)
+          )
+        }
+        .buttonStyle(.plain)
       } else {
         Label(alt.isEmpty ? "图片 · 在电脑查看" : alt, systemImage: "photo").foregroundStyle(.secondary)
       }

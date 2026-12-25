@@ -11,7 +11,7 @@ struct ChatScreen: View {
   @State private var forkTurn: String?
   @State private var showPhotos = false
   @State private var selected: [PhotosPickerItem] = []
-  @State private var opened: ChatImageRef?
+  @State private var gallery: GalleryPresentation?
   @State private var selecting: ChatItem?
   @State private var pendingQuote: String?
   @State private var reading: ReadingTarget?
@@ -44,6 +44,33 @@ struct ChatScreen: View {
     self.openTask = openTask
     _chat = StateObject(wrappedValue: Conversation(device, item))
     self.full = full
+  }
+  private func openDocumentOrImage(_ target: ReadingTarget) {
+    if case .link(let ref) = target, ref.isImage {
+      for turn in chat.turns.reversed() {
+        for item in turn.items.reversed() where item.role == "assistant" && item.text.contains("](") {
+          let refs = DocumentReference.links(
+            in: item.text, imagesOnly: true, includeImageLinks: true)
+          if let idx = refs.firstIndex(where: { $0.path == ref.path }) {
+            let captions = Dictionary(
+              DocumentReference.imageBlocks(in: item.text).map { ($0.ref.path, $0.alt) },
+              uniquingKeysWith: { first, _ in first }
+            )
+            let items = refs.map { r in
+              let caption = captions[r.path] ?? ""
+              return GalleryImageItem(
+                title: caption.isEmpty ? r.title : caption,
+                source: .document(r, turnId: turn.id, itemId: item.id)
+              )
+            }
+            gallery = GalleryPresentation(
+              items: items, initialIndex: idx, device: chat.device, threadId: chat.chat.id)
+            return
+          }
+        }
+      }
+    }
+    reading = target
   }
   private func transcriptTurn(_ original: ChatTurn) -> ChatTurn {
     guard original.status == "inProgress", !chat.reviews.isEmpty else { return original }
@@ -85,8 +112,9 @@ struct ChatScreen: View {
     if chat.turns.isEmpty && chat.error == nil { ProgressView().padding() }
     ForEach(chat.turns) { turn in
       TurnBlock(
-        selectText: { selecting = $0 }, preview: { opened = $0 },
-        read: { reading = $0 }, loadImages: { await chat.inlineImages($0) },
+        device: chat.device, threadId: chat.chat.id,
+        selectText: { selecting = $0 }, openGallery: { gallery = $0 },
+        read: { openDocumentOrImage($0) }, loadImages: { await chat.inlineImages($0) },
         canReadWorkspace: chat.canReadWorkspace,
         canReadDocuments: chat.canReadDocuments,
         canFork: full && chat.canFork && chat.streaming && !chat.busy
@@ -369,7 +397,7 @@ struct ChatScreen: View {
             },
             read: {
               overview = false
-              reading = $0
+              openDocumentOrImage($0)
             }
           )
           .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .topTrailing)))
@@ -399,7 +427,7 @@ struct ChatScreen: View {
         showContext = false
         showTasks = false
         showPhotos = false
-        opened = nil
+        gallery = nil
         reading = nil
         overview = false
         showWorkspace = false
@@ -408,6 +436,7 @@ struct ChatScreen: View {
         showSkills = false
         MarkdownBlockCache.shared.clearAll()
         CodeSyntaxHighlighter.clearCache()
+        ModexImageCache.shared.clearAll()
       }
     }
     .task(id: phase) { if phase == .active { await chat.subscribe(while: isCurrent) } }
@@ -422,8 +451,8 @@ struct ChatScreen: View {
         Task { await chat.addPhotos(items) }
       }
     }
-    .fullScreenCover(item: $opened) {
-      SavedPhoto(image: $0, device: chat.device, thread: chat.chat.id)
+    .fullScreenCover(item: $gallery) {
+      FullScreenImageGallerySheet(presentation: $0)
     }
     .sheet(item: $reading) { target in
       switch target {
@@ -501,8 +530,10 @@ struct ChatScreen: View {
 
 }
 struct TurnBlock: View, Equatable {
+  let device: Device
+  let threadId: String
   let selectText: (ChatItem) -> Void
-  let preview: (ChatImageRef) -> Void
+  let openGallery: (GalleryPresentation) -> Void
   let read: (ReadingTarget) -> Void
   let loadImages: (ChatItem) async -> [String: UIImage]
   let canReadWorkspace: Bool
@@ -524,26 +555,81 @@ struct TurnBlock: View, Equatable {
   private struct Part: Identifiable {
     let first: ChatItem
     var calls: [ChatItem] = []
+    var imageViews: [ChatItem] = []
     var isGroup: Bool { calls.count > 1 }
+    var isImageStrip: Bool { !imageViews.isEmpty }
     var id: String { first.id }
+  }
+  private func isImageViewActivity(_ item: ChatItem) -> Bool {
+    item.role == "activity"
+      && (item.text == "查看图像" || item.text == "生成图像")
+      && !(item.images ?? []).isEmpty
+      && !item.activityFailed
   }
   private var parts: [Part] {
     var rows: [Part] = []
-    for item in turn.items {
-      if item.role == "activity", !(canReadChanges && item.changes == true),
-        !item.activityFailed, item.status != "inProgress" || tools != .hidden
-      {
-        if tools == .hidden { continue }
-        if tools == .summary {
-          if rows.last?.calls.isEmpty == false {
-            rows[rows.count - 1].calls.append(item)
+    var idx = 0
+    while idx < turn.items.count {
+      let item = turn.items[idx]
+      let isSummarizableActivity =
+        item.role == "activity"
+        && !(canReadChanges && item.changes == true)
+        && !item.activityFailed
+        && (item.status != "inProgress" || tools != .hidden)
+
+      if isSummarizableActivity && tools == .summary {
+        var otherCalls: [ChatItem] = []
+        var viewedImages: [ChatItem] = []
+        var generatedImages: [ChatItem] = []
+        while idx < turn.items.count {
+          let cur = turn.items[idx]
+          let ok =
+            cur.role == "activity"
+            && !(canReadChanges && cur.changes == true)
+            && !cur.activityFailed
+          if !ok { break }
+          if isImageViewActivity(cur) {
+            if cur.text == "生成图像" {
+              generatedImages.append(cur)
+            } else {
+              viewedImages.append(cur)
+            }
           } else {
-            rows.append(Part(first: item, calls: [item]))
+            otherCalls.append(cur)
           }
+          idx += 1
+        }
+        if let firstCall = otherCalls.first {
+          rows.append(Part(first: firstCall, calls: otherCalls))
+        }
+        if let firstViewed = viewedImages.first {
+          rows.append(Part(first: firstViewed, imageViews: viewedImages))
+        }
+        if let firstGen = generatedImages.first {
+          rows.append(Part(first: firstGen, imageViews: generatedImages))
+        }
+        continue
+      }
+
+      if isImageViewActivity(item) {
+        if tools == .hidden {
+          idx += 1
           continue
         }
+        if rows.last?.isImageStrip == true, rows.last?.first.text == item.text {
+          rows[rows.count - 1].imageViews.append(item)
+        } else {
+          rows.append(Part(first: item, imageViews: [item]))
+        }
+        idx += 1
+        continue
+      }
+      if isSummarizableActivity && tools == .hidden {
+        idx += 1
+        continue
       }
       rows.append(Part(first: item))
+      idx += 1
     }
     return rows
   }
@@ -556,7 +642,10 @@ struct TurnBlock: View, Equatable {
       }
       ForEach(parts) { part in
         let item = part.first
-        if part.isGroup {
+        if part.isImageStrip {
+          ImageViewStripView(
+            items: part.imageViews, device: device, threadId: threadId, openGallery: openGallery)
+        } else if part.isGroup {
           ToolSummary(items: part.calls)
         } else if item.changes == true && canReadChanges {
           Button {
@@ -612,15 +701,16 @@ struct TurnBlock: View, Equatable {
         } else if item.role == "activity" {
           ActivityRow(item: item)
         } else {
-          if let refs = item.images {
-            ForEach(refs) { ref in
-              Button("查看图片", systemImage: "photo") { preview(ref) }.buttonStyle(.bordered)
-                .frame(maxWidth: .infinity, alignment: item.role == "user" ? .trailing : .leading)
-            }
+          if let refs = item.images, !refs.isEmpty {
+            UserPhotoStripView(
+              refs: refs, device: device, threadId: threadId, alignTrailing: item.role == "user",
+              openGallery: openGallery)
           }
           if !item.text.isEmpty {
             MessageBubble(
-              item: item, read: read, loadImages: loadImages, canReadWorkspace: canReadWorkspace,
+              device: device, threadId: threadId, turnId: turn.id,
+              item: item, read: read, openGallery: openGallery, loadImages: loadImages,
+              canReadWorkspace: canReadWorkspace,
               canReadDocuments: canReadDocuments,
               selectText: { selectText(item) },
               fork: canFork && item.role == "assistant" ? fork : nil,
@@ -641,8 +731,12 @@ struct TurnBlock: View, Equatable {
 struct MessageBubble: View {
   @Environment(\.colorScheme) private var scheme
   @AppStorage("chat.bubbleStyle") private var bubbleStyle = UserBubbleStyle.indigo
+  let device: Device
+  let threadId: String
+  let turnId: String
   let item: ChatItem
   let read: (ReadingTarget) -> Void
+  let openGallery: (GalleryPresentation) -> Void
   let loadImages: (ChatItem) async -> [String: UIImage]
   let canReadWorkspace: Bool
   let canReadDocuments: Bool
@@ -650,20 +744,56 @@ struct MessageBubble: View {
   let fork: (() -> Void)?
   let streaming: Bool
   @State private var images: [String: UIImage] = [:]
+  @State private var loadingImages = false
+  @State private var imageRetry = 0
   var isUser: Bool { item.role == "user" }
+  private var allImageRefs: [DocumentReference] {
+    guard item.role == "assistant", item.text.contains("](") else { return [] }
+    return DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true)
+  }
   private var showsImages: Bool {
-    canReadDocuments && !streaming && item.role == "assistant"
-      && (item.text.contains("![")
-        || (item.text.contains("](")
-          && !DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: true)
-            .isEmpty))
+    canReadDocuments && !streaming && !allImageRefs.isEmpty
   }
   private var explicitInlineImagePaths: Set<String> {
-    Set(DocumentReference.links(in: item.text, imagesOnly: true, includeImageLinks: false).map(\.path))
+    Set(DocumentReference.imageBlocks(in: item.text).map(\.ref.path))
+  }
+  private func openMessageImage(_ tapped: DocumentReference) {
+    let captions = Dictionary(
+      DocumentReference.imageBlocks(in: item.text).map { ($0.ref.path, $0.alt) },
+      uniquingKeysWith: { first, _ in first }
+    )
+    let refs = allImageRefs.isEmpty ? [tapped] : allImageRefs
+    let galleryItems = refs.map { ref in
+      let caption = captions[ref.path] ?? ""
+      return GalleryImageItem(
+        title: caption.isEmpty ? ref.title : caption,
+        source: .document(ref, turnId: turnId, itemId: item.id)
+      )
+    }
+    let idx = refs.firstIndex(where: { $0.path == tapped.path }) ?? 0
+    openGallery(
+      GalleryPresentation(
+        items: galleryItems, initialIndex: idx, device: device, threadId: threadId))
+  }
+  private func seedCachedImages() {
+    guard showsImages else { return }
+    var seeded = images
+    for ref in allImageRefs.prefix(16) {
+      if seeded[ref.path] == nil {
+        let src = GalleryImageSource.document(ref, turnId: turnId, itemId: item.id)
+        if let hit = ModexImageLoader.cachedBestImage(device: device, threadId: threadId, source: src) {
+          seeded[ref.path] = hit
+        }
+      }
+    }
+    if seeded.count != images.count { images = seeded }
   }
   var body: some View {
     let palette = bubbleStyle.palette(for: scheme)
     let inlinePaths = explicitInlineImagePaths
+    let allLinks = item.role == "assistant" && !streaming ? DocumentReference.links(in: item.text) : []
+    let linkedImages = allLinks.filter { $0.isImage && !inlinePaths.contains($0.path) }
+    let nonImageDocs = allLinks.filter { !$0.isImage }
     HStack(alignment: .bottom, spacing: 0) {
       if isUser { Spacer(minLength: 32) }
       Group {
@@ -672,27 +802,45 @@ struct MessageBubble: View {
         } else {
           VStack(alignment: .leading, spacing: 10) {
             ChatMarkdown(
-              source: item.text, streaming: streaming, openDocument: { read(.link($0)) },
-              images: canReadDocuments ? images : [:]
+              source: item.text, streaming: streaming,
+              openDocument: { ref in
+                if ref.isImage { openMessageImage(ref) } else { read(.link(ref)) }
+              },
+              openImage: { openMessageImage($0) },
+              images: canReadDocuments ? images : [:],
+              loadingImages: loadingImages,
+              onRetryImages: showsImages ? { imageRetry += 1 } : nil
             )
-            .task(id: showsImages ? item.text : nil) {
+            .onAppear { seedCachedImages() }
+            .task(id: showsImages ? "\(item.text.hashValue)#\(imageRetry)" : "none") {
               guard showsImages else {
                 if !images.isEmpty { images = [:] }
+                loadingImages = false
                 return
               }
+              seedCachedImages()
+              let allAlreadyCached = allImageRefs.prefix(16).allSatisfy { images[$0.path] != nil }
+              if allAlreadyCached && imageRetry == 0 {
+                loadingImages = false
+                return
+              }
+              loadingImages = true
               let loaded = await loadImages(item)
-              if !Task.isCancelled { images = loaded }
+              if !Task.isCancelled {
+                images = loaded
+                loadingImages = false
+              }
             }
-            if item.role == "assistant" && !streaming {
-              ForEach(
-                DocumentReference.links(in: item.text).filter {
-                  !(inlinePaths.contains($0.path) && images[$0.path] != nil)
-                }
-              ) { ref in
+            if !linkedImages.isEmpty && canReadDocuments {
+              InlineLinkedImagesRow(
+                refs: linkedImages, images: images, loading: loadingImages,
+                openImage: { openMessageImage($0) })
+            }
+            if !nonImageDocs.isEmpty {
+              ForEach(nonImageDocs) { ref in
                 ArtifactPreviewCard(
                   reference: ref,
-                  canRead: ref.canPreview(documents: canReadDocuments, workspace: canReadWorkspace),
-                  thumbnail: ref.isImage ? images[ref.path] : nil
+                  canRead: ref.canPreview(documents: canReadDocuments, workspace: canReadWorkspace)
                 ) { read(.link(ref)) }
               }
             }

@@ -42,6 +42,7 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		Delivery                                                 string
 		Questions                                                []asyncQuestion
 		ID, Type, Text, Status, Tool, Server, Name, Query, Phase string
+		Path, SavedPath, FileID, Result                          string
 		Content                                                  json.RawMessage
 		Changes                                                  []json.RawMessage
 		CommandActions                                           []struct{ Type string }
@@ -118,8 +119,25 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		e.Text = commandActionLabel(it.CommandActions)
 	case "imageView":
 		e.Text = "查看图像"
+		if it.Path != "" {
+			ref := imageRef{TurnID: turnID, ItemID: it.ID, Index: 0, SourceKey: "imageView"}
+			if ref.valid() {
+				e.Images = []imageRef{ref}
+			}
+		}
 	case "imageGeneration":
 		e.Text = "生成图像"
+		if it.FileID != "" || it.Result != "" {
+			ref := imageRef{TurnID: turnID, ItemID: it.ID, Index: 0}
+			if ref.valid() {
+				e.Images = []imageRef{ref}
+			}
+		} else if it.SavedPath != "" {
+			ref := imageRef{TurnID: turnID, ItemID: it.ID, Index: 0, SourceKey: "imageGeneration"}
+			if ref.valid() {
+				e.Images = []imageRef{ref}
+			}
+		}
 	case "sleep":
 		e.Text = "等待"
 	case "webSearch":
@@ -307,7 +325,16 @@ func (a action) validate() error {
 		}
 	}
 	if a.organize() {
-		if a.Thread == "" || a.Turn != "" || a.Project != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Effort != "" || len(a.Text) > 512 || (a.Kind == "rename") != (strings.TrimSpace(a.Text) != "") {
+		if a.Thread == "" || a.Turn != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Effort != "" || len(a.Text) > 512 {
+			return errInput
+		}
+		if a.Kind == "moveProject" {
+			if a.Text != "" {
+				return errInput
+			}
+			return nil
+		}
+		if a.Project != "" || (a.Kind == "rename") != (strings.TrimSpace(a.Text) != "") {
 			return errInput
 		}
 		return nil
@@ -730,7 +757,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	// A paged traversal or local scan can span an account or thread change.
-	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline") && !c.visible(id) {
+	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/image" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline") && !c.visible(id) {
 		fail(w, errDenied)
 		return
 	}

@@ -33,7 +33,11 @@ func (t threadSummary) card(projects []projectRecord) Chat {
 
 // These are observations reported by the desktop. Opening a thread on
 // mobile never edits the desktop's read receipts or resolves a request.
-type readReceipt struct{ FirstUnread *struct{ Type string } }
+// Explicit markRead/markUnread actions use Revision with thread/readState/update.
+type readReceipt struct {
+	FirstUnread *struct{ Type string }
+	Revision    string
+}
 
 func (t threadSummary) listCard(projects []projectRecord, state readReceipt) Chat {
 	chat := t.card(projects)
@@ -130,7 +134,7 @@ func (c *rpc) browse(term, cursor string, archived bool, projects []projectRecor
 }
 func (a action) organize() bool {
 	switch a.Kind {
-	case "rename", "archive", "unarchive":
+	case "rename", "archive", "unarchive", "delete", "moveProject", "markRead", "markUnread":
 		return true
 	}
 	return false
@@ -148,32 +152,103 @@ func (g *gateway) organizeChat(device string, grant access, a action) (response,
 	if !g.claim("request:" + a.RequestID) {
 		return r, errChanged
 	}
-	var current struct{ Data []threadSummary }
-	if err = c.call("thread/list", wire{"limit": 1, "includedThreadIds": []string{a.Thread}, "currentAccountOnly": true, "archived": a.Kind == "unarchive"}, &current); err != nil {
-		return r, err
-	}
-	if len(current.Data) != 1 || current.Data[0].ID != a.Thread || g.access(device) != grant {
+	return g.organizeChatWithRPC(c, device, grant, a)
+}
+
+func (g *gateway) organizeChatWithRPC(c *rpc, device string, grant access, a action) (response, error) {
+	var r response
+	if grant.Scope != "*" {
 		return r, errDenied
 	}
-	t := current.Data[0]
-	if a.Kind == "archive" && t.Status.Type == "active" {
+	lookup := func(archived bool) (threadSummary, readReceipt, bool, error) {
+		var page struct {
+			Data       []threadSummary
+			ReadStates map[string]readReceipt
+		}
+		if err := c.call("thread/list", wire{"limit": 1, "includedThreadIds": []string{a.Thread}, "currentAccountOnly": true, "archived": archived}, &page); err != nil {
+			return threadSummary{}, readReceipt{}, false, err
+		}
+		if len(page.Data) != 1 || page.Data[0].ID != a.Thread {
+			return threadSummary{}, readReceipt{}, false, nil
+		}
+		return page.Data[0], page.ReadStates[a.Thread], true, nil
+	}
+	var t threadSummary
+	var receipt readReceipt
+	var found bool
+	var err error
+	if a.Kind == "delete" {
+		// Allow deleting either active-list (idle) or archived threads.
+		t, receipt, found, err = lookup(false)
+		if err != nil {
+			return r, err
+		}
+		if !found {
+			t, receipt, found, err = lookup(true)
+			if err != nil {
+				return r, err
+			}
+		}
+	} else {
+		t, receipt, found, err = lookup(a.Kind == "unarchive")
+		if err != nil {
+			return r, err
+		}
+	}
+	if !found || g.access(device) != grant {
+		return r, errDenied
+	}
+	if (a.Kind == "archive" || a.Kind == "delete") && t.Status.Type == "active" {
 		return r, errChanged
 	}
 	params := wire{"threadId": a.Thread}
-	if err := g.checkOwner(c, device, grant); err != nil {
-		return r, err
-	}
 	var method string
 	switch a.Kind {
 	case "archive":
 		method = "thread/archive"
 	case "unarchive":
 		method = "thread/unarchive"
+	case "delete":
+		method = "thread/delete"
 	case "rename":
 		method = "thread/name/set"
 		params["name"] = strings.TrimSpace(a.Text)
+	case "moveProject":
+		targetProject := strings.TrimSpace(a.Project)
+		if targetProject != "" {
+			projects, err := c.allProjects()
+			if err != nil {
+				return r, err
+			}
+			valid := false
+			for _, p := range projects {
+				if p.ID == targetProject {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				return r, errChanged
+			}
+		}
+		method = "thread/metadata/update"
+		params["projectId"] = targetProject
+	case "markRead", "markUnread":
+		if receipt.Revision == "" {
+			return r, errChanged
+		}
+		method = "thread/readState/update"
+		opType := "read"
+		if a.Kind == "markUnread" {
+			opType = "unread"
+		}
+		params["expectedRevision"] = receipt.Revision
+		params["operation"] = wire{"type": opType}
 	default:
 		return r, errInput
+	}
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return r, err
 	}
 	defer g.invalidate()
 	r.Thread = a.Thread

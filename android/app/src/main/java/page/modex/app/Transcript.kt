@@ -51,15 +51,67 @@ fun TurnContent(room: Room, turn: Turn) {
         var idx = 0
         while (idx < items.size) {
             val item = items[idx]
-            val start = idx
             if (item.str("role") == "activity") {
+                val start = idx
                 do {
                     idx++
                 } while (idx < items.size && items[idx].str("role") == "activity")
-                if (tools != "省略")
-                    key(item.id) {
-                        ActivityRows(room, turn.id, items.subList(start, idx), tools == "展开")
+                if (tools != "省略") {
+                    val run = items.subList(start, idx)
+                    if (tools == "展开") {
+                        var j = 0
+                        while (j < run.size) {
+                            val cur = run[j]
+                            val isImg =
+                                cur.str("text") in setOf("查看图像", "生成图像") &&
+                                    cur["images"].rows().isNotEmpty()
+                            if (isImg) {
+                                val kStart = j
+                                val label = cur.str("text")
+                                do {
+                                    j++
+                                } while (
+                                    j < run.size &&
+                                        run[j].str("text") == label &&
+                                        run[j]["images"].rows().isNotEmpty()
+                                )
+                                key(cur.id) { ImageViewStrip(room, turn.id, run.subList(kStart, j)) }
+                            } else {
+                                val kStart = j
+                                do {
+                                    j++
+                                } while (
+                                    j < run.size &&
+                                        !(run[j].str("text") in setOf("查看图像", "生成图像") &&
+                                            run[j]["images"].rows().isNotEmpty())
+                                )
+                                key(cur.id) {
+                                    ActivityRows(room, turn.id, run.subList(kStart, j), true)
+                                }
+                            }
+                        }
+                    } else {
+                        val viewed =
+                            run.filter {
+                                it.str("text") == "查看图像" && it["images"].rows().isNotEmpty()
+                            }
+                        val generated =
+                            run.filter {
+                                it.str("text") == "生成图像" && it["images"].rows().isNotEmpty()
+                            }
+                        val others =
+                            run.filterNot {
+                                it.str("text") in setOf("查看图像", "生成图像") &&
+                                    it["images"].rows().isNotEmpty()
+                            }
+                        if (others.isNotEmpty())
+                            key(others.first().id) { ActivityRows(room, turn.id, others, false) }
+                        if (viewed.isNotEmpty())
+                            key(viewed.first().id) { ImageViewStrip(room, turn.id, viewed) }
+                        if (generated.isNotEmpty())
+                            key(generated.first().id) { ImageViewStrip(room, turn.id, generated) }
                     }
+                }
             } else {
                 idx++
                 key(item.id) {
@@ -248,8 +300,8 @@ private fun Bubble(room: Room, turn: Turn, item: Obj) {
                                     room.feature("canReadDocuments") &&
                                     prefs.bool("inline", true) &&
                                     path.substringAfterLast('.').lowercase() in
-                                        setOf("png", "jpg", "jpeg") &&
-                                    text.substringBefore(raw).split("![", limit = 5).size <= 4
+                                        setOf("png", "jpg", "jpeg", "gif", "webp") &&
+                                    text.substringBefore(raw).split("![", limit = 17).size <= 16
                             ) {
                                 val file = Document(path, turn.id, item.id)
                                 InlinePhoto(room, file)

@@ -203,7 +203,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			if c.ws.ReadJSON(&n) != nil {
 				return
 			}
-			if n.Method == "account/updated" || (n.Method == "thread/archived" && n.Params.ThreadID == tid) {
+			if n.Method == "account/updated" || ((n.Method == "thread/archived" || n.Method == "thread/deleted") && n.Params.ThreadID == tid) {
 				g.invalidate()
 				return
 			}

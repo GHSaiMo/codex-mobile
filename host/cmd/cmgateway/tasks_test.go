@@ -121,13 +121,16 @@ func TestPreviewOnly(t *testing.T) {
 func TestChatManagementRequiresFullAccess(t *testing.T) {
 	grant := access{Scope: "one", Account: "owner"}
 	g := gateway{peers: []device{{ID: "phone", Access: grant}}}
-	for _, kind := range []string{"archive", "unarchive", "rename"} {
+	for _, kind := range []string{"archive", "unarchive", "rename", "delete", "moveProject", "markRead", "markUnread"} {
 		a := action{Kind: kind, Thread: "one", RequestID: random(16)}
 		if kind == "rename" {
 			a.Text = "new title"
 		}
+		if kind == "moveProject" {
+			a.Project = "proj-1"
+		}
 		if _, e := g.mutate("phone", grant, a); e != errDenied {
-			t.Fatal("scoped account management", e)
+			t.Fatal("scoped account management", kind, e)
 		}
 	}
 }

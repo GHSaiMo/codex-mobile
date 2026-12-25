@@ -301,6 +301,19 @@ struct HomeView: View {
       }
     }
     .task(id: query) { await browser.resume(query, device) }
+    .sheet(item: $browser.movingProject) { target in
+      MoveChatToProjectSheet(
+        chat: target,
+        projects: projects
+      ) { targetProjectId in
+        browser.movingProject = nil
+        Task {
+          await browser.organize(
+            "moveProject", chat: target, project: targetProjectId, device: device,
+            refresh: reload)
+        }
+      }
+    }
     .sheet(isPresented: $showArchive) {
       if let snapshot, snapshot.full {
         ArchiveSheet(device: device, snapshot: snapshot, refresh: reload)
@@ -350,6 +363,17 @@ struct HomeView: View {
       Button("知道了", role: .cancel) {}
     } message: {
       Text("在 Modex 网关的「已配对设备」中，选择允许控制的对话，保存权限后下拉刷新。")
+    }
+    .alert(
+      "操作失败",
+      isPresented: Binding(
+        get: { browser.error != nil },
+        set: { if !$0 { browser.error = nil } }
+      )
+    ) {
+      Button("知道了", role: .cancel) { browser.error = nil }
+    } message: {
+      Text(browser.error ?? "")
     }
     .sheet(isPresented: $limits) {
       QuotaSheet(
@@ -545,61 +569,116 @@ struct HomeView: View {
     let show = {
       if snapshot.permits(chat) { open(chat) } else { accessHint = true }
     }
+    let isPinned = browser.isPinned(chat)
+    let isUnread = chat.unread == true
     return ConversationCard(
       item: chat, project: projectName(chat), locked: !snapshot.permits(chat),
-      pinned: browser.isPinned(chat),
+      pinned: isPinned,
       branch: chat.fork == true || branches.contains(BranchHints.digest(chat.id)),
       showBranch: branchLabels, open: show,
       focusProject: projectTap && project != chat.project ? { project = chat.project } : nil
     )
+    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isButton)
     .accessibilityAction { show() }
     .accessibilityIdentifier("chat." + chat.id)
-    .modifier(ChatRowManagement(id: chat.id, browser: browser, device: device, refresh: refresh))
+    .modifier(ChatRowManagement(id: chat.id, browser: browser, device: device, refresh: reload))
     .swipeActions(edge: .leading, allowsFullSwipe: false) {
-      Button(
-        browser.isPinned(chat) ? "取消置顶" : "置顶",
-        systemImage: browser.isPinned(chat) ? "pin.slash" : "pin"
-      ) {
-        browser.pinning = chat
-      }.tint(.orange).accessibilityIdentifier("home.pin")
+      Button {
+        browser.presentConfirmation(.pin(chat, isPinned: isPinned), delay: 0.12)
+      } label: {
+        Image(uiImage: ChatSwipeBadge.pin(isPinned: isPinned))
+      }
+      .tint(.clear)
+      .accessibilityLabel(isPinned ? "取消置顶" : "置顶")
+      .accessibilityIdentifier("home.pin")
     }
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
       if snapshot.full && !chat.active && !browser.busy {
-        Button("归档", systemImage: "archivebox") {
-          browser.organizing = chat
-        }.tint(.indigo).accessibilityIdentifier("home.archiveChat")
+        Button {
+          browser.presentConfirmation(.delete(chat, isArchived: false), delay: 0.12)
+        } label: {
+          Image(uiImage: ChatSwipeBadge.trash)
+        }
+        .tint(.clear)
+        .accessibilityLabel("删除")
+        .accessibilityIdentifier("home.deleteChat")
+
+        Button {
+          browser.presentConfirmation(.archive(chat, isArchived: false), delay: 0.12)
+        } label: {
+          Image(uiImage: ChatSwipeBadge.archive(isArchived: false))
+        }
+        .tint(.clear)
+        .accessibilityLabel("归档")
+        .accessibilityIdentifier("home.archiveChat")
       }
     }
     .contextMenu {
-      Button(
-        browser.isPinned(chat) ? "取消置顶" : "在此设备置顶",
-        systemImage: browser.isPinned(chat) ? "pin.slash" : "pin"
-      ) { browser.pin(chat) }
+      Button {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy) { browser.pin(chat) }
+      } label: {
+        Label(isPinned ? "取消置顶" : "置顶", systemImage: isPinned ? "pin.slash" : "pin")
+      }
       if snapshot.full && !browser.busy {
-        Button("重命名", systemImage: "pencil") {
+        Button {
           browser.name = chat.title
           browser.renaming = chat
+        } label: {
+          Label("重命名", systemImage: "pencil")
+        }
+        if snapshot.projectsPartial != true {
+          Button {
+            browser.movingProject = chat
+          } label: {
+            Label("移至项目", systemImage: "folder.badge.gearshape")
+          }
         }
         if !chat.active {
-          Button("归档", systemImage: "archivebox") {
-            browser.organizing = chat
+          Button {
+            browser.presentConfirmation(.archive(chat, isArchived: false))
+          } label: {
+            Label("归档", systemImage: "archivebox")
+          }
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            let kind = isUnread ? "markRead" : "markUnread"
+            Task { await browser.organize(kind, chat: chat, device: device, refresh: reload) }
+          } label: {
+            Label(
+              isUnread ? "标为已读" : "标为未读",
+              systemImage: isUnread ? "envelope.open" : "envelope.badge"
+            )
           }
         }
       }
-      if snapshot.permits(chat) {
-        Button("打开对话", systemImage: "bubble.left") { open(chat) }
-      }
       if project != chat.project {
-        Button("仅显示此项目", systemImage: "folder") { project = chat.project }
+        Button {
+          project = chat.project
+        } label: {
+          Label("仅显示此项目", systemImage: "folder")
+        }
       }
-      Button("复制会话 ID", systemImage: "doc.on.doc") {
+      Button {
         UIPasteboard.general.string = chat.id
         CopiedHUD.show("已复制会话 ID")
+      } label: {
+        Label("复制会话 ID", systemImage: "doc.on.doc")
       }
-      Button("复制标题", systemImage: "doc.on.doc") {
+      Button {
         UIPasteboard.general.string = chat.title
+        CopiedHUD.show("已复制标题")
+      } label: {
+        Label("复制标题", systemImage: "doc.on.doc")
+      }
+      if snapshot.full && !chat.active && !browser.busy {
+        Button(role: .destructive) {
+          browser.presentConfirmation(.delete(chat, isArchived: false))
+        } label: {
+          Label("删除", systemImage: "trash")
+        }
       }
     }
   }

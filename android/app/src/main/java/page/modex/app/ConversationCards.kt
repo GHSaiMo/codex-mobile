@@ -4,6 +4,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -151,14 +153,16 @@ fun ConversationCard(
     val title = row.title
     val badge = row.badge()
     val context = LocalContext.current
+    val unread = row.flag("unread")
     CardSwipe(
         row.id,
         archived,
         s.access.full && !row.flag("active") && !s.busy,
         pinned,
         tray,
-        pin = { s.prefs.toggle(s.key("pin"), row.id) },
+        pin = { confirm = "pin" },
         archive = { confirm = if (archived) "unarchive" else "archive" },
+        delete = { confirm = "delete" },
     ) { closeTray ->
         Column(
             Modifier.fillMaxWidth()
@@ -241,52 +245,157 @@ fun ConversationCard(
         }
         DropdownMenu(menu, { menu = false }, containerColor = paint.card) {
             if (!archived) {
-                MenuEntry(if (pinned) "取消置顶" else "置顶会话", RI.PushPin) {
+                MenuEntry(if (pinned) "取消置顶" else "置顶", RI.PushPin) {
                     s.prefs.toggle(s.key("pin"), row.id)
                     menu = false
+                }
+                if (s.access.full) {
+                    MenuEntry("重命名", RI.DriveFileRenameOutline) {
+                        confirm = "rename"
+                        menu = false
+                    }
+                    if (!s.snapshot.raw.flag("projectsPartial"))
+                        MenuEntry("移至项目", Icons.AutoMirrored.Rounded.DriveFileMove) {
+                            confirm = "moveProject"
+                            menu = false
+                        }
+                    if (!row.flag("active")) {
+                        MenuEntry("归档", RI.Archive) {
+                            confirm = "archive"
+                            menu = false
+                        }
+                        MenuEntry(
+                            if (unread) "标为已读" else "标为未读",
+                            if (unread) RI.MarkEmailRead else RI.MarkEmailUnread,
+                        ) {
+                            s.post(
+                                action(
+                                    if (unread) "markRead" else "markUnread",
+                                    "thread" to row.id,
+                                )
+                            )
+                            menu = false
+                        }
+                    }
                 }
                 MenuEntry("仅看此工作区", RI.FilterList) {
                     filter(project)
                     menu = false
                 }
+            } else if (s.access.full && !row.flag("active")) {
+                MenuEntry("取消归档", RI.Unarchive) {
+                    confirm = "unarchive"
+                    menu = false
+                }
+            }
+            MenuEntry("复制会话 ID", RI.ContentCopy) {
+                context.copyText(row.id)
+                menu = false
             }
             MenuEntry("复制标题", RI.ContentCopy) {
                 context.copyText(title)
                 menu = false
             }
-            if (s.access.full) {
-                if (!archived)
-                    MenuEntry("重命名", RI.DriveFileRenameOutline) {
-                        confirm = "rename"
-                        menu = false
-                    }
-                if (!row.flag("active"))
-                    MenuEntry(
-                        if (archived) "恢复会话" else "归档会话",
-                        if (archived) RI.Unarchive else RI.Archive,
-                    ) {
-                        confirm = if (archived) "unarchive" else "archive"
-                        menu = false
-                    }
+            if (s.access.full && !row.flag("active")) {
+                MenuEntry("删除", RI.Delete, danger = true) {
+                    confirm = "delete"
+                    menu = false
+                }
             }
         }
-        if (confirm == "rename")
-            EditDialog("重命名会话", title, "会话标题", { confirm = "" }) {
-                s.post(action("rename", "thread" to row.id, "text" to it))
-                confirm = ""
-            }
-        else if (confirm.isNotBlank())
-            Confirm(
-                if (archived) "恢复这条会话？" else "归档这条会话？",
-                title,
-                if (archived) "恢复" else "归档",
-                { confirm = "" },
-            ) {
-                s.post(action(confirm, "thread" to row.id)) {
-                    if (!archived && s.chat?.id == row.id) s.chat = null
+        when (confirm) {
+            "rename" ->
+                EditDialog("重命名会话", title, "输入新标题", { confirm = "" }) {
+                    s.post(action("rename", "thread" to row.id, "text" to it))
+                    confirm = ""
                 }
-                confirm = ""
+            "moveProject" -> {
+                val choices = projectRows(s).filter { !it.flag("unavailable") }
+                AlertDialog(
+                    onDismissRequest = { confirm = "" },
+                    title = { Label("移至项目", 18, bold = true) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            choices.forEach { target ->
+                                val isCurrent = target.id == project
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            confirm = ""
+                                            if (!isCurrent) {
+                                                s.post(
+                                                    action(
+                                                        "moveProject",
+                                                        "thread" to row.id,
+                                                        "project" to target.id,
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Glyph(
+                                        if (target.id.isEmpty()) RI.Forum else RI.Folder,
+                                        if (isCurrent) paint.brand else paint.sub,
+                                        18,
+                                    )
+                                    Label(
+                                        if (target.id.isEmpty()) "移出项目（独立会话）" else target.label,
+                                        15,
+                                        bold = isCurrent,
+                                        modifier = Modifier.weight(1f),
+                                        lines = 1,
+                                    )
+                                    if (isCurrent) Glyph(RI.Check, paint.brand, 17)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { confirm = "" }) { Text("取消") }
+                    },
+                    containerColor = paint.card,
+                )
             }
+            "pin" ->
+                Confirm(
+                    if (pinned) "确定取消置顶此会话吗？" else "确定置顶此会话吗？",
+                    if (pinned) title else "置顶后该会话将固定显示在会话列表顶部。",
+                    if (pinned) "取消置顶" else "置顶会话",
+                    { confirm = "" },
+                ) {
+                    s.prefs.toggle(s.key("pin"), row.id)
+                    confirm = ""
+                }
+            "delete" ->
+                Confirm(
+                    if (archived) "确定永久删除此归档会话吗？" else "确定删除此会话吗？",
+                    "此操作将永久删除会话记录且无法撤销。",
+                    "删除",
+                    { confirm = "" },
+                    danger = true,
+                ) {
+                    s.post(action("delete", "thread" to row.id)) {
+                        if (s.chat?.id == row.id) s.chat = null
+                    }
+                    confirm = ""
+                }
+            "archive", "unarchive" ->
+                Confirm(
+                    if (archived) "确定取消归档此会话吗？" else "确定归档此会话吗？",
+                    if (archived) title else "归档后该会话将移入「已归档」，随时可查看或恢复。",
+                    if (archived) "取消归档" else "归档会话",
+                    { confirm = "" },
+                ) {
+                    s.post(action(confirm, "thread" to row.id)) {
+                        if (!archived && s.chat?.id == row.id) s.chat = null
+                    }
+                    confirm = ""
+                }
+        }
     }
 }
 

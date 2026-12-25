@@ -291,7 +291,46 @@ func lineExcerpt(row string, offset int) string {
 	return out
 }
 
+var documentSlots = make(chan struct{}, 6)
+
 func (g *gateway) workspaceRead(ctx context.Context, c *rpc, thread string, q url.Values) (any, error) {
+	if q.Get("kind") == "document" {
+		select {
+		case documentSlots <- struct{}{}:
+			defer func() { <-documentSlots }()
+		case <-ctx.Done():
+			return nil, errChanged
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		var dir string
+		var before os.FileInfo
+		// Verified image links read directly through Codex App Server RPC
+		// (fs/getMetadata + fs/readFile) without touching workspace Git/TCC.
+		if !isImageExt(filepath.Ext(q.Get("q"))) {
+			if d, dirErr := c.workspaceRoot(thread); dirErr == nil {
+				if st, err := os.Lstat(d); err == nil && st.IsDir() {
+					dir = d
+					before = st
+				}
+			}
+		}
+		result, usedWorkspace, err := c.readDocumentScoped(ctx, thread, dir, q)
+		if err != nil {
+			return nil, err
+		}
+		if usedWorkspace {
+			current, err := c.workspaceRoot(thread)
+			if err != nil || current != dir {
+				return nil, errDenied
+			}
+			after, err := os.Lstat(current)
+			if err != nil || !os.SameFile(before, after) {
+				return nil, errDenied
+			}
+		}
+		return result, nil
+	}
 	if !g.scanning.TryLock() {
 		return nil, errChanged
 	}
@@ -306,12 +345,7 @@ func (g *gateway) workspaceRead(ctx context.Context, c *rpc, thread string, q ur
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	var result any
-	if q.Get("kind") == "document" {
-		result, err = c.readDocument(ctx, thread, dir, q)
-	} else {
-		result, err = scanWorkspace(ctx, thread, dir, q)
-	}
+	result, err := scanWorkspace(ctx, thread, dir, q)
 	if err != nil {
 		return nil, err
 	}

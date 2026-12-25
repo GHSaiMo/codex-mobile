@@ -10,8 +10,8 @@ struct DocumentReference: Identifiable, Hashable {
   var id: String { path + "#" + String(line ?? 0) }
   var title: String { (path as NSString).lastPathComponent }
   var ext: String { (title as NSString).pathExtension.lowercased() }
-  var isImage: Bool { ["jpg", "jpeg", "png"].contains(ext) }
-  var binary: Bool { ["pdf", "docx", "pptx", "xlsx", "jpg", "jpeg", "png"].contains(ext) }
+  var isImage: Bool { ["jpg", "jpeg", "png", "gif", "webp"].contains(ext) }
+  var binary: Bool { ["pdf", "docx", "pptx", "xlsx", "jpg", "jpeg", "png", "gif", "webp"].contains(ext) }
   var textDocument: Bool {
     ["md", "mdx", "markdown", "rmd", "rst", "txt", "csv", "tsv", "htm", "html"].contains(ext)
   }
@@ -23,7 +23,7 @@ struct DocumentReference: Identifiable, Hashable {
 
   var icon: String {
     switch ext {
-    case "jpg", "jpeg", "png": return "photo"
+    case "jpg", "jpeg", "png", "gif", "webp": return "photo"
     case "xlsx", "csv", "tsv": return "tablecells"
     case "pdf": return "doc.richtext"
     case "pptx": return "rectangle.on.rectangle"
@@ -58,6 +58,47 @@ struct DocumentReference: Identifiable, Hashable {
       raw = letter + ":" + c.path
     default: return nil
     }
+    self.init(normalizedPath: raw, fragment: c.fragment)
+  }
+
+  init?(raw: String) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if let url = URL(string: trimmed), let parsed = Self(url: url) {
+      self = parsed
+      return
+    }
+    let lower = trimmed.lowercased()
+    if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:")
+      || lower.hasPrefix("data:") || trimmed.hasPrefix("//")
+    {
+      return nil
+    }
+    var candidate = trimmed
+    var fragment: String? = nil
+    if let hash = candidate.lastIndex(of: "#") {
+      let frag = String(candidate[candidate.index(after: hash)...])
+      if frag.hasPrefix("L") {
+        fragment = frag
+        candidate = String(candidate[..<hash])
+      }
+    }
+    guard !candidate.contains("?") else { return nil }
+    if lower.hasPrefix("file:///") {
+      candidate = String(candidate.dropFirst(7))
+    } else if lower.hasPrefix("sandbox:") {
+      candidate = String(candidate.dropFirst(8))
+    } else if lower.hasPrefix("file:") {
+      return nil
+    }
+    if let decoded = candidate.removingPercentEncoding {
+      candidate = decoded
+    }
+    self.init(normalizedPath: candidate, fragment: fragment)
+  }
+
+  private init?(normalizedPath input: String, fragment: String?) {
+    var raw = input
     if raw.hasPrefix("./") { raw.removeFirst(2) }
     var pathPart = raw[...]
     if raw.range(of: #"^/?[A-Za-z]:[/\\]"#, options: .regularExpression) != nil {
@@ -65,14 +106,21 @@ struct DocumentReference: Identifiable, Hashable {
       raw = raw.replacingOccurrences(of: "\\", with: "/")
       pathPart = raw.dropFirst(2)
     }
+    let segments = raw.split(separator: "/")
+    let hasBlockedDotSegment = segments.enumerated().contains { idx, seg in
+      guard seg.hasPrefix(".") else { return false }
+      if idx == segments.count - 1 { return true }
+      let lower = seg.lowercased()
+      return lower != ".codex" && lower != ".gemini" && lower != ".claude"
+    }
     guard !raw.isEmpty, raw.utf8.count <= 1024, !raw.hasSuffix("/"),
       !raw.contains("\\"), !pathPart.contains(":"), !raw.contains("//"),
-      !raw.split(separator: "/").contains(where: { $0.hasPrefix(".") }),
+      !hasBlockedDotSegment,
       raw.rangeOfCharacter(from: .controlCharacters) == nil,
       !(raw as NSString).pathExtension.isEmpty
     else { return nil }
     path = raw
-    if let fragment = c.fragment, fragment.hasPrefix("L"),
+    if let fragment, fragment.hasPrefix("L"),
       let n = Int(fragment.dropFirst().prefix(while: { $0.isNumber })), (1...3000).contains(n)
     {
       line = n
@@ -81,21 +129,43 @@ struct DocumentReference: Identifiable, Hashable {
     }
   }
 
-  static func links(in text: String, imagesOnly: Bool = false, includeImageLinks: Bool = false) -> [Self] {
-    guard text.contains("](") || text.contains("]["), text.utf8.count <= 128 * 1024,
-      let rich = try? AttributedString(markdown: text)
-    else { return [] }
+  static func imageBlocks(in text: String) -> [(ref: Self, alt: String)] {
+    guard text.contains("![") && text.utf8.count <= 128 * 1024 else { return [] }
     var seen = Set<String>()
-    return rich.runs.compactMap { run in
-      guard let url = (imagesOnly && !includeImageLinks) ? run.imageURL : (run.link ?? run.imageURL),
-        let ref = Self(url: url),
-        !imagesOnly || ["png", "jpg", "jpeg"].contains(ref.ext),
-        seen.insert(ref.id).inserted
-      else {
+    return MarkdownImageScanner.findImages(in: text).compactMap { match in
+      guard let ref = Self(raw: match.url), ref.isImage, seen.insert(ref.path).inserted else {
         return nil
       }
-      return ref
+      return (ref: ref, alt: match.alt)
     }
+  }
+
+  static func links(in text: String, imagesOnly: Bool = false, includeImageLinks: Bool = false) -> [Self] {
+    guard (text.contains("](") || text.contains("][")), text.utf8.count <= 128 * 1024 else {
+      return []
+    }
+    var out: [Self] = []
+    var seen = Set<String>()
+    // 1. Scan explicit Markdown images first (supports spaces and CJK paths cleanly).
+    if text.contains("![") {
+      for match in MarkdownImageScanner.findImages(in: text) {
+        if let ref = Self(raw: match.url), (!imagesOnly || ref.isImage), seen.insert(ref.id).inserted {
+          out.append(ref)
+        }
+      }
+    }
+    // 2. Scan Foundation Markdown runs for links (and any reference-style images).
+    if let rich = try? AttributedString(markdown: text) {
+      for run in rich.runs {
+        guard let url = (imagesOnly && !includeImageLinks) ? run.imageURL : (run.link ?? run.imageURL),
+          let ref = Self(url: url),
+          !imagesOnly || ref.isImage,
+          seen.insert(ref.id).inserted
+        else { continue }
+        out.append(ref)
+      }
+    }
+    return out
   }
 }
 

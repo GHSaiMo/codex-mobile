@@ -3,7 +3,10 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -232,5 +235,96 @@ func TestReadDocumentRequiresMatchingReply(t *testing.T) {
 		} else if err != nil || f.Name != "plan.pdf" {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestReadDocumentStandaloneVerifiedImage(t *testing.T) {
+	dir := t.TempDir()
+	var imgBuf bytes.Buffer
+	if err := jpeg.Encode(&imgBuf, image.NewRGBA(image.Rect(0, 0, 1600, 900)), &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	spaced := filepath.Join(dir, "my render 10.jpg")
+	if err := os.WriteFile(spaced, imgBuf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pdfPath := filepath.Join(dir, "plan.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.7\n%%EOF\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	replyText := "![测试渲染图](" + filepath.ToSlash(spaced) + ")\n[计划](" + filepath.ToSlash(pdfPath) + ")"
+	if !linkedDocument(replyText, filepath.ToSlash(spaced)) {
+		t.Fatalf("expected spaced image link to match")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params struct {
+					Path string
+				}
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "thread/items/read":
+				item := wire{"turnId": "turn", "item": wire{"type": "agentMessage", "id": "item", "text": replyText}}
+				if ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{item}}}) != nil {
+					return
+				}
+			case "fs/getMetadata":
+				st, err := os.Lstat(req.Params.Path)
+				if err != nil {
+					_ = ws.WriteJSON(wire{"id": req.ID, "error": wire{"code": -32000, "message": "not found"}})
+					continue
+				}
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{
+					"isFile": st.Mode().IsRegular(), "isDirectory": st.IsDir(),
+					"isSymlink": st.Mode()&os.ModeSymlink != 0, "sizeBytes": st.Size(),
+					"createdAtMs": 1, "modifiedAtMs": 1,
+				}})
+			case "fs/readFile":
+				raw, err := os.ReadFile(req.Params.Path)
+				if err != nil {
+					_ = ws.WriteJSON(wire{"id": req.ID, "error": wire{"code": -32000, "message": "read error"}})
+					continue
+				}
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"dataBase64": base64.StdEncoding.EncodeToString(raw)}})
+			}
+		}
+	}))
+	defer server.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	c := rpc{ws: ws}
+
+	// 1. Standalone thread (dir=="") can read verified image link at preview size
+	f, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(spaced)}, "size": {"preview"}})
+	if err != nil || f.Name != "my render 10.jpg" {
+		t.Fatalf("standalone verified image failed: %v", err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(f.Data))
+	if err != nil || cfg.Width != 1280 || cfg.Height != 720 {
+		t.Fatalf("unexpected preview size: %+v err=%v", cfg, err)
+	}
+	// 2. Non-image PDF still rejected without a Git workspace
+	if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(pdfPath)}}); err != errDenied {
+		t.Fatalf("expected errDenied for standalone PDF, got %v", err)
+	}
+	// 3. Unlinked image path rejected
+	if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(filepath.Join(dir, "other.jpg"))}}); err != errDenied {
+		t.Fatalf("expected errDenied for unlinked image, got %v", err)
 	}
 }

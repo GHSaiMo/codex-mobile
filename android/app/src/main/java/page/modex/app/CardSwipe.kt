@@ -34,14 +34,23 @@ internal fun CardSwipe(
     open: MutableState<String?>,
     pin: () -> Unit,
     archive: () -> Unit,
+    delete: () -> Unit,
     content: @Composable (closeTray: () -> Boolean) -> Unit,
 ) {
     val dp = LocalDensity.current.density
-    val tray = 89f * dp
+    val leftTray = 82f * dp
+    val rightTray = 148f * dp
     val canPin = !archived
     var side by remember(id, canManage) { mutableIntStateOf(0) }
     var drag by remember(id, canManage) { mutableStateOf<Float?>(null) }
-    val resting = if (open.value == id) side * tray else 0f
+    val resting =
+        if (open.value == id) {
+            when {
+                side > 0 -> leftTray
+                side < 0 -> -rightTray
+                else -> 0f
+            }
+        } else 0f
     val animated by
         animateFloatAsState(
             drag ?: resting,
@@ -60,9 +69,16 @@ internal fun CardSwipe(
         Modifier.fillMaxWidth().clipToBounds().pointerInput(id, canManage, canPin, dp) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                val from = if (open.value == id) side * tray else 0f
-                val right = if (canManage) tray else 0f
-                val (low, high) = resolveConversationSwipeDragBounds(from, canPin, tray, right)
+                val from =
+                    if (open.value == id) {
+                        when {
+                            side > 0 -> leftTray
+                            side < 0 -> -rightTray
+                            else -> 0f
+                        }
+                    } else 0f
+                val right = if (canManage) rightTray else 0f
+                val (low, high) = resolveConversationSwipeDragBounds(from, canPin, leftTray, right)
                 val slop = viewConfiguration.touchSlop
                 val gate = computeSwipeHorizontalSlopPx(slop, dp)
                 val speed = VelocityTracker()
@@ -101,11 +117,16 @@ internal fun CardSwipe(
                                     at,
                                     speed.calculateVelocity().x,
                                     canPin,
-                                    tray,
+                                    leftTray,
                                     right,
                                     dp,
                                 )
-                            side = (target / tray).roundToInt()
+                            side =
+                                when {
+                                    target > 1f -> 1
+                                    target < -1f -> -1
+                                    else -> 0
+                                }
                             if (side == 0) open.value = null
                             break
                         }
@@ -122,29 +143,65 @@ internal fun CardSwipe(
                 Modifier.matchParentSize(),
                 contentAlignment = if (left) Alignment.CenterStart else Alignment.CenterEnd,
             ) {
-                val color = if (left) paint.orange else paint.brand
-                val label =
-                    if (left) (if (pinned) "取消置顶" else "置顶") else if (archived) "恢复" else "归档"
-                Column(
-                    Modifier.width((abs(offset) / dp).dp)
-                        .fillMaxHeight()
-                        .padding(horizontal = 3.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(color)
-                        .clickable(enabled = open.value == id && side != 0 && drag == null) {
-                            close()
-                            if (left) pin() else archive()
-                        },
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (abs(offset) > 46 * dp) {
-                        Glyph(
-                            if (left) RI.PushPin else if (archived) RI.Unarchive else RI.Archive,
-                            Color.White,
-                            19,
-                        )
-                        Label(label, 12, Color.White, true, lines = 1)
+                if (left) {
+                    Box(
+                        Modifier.width((abs(offset) / dp).dp).fillMaxHeight(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (abs(offset) > 40 * dp) {
+                            Box(
+                                Modifier.size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (pinned) paint.sub else paint.orange)
+                                    .clickable(enabled = open.value == id && side != 0 && drag == null) {
+                                        close()
+                                        pin()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Glyph(RI.PushPin, Color.White, 18, if (pinned) "取消置顶" else "置顶")
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        Modifier.width((abs(offset) / dp).dp).fillMaxHeight(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    ) {
+                        if (abs(offset) > 52 * dp) {
+                            Box(
+                                Modifier.size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (archived) paint.brand else Color(0xFF63738C))
+                                    .clickable(enabled = open.value == id && side != 0 && drag == null) {
+                                        close()
+                                        archive()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Glyph(
+                                    if (archived) RI.Unarchive else RI.Archive,
+                                    Color.White,
+                                    18,
+                                    if (archived) "取消归档" else "归档",
+                                )
+                            }
+                        }
+                        if (abs(offset) > 96 * dp) {
+                            Box(
+                                Modifier.size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(paint.red)
+                                    .clickable(enabled = open.value == id && side != 0 && drag == null) {
+                                        close()
+                                        delete()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Glyph(RI.Delete, Color.White, 18, "删除")
+                            }
+                        }
                     }
                 }
             }

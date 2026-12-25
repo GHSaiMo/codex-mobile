@@ -50,6 +50,8 @@ private val binaryTypes =
         "jpg" to "image/jpeg",
         "jpeg" to "image/jpeg",
         "png" to "image/png",
+        "gif" to "image/gif",
+        "webp" to "image/webp",
         "pdf" to "application/pdf",
         "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -80,13 +82,20 @@ fun documentPath(raw: String): String? {
     val windows = drive.containsMatchIn(decoded)
     if (windows) decoded = decoded.removePrefix("/").replace('\\', '/')
     val name = decoded.substringAfterLast('/')
+    val segments = decoded.split('/')
+    val blockedDot =
+        segments.withIndex().any { (idx, part) ->
+            part.startsWith('.') &&
+                (idx == segments.lastIndex ||
+                    part.lowercase() !in setOf(".codex", ".gemini", ".claude"))
+        }
     return decoded.takeIf {
         it.toByteArray().size in 1..1024 &&
             it.none { c -> c.isISOControl() || c == '\ufffd' } &&
             '\\' !in it &&
             "//" !in it &&
             ':' !in it.drop(if (windows) 2 else 0) &&
-            it.split('/').none { part -> part.startsWith('.') } &&
+            !blockedDot &&
             '.' in name &&
             !name.endsWith('.')
     }
@@ -111,7 +120,7 @@ private data class Payload(val name: String, val bytes: ByteArray, val literal: 
                 }
 }
 
-private suspend fun Room.payload(target: Document, hit: Obj?): Payload {
+private suspend fun Room.payload(target: Document, hit: Obj?, size: String? = null): Payload {
     if (!current || !timeline.online) fail(Fault.OFFLINE)
     val source = target.source
     val ext = target.path.substringAfterLast('.').lowercase()
@@ -121,28 +130,28 @@ private suspend fun Room.payload(target: Document, hit: Obj?): Payload {
             (hit == null && feature("canReadDocuments") && (ext in binaryTypes || ext in textExt))
     ) {
         val data =
-            if (source != null)
-                s.read(
-                        "image",
-                        "thread" to id,
-                        "turn" to target.turn,
-                        "item" to target.item,
-                        "source" to source.str("sourceKey"),
-                        "index" to source.str("index"),
-                    )
-                    .obj()
-                    .str("image")
-            else {
-                val file =
-                    s.read(
-                            "workspace",
-                            "thread" to id,
-                            "kind" to "document",
-                            "q" to target.path,
-                            "turn" to target.turn,
-                            "item" to target.item,
-                        )
-                        .obj()
+            if (source != null) {
+                val args =
+                    buildList {
+                        add("thread" to id)
+                        add("turn" to target.turn)
+                        add("item" to target.item)
+                        add("source" to source.str("sourceKey"))
+                        add("index" to source.str("index"))
+                        if (!size.isNullOrEmpty()) add("size" to size)
+                    }
+                s.read("image", *args.toTypedArray()).obj().str("image")
+            } else {
+                val args =
+                    buildList {
+                        add("thread" to id)
+                        add("kind" to "document")
+                        add("q" to target.path)
+                        add("turn" to target.turn)
+                        add("item" to target.item)
+                        if (!size.isNullOrEmpty()) add("size" to size)
+                    }
+                val file = s.read("workspace", *args.toTypedArray()).obj()
                 if (file.str("name") != name || "data" !in file) fail(Fault.CHANGED)
                 file.str("data")
             }
@@ -196,7 +205,7 @@ fun InlinePhoto(room: Room, file: Document) {
     var failed by remember(file) { mutableStateOf(false) }
     LaunchedEffect(file) {
         try {
-            val thumb = room.payload(file, null).decode(960)
+            val thumb = room.payload(file, null, size = "preview").decode(960)
             if (room.current && room.feature("canReadDocuments")) bitmap = thumb
         } catch (e: CancellationException) {
             throw e
@@ -217,6 +226,66 @@ fun InlinePhoto(room: Room, file: Document) {
                 .clickable { room.target = file },
             contentScale = ContentScale.Fit,
         )
+}
+
+@Composable
+fun ImageViewStrip(room: Room, turn: String, entries: List<Obj>) {
+    var expanded by remember { mutableStateOf(true) }
+    val allGenerated = entries.isNotEmpty() && entries.all { it.str("text") == "生成图像" }
+    val running = entries.any { it.str("status") == "inProgress" }
+    val title =
+        when {
+            running && allGenerated -> "正在生成图像…"
+            running -> "正在查看图像…"
+            allGenerated -> "已生成 ${entries.size} 张图像"
+            else -> "已查看 ${entries.size} 张图像"
+        }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Glyph(RI.Image, paint.muted, 16)
+            Label(title, 13, paint.sub)
+            Glyph(if (expanded) RI.ExpandMore else RI.ChevronRight, paint.muted, 15)
+        }
+        if (expanded) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(entries, key = { it.id }) { item ->
+                    val source = item["images"].rows().firstOrNull() ?: return@items
+                    val doc = Document("", turn, item.id, source)
+                    var thumb by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+                    LaunchedEffect(item.id) {
+                        try {
+                            val decoded = room.payload(doc, null, size = "thumb").decode(420)
+                            if (room.current) thumb = decoded
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {}
+                    }
+                    Box(
+                        Modifier.size(width = 112.dp, height = 80.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(paint.soft)
+                            .border(0.6.dp, paint.line, RoundedCornerShape(10.dp))
+                            .clickable { room.target = doc },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val bmp = thumb
+                        if (bmp != null)
+                            Image(
+                                bmp.asImageBitmap(),
+                                "查看图像",
+                                Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        else Glyph(RI.Image, paint.muted, 18)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

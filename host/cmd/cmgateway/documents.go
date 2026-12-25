@@ -33,7 +33,7 @@ func documentPath(name string) bool {
 		return false
 	}
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".pdf", ".pptx", ".docx", ".xlsx", ".png", ".jpg", ".jpeg":
+	case ".pdf", ".pptx", ".docx", ".xlsx", ".png", ".jpg", ".jpeg", ".gif", ".webp":
 		return true
 	}
 	return textDocument(name)
@@ -45,8 +45,8 @@ func documentFormat(name string, data []byte) bool {
 	}
 	ext := strings.ToLower(filepath.Ext(name))
 	switch ext {
-	case ".png", ".jpg", ".jpeg":
-		return supportedImage(data, false) && (bytes.HasPrefix(data, []byte("\x89PNG")) == (ext == ".png"))
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return documentImageFormat(name, data)
 	case ".pdf":
 		return bytes.HasPrefix(data, []byte("%PDF-")) && bytes.Contains(data[max(0, len(data)-2048):], []byte("%%EOF"))
 	}
@@ -73,33 +73,53 @@ func documentFormat(name string, data []byte) bool {
 
 // Read only links in the specified saved assistant item. The client cannot
 // select a different turn or use a filename from a search result as proof.
-var documentLink = regexp.MustCompile(`\[[^\]\r\n]*\]\(\s*(?:<([^<>\r\n]+)>|((?:[^\s<>()]|\([^\s<>()]*\))+))\s*\)`)
+var documentLink = regexp.MustCompile(`\[[^\]\r\n]*\]\(\s*(?:<([^<>\r\n]+)>|((?:[^\s<>()]|\([^\s<>()]*\))+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)`)
+var spacedImageLink = regexp.MustCompile(`(?i)\[[^\]\r\n]*\]\(\s*((?:file:///|sandbox:)?(?:[A-Za-z]:[/\\]|/)[^()<>\r\n]+\.(?:png|jpe?g|gif|webp))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)`)
+
+func matchDocumentCandidate(raw, ref string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	if windowsHost && len(filepath.VolumeName(raw)) == 2 && filepath.IsAbs(raw) {
+		raw = "file:///" + filepath.ToSlash(raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host != "" || u.User != nil || u.RawQuery != "" || (u.Scheme != "" && u.Scheme != "file" && u.Scheme != "sandbox") {
+		return false
+	}
+	return fileRef(strings.TrimPrefix(u.Path, "./")) == fileRef(ref)
+}
 
 func linkedDocument(text, ref string) bool {
 	if len(text) > 512<<10 || len(ref) == 0 || len(ref) > 1024 || !validReference(ref) {
 		return false
 	}
 	for _, m := range documentLink.FindAllStringSubmatch(text, 128) {
-		raw := m[1] + m[2]
-		if windowsHost && len(filepath.VolumeName(raw)) == 2 && filepath.IsAbs(raw) {
-			raw = "file:///" + filepath.ToSlash(raw)
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Host != "" || u.User != nil || u.RawQuery != "" || (u.Scheme != "" && u.Scheme != "file" && u.Scheme != "sandbox") {
-			continue
-		}
-		if fileRef(strings.TrimPrefix(u.Path, "./")) == fileRef(ref) {
+		if matchDocumentCandidate(m[1]+m[2], ref) {
 			return true
+		}
+	}
+	if isImageExt(filepath.Ext(ref)) {
+		for _, m := range spacedImageLink.FindAllStringSubmatch(text, 64) {
+			if matchDocumentCandidate(m[1], ref) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 func (c *rpc) readDocument(ctx context.Context, thread, dir string, q url.Values) (documentFile, error) {
+	file, _, err := c.readDocumentScoped(ctx, thread, dir, q)
+	return file, err
+}
+
+func (c *rpc) readDocumentScoped(ctx context.Context, thread, dir string, q url.Values) (documentFile, bool, error) {
 	var none documentFile
-	turn, item, ref := q.Get("turn"), q.Get("item"), q.Get("q")
-	if len(turn) == 0 || len(turn) > 150 || len(item) == 0 || len(item) > 300 || len(ref) > 1024 {
-		return none, errInput
+	turn, item, ref, sizeMode := q.Get("turn"), q.Get("item"), q.Get("q"), q.Get("size")
+	if len(turn) == 0 || len(turn) > 150 || len(item) == 0 || len(item) > 300 || len(ref) > 1024 || !validImageSize(sizeMode) {
+		return none, false, errInput
 	}
 	var result struct {
 		Data []struct {
@@ -109,16 +129,41 @@ func (c *rpc) readDocument(ctx context.Context, thread, dir string, q url.Values
 	}
 	params := wire{"threadId": thread, "turnId": turn, "itemIds": []string{item}, "deferImages": true}
 	if err := c.call("thread/items/read", params, &result); err != nil {
-		return none, err
+		return none, false, err
 	}
 	if len(result.Data) != 1 || result.Data[0].TurnID != turn {
-		return none, errDenied
+		return none, false, errDenied
 	}
 	source := result.Data[0].Item
 	if source.Type != "agentMessage" || source.ID != item || !linkedDocument(source.Text, ref) {
-		return none, errDenied
+		return none, false, errDenied
 	}
-	return loadDocument(ctx, dir, ref)
+	if isImageExt(filepath.Ext(ref)) {
+		cwd := dir
+		if cwd == "" && !filepath.IsAbs(filepath.FromSlash(fileRef(ref))) {
+			cwd = c.threadCwd(thread)
+		}
+		if name, data, err := c.readVerifiedImageViaRPC(ref, cwd, sizeMode); err == nil {
+			return documentFile{Name: name, Data: data}, false, nil
+		}
+		if dir != "" {
+			if file, err := loadDocument(ctx, dir, ref); err == nil {
+				if sizeMode != "" {
+					file.Data = resizeImageBytes(file.Data, sizeMode)
+				}
+				return file, true, nil
+			}
+		}
+		return none, false, errDenied
+	}
+	if dir == "" {
+		return none, false, errDenied
+	}
+	file, err := loadDocument(ctx, dir, ref)
+	if err != nil {
+		return none, false, err
+	}
+	return file, true, nil
 }
 
 func loadDocument(ctx context.Context, dir, ref string) (documentFile, error) {

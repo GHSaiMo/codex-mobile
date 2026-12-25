@@ -61,8 +61,41 @@ struct ArchiveSheet: View {
                 ChatRowManagement(id: chat.id, browser: browser, device: device, refresh: refresh)
               )
               .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("取消归档", systemImage: "tray.and.arrow.up") { browser.organizing = chat }
-                  .tint(.indigo)
+                Button {
+                  browser.presentConfirmation(.delete(chat, isArchived: true), delay: 0.12)
+                } label: {
+                  Image(uiImage: ChatSwipeBadge.trash)
+                }
+                .tint(.clear)
+                .accessibilityLabel("删除")
+                .accessibilityIdentifier("archive.delete")
+
+                Button {
+                  browser.presentConfirmation(.archive(chat, isArchived: true), delay: 0.12)
+                } label: {
+                  Image(uiImage: ChatSwipeBadge.archive(isArchived: true))
+                }
+                .tint(.clear)
+                .accessibilityLabel("取消归档")
+                .accessibilityIdentifier("archive.unarchive")
+              }
+              .contextMenu {
+                Button {
+                  browser.presentConfirmation(.archive(chat, isArchived: true))
+                } label: {
+                  Label("取消归档", systemImage: "tray.and.arrow.up")
+                }
+                Button {
+                  UIPasteboard.general.string = chat.id
+                  CopiedHUD.show("已复制会话 ID")
+                } label: {
+                  Label("复制会话 ID", systemImage: "doc.on.doc")
+                }
+                Button(role: .destructive) {
+                  browser.presentConfirmation(.delete(chat, isArchived: true))
+                } label: {
+                  Label("删除", systemImage: "trash")
+                }
               }
               .disabled(browser.busy)
           }
@@ -111,7 +144,7 @@ struct ArchiveSheet: View {
       Spacer(minLength: 8)
       Button {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        browser.organizing = chat
+        browser.presentConfirmation(.archive(chat, isArchived: true))
       } label: {
         Text("取消归档").font(.system(size: 12, weight: .medium))
           .foregroundStyle(.indigo)
