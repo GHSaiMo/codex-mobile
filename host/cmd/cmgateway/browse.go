@@ -7,6 +7,15 @@ import (
 	"unicode"
 )
 
+type threadSectionRef struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Appearance *struct {
+		Color string `json:"color"`
+		Icon  string `json:"icon"`
+	} `json:"appearance"`
+}
+
 type threadSummary struct {
 	ID, Name, ProjectID, Preview, Cwd string
 	CreatedAt                         int64
@@ -16,8 +25,10 @@ type threadSummary struct {
 		Type        string
 		ActiveFlags []string
 	}
-	ForkedFromID string
-	GitInfo      struct{ Branch string }
+	ForkedFromID     string
+	GitInfo          struct{ Branch string }
+	Section          *threadSectionRef `json:"section"`
+	SectionEnteredAt *int64            `json:"sectionEnteredAt"`
 }
 
 func (t threadSummary) card(projects []projectRecord) Chat {
@@ -67,7 +78,175 @@ func (t threadSummary) listCard(projects []projectRecord, state readReceipt) Cha
 		strings.IndexFunc(b, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) == -1 {
 		chat.Branch = b
 	}
+	if t.Section != nil && validEntityID(t.Section.ID) {
+		chat.SectionID = t.Section.ID
+		chat.Pinned = t.Section.ID == pinnedSectionID
+	}
 	return chat
+}
+
+func validEntityID(s string) bool {
+	if s == "" || len(s) > 150 {
+		return false
+	}
+	return strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r)
+	}) == -1
+}
+
+func validSwitchHandle(s string) bool {
+	if len(s) < 16 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func validLabelName(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || len([]rune(trimmed)) > 120 {
+		return false
+	}
+	return strings.IndexFunc(trimmed, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}) == -1
+}
+
+func cleanSectionToken(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 64 {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '#' || c == '.') {
+			return ""
+		}
+	}
+	return s
+}
+
+func (c *rpc) listSections() ([]ThreadSection, error) {
+	const pageSize = 100
+	params := wire{"limit": pageSize}
+	seen := map[string]bool{}
+	cursors := map[string]bool{}
+	sections := []ThreadSection{}
+	for range 4 {
+		var page struct {
+			Data       []threadSectionRef `json:"data"`
+			NextCursor string             `json:"nextCursor"`
+		}
+		if err := c.call("threadSection/list", params, &page); err != nil {
+			return nil, err
+		}
+		for _, item := range page.Data {
+			if !validEntityID(item.ID) || seen[item.ID] {
+				continue
+			}
+			seen[item.ID] = true
+			name := cleanThreadTitle(item.Name)
+			if runes := []rune(name); len(runes) > 120 {
+				name = string(runes[:120]) + "…"
+			}
+			if name == "" {
+				if item.ID == pinnedSectionID {
+					name = "Pinned"
+				} else {
+					continue
+				}
+			}
+			sec := ThreadSection{ID: item.ID, Name: name}
+			if item.Appearance != nil {
+				sec.Color = cleanSectionToken(item.Appearance.Color)
+				sec.Icon = cleanSectionToken(item.Appearance.Icon)
+			}
+			sections = append(sections, sec)
+		}
+		if page.NextCursor == "" || len(page.NextCursor) > 4096 || cursors[page.NextCursor] {
+			break
+		}
+		cursors[page.NextCursor] = true
+		params["cursor"] = page.NextCursor
+	}
+	return sections, nil
+}
+
+// Fetch canonical server-side section_position ordering for pinned threads and
+// custom sections, merging pinned threads that fall outside the recent page.
+func (c *rpc) applySectionOrder(chats *[]Chat, sections []ThreadSection, projects []projectRecord) {
+	byID := make(map[string]int, len(*chats))
+	for i, ch := range *chats {
+		byID[ch.ID] = i
+	}
+	var sectionIDs []string
+	seenSec := map[string]bool{}
+	for _, sec := range sections {
+		if sec.ID == pinnedSectionID {
+			sectionIDs = append(sectionIDs, sec.ID)
+			seenSec[sec.ID] = true
+			break
+		}
+	}
+	if !seenSec[pinnedSectionID] {
+		sectionIDs = append(sectionIDs, pinnedSectionID)
+		seenSec[pinnedSectionID] = true
+	}
+	for _, sec := range sections {
+		if seenSec[sec.ID] {
+			continue
+		}
+		if len(sectionIDs) >= 16 {
+			break
+		}
+		seenSec[sec.ID] = true
+		sectionIDs = append(sectionIDs, sec.ID)
+	}
+	for _, secID := range sectionIDs {
+		var page struct {
+			Data       []threadSummary        `json:"data"`
+			ReadStates map[string]readReceipt `json:"readStates"`
+		}
+		params := wire{
+			"sectionId":          secID,
+			"sortKey":            "section_position",
+			"limit":              100,
+			"useStateDbOnly":     true,
+			"currentAccountOnly": true,
+			"archived":           false,
+		}
+		if err := c.call("thread/list", params, &page); err != nil {
+			if c.accountStale {
+				return
+			}
+			continue
+		}
+		for pos, item := range page.Data {
+			if item.ID == "" {
+				continue
+			}
+			p := pos
+			if idx, ok := byID[item.ID]; ok {
+				(*chats)[idx].SectionID = secID
+				(*chats)[idx].Pinned = secID == pinnedSectionID
+				(*chats)[idx].SectionPosition = &p
+				continue
+			}
+			if secID == pinnedSectionID {
+				card := item.listCard(projects, page.ReadStates[item.ID])
+				card.SectionID = secID
+				card.Pinned = true
+				card.SectionPosition = &p
+				byID[item.ID] = len(*chats)
+				*chats = append(*chats, card)
+			}
+		}
+	}
 }
 
 // The overview is cached across peers. Redact on a copy so a limited
@@ -81,6 +260,9 @@ func visibleCards(chats []Chat, a access) []Chat {
 			ch.Fork = false
 			ch.QueuedCount = 0
 			ch.RunningCommand = false
+			ch.Pinned = false
+			ch.SectionID = ""
+			ch.SectionPosition = nil
 		}
 		if !a.permitsWorkspace(ch.ID, "search") {
 			ch.Branch = ""
@@ -182,7 +364,14 @@ func (c *rpc) browseSorted(term, cursor string, archived bool, sortKey string, p
 }
 func (a action) organize() bool {
 	switch a.Kind {
-	case "rename", "archive", "unarchive", "delete", "moveProject", "markRead", "markUnread":
+	case "rename", "archive", "unarchive", "delete", "moveProject", "markRead", "markUnread", "pinThread", "unpinThread", "moveSection":
+		return true
+	}
+	return false
+}
+func (a action) sectionAdmin() bool {
+	switch a.Kind {
+	case "createSection", "updateSection", "deleteSection":
 		return true
 	}
 	return false
@@ -296,6 +485,74 @@ func (g *gateway) organizeChatWithRPC(c *rpc, device string, grant access, a act
 		}
 		params["expectedRevision"] = receipt.Revision
 		params["operation"] = wire{"type": opType}
+	case "pinThread":
+		method = "thread/section/move"
+		params["sectionId"] = pinnedSectionID
+		if a.Turn != "" {
+			params["beforeThreadId"] = a.Turn
+		} else {
+			params["beforeThreadId"] = nil
+		}
+	case "unpinThread":
+		method = "thread/section/move"
+		params["sectionId"] = nil
+		params["beforeThreadId"] = nil
+	case "moveSection":
+		targetSection := a.Entry
+		beforeThread := a.Turn
+		prevSection := ""
+		if t.Section != nil {
+			prevSection = t.Section.ID
+		}
+		if targetSection == "" {
+			method = "thread/section/move"
+			params["sectionId"] = nil
+			params["beforeThreadId"] = nil
+		} else if beforeThread != "" && targetSection != pinnedSectionID && targetSection != prevSection {
+			// Codex Desktop quirk: moving a thread into a different non-pinned
+			// section with a non-null beforeThreadId requires a 2-step append
+			// followed by reposition, rolling back on error.
+			if err := g.checkOwner(c, device, grant); err != nil {
+				return r, err
+			}
+			defer g.invalidate()
+			r.Thread = a.Thread
+			if err := c.call("thread/section/move", wire{
+				"threadId":       a.Thread,
+				"sectionId":      targetSection,
+				"beforeThreadId": nil,
+			}, nil); err != nil {
+				return r, err
+			}
+			if ownerErr := g.checkOwner(c, device, grant); ownerErr != nil {
+				return r, ownerErr
+			}
+			if err := c.call("thread/section/move", wire{
+				"threadId":       a.Thread,
+				"sectionId":      targetSection,
+				"beforeThreadId": beforeThread,
+			}, nil); err != nil {
+				var rollback any
+				if prevSection != "" {
+					rollback = prevSection
+				}
+				_ = c.call("thread/section/move", wire{
+					"threadId":       a.Thread,
+					"sectionId":      rollback,
+					"beforeThreadId": nil,
+				}, nil)
+				return r, err
+			}
+			return r, nil
+		} else {
+			method = "thread/section/move"
+			params["sectionId"] = targetSection
+			if beforeThread != "" {
+				params["beforeThreadId"] = beforeThread
+			} else {
+				params["beforeThreadId"] = nil
+			}
+		}
 	default:
 		return r, errInput
 	}
@@ -319,4 +576,52 @@ func (g *gateway) organizeChatWithRPC(c *rpc, device string, grant access, a act
 		}
 	}
 	return r, callErr
+}
+
+func (g *gateway) organizeSectionWithRPC(c *rpc, device string, grant access, a action) (response, error) {
+	var r response
+	if grant.Scope != "*" {
+		return r, errDenied
+	}
+	if (a.Kind == "updateSection" || a.Kind == "deleteSection") && a.Entry == pinnedSectionID {
+		return r, errInput
+	}
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return r, err
+	}
+	defer g.invalidate()
+	switch a.Kind {
+	case "createSection":
+		var out struct {
+			Section struct {
+				ID string `json:"id"`
+			} `json:"section"`
+		}
+		if err := c.call("threadSection/create", wire{"name": strings.TrimSpace(a.Text)}, &out); err != nil {
+			return r, err
+		}
+		if validEntityID(out.Section.ID) {
+			r.Outcome = out.Section.ID
+		} else {
+			r.Outcome = "created"
+		}
+		return r, nil
+	case "updateSection":
+		if err := c.call("threadSection/update", wire{
+			"sectionId": a.Entry,
+			"name":      strings.TrimSpace(a.Text),
+		}, nil); err != nil {
+			return r, err
+		}
+		r.Outcome = "updated"
+		return r, nil
+	case "deleteSection":
+		if err := c.call("threadSection/delete", wire{"sectionId": a.Entry}, nil); err != nil {
+			return r, err
+		}
+		r.Outcome = "deleted"
+		return r, nil
+	default:
+		return r, errInput
+	}
 }

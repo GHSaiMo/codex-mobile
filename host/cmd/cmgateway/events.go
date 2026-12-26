@@ -168,6 +168,9 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		if n.Method == "account/updated" {
 			stale = true
 		}
+		if n.Method == "thread/section/changed" || n.Method == "project/changed" || n.Method == "thread/project/updated" {
+			g.invalidate()
+		}
 		if n.Method == "thread/tokenUsage/updated" || n.Method == "turn/plan/updated" || n.Method == "thread/settings/updated" {
 			if e := n.eventFor(tid, a); e != nil {
 				early = append(early, e)
@@ -287,7 +290,8 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				g.invalidate()
 				return
 			}
-			if n.Method == "thread/readState/changed" || n.Method == "thread/name/updated" {
+			if n.Method == "thread/readState/changed" || n.Method == "thread/name/updated" ||
+				n.Method == "thread/section/changed" || n.Method == "project/changed" || n.Method == "thread/project/updated" {
 				g.invalidate()
 			}
 			e := n.reviewEvent(tid, a, c.pid)

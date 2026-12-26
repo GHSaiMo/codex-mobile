@@ -25,6 +25,8 @@ type access struct {
 	PluginLifecycle                                       bool
 	PluginAdmin                                           bool
 	Compact                                               bool
+	AccountSwitch                                         bool
+	ResetCredit                                           bool
 	Account                                               string
 	Binding                                               string `json:",omitempty"`
 }
@@ -36,10 +38,19 @@ func (a access) version() string {
 	if a.Scope == "" || a.Account == "" {
 		return ""
 	}
-	if a.Binding == "" {
-		return "legacy"
+	base := a.Binding
+	if base == "" {
+		base = "legacy"
 	}
-	return a.Binding
+	if a.Scope == "*" && (a.AccountSwitch || a.ResetCredit) {
+		if a.AccountSwitch {
+			base += ":as"
+		}
+		if a.ResetCredit {
+			base += ":rc"
+		}
+	}
+	return base
 }
 
 func (a access) permits(thread string) bool {
@@ -97,6 +108,8 @@ func (g *gateway) grantAccess(id string, a access) error {
 		a.TurnSpeed = false
 		a.PluginLifecycle = false
 		a.PluginAdmin = false
+		a.AccountSwitch = false
+		a.ResetCredit = false
 	}
 	if scope == "" {
 		a = access{}
@@ -134,6 +147,47 @@ func (g *gateway) grantAccess(id string, a access) error {
 		}
 	}
 	return errors.New("unknown device")
+}
+
+// Atomically re-bind ONLY the requesting device's grant after an authorized
+// mobile account switch. Other paired devices stay bound to their prior
+// account so they safely pause until explicitly re-authorized.
+func (g *gateway) rebindDeviceAccount(id string, expected access, newAccount string) (access, error) {
+	if id == "" || newAccount == "" || expected.Scope != "*" || !expected.AccountSwitch {
+		return access{}, errDenied
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	next := append([]device(nil), g.peers...)
+	for i, p := range next {
+		if p.ID != id {
+			continue
+		}
+		if p.Access != expected {
+			return access{}, errDenied
+		}
+		updated := p.Access
+		updated.Account = newAccount
+		updated.Binding = random(16)
+		next[i].Access = updated
+		if err := g.persist(next); err != nil {
+			return access{}, err
+		}
+		return updated, nil
+	}
+	return access{}, errDenied
+}
+
+// Project extended full-scope flags and strip private section metadata for
+// limited pairings when building a per-device /v1/state snapshot.
+func (ov *Overview) applyExtendedAccess(a access) {
+	if ov.desktop && ov.account == a.Account {
+		ov.AccountSwitch = a.Scope == "*" && a.AccountSwitch
+		ov.ResetCredit = a.Scope == "*" && a.ResetCredit
+	}
+	if ov.Scope != "*" {
+		ov.Sections = nil
+	}
 }
 
 // Keep the label and the grant key tied to the same account/read snapshot.

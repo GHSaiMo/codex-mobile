@@ -15,7 +15,8 @@ import (
 
 // Use the bundled executable at a known installation location. Do not search
 // the project, PATH, a shell or the account store. Cockpit owns its local
-// authentication and only its read-only, non-refreshing CLI is used here.
+// authentication; live quota refreshes and account switches are strictly
+// opt-in and rate-/grant-gated by the gateway.
 func cockpitExecutable() string {
 	var candidates []string
 	switch runtime.GOOS {
@@ -80,10 +81,14 @@ func cockpitEnvironment() []string {
 }
 
 func (bin cockpitCLI) query(ctx context.Context, output any, args ...string) error {
+	return bin.queryWithTimeout(ctx, 2500*time.Millisecond, output, args...)
+}
+
+func (bin cockpitCLI) queryWithTimeout(ctx context.Context, timeout time.Duration, output any, args ...string) error {
 	if bin == "" || ctx.Err() != nil {
 		return errCockpitUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, string(bin), append([]string{"--json", "account"}, args...)...)
 	cmd.Dir = filepath.Dir(string(bin))
@@ -92,7 +97,10 @@ func (bin cockpitCLI) query(ctx context.Context, output any, args ...string) err
 	cmd.WaitDelay = 250 * time.Millisecond
 	var out boundedCockpitOutput
 	cmd.Stdout = &out
-	if cmd.Run() != nil || json.Unmarshal(out.data.Bytes(), output) != nil {
+	if cmd.Run() != nil {
+		return errCockpitUnavailable
+	}
+	if output != nil && json.Unmarshal(out.data.Bytes(), output) != nil {
 		return errCockpitUnavailable
 	}
 	return nil
@@ -112,4 +120,22 @@ func (bin cockpitCLI) quota(ctx context.Context, id string) (cockpitQuota, error
 		return cockpitQuota{}, errCockpitUnavailable
 	}
 	return envelope.Quota, nil
+}
+func (bin cockpitCLI) quotaRefresh(ctx context.Context, id string) (cockpitQuota, error) {
+	var envelope struct {
+		AccountID, Platform string
+		Quota               cockpitQuota
+	}
+	if !validCockpitID(id) || bin.queryWithTimeout(ctx, 8*time.Second, &envelope, "quota", "codex", id, "--refresh") != nil ||
+		envelope.AccountID != id || envelope.Platform != "codex" {
+		return cockpitQuota{}, errCockpitUnavailable
+	}
+	return envelope.Quota, nil
+}
+func (bin cockpitCLI) switchAccount(ctx context.Context, id string) error {
+	if !validCockpitID(id) {
+		return errCockpitUnavailable
+	}
+	var raw json.RawMessage
+	return bin.queryWithTimeout(ctx, 20*time.Second, &raw, "switch", "codex", id, "--launch")
 }

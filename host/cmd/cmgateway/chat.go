@@ -744,9 +744,11 @@ type action struct {
 	Entry, Version                                              string
 }
 type response struct {
-	NeedsLogin bool   `json:"needsLogin,omitempty"`
-	Thread     string `json:"thread"`
-	Turn       string `json:"turn"`
+	NeedsLogin   bool   `json:"needsLogin,omitempty"`
+	Thread       string `json:"thread"`
+	Turn         string `json:"turn"`
+	GrantVersion string `json:"grantVersion,omitempty"`
+	Outcome      string `json:"outcome,omitempty"`
 }
 
 func (a action) validate() error {
@@ -833,8 +835,93 @@ func (a action) validate() error {
 			}
 		}
 	}
+	if a.sectionAdmin() {
+		if a.Thread != "" || a.Turn != "" || a.Version != "" || a.Model != "" || a.Effort != "" || a.Project != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
+			return errInput
+		}
+		switch a.Kind {
+		case "createSection":
+			if a.Entry != "" || !validLabelName(a.Text) {
+				return errInput
+			}
+		case "updateSection":
+			if !validEntityID(a.Entry) || a.Entry == pinnedSectionID || !validLabelName(a.Text) {
+				return errInput
+			}
+		case "deleteSection":
+			if !validEntityID(a.Entry) || a.Entry == pinnedSectionID || a.Text != "" {
+				return errInput
+			}
+		default:
+			return errInput
+		}
+		return nil
+	}
+	if a.projectAdmin() {
+		if a.Thread != "" || a.Turn != "" || a.Version != "" || a.Model != "" || a.Effort != "" || !validEntityID(a.Project) || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
+			return errInput
+		}
+		switch a.Kind {
+		case "reorderProject":
+			if a.Text != "" || (a.Entry != "" && (!validEntityID(a.Entry) || a.Entry == a.Project)) {
+				return errInput
+			}
+		case "renameProject":
+			if a.Entry != "" || !validLabelName(a.Text) {
+				return errInput
+			}
+		case "deleteProject":
+			if a.Entry != "" || a.Text != "" {
+				return errInput
+			}
+		default:
+			return errInput
+		}
+		return nil
+	}
+	if a.Kind == "consumeResetCredit" {
+		if a.Thread != "" || a.Turn != "" || a.Text != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Effort != "" || a.Project != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
+			return errInput
+		}
+		return nil
+	}
+	if a.Kind == "switchAccount" {
+		if !validSwitchHandle(a.Entry) || a.Thread != "" || a.Turn != "" || a.Text != "" || a.Version != "" || a.Model != "" || a.Effort != "" || a.Project != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
+			return errInput
+		}
+		return nil
+	}
 	if a.organize() {
-		if a.Thread == "" || a.Turn != "" || a.Entry != "" || a.Version != "" || a.Model != "" || a.Effort != "" || len(a.Text) > 512 {
+		if a.Thread == "" || a.Version != "" || a.Model != "" || a.Effort != "" || len(a.Text) > 512 {
+			return errInput
+		}
+		switch a.Kind {
+		case "pinThread":
+			if !validEntityID(a.Thread) || a.Entry != "" || a.Text != "" || a.Project != "" || (a.Turn != "" && (!validEntityID(a.Turn) || a.Turn == a.Thread)) {
+				return errInput
+			}
+			return nil
+		case "unpinThread":
+			if !validEntityID(a.Thread) || a.Entry != "" || a.Turn != "" || a.Text != "" || a.Project != "" {
+				return errInput
+			}
+			return nil
+		case "moveSection":
+			if !validEntityID(a.Thread) || a.Text != "" || a.Project != "" {
+				return errInput
+			}
+			if a.Entry == "" {
+				if a.Turn != "" {
+					return errInput
+				}
+				return nil
+			}
+			if !validEntityID(a.Entry) || (a.Turn != "" && (!validEntityID(a.Turn) || a.Turn == a.Thread)) {
+				return errInput
+			}
+			return nil
+		}
+		if a.Turn != "" || a.Entry != "" {
 			return errInput
 		}
 		if a.Kind == "moveProject" {
@@ -961,6 +1048,15 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if len(req.Skills) > 0 && a.Scope != "*" {
 		return reply, errDenied
 	}
+	if req.Kind == "consumeResetCredit" && (a.Scope != "*" || !a.ResetCredit) {
+		return reply, errDenied
+	}
+	if req.Kind == "switchAccount" && (a.Scope != "*" || !a.AccountSwitch) {
+		return reply, errDenied
+	}
+	if (req.sectionAdmin() || req.projectAdmin()) && a.Scope != "*" {
+		return reply, errDenied
+	}
 	if req.organize() {
 		return g.organizeChat(device, a, req)
 	}
@@ -971,6 +1067,18 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	defer c.ws.Close()
 	if !g.claim("request:" + req.RequestID) {
 		return reply, errChanged
+	}
+	if req.sectionAdmin() {
+		return g.organizeSectionWithRPC(c, device, a, req)
+	}
+	if req.projectAdmin() {
+		return g.organizeProjectWithRPC(c, device, a, req)
+	}
+	if req.Kind == "consumeResetCredit" {
+		return g.consumeResetCreditWithRPC(c, device, a, req)
+	}
+	if req.Kind == "switchAccount" {
+		return g.switchAccountWithRPC(c, device, a, req)
 	}
 	if req.pluginChange() {
 		return g.updatePlugin(c, device, a, req)
@@ -1232,7 +1340,9 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		if kind := r.URL.Query().Get("kind"); kind == "usage" {
 			value, err = c.usageHistory(a)
 		} else if kind == "cockpit" {
-			value, err = g.cockpitQuotas(r.Context(), c, a)
+			value, err = g.cockpitQuotasWithRefresh(r.Context(), c, a, r.URL.Query().Get("refresh") == "1")
+		} else if kind == "sessions" {
+			value, err = g.savedSessions(c, a)
 		} else if kind == "memory" {
 			value, err = c.memoryRows(a)
 		} else if kind == "terminals" {

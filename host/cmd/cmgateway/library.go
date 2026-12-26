@@ -220,3 +220,113 @@ func (c *rpc) hooksList(cwds []string) ([]resource, error) {
 	})
 	return list, nil
 }
+
+type accountSessionRow struct {
+	Number       int    `json:"number"`
+	Label        string `json:"label,omitempty"`
+	Workspace    string `json:"workspace,omitempty"`
+	Kind         string `json:"kind,omitempty"`
+	Current      bool   `json:"current"`
+	SwitchHandle string `json:"switchHandle,omitempty"`
+}
+
+type accountSessionsReport struct {
+	Supported bool                `json:"supported"`
+	Sessions  []accountSessionRow `json:"sessions"`
+}
+
+// Saved Codex desktop sessions for silent native switching. Never exposes raw
+// sessionId, accountId, userId, activeSessionId, or unmasked emails to mobile.
+func (g *gateway) savedSessions(c *rpc, a access) (accountSessionsReport, error) {
+	if a.Scope != "*" || a.Account == "" || (!a.AccountSwitch && !a.CockpitQuotas) {
+		return accountSessionsReport{}, errDenied
+	}
+	var raw struct {
+		ActiveSessionID                 string `json:"activeSessionId"`
+		SupportsChatgptAccountSwitching bool   `json:"supportsChatgptAccountSwitching"`
+		Sessions                        []struct {
+			SessionID                  string `json:"sessionId"`
+			Email                      string `json:"email"`
+			IsActive                   bool   `json:"isActive"`
+			SelectedWorkspaceAccountID string `json:"selectedWorkspaceAccountId"`
+			Workspaces                 []struct {
+				AccountID                   string `json:"accountId"`
+				Name                        string `json:"name"`
+				Kind                        string `json:"kind"`
+				CanAccessWithSession        *bool  `json:"canAccessWithSession"`
+				IsDeactivated               bool   `json:"isDeactivated"`
+				IsFedrampCompliantWorkspace bool   `json:"isFedrampCompliantWorkspace"`
+			} `json:"workspaces"`
+		} `json:"sessions"`
+	}
+	out := accountSessionsReport{Sessions: []accountSessionRow{}}
+	if err := c.call("accountSession/list", wire{"refreshWorkspaceMetadata": false}, &raw); err != nil {
+		if c.accountStale {
+			return out, errDesktopUnavailable
+		}
+		if errors.Is(err, errRPC) {
+			return out, nil
+		}
+		return out, err
+	}
+	seen := map[string]bool{}
+	for _, s := range raw.Sessions {
+		if s.SessionID == "" {
+			continue
+		}
+		if !raw.SupportsChatgptAccountSwitching && !s.IsActive {
+			continue
+		}
+		label := maskEmail(s.Email)
+		for _, ws := range s.Workspaces {
+			if ws.AccountID == "" || ws.IsDeactivated || ws.IsFedrampCompliantWorkspace {
+				continue
+			}
+			isCurrent := s.IsActive && ((s.SelectedWorkspaceAccountID != "" && s.SelectedWorkspaceAccountID == ws.AccountID) || (s.SelectedWorkspaceAccountID == "" && len(s.Workspaces) == 1))
+			canAccess := ws.CanAccessWithSession != nil && *ws.CanAccessWithSession
+			if !isCurrent && !canAccess {
+				continue
+			}
+			pairKey := s.SessionID + "\x00" + ws.AccountID
+			if seen[pairKey] {
+				continue
+			}
+			seen[pairKey] = true
+			if len(out.Sessions) >= maxCockpitAccounts {
+				break
+			}
+			var wsKind string
+			switch ws.Kind {
+			case "personal", "workspace":
+				wsKind = ws.Kind
+			}
+			var wsName string
+			if wsKind == "workspace" {
+				if cleaned := cleanThreadTitle(ws.Name); cleaned != "" && !looksLikePathOrSecret(cleaned) {
+					if runes := []rune(cleaned); len(runes) > 64 {
+						cleaned = string(runes[:64]) + "…"
+					}
+					wsName = cleaned
+				}
+			}
+			var handle string
+			if !isCurrent && a.AccountSwitch {
+				handle = g.cockpit.registerSwitchHandle(a.Account, switchTarget{
+					engine:    "native",
+					sessionID: s.SessionID,
+					accountID: ws.AccountID,
+				})
+			}
+			out.Sessions = append(out.Sessions, accountSessionRow{
+				Number:       len(out.Sessions) + 1,
+				Label:        label,
+				Workspace:    wsName,
+				Kind:         wsKind,
+				Current:      isCurrent,
+				SwitchHandle: handle,
+			})
+		}
+	}
+	out.Supported = raw.SupportsChatgptAccountSwitching || len(out.Sessions) > 1
+	return out, nil
+}

@@ -145,3 +145,53 @@ func hostContains(root, name string) bool {
 	rel, err := filepath.Rel(root, name)
 	return err == nil && filepath.IsLocal(rel)
 }
+
+func (a action) projectAdmin() bool {
+	switch a.Kind {
+	case "reorderProject", "renameProject", "deleteProject":
+		return true
+	}
+	return false
+}
+
+// Project mutations never accept or forward host filesystem roots from mobile.
+func (g *gateway) organizeProjectWithRPC(c *rpc, device string, grant access, a action) (response, error) {
+	var r response
+	if grant.Scope != "*" {
+		return r, errDenied
+	}
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return r, err
+	}
+	defer g.invalidate()
+	switch a.Kind {
+	case "reorderProject":
+		var before any
+		if a.Entry != "" {
+			before = a.Entry
+		}
+		if err := c.call("project/move", wire{"projectId": a.Project, "beforeProjectId": before}, nil); err != nil {
+			return r, err
+		}
+		r.Outcome = "moved"
+		return r, nil
+	case "renameProject":
+		name := strings.TrimSpace(a.Text)
+		if name == "" {
+			return r, errInput
+		}
+		if err := c.call("project/update", wire{"projectId": a.Project, "name": name}, nil); err != nil {
+			return r, err
+		}
+		r.Outcome = "renamed"
+		return r, nil
+	case "deleteProject":
+		if err := c.call("project/delete", wire{"projectId": a.Project}, nil); err != nil {
+			return r, err
+		}
+		r.Outcome = "deleted"
+		return r, nil
+	default:
+		return r, errInput
+	}
+}

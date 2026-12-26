@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -10,7 +11,12 @@ import (
 	"unicode/utf8"
 )
 
-const maxCockpitAccounts = 32
+const (
+	maxCockpitAccounts     = 32
+	cockpitRefreshCooldown = 30 * time.Second
+	switchHandleTTL        = 30 * time.Minute
+	maxSwitchHandles       = 256
+)
 
 type cockpitAccount struct{ ID, Email, Plan string }
 type cockpitWindow struct {
@@ -30,10 +36,18 @@ type cockpitReader interface {
 	accounts(context.Context) ([]cockpitAccount, error)
 	quota(context.Context, string) (cockpitQuota, error)
 }
+type cockpitRefreshReader interface {
+	cockpitReader
+	quotaRefresh(context.Context, string) (cockpitQuota, error)
+}
+type cockpitSwitcher interface {
+	switchAccount(context.Context, string) error
+}
 type backupAccount struct {
-	Number int    `json:"number"`
-	Label  string `json:"label,omitempty"`
-	Status string `json:"status"`
+	Number       int    `json:"number"`
+	Label        string `json:"label,omitempty"`
+	Status       string `json:"status"`
+	SwitchHandle string `json:"switchHandle,omitempty"`
 	quotaSummary
 }
 type cockpitReport struct {
@@ -41,6 +55,7 @@ type cockpitReport struct {
 	CurrentLabel string          `json:"currentLabel,omitempty"`
 	Backups      []backupAccount `json:"backups"`
 	Partial      bool            `json:"partial,omitempty"`
+	RefreshAfter int             `json:"refreshAfter,omitempty"`
 }
 
 var cockpitID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -90,10 +105,15 @@ func savedQuota(q cockpitQuota, plan string) (quotaSummary, string) {
 }
 
 func readCockpit(ctx context.Context, reader cockpitReader, email string) (cockpitReport, error) {
+	report, _, err := readCockpitWithIDs(ctx, reader, email, false)
+	return report, err
+}
+
+func readCockpitWithIDs(ctx context.Context, reader cockpitReader, email string, refresh bool) (cockpitReport, []string, error) {
 	out := cockpitReport{Status: "unavailable", Backups: []backupAccount{}}
 	rows, err := reader.accounts(ctx)
 	if err != nil {
-		return out, err
+		return out, nil, err
 	}
 	out.Status = "available"
 	email = strings.TrimSpace(email)
@@ -118,7 +138,8 @@ func readCockpit(ctx context.Context, reader cockpitReader, email string) (cockp
 		ids = append(ids, row.ID)
 		out.Backups = append(out.Backups, backupAccount{Number: len(ids), Label: maskEmail(row.Email), Status: "unavailable", quotaSummary: quotaSummary{Plan: planName(row.Plan)}})
 	}
-	// Two local readers at most. No background polling and no --refresh.
+	refresher, canRefresh := reader.(cockpitRefreshReader)
+	// Two local readers at most. No background polling.
 	var wg sync.WaitGroup
 	var partial [2]bool
 	for worker := 0; worker < 2; worker++ {
@@ -130,7 +151,13 @@ func readCockpit(ctx context.Context, reader cockpitReader, email string) (cockp
 					partial[worker] = true
 					break
 				}
-				q, err := reader.quota(ctx, ids[i])
+				var q cockpitQuota
+				var err error
+				if refresh && canRefresh {
+					q, err = refresher.quotaRefresh(ctx, ids[i])
+				} else {
+					q, err = reader.quota(ctx, ids[i])
+				}
 				if err != nil {
 					out.Backups[i].Status = "failed"
 					partial[worker] = true
@@ -143,17 +170,139 @@ func readCockpit(ctx context.Context, reader cockpitReader, email string) (cockp
 	}
 	wg.Wait()
 	out.Partial = out.Partial || partial[0] || partial[1]
-	return out, nil
+	return out, ids, nil
 }
 
-// The cache stores only the filtered report, never CLI output or account IDs.
-// Collapse simultaneous reads so one paired client cannot spawn many CLIs.
+type switchTarget struct {
+	account   string
+	engine    string // "native" or "cockpit"
+	sessionID string
+	accountID string
+	cockpitID string
+	expires   time.Time
+}
+
+// The cache stores only the filtered report, never CLI output or raw account IDs.
+// Ephemeral opaque switch handles live in a separate memory-only table bound to
+// the owning desktop account key and are cleared whenever accounts switch.
 type cockpitCache struct {
-	mu      sync.Mutex
-	account string
-	report  cockpitReport
-	expires time.Time
-	pending chan struct{}
+	mu              sync.Mutex
+	account         string
+	report          cockpitReport
+	expires         time.Time
+	pending         chan struct{}
+	lastRefresh     map[string]time.Time
+	handlesMu       sync.Mutex
+	handles         map[string]switchTarget
+	readerFactory   func() cockpitReader
+	switcherFactory func() cockpitSwitcher
+	pollOverview    func() Overview
+	pollInterval    time.Duration
+	pollTimeout     time.Duration
+	refreshCooldown time.Duration
+}
+
+func (cache *cockpitCache) registerSwitchHandle(account string, target switchTarget) string {
+	if account == "" {
+		return ""
+	}
+	now := time.Now()
+	target.account = account
+	target.expires = now.Add(switchHandleTTL)
+	cache.handlesMu.Lock()
+	defer cache.handlesMu.Unlock()
+	if cache.handles == nil {
+		cache.handles = make(map[string]switchTarget)
+	}
+	var oldestKey string
+	var oldestExp time.Time
+	for k, existing := range cache.handles {
+		if now.After(existing.expires) {
+			delete(cache.handles, k)
+			continue
+		}
+		if existing.account == target.account &&
+			existing.engine == target.engine &&
+			existing.sessionID == target.sessionID &&
+			existing.accountID == target.accountID &&
+			existing.cockpitID == target.cockpitID {
+			cache.handles[k] = target
+			return k
+		}
+		if oldestKey == "" || existing.expires.Before(oldestExp) {
+			oldestKey, oldestExp = k, existing.expires
+		}
+	}
+	if len(cache.handles) >= maxSwitchHandles && oldestKey != "" {
+		delete(cache.handles, oldestKey)
+	}
+	handle := random(24)
+	cache.handles[handle] = target
+	return handle
+}
+
+func (cache *cockpitCache) lookupSwitchHandle(account, handle string) (switchTarget, bool) {
+	if account == "" || !validSwitchHandle(handle) {
+		return switchTarget{}, false
+	}
+	now := time.Now()
+	cache.handlesMu.Lock()
+	defer cache.handlesMu.Unlock()
+	target, ok := cache.handles[handle]
+	if !ok {
+		return switchTarget{}, false
+	}
+	if now.After(target.expires) {
+		delete(cache.handles, handle)
+		return switchTarget{}, false
+	}
+	if target.account != account {
+		return switchTarget{}, false
+	}
+	return target, true
+}
+
+func (cache *cockpitCache) clearHandles() {
+	cache.handlesMu.Lock()
+	cache.handles = nil
+	cache.handlesMu.Unlock()
+}
+
+func (cache *cockpitCache) clearReport() {
+	cache.mu.Lock()
+	cache.account = ""
+	cache.expires = time.Time{}
+	cache.report = cockpitReport{}
+	cache.mu.Unlock()
+}
+
+func (cache *cockpitCache) reader() cockpitReader {
+	if cache.readerFactory != nil {
+		return cache.readerFactory()
+	}
+	bin := cockpitExecutable()
+	if bin == "" {
+		return nil
+	}
+	return cockpitCLI(bin)
+}
+
+func (cache *cockpitCache) switcher() cockpitSwitcher {
+	if cache.switcherFactory != nil {
+		return cache.switcherFactory()
+	}
+	bin := cockpitExecutable()
+	if bin == "" {
+		return nil
+	}
+	return cockpitCLI(bin)
+}
+
+func (cache *cockpitCache) cooldown() time.Duration {
+	if cache.refreshCooldown > 0 {
+		return cache.refreshCooldown
+	}
+	return cockpitRefreshCooldown
 }
 
 func (cache *cockpitCache) get(ctx context.Context, key string, load func() cockpitReport) (cockpitReport, error) {
@@ -191,14 +340,55 @@ func (cache *cockpitCache) get(ctx context.Context, key string, load func() cock
 	}
 }
 
+func filterCockpitHandles(rep cockpitReport, allowSwitch bool) cockpitReport {
+	if len(rep.Backups) == 0 {
+		return rep
+	}
+	backups := make([]backupAccount, len(rep.Backups))
+	copy(backups, rep.Backups)
+	if !allowSwitch {
+		for i := range backups {
+			backups[i].SwitchHandle = ""
+		}
+	}
+	rep.Backups = backups
+	return rep
+}
+
 func (g *gateway) cockpitQuotas(ctx context.Context, c *rpc, a access) (cockpitReport, error) {
+	return g.cockpitQuotasWithRefresh(ctx, c, a, false)
+}
+
+func (g *gateway) cockpitQuotasWithRefresh(ctx context.Context, c *rpc, a access, refresh bool) (cockpitReport, error) {
 	if a.Scope != "*" || a.Account == "" || !a.CockpitQuotas {
 		return cockpitReport{}, errDenied
 	}
-	return g.cockpit.get(ctx, a.Account, func() cockpitReport {
+	waitSec := 0
+	doRefresh := false
+	if refresh {
+		cooldown := g.cockpit.cooldown()
+		now := time.Now()
+		g.cockpit.mu.Lock()
+		if g.cockpit.lastRefresh == nil {
+			g.cockpit.lastRefresh = make(map[string]time.Time)
+		}
+		if last, ok := g.cockpit.lastRefresh[a.Account]; ok && now.Sub(last) < cooldown {
+			rem := cooldown - now.Sub(last)
+			waitSec = int(math.Ceil(rem.Seconds()))
+			if waitSec < 1 {
+				waitSec = 1
+			}
+		} else {
+			g.cockpit.lastRefresh[a.Account] = now
+			g.cockpit.expires = time.Time{}
+			doRefresh = true
+		}
+		g.cockpit.mu.Unlock()
+	}
+	rep, err := g.cockpit.get(ctx, a.Account, func() cockpitReport {
 		out := cockpitReport{Status: "missing", Backups: []backupAccount{}}
-		bin := cockpitExecutable()
-		if bin == "" {
+		reader := g.cockpit.reader()
+		if reader == nil {
 			return out
 		}
 		auth := c.identity()
@@ -206,9 +396,185 @@ func (g *gateway) cockpitQuotas(ctx context.Context, c *rpc, a access) (cockpitR
 			out.Status = "unavailable"
 			return out
 		}
-		ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		timeout := 6 * time.Second
+		if doRefresh {
+			timeout = 18 * time.Second
+		}
+		readCtx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		out, _ = readCockpit(ctx, cockpitCLI(bin), auth.Email)
-		return out
+		report, ids, _ := readCockpitWithIDs(readCtx, reader, auth.Email, doRefresh)
+		for i := range report.Backups {
+			if i < len(ids) && validCockpitID(ids[i]) {
+				report.Backups[i].SwitchHandle = g.cockpit.registerSwitchHandle(a.Account, switchTarget{
+					engine:    "cockpit",
+					cockpitID: ids[i],
+				})
+			}
+		}
+		return report
 	})
+	if err != nil {
+		return cockpitReport{}, err
+	}
+	rep = filterCockpitHandles(rep, a.AccountSwitch)
+	if waitSec > 0 {
+		rep.RefreshAfter = waitSec
+	}
+	return rep, nil
+}
+
+// Fail closed: confirm no thread is actively running before allowing any
+// account switch so in-flight Codex Desktop work is never interrupted.
+func (c *rpc) hasActiveThreads() (bool, error) {
+	params := wire{"limit": 100, "currentAccountOnly": true, "archived": false, "sortKey": "updated_at"}
+	cursors := map[string]bool{}
+	for range 4 {
+		var page struct {
+			Data       []threadSummary `json:"data"`
+			NextCursor string          `json:"nextCursor"`
+		}
+		if err := c.call("thread/list", params, &page); err != nil {
+			return false, err
+		}
+		for _, t := range page.Data {
+			if t.Status.Type == "active" {
+				return true, nil
+			}
+		}
+		if page.NextCursor == "" || len(page.NextCursor) > 4096 || cursors[page.NextCursor] {
+			break
+		}
+		cursors[page.NextCursor] = true
+		params["cursor"] = page.NextCursor
+	}
+	return false, nil
+}
+
+func (g *gateway) switchAccountWithRPC(c *rpc, device string, grant access, a action) (response, error) {
+	var r response
+	if grant.Scope != "*" || !grant.AccountSwitch {
+		return r, errDenied
+	}
+	target, ok := g.cockpit.lookupSwitchHandle(grant.Account, a.Entry)
+	if !ok {
+		return r, errChanged
+	}
+	active, err := c.hasActiveThreads()
+	if err != nil {
+		return r, err
+	}
+	if active {
+		return r, errChanged
+	}
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return r, err
+	}
+
+	pollInterval := g.cockpit.pollInterval
+	if pollInterval <= 0 {
+		pollInterval = 400 * time.Millisecond
+	}
+	pollTimeout := g.cockpit.pollTimeout
+	if pollTimeout <= 0 {
+		pollTimeout = 15 * time.Second
+	}
+
+	var newKey string
+	switch target.engine {
+	case "native":
+		// accountSession/switch emits account/updated upon success; allow
+		// reading back the switched account on this same connection.
+		c.watchingAccount = false
+		var swResp struct {
+			AuthURLSnake string `json:"auth_url"`
+			LoginIDSnake string `json:"login_id"`
+			AuthURLCamel string `json:"authUrl"`
+			LoginIDCamel string `json:"loginId"`
+		}
+		err := c.call("accountSession/switch", wire{
+			"sessionId":         target.sessionID,
+			"accountId":         target.accountID,
+			"allowBrowserLogin": false,
+		}, &swResp)
+		if err != nil {
+			g.invalidate()
+			return r, err
+		}
+		if swResp.AuthURLSnake != "" || swResp.AuthURLCamel != "" || swResp.LoginIDSnake != "" || swResp.LoginIDCamel != "" {
+			// Strictly silent mode: never launch browser login on desktop.
+			return r, errChanged
+		}
+		c.accountStale = false
+		nativeDeadline := time.Now().Add(min(pollTimeout, 5*time.Second))
+		for {
+			if k := c.accountKey(); k != "" && k != grant.Account {
+				newKey = k
+				break
+			}
+			if time.Now().After(nativeDeadline) {
+				break
+			}
+			time.Sleep(min(pollInterval, 150*time.Millisecond))
+		}
+		if newKey == "" {
+			g.invalidate()
+			return r, errDesktopUnavailable
+		}
+	case "cockpit":
+		if !validCockpitID(target.cockpitID) {
+			return r, errChanged
+		}
+		switcher := g.cockpit.switcher()
+		if switcher == nil {
+			return r, errDesktopUnavailable
+		}
+		// Close old App Server socket before Cockpit relaunches Codex Desktop.
+		if c != nil && c.ws != nil {
+			_ = c.ws.Close()
+		}
+		if err := switcher.switchAccount(context.Background(), target.cockpitID); err != nil {
+			g.invalidate()
+			return r, errDesktopUnavailable
+		}
+		g.invalidate()
+		g.cockpit.clearReport()
+		g.cockpit.clearHandles()
+		pollFn := g.cockpit.pollOverview
+		if pollFn == nil {
+			pollFn = func() Overview {
+				g.invalidate()
+				return g.overview()
+			}
+		}
+		deadline := time.Now().Add(pollTimeout)
+		for {
+			ov := pollFn()
+			if ov.desktop && ov.account != "" && ov.account != grant.Account {
+				newKey = ov.account
+				break
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(pollInterval)
+		}
+		if newKey == "" {
+			g.invalidate()
+			return r, errDesktopUnavailable
+		}
+	default:
+		return r, errChanged
+	}
+
+	updated, err := g.rebindDeviceAccount(device, grant, newKey)
+	if err != nil {
+		g.invalidate()
+		return r, err
+	}
+	g.invalidate()
+	g.cockpit.clearReport()
+	g.cockpit.clearHandles()
+	r.GrantVersion = updated.version()
+	r.Outcome = "switched"
+	return r, nil
 }

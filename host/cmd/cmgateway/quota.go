@@ -9,16 +9,23 @@ import (
 
 // Quota data never includes tokens, email, account IDs, credit IDs or the
 // unfiltered limit names / descriptions supplied by the provider.
+type resetCreditInfo struct {
+	Index     int    `json:"index"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	ResetType string `json:"resetType,omitempty"`
+}
+
 type quotaSummary struct {
-	Plan            string      `json:"plan,omitempty"`
-	Primary         *window     `json:"primary"`
-	Secondary       *window     `json:"secondary"`
-	Resets          *int        `json:"resets,omitempty"`
-	Updated         int64       `json:"updated,omitempty"`
-	Additional      []quotaPool `json:"additional,omitempty"`
-	Partial         bool        `json:"partial,omitempty"`
-	SpendLimited    bool        `json:"spendLimited,omitempty"`
-	OrdinaryAllowed *bool       `json:"ordinaryAllowed,omitempty"`
+	Plan            string            `json:"plan,omitempty"`
+	Primary         *window           `json:"primary"`
+	Secondary       *window           `json:"secondary"`
+	Resets          *int              `json:"resets,omitempty"`
+	ResetCredits    []resetCreditInfo `json:"resetCredits,omitempty"`
+	Updated         int64             `json:"updated,omitempty"`
+	Additional      []quotaPool       `json:"additional,omitempty"`
+	Partial         bool              `json:"partial,omitempty"`
+	SpendLimited    bool              `json:"spendLimited,omitempty"`
+	OrdinaryAllowed *bool             `json:"ordinaryAllowed,omitempty"`
 }
 
 type quotaPool struct {
@@ -34,11 +41,20 @@ type rateBucket struct {
 	SpendControlReached bool
 }
 
+type rawResetCredit struct {
+	ExpiresAt *int64 `json:"expiresAt"`
+	ResetType string `json:"resetType"`
+	Status    string `json:"status"`
+}
+
 type rateResponse struct {
 	RateLimits            rateBucket
 	RateLimitsByLimitID   map[string]rateBucket
-	RateLimitResetCredits struct{ AvailableCount *int }
-	OrdinaryUsageAllowed  *bool
+	RateLimitResetCredits struct {
+		AvailableCount *int             `json:"availableCount"`
+		Credits        []rawResetCredit `json:"credits"`
+	}
+	OrdinaryUsageAllowed *bool
 }
 
 // Both the compatibility bucket and a named bucket may have only part of
@@ -86,6 +102,24 @@ func (r rateResponse) summary() quotaSummary {
 	q := quotaSummary{Plan: planName(first.PlanType), Primary: first.Primary.summary(), Secondary: first.Secondary.summary(),
 		Resets:       validResetCount(r.RateLimitResetCredits.AvailableCount),
 		SpendLimited: first.SpendControlReached, OrdinaryAllowed: r.OrdinaryUsageAllowed, Updated: time.Now().Unix()}
+	if (q.Resets == nil || *q.Resets > 0) && len(r.RateLimitResetCredits.Credits) > 0 {
+		for _, item := range r.RateLimitResetCredits.Credits {
+			if item.Status != "" && !strings.EqualFold(item.Status, "available") {
+				continue
+			}
+			if len(q.ResetCredits) >= 16 {
+				break
+			}
+			info := resetCreditInfo{
+				Index:     len(q.ResetCredits) + 1,
+				ResetType: resetCreditTypeName(item.ResetType),
+			}
+			if item.ExpiresAt != nil && *item.ExpiresAt > 0 && *item.ExpiresAt <= 253402300799 {
+				info.ExpiresAt = *item.ExpiresAt
+			}
+			q.ResetCredits = append(q.ResetCredits, info)
+		}
+	}
 	for _, id := range slices.Sorted(maps.Keys(buckets)) {
 		b := buckets[id]
 		primary, secondary := b.Primary.summary(), b.Secondary.summary()
@@ -147,6 +181,17 @@ func validResetCount(n *int) *int {
 	return n
 }
 
+func resetCreditTypeName(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "codexRateLimits":
+		return "codexRateLimits"
+	case "unknown":
+		return "unknown"
+	default:
+		return ""
+	}
+}
+
 func (c *rpc) currentQuota() (quotaSummary, error) {
 	var out rateResponse
 	if err := c.call("account/rateLimits/read", wire{}, &out); err != nil {
@@ -160,4 +205,28 @@ func (c *rpc) currentQuota() (quotaSummary, error) {
 		}
 	}
 	return s, nil
+}
+
+func (g *gateway) consumeResetCreditWithRPC(c *rpc, device string, grant access, a action) (response, error) {
+	var r response
+	if grant.Scope != "*" || !grant.ResetCredit {
+		return r, errDenied
+	}
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return r, err
+	}
+	defer g.invalidate()
+	var out struct {
+		Outcome string `json:"outcome"`
+	}
+	if err := c.call("account/rateLimitResetCredit/consume", wire{"idempotencyKey": a.RequestID}, &out); err != nil {
+		return r, err
+	}
+	switch out.Outcome {
+	case "reset", "nothingToReset", "noCredit", "alreadyRedeemed":
+		r.Outcome = out.Outcome
+		return r, nil
+	default:
+		return r, errRPC
+	}
 }

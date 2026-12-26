@@ -17,24 +17,34 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const pinnedSectionID = "01984de2-8f74-7c91-a3b2-5c5e937cf318"
+
+type ThreadSection struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Color string `json:"color,omitempty"`
+	Icon  string `json:"icon,omitempty"`
+}
+
 type Overview struct {
-	MemoryAdmin      bool      `json:"memoryAdmin"`
-	Schedules        bool      `json:"schedules"`
-	ScheduleAdmin    bool      `json:"scheduleAdmin"`
-	TerminalCommands bool      `json:"terminalCommands"`
-	TerminalStop     bool      `json:"terminalStop"`
-	Host             string    `json:"host"`
-	Platform         string    `json:"platform,omitempty"`
-	GatewayVersion   string    `json:"gatewayVersion,omitempty"`
-	Connected        bool      `json:"connected"`
-	Projects         []Project `json:"projects"`
-	ProjectsPartial  bool      `json:"projectsPartial,omitempty"`
-	AccountChanged   bool      `json:"accountChanged,omitempty"`
-	GrantVersion     string    `json:"grantVersion,omitempty"`
-	Chats            []Chat    `json:"chats"`
-	ArchivedCount    *int      `json:"archivedCount,omitempty"`
-	ActiveTerminals  int       `json:"activeTerminals,omitempty"`
-	PendingAttention int       `json:"pendingAttention,omitempty"`
+	MemoryAdmin      bool            `json:"memoryAdmin"`
+	Schedules        bool            `json:"schedules"`
+	ScheduleAdmin    bool            `json:"scheduleAdmin"`
+	TerminalCommands bool            `json:"terminalCommands"`
+	TerminalStop     bool            `json:"terminalStop"`
+	Host             string          `json:"host"`
+	Platform         string          `json:"platform,omitempty"`
+	GatewayVersion   string          `json:"gatewayVersion,omitempty"`
+	Connected        bool            `json:"connected"`
+	Projects         []Project       `json:"projects"`
+	ProjectsPartial  bool            `json:"projectsPartial,omitempty"`
+	Sections         []ThreadSection `json:"sections,omitempty"`
+	AccountChanged   bool            `json:"accountChanged,omitempty"`
+	GrantVersion     string          `json:"grantVersion,omitempty"`
+	Chats            []Chat          `json:"chats"`
+	ArchivedCount    *int            `json:"archivedCount,omitempty"`
+	ActiveTerminals  int             `json:"activeTerminals,omitempty"`
+	PendingAttention int             `json:"pendingAttention,omitempty"`
 	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
 	pid             int
 	endpoint        string
@@ -46,6 +56,10 @@ type Overview struct {
 	MCPDetails      bool   `json:"mcpDetails"`
 	TurnSpeed       bool   `json:"turnSpeed"`
 	CockpitQuotas   bool   `json:"cockpitQuotas"`
+	AccountSwitch   bool   `json:"accountSwitch"`
+	ResetCredit     bool   `json:"resetCredit"`
+	PushReady       bool   `json:"pushReady"`
+	VoiceReady      bool   `json:"voiceReady"`
 	UsageHistory    bool   `json:"usageHistory"`
 	PluginLifecycle bool   `json:"pluginLifecycle"`
 	PluginAdmin     bool   `json:"pluginAdmin"`
@@ -67,20 +81,23 @@ type Project struct {
 	Unavailable bool   `json:"unavailable,omitempty"`
 }
 type Chat struct {
-	ID             string `json:"id"`
-	Title          string `json:"title"`
-	Project        string `json:"project"`
-	Active         bool   `json:"active"`
-	Created        int64  `json:"created,omitempty"`
-	Updated        int64  `json:"updated"`
-	Model          string `json:"model"`
-	State          string `json:"state,omitempty"`
-	Unread         bool   `json:"unread,omitempty"`
-	Branch         string `json:"branch,omitempty"`
-	Fork           bool   `json:"fork,omitempty"`
-	QueuedCount    int    `json:"queuedCount,omitempty"`
-	RunningCommand bool   `json:"runningCommand,omitempty"`
-	IsArchived     bool   `json:"isArchived,omitempty"`
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Project         string `json:"project"`
+	Active          bool   `json:"active"`
+	Created         int64  `json:"created,omitempty"`
+	Updated         int64  `json:"updated"`
+	Model           string `json:"model"`
+	State           string `json:"state,omitempty"`
+	Unread          bool   `json:"unread,omitempty"`
+	Branch          string `json:"branch,omitempty"`
+	Fork            bool   `json:"fork,omitempty"`
+	QueuedCount     int    `json:"queuedCount,omitempty"`
+	RunningCommand  bool   `json:"runningCommand,omitempty"`
+	IsArchived      bool   `json:"isArchived,omitempty"`
+	Pinned          bool   `json:"pinned,omitempty"`
+	SectionID       string `json:"sectionId,omitempty"`
+	SectionPosition *int   `json:"sectionPosition,omitempty"`
 }
 type rpc struct {
 	observe func(notification)
@@ -104,7 +121,7 @@ func (c *rpc) call(method string, params, result any) error {
 	}
 	c.n++
 	deadline := time.Now().Add(8 * time.Second)
-	if method == "account/usage/read" {
+	if method == "account/usage/read" || method == "accountSession/list" || method == "accountSession/switch" || method == "account/rateLimitResetCredit/consume" {
 		deadline = time.Now().Add(15 * time.Second)
 	}
 	if method == "plugin/installed" || method == "plugin/list" {
@@ -255,6 +272,17 @@ func (g *gateway) overview() Overview {
 		if err != nil {
 			continue
 		}
+		sections, sectionsErr := c.listSections()
+		if c.accountStale {
+			continue
+		}
+		if sectionsErr == nil {
+			c.applySectionOrder(&threads.Chats, sections, projects)
+			if c.accountStale {
+				continue
+			}
+			result.Sections = sections
+		}
 		archivedCount := c.archivedCount()
 		activeTerminals, perThread := c.enrichOverview(threads.Chats)
 		if account != c.accountKey() || c.accountStale {
@@ -265,6 +293,8 @@ func (g *gateway) overview() Overview {
 		result.Cursor = threads.Cursor
 		result.account = account
 		result.Connected = true
+		result.PushReady = true
+		result.VoiceReady = true
 		result.ArchivedCount = archivedCount
 		result.ActiveTerminals = activeTerminals
 		result.threadTerminals = perThread
