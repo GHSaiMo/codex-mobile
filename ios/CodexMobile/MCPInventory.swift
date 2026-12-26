@@ -266,6 +266,8 @@ struct MCPServerSection: View {
 
 struct MCPConfirmation: ViewModifier {
   @Binding var target: Resource?
+  var isMCPTab: Bool? = nil
+  var onReloaded: (() async -> Void)? = nil
   let apply: (Resource) -> Void
   @Environment(\.mcpAdmin) private var mcpAdmin
   @Environment(\.mcpDevice) private var envDevice
@@ -273,11 +275,15 @@ struct MCPConfirmation: ViewModifier {
   @State private var reloading = false
   @State private var reloadError: String?
 
+  private var showsReloadAction: Bool {
+    mcpAdmin && (isMCPTab ?? isMCPTabActive)
+  }
+
   func body(content: Content) -> some View {
     content
       .onPreferenceChange(MCPTabActivePreferenceKey.self) { isMCPTabActive = $0 }
       .toolbar {
-        if mcpAdmin && isMCPTabActive {
+        if showsReloadAction {
           ToolbarItem(placement: .topBarTrailing) {
             Button {
               UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -330,8 +336,14 @@ struct MCPConfirmation: ViewModifier {
     defer { reloading = false }
     do {
       _ = try await API.mutate(device, Mutation(kind: "reloadMCP"))
-      UINotificationFeedbackGenerator().notificationOccurred(.success)
-      CopiedHUD.show("已重载 MCP，下拉可刷新状态")
+      if let onReloaded {
+        await onReloaded()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        CopiedHUD.show("已重载 MCP 服务")
+      } else {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        CopiedHUD.show("已重载 MCP，下拉可刷新状态")
+      }
     } catch LinkFailure.denied {
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
       reloadError = "请在电脑端 Modex 网关确认已开启「启停个人 MCP 服务」权限。"

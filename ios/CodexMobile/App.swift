@@ -160,10 +160,16 @@ struct MainView: View {
               openTask: { item in
                 guard self.peer?.id == peer.id, snapshot?.full == true, path.last == destination
                 else { return }
-                if !item.localDraft && item.isArchived != true && item.unread == true {
-                  markThreadRead(item.id, for: peer, force: true)
+                var target = item
+                if target.localDraft && !target.project.isEmpty,
+                  let matched = snapshot?.projects.first(where: { $0.id == target.project })
+                {
+                  target.title = matched.name
                 }
-                path.append(route(item, on: peer))
+                if !target.localDraft && target.isArchived != true && target.unread == true {
+                  markThreadRead(target.id, for: peer, force: true)
+                }
+                path.append(route(target, on: peer))
               },
               onMarkRead: {
                 guard !archived else { return }

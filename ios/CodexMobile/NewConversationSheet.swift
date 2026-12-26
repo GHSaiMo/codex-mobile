@@ -375,6 +375,16 @@ private struct DraftConversationContent: View {
     return aliases.alias(for: chat.chat.project)
   }
 
+  private var resolvedWorkspaceTitle: String {
+    guard !chat.chat.project.isEmpty else { return "独立会话" }
+    if let matched = workspaceCache.projects(for: chat.device.id).first(where: {
+      $0.id == chat.chat.project
+    }) {
+      return matched.name
+    }
+    return chat.chat.title
+  }
+
   var body: some View {
     let _ = aliases.revision
     VStack(spacing: 0) {
@@ -394,7 +404,7 @@ private struct DraftConversationContent: View {
                 )
                 .font(.system(size: 32, weight: .medium))
                 .foregroundStyle(.indigo)
-                Text(chat.chat.title)
+                Text(resolvedWorkspaceTitle)
                   .font(.title3.weight(.semibold))
                   .lineLimit(2)
                 Text(
@@ -500,7 +510,7 @@ private struct DraftConversationContent: View {
           .font(.system(size: 12, weight: .semibold))
           .foregroundStyle(.indigo)
         VStack(alignment: .leading, spacing: 1) {
-          Text(chat.chat.title)
+          Text(resolvedWorkspaceTitle)
             .font(
               .system(
                 size: 13.5, weight: .semibold, design: isIndependent ? .default : .monospaced)
@@ -535,7 +545,7 @@ private struct DraftConversationContent: View {
     ]
     return VStack(alignment: .leading, spacing: 12) {
       VStack(spacing: 4) {
-        Text(chat.chat.project.isEmpty ? "开始一段新对话" : "在「\(chat.chat.title)」开始新会话")
+        Text(chat.chat.project.isEmpty ? "开始一段新对话" : "在「\(resolvedWorkspaceTitle)」开始新会话")
           .font(.system(size: 18, weight: .semibold))
           .foregroundStyle(.primary)
           .lineLimit(2)

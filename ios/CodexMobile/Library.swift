@@ -170,7 +170,18 @@ struct LibraryScreen: View {
       resources = nil
       UISelectionFeedbackGenerator().selectionChanged()
     }
-    .modifier(MCPConfirmation(target: $mcpTarget) { item in Task { await configure(item) } })
+    .environment(\.mcpDevice, device)
+    .modifier(
+      MCPConfirmation(
+        target: $mcpTarget,
+        isMCPTab: kind == "mcp",
+        onReloaded: {
+          if kind == "mcp" { await load(preserve: true) }
+        }
+      ) { item in
+        Task { await configure(item) }
+      }
+    )
     .refreshable {
       if kind == "schedule" { scheduleRevision += 1 } else { await load(preserve: true) }
     }

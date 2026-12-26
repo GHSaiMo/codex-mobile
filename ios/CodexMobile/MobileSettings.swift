@@ -32,6 +32,7 @@ struct MobileSettings: View {
   @AppStorage("home.projectTap") private var homeProjectTap = false
   @AppStorage("home.paceCursor") private var homePaceCursor = true
   @AppStorage("home.floatingNewChat") private var homeFloatingNewChat = false
+  @AppStorage("home.defaultNewTarget") private var homeDefaultNewTarget = SettingsDefaultNewTarget.ask
 
   @AppStorage("chat.tools") private var chatTools = ToolDisplay.summary
   @AppStorage("chat.showContext") private var chatShowMeter = true
@@ -79,6 +80,7 @@ struct MobileSettings: View {
       && !homeProjectTap
       && homePaceCursor
       && !homeFloatingNewChat
+      && homeDefaultNewTarget == .ask
     return isDefault ? "默认" : "自定义"
   }
 

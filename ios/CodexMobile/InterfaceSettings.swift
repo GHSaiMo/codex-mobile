@@ -88,7 +88,7 @@ enum SettingsDefaultNewTarget: String, CaseIterable, Identifiable {
 
   var subtitle: String {
     switch self {
-    case .ask: return "轻点悬浮「+」时打开工作区列表选择项目。"
+    case .ask: return "轻点「+」时打开工作区列表选择项目。"
     case .lastProject: return "自动沿用最近一次新建会话所使用的工作区。"
     case .independent: return "跳过项目选择，直接发起独立对话。"
     }
@@ -214,28 +214,26 @@ struct HomeListSettings: View {
         )
         .accessibilityIdentifier("settings.floatingNewChat")
 
-        if floatingNewChat {
-          VStack(alignment: .leading, spacing: 4) {
-            Picker("默认新建目标", selection: $defaultNewTarget) {
-              ForEach(SettingsDefaultNewTarget.allCases) { target in
-                Label(target.displayName, systemImage: target.iconName).tag(target)
-              }
+        VStack(alignment: .leading, spacing: 4) {
+          Picker("默认新建目标", selection: $defaultNewTarget) {
+            ForEach(SettingsDefaultNewTarget.allCases) { target in
+              Label(target.displayName, systemImage: target.iconName).tag(target)
             }
-            .accessibilityIdentifier("settings.defaultNewTarget")
-            .onChange(of: defaultNewTarget) { _, _ in
-              UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-            Text(defaultNewTarget.subtitle)
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
           }
-          .padding(.vertical, 2)
+          .accessibilityIdentifier("settings.defaultNewTarget")
+          .onChange(of: defaultNewTarget) { _, _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          }
+          Text(defaultNewTarget.subtitle)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.vertical, 2)
       } header: {
         Text("快捷新建会话")
       } footer: {
-        Text("开启后可在首页单手轻点悬浮「+」直达默认新建目标；未开启时仍可通过顶部工具栏「+」新建。")
+        Text("「默认新建目标」同时适用于顶栏与悬浮「+」按钮；在已筛选项目状态下会优先在该项目内新建。")
       }
     }.navigationTitle("首页界面").navigationBarTitleDisplayMode(.inline)
   }
@@ -393,7 +391,7 @@ struct InputInteractionSettings: View {
       } header: {
         Text("运行中发送消息")
       } footer: {
-        Text("突出显示所选操作，另一种仍可点按。追加会影响当前轮，队列由 Codex 管理，当前轮正常完成后可能自动执行。图片只支持直接发送或追加。")
+        Text("突出显示所选操作，另一种仍可点按。追加会影响当前轮，队列由 Codex 管理，当前轮正常完成后可能自动执行，文字、技能与图片均可排队发送。")
       }
 
       Section("输入栏") {
