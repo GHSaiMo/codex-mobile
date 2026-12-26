@@ -3,10 +3,21 @@ package page.modex.app
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.LaptopMac
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 
 class HomeParityTest {
+    @Before
+    fun pinSimplifiedChineseLocale() {
+        L10n.setLanguage(L10n.AppLang.ZH)
+    }
+
+    @After
+    fun resetLocale() {
+        L10n.setLanguage(L10n.AppLang.SYSTEM)
+    }
     private fun makeHost(pinChar: Char): Host =
         Host(
             addresses = listOf("192.168.50.10"),

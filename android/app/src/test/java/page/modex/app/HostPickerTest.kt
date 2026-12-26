@@ -1,9 +1,20 @@
 package page.modex.app
 
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 
 class HostPickerTest {
+    @Before
+    fun pinSimplifiedChineseLocale() {
+        L10n.setLanguage(L10n.AppLang.ZH)
+    }
+
+    @After
+    fun resetLocale() {
+        L10n.setLanguage(L10n.AppLang.SYSTEM)
+    }
     @Test
     fun testsAbsoluteMenuCoordinatesAndAddRow() {
         val menu = HostMenu(320f, 150f, 500f, 3, 2f)
