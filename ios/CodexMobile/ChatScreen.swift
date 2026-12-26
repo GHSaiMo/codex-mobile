@@ -256,6 +256,7 @@ struct ChatScreen: View {
   @StateObject private var chat: Conversation
   @State private var scrollHUD = ModexScrollHUD()
   let full: Bool
+  let isArchived: Bool
   let isCurrent: () -> Bool
   let showSettings: () -> Void
   let openTask: (Snapshot.Chat) -> Void
@@ -285,6 +286,7 @@ struct ChatScreen: View {
 
   init(
     _ device: Device, _ item: Snapshot.Chat, full: Bool,
+    isArchived: Bool = false,
     isCurrent: @escaping () -> Bool,
     showSettings: @escaping () -> Void,
     openTask: @escaping (Snapshot.Chat) -> Void,
@@ -300,6 +302,7 @@ struct ChatScreen: View {
     conversation.onMarkRead = onMarkRead
     _chat = StateObject(wrappedValue: conversation)
     self.full = full
+    self.isArchived = isArchived
   }
 
   private func openDocumentOrImage(_ target: ReadingTarget) {

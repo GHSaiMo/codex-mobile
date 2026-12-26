@@ -13,7 +13,7 @@ INFOPLIST_KEY_CFBundleDisplayName = Modex
 INFOPLIST_KEY_UILaunchScreen_Generation = YES
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait
-INFOPLIST_KEY_NSCameraUsageDescription = 扫描电脑上的一次性二维码，配对这台 iPhone。
+INFOPLIST_KEY_NSCameraUsageDescription = 扫描电脑配对二维码、拍摄照片发送至会话，以及扫描纸质文稿。
 INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = 把你选择的 Token 用量报告或海报保存到相册。
 INFOPLIST_KEY_NSLocalNetworkUsageDescription = 通过局域网连接已配对的电脑，查看项目和对话，并操作已授权的会话。
 

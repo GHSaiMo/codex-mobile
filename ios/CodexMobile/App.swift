@@ -2,6 +2,7 @@ import SwiftUI
 
 extension Notification.Name {
   static let modexThreadMarkedRead = Notification.Name("modexThreadMarkedRead")
+  static let modexRequestReconnect = Notification.Name("modexRequestReconnect")
 }
 
 @main struct MobileApp: App {
@@ -25,10 +26,12 @@ struct MainView: View {
   @State private var hostError: String?
   @AppStorage("home.hostTitle") private var useHostTitle = true
   @AppStorage("ui.theme") private var theme = MobileTheme.system
-  private var multiple: Bool { (catalog?.devices.count ?? 0) > 1 }
+  private var hasPairedHost: Bool { peer != nil && !(catalog?.devices.isEmpty ?? true) }
   private var rootTitle: String {
     guard let peer else { return "" }
-    return multiple && useHostTitle ? peer.displayName : "Modex"
+    guard useHostTitle else { return "Modex" }
+    let name = peer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.isEmpty ? "Modex" : name
   }
   @State private var snapshot: Snapshot?
   @State private var requestNumber = 0
@@ -116,7 +119,7 @@ struct MainView: View {
             device: peer, snapshot: snapshot, error: message,
             open: { chat in
               guard self.peer?.id == peer.id else { return }
-              if !chat.localDraft && chat.unread == true {
+              if !chat.localDraft && chat.isArchived != true && chat.unread == true {
                 markThreadRead(chat.id, for: peer, force: true)
               }
               path.append(route(chat, on: peer))
@@ -130,7 +133,7 @@ struct MainView: View {
         }
       }
       .navigationTitle(rootTitle)
-      .navigationBarTitleDisplayMode(multiple ? .inline : .automatic)
+      .navigationBarTitleDisplayMode(hasPairedHost ? .inline : .automatic)
       .navigationDestination(for: Route.self) { destination in
         if let peer, peer.id == destination.owner, accessEpoch == destination.epoch {
           let chat = destination.chat
@@ -145,8 +148,10 @@ struct MainView: View {
               Task { await refresh() }
             }
           } else if snapshot?.permits(chat) == true {
+            let archived = chat.isArchived == true
             ChatScreen(
               peer, chat, full: snapshot?.full == true,
+              isArchived: archived,
               isCurrent: {
                 self.peer?.id == destination.owner && accessEpoch == destination.epoch
                   && snapshot?.permits(chat) == true && path.last == destination
@@ -155,12 +160,13 @@ struct MainView: View {
               openTask: { item in
                 guard self.peer?.id == peer.id, snapshot?.full == true, path.last == destination
                 else { return }
-                if !item.localDraft && item.unread == true {
+                if !item.localDraft && item.isArchived != true && item.unread == true {
                   markThreadRead(item.id, for: peer, force: true)
                 }
                 path.append(route(item, on: peer))
               },
               onMarkRead: {
+                guard !archived else { return }
                 markThreadRead(chat.id, for: peer)
               }
             ) { branch in
@@ -176,7 +182,7 @@ struct MainView: View {
         }
       }
       .toolbar {
-        if let catalog, multiple && path.isEmpty {
+        if let catalog, hasPairedHost && path.isEmpty {
           ToolbarItem(placement: .principal) {
             HostTitle(hosts: catalog, title: rootTitle, state: picker, actions: hostActions)
           }
@@ -224,11 +230,15 @@ struct MainView: View {
       }
     }
     .overlay {
-      if let catalog, multiple, path.isEmpty {
+      if let catalog, hasPairedHost, path.isEmpty {
         HostSlidePicker(
           state: picker, hosts: catalog, actions: hostActions,
           current: message == nil ? snapshot : nil)
       }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .modexRequestReconnect)) { _ in
+      ModexConnectionPool.shared.clearRouteCache()
+      Task { await refresh() }
     }
     .onChange(of: phase) { _, value in
       if value != .active { picker.dismiss() }

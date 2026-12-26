@@ -13,21 +13,66 @@ struct Snapshot: Codable, Equatable {
     let project: String
     let active: Bool
     let updated: Int?
+    let created: Int?
     let model: String?
     var localDraft = false
     var state, branch: String?
     var unread, fork: Bool?
+    var queuedCount: Int?
+    var runningCommand: Bool?
+    var isArchived: Bool?
+
+    init(
+      id: String,
+      title: String,
+      project: String,
+      active: Bool,
+      updated: Int? = nil,
+      created: Int? = nil,
+      model: String? = nil,
+      localDraft: Bool = false,
+      state: String? = nil,
+      branch: String? = nil,
+      unread: Bool? = nil,
+      fork: Bool? = nil,
+      queuedCount: Int? = nil,
+      runningCommand: Bool? = nil,
+      isArchived: Bool? = nil
+    ) {
+      self.id = id
+      self.title = title
+      self.project = project
+      self.active = active
+      self.updated = updated
+      self.created = created
+      self.model = model
+      self.localDraft = localDraft
+      self.state = state
+      self.branch = branch
+      self.unread = unread
+      self.fork = fork
+      self.queuedCount = queuedCount
+      self.runningCommand = runningCommand
+      self.isArchived = isArchived
+    }
+
     enum CodingKeys: String, CodingKey {
-      case id, title, project, active, updated, model, state, branch, unread, fork
+      case id, title, project, active, updated, created, model, state, branch, unread, fork,
+        queuedCount, runningCommand, isArchived
     }
   }
   let host: String
   let connected: Bool
+  let platform: String?
+  let gatewayVersion: String?
   let projects: [Project]
   let projectsPartial: Bool?
   let accountChanged: Bool?
   let grantVersion: String?
   var chats: [Chat]
+  let archivedCount: Int?
+  let activeTerminals: Int?
+  let pendingAttention: Int?
   let scope: String?
   let workspace, documents, patchApproval: Bool?
   let review, changes, goals, files, skillAdmin, mcpDetails: Bool?
@@ -129,6 +174,28 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unche
 final class ModexConnectionPool: @unchecked Sendable {
   static let shared = ModexConnectionPool()
 
+  struct ActiveTransport: Equatable, Sendable {
+    enum Kind: String, Equatable, Sendable {
+      case lan
+      case relay
+    }
+    let kind: Kind
+    let endpoint: String
+    let rttMs: Int
+    let recordedAt: Date
+
+    var isLAN: Bool { kind == .lan }
+    var isRelay: Bool { kind == .relay }
+    var displayEndpoint: String {
+      switch kind {
+      case .lan:
+        return endpoint
+      case .relay:
+        return URL(string: endpoint)?.host ?? endpoint
+      }
+    }
+  }
+
   private struct RouteEntry {
     let ip: String?  // nil == negative cache (LAN unreachable)
     let recordedAt: TimeInterval
@@ -139,6 +206,7 @@ final class ModexConnectionPool: @unchecked Sendable {
   private var probeSessions: [String: URLSession] = [:]
   private var sharedRelaySession: URLSession?
   private var lanRoutes: [String: RouteEntry] = [:]
+  private var activeTransports: [String: ActiveTransport] = [:]
 
   private static let positiveReadTTL: TimeInterval = 15.0
   private static let positiveWriteTTL: TimeInterval = 5.0
@@ -239,6 +307,22 @@ final class ModexConnectionPool: @unchecked Sendable {
     lock.unlock()
   }
 
+  func recordActiveTransport(
+    for host: Host, kind: ActiveTransport.Kind, endpoint: String, rttMs: Int
+  ) {
+    let entry = ActiveTransport(
+      kind: kind, endpoint: endpoint, rttMs: max(0, rttMs), recordedAt: Date())
+    lock.lock()
+    activeTransports[host.pin] = entry
+    lock.unlock()
+  }
+
+  func lastActiveTransport(for host: Host) -> ActiveTransport? {
+    lock.lock()
+    defer { lock.unlock() }
+    return activeTransports[host.pin]
+  }
+
   func clearRouteCache() {
     lock.lock()
     lanRoutes.removeAll()
@@ -250,6 +334,7 @@ final class ModexConnectionPool: @unchecked Sendable {
     let lan = lanSessions.removeValue(forKey: pin)
     let probe = probeSessions.removeValue(forKey: pin)
     lanRoutes = lanRoutes.filter { !$0.key.hasPrefix(pin + "|") }
+    activeTransports.removeValue(forKey: pin)
     lock.unlock()
     lan?.finishTasksAndInvalidate()
     probe?.finishTasksAndInvalidate()
@@ -416,6 +501,7 @@ enum API {
             host: singleHost, path: path, method: method, body: body,
             token: current.token, grantVersion: grantVersion)
           do {
+            let started = ProcessInfo.processInfo.systemUptime
             let (data, ip) = try await request.send { req in
               let (d, r) = try await session.data(for: req)
               if let http = r as? HTTPURLResponse,
@@ -425,7 +511,10 @@ enum API {
               }
               return (d, r)
             }
+            let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
             ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: ip)
+            ModexConnectionPool.shared.recordActiveTransport(
+              for: current.host, kind: .lan, endpoint: ip, rttMs: rttMs)
             if let cloudHdr {
               applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
             }
@@ -441,6 +530,7 @@ enum API {
         let request = GatewayRequest(
           host: current.host, path: path, method: method, body: body,
           token: current.token, grantVersion: grantVersion)
+        let started = ProcessInfo.processInfo.systemUptime
         let (data, ip) = try await request.send { req in
           let (d, r) = try await session.data(for: req)
           if let http = r as? HTTPURLResponse,
@@ -450,7 +540,10 @@ enum API {
           }
           return (d, r)
         }
+        let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
         ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: ip)
+        ModexConnectionPool.shared.recordActiveTransport(
+          for: current.host, kind: .lan, endpoint: ip, rttMs: rttMs)
         if let cloudHdr {
           applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
         }
@@ -478,6 +571,7 @@ enum API {
     let outerReq = try ModexE2EE.shared.buildEncryptedRPCRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key, token: device.token,
       path: path, method: method, body: body, grantVersion: grantVersion)
+    let started = ProcessInfo.processInfo.systemUptime
     let data: Data
     let resp: URLResponse
     do {
@@ -547,6 +641,9 @@ enum API {
     }
     applyHotCloudURL(inner.headers, to: device)
     try mapInnerStatus(inner.statusCode, writing: writing)
+    let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
+    ModexConnectionPool.shared.recordActiveTransport(
+      for: device.host, kind: .relay, endpoint: relayURL, rttMs: rttMs)
     return (inner.body, relayURL)
   }
 
