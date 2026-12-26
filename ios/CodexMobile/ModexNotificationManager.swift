@@ -458,6 +458,9 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
 
   func handleSnapshotUpdate(_ update: ModexSnapshotUpdate) {
     let deviceID = update.deviceID
+    if deviceID == ModexDemoGateway.demoDeviceID {
+      return
+    }
     activeDeviceID = deviceID
     activeThreadID = update.activeThreadID
 
@@ -695,6 +698,7 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
   // MARK: - Gateway REST Synchronization (/v1/push/register & /v1/push/settings)
 
   func registerPushDevice(for device: Device, apnsTokenHex: String? = nil, force: Bool = false) async {
+    if device.isDemo { return }
     let effectiveEnabled = isSystemAuthorized && localNotificationsEnabled
     let provider: String
     if let apnsEnv = resolvedAPNsEnvironment, let token = apnsTokenHex, !token.isEmpty {
@@ -753,7 +757,9 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
       settingsSyncError = nil
       lastSettingsDeviceID = device.id
       syncedSettingsDevices.insert(device.id)
-      persistCachedSettings(decoded)
+      if !device.isDemo {
+        persistCachedSettings(decoded)
+      }
     } catch LinkFailure.rejected, LinkFailure.denied {
       settingsSupported = false
       settingsSyncError = nil
@@ -770,7 +776,9 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
   ) async {
     let previous = settings
     optimistic(&settings)
-    persistCachedSettings(settings)
+    if !device.isDemo {
+      persistCachedSettings(settings)
+    }
     settingsSyncError = nil
 
     guard settingsSupported else { return }
@@ -782,7 +790,9 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
       let data = try await API.request(device, path: "push/settings", method: "PUT", body: body)
       if let decoded = try? JSONDecoder().decode(ModexPushSettings.self, from: data) {
         settings = decoded
-        persistCachedSettings(decoded)
+        if !device.isDemo {
+          persistCachedSettings(decoded)
+        }
       }
       settingsSupported = true
       settingsSyncError = nil
@@ -791,7 +801,9 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
       settingsSyncError = nil
     } catch {
       settings = previous
-      persistCachedSettings(previous)
+      if !device.isDemo {
+        persistCachedSettings(previous)
+      }
       settingsSyncError = error.localizedDescription
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }

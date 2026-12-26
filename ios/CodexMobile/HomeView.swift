@@ -14,6 +14,7 @@ struct HomeView: View {
   let onCommitRename: (String) -> Void
   let onRevertRename: (String, String) -> Void
   let refresh: () async -> Void
+  var onExitDemo: (() -> Void)? = nil
   @StateObject private var browser = ChatBrowser()
   @State private var chatToRename: Snapshot.Chat?
   @State private var renameText = ""
@@ -888,6 +889,9 @@ struct HomeView: View {
     _ partial: Bool, _ reader: ScrollViewProxy
   ) -> some View {
     VStack(spacing: 12) {
+      if device.isDemo {
+        demoModeBanner
+      }
       status
       if snapshot?.accountChanged == true {
         ContentUnavailableView(
@@ -1486,6 +1490,57 @@ struct HomeView: View {
   }
 
   var online: Bool { snapshot?.connected == true && error == nil }
+  private var demoModeBanner: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "play.circle.fill")
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(.indigo)
+      VStack(alignment: .leading, spacing: 1) {
+        Text("离线演示模式")
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+        Text("本地模拟 · 无需电脑网关")
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+      Spacer(minLength: 6)
+      if let onExitDemo {
+        Button {
+          onExitDemo()
+        } label: {
+          HStack(spacing: 4) {
+            Image(systemName: "rectangle.portrait.and.arrow.right")
+              .font(.system(size: 10.5, weight: .semibold))
+            Text("退出体验")
+              .font(.system(size: 11.5, weight: .semibold))
+              .lineLimit(1)
+          }
+          .foregroundStyle(.indigo)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5.5)
+          .background(Color.indigo.opacity(0.12), in: Capsule())
+          .overlay(Capsule().stroke(Color.indigo.opacity(0.24), lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("退出体验并连接电脑")
+        .accessibilityIdentifier("home.exitDemo")
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8.5)
+    .frame(maxWidth: .infinity)
+    .background(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .fill(Color.indigo.opacity(0.07))
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .stroke(Color.indigo.opacity(0.20), lineWidth: 0.75)
+    )
+    .accessibilityIdentifier("home.demoBanner")
+  }
   var status: some View {
     Button {
       limits = true
@@ -1549,7 +1604,10 @@ struct HomeView: View {
             Spacer(minLength: 4)
             Text(
               snapshot?.accountChanged == true
-                ? "授权已暂停" : online ? "已连接共享服务" : (error != nil ? "网关离线" : "等待共享桌面")
+                ? "授权已暂停"
+                : device.isDemo
+                  ? "离线演示已就绪"
+                  : online ? "已连接共享服务" : (error != nil ? "网关离线" : "等待共享桌面")
             )
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)

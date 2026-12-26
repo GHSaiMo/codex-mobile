@@ -1056,6 +1056,9 @@ final class ModexRealtimeVoiceManager {
     sessionID: String,
     receive: @escaping @Sendable (RealtimeStreamEvent) async -> Void
   ) async throws {
+    if device.isDemo {
+      return
+    }
     let current = ModexE2EE.shared.latestDevice(device)
     let hasRelay = current.host.relayURL != nil && current.e2eeKeyData != nil
     let endpoint = API.path("realtime/events", ["session": sessionID])

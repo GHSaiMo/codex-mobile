@@ -40,8 +40,21 @@ final class ModexNavTitleCollapseState {
 
 struct MainView: View {
   @State private var catalog = try? Keychain.read()
+  @State private var isDemoMode = ModexDemoGateway.hasLaunchDemoFlag()
   @State private var overrideGrantVersion: (deviceID: String, version: String)?
+  private var effectiveCatalog: PairedHosts? {
+    if isDemoMode {
+      let demo = ModexDemoGateway.shared.demoDevice
+      return PairedHosts(devices: [demo], activeID: demo.id)
+    }
+    return catalog
+  }
   private var peer: Device? {
+    if isDemoMode {
+      var device = ModexDemoGateway.shared.demoDevice
+      device.grantVersion = snapshot?.grantVersion ?? "demo-v1"
+      return device
+    }
     var device = catalog?.current
     if let id = device?.id, let override = overrideGrantVersion, override.deviceID == id {
       device?.grantVersion = override.version
@@ -58,7 +71,7 @@ struct MainView: View {
   @State private var hostError: String?
   @AppStorage("home.hostTitle") private var useHostTitle = false
   @AppStorage("ui.theme") private var theme = MobileTheme.system
-  private var hasPairedHost: Bool { peer != nil && !(catalog?.devices.isEmpty ?? true) }
+  private var hasPairedHost: Bool { peer != nil && !(effectiveCatalog?.devices.isEmpty ?? true) }
   private var rootTitle: String {
     guard let peer else { return "" }
     guard useHostTitle else { return "Modex" }
@@ -66,7 +79,9 @@ struct MainView: View {
     return name.isEmpty ? "Modex" : name
   }
   private var collapsedTitle: String {
-    guard let peer, let catalog, catalog.devices.count > 1 else { return rootTitle }
+    guard let peer, let activeCatalog = effectiveCatalog, activeCatalog.devices.count > 1 else {
+      return rootTitle
+    }
     let name = peer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
     return name.isEmpty ? rootTitle : name
   }
@@ -144,7 +159,22 @@ struct MainView: View {
   var body: some View {
     NavigationStack(path: $path) {
       Group {
-        if catalog == nil {
+        if isDemoMode, let peer {
+          HomeView(
+            device: peer, snapshot: snapshot, error: message,
+            open: { chat in
+              guard self.peer?.id == peer.id else { return }
+              if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+                markThreadRead(chat.id, for: peer, force: true)
+              }
+              path.append(route(chat, on: peer))
+            },
+            onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
+            onCommitRename: { id in commitOptimisticRename(id) },
+            onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
+            refresh: refresh,
+            onExitDemo: { exitDemoMode() })
+        } else if catalog == nil {
           ContentUnavailableView {
             Label("无法读取已配对主机", systemImage: "lock")
           } description: {
@@ -226,9 +256,9 @@ struct MainView: View {
         }
       }
       .toolbar {
-        if let catalog, hasPairedHost && path.isEmpty {
+        if let activeCatalog = effectiveCatalog, hasPairedHost && path.isEmpty {
           ToolbarItem(placement: .principal) {
-            HostTitle(hosts: catalog, title: collapsedTitle, state: picker, actions: hostActions)
+            HostTitle(hosts: activeCatalog, title: collapsedTitle, state: picker, actions: hostActions)
               .environment(navTitleCollapse)
           }
         }
@@ -251,7 +281,8 @@ struct MainView: View {
       }
       guard phase == .active else { return }
       ModexConnectionPool.shared.clearRouteCache()
-      if catalog == nil { catalog = try? Keychain.read() }
+      if !isDemoMode && catalog == nil { catalog = try? Keychain.read() }
+      if isDemoMode { ModexDemoGateway.shared.ensureSeeded() }
       guard peer != nil else { return }
       while !Task.isCancelled {
         await refresh()
@@ -262,22 +293,23 @@ struct MainView: View {
       }
     }
     .sheet(isPresented: $settings, onDismiss: finishHostSheet) {
-      if let peer, let catalog {
+      if let peer, let activeCatalog = effectiveCatalog {
         MobileSettings(
-          device: peer, snapshot: snapshot, hosts: catalog,
-          actions: path.isEmpty ? hostActions : nil,
+          device: peer, snapshot: snapshot, hosts: activeCatalog,
+          actions: (!isDemoMode && path.isEmpty) ? hostActions : nil,
           openTask: { item in
             guard self.peer?.id == peer.id, snapshot?.full == true else { return }
             settings = false
             if path.last?.chat.id != item.id { path.append(route(item, on: peer)) }
-          }
+          },
+          onExitDemo: isDemoMode ? { exitDemoMode() } : nil
         ).modexPage()
       }
     }
     .overlay {
-      if let catalog, hasPairedHost, path.isEmpty {
+      if let activeCatalog = effectiveCatalog, hasPairedHost, path.isEmpty, !isDemoMode {
         HostSlidePicker(
-          state: picker, hosts: catalog, actions: hostActions,
+          state: picker, hosts: activeCatalog, actions: hostActions,
           current: message == nil ? snapshot : nil)
       }
     }
@@ -363,6 +395,7 @@ struct MainView: View {
     }
   }
   @MainActor private func replace(_ updated: PairedHosts) throws {
+    guard !isDemoMode else { return }
     guard let catalog else { throw LinkFailure.keychain }
     try Keychain.save(updated, replacing: catalog)
     let changed = updated.activeID != catalog.activeID
@@ -398,6 +431,7 @@ struct MainView: View {
     do { try replace(next) } catch { hostError = error.localizedDescription }
   }
   @MainActor private func persistRelayUpdate(_ updated: Device) {
+    guard !updated.isDemo else { return }
     guard var next = catalog,
       let idx = next.devices.firstIndex(where: { $0.id == updated.id && $0.host.pin == updated.host.pin })
     else { return }
@@ -424,6 +458,10 @@ struct MainView: View {
     try? replace(next)
   }
   @MainActor private func remove(_ device: Device, notify: Bool) {
+    if device.isDemo {
+      exitDemoMode()
+      return
+    }
     guard var next = catalog, next.devices.contains(where: { $0.id == device.id }) else { return }
     ModexE2EE.shared.forgetDevice(device.id)
     ModexConnectionPool.shared.invalidate(pin: device.host.pin)
@@ -460,7 +498,50 @@ struct MainView: View {
   private var welcome: some View {
     OnboardingGuide(
       pairing: pairing, message: message,
-      accept: { text in Task { await pair(text) } })
+      accept: { text in Task { await pair(text) } },
+      onDemoTapped: { enterDemoMode() })
+  }
+  @MainActor private func enterDemoMode() {
+    guard !pairing else { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    cleanupDemoEphemeralState()
+    ModexDemoGateway.shared.reset()
+    requestNumber += 1
+    snapshot = nil
+    overrideGrantVersion = nil
+    message = nil
+    picker.dismiss()
+    navTitleCollapse.isCollapsed = false
+    navTitleCollapse.isPressed = false
+    addingHost = false
+    clearPrivateViews()
+    isDemoMode = true
+  }
+  @MainActor private func exitDemoMode() {
+    guard isDemoMode else { return }
+    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    isDemoMode = false
+    requestNumber += 1
+    snapshot = nil
+    overrideGrantVersion = nil
+    message = nil
+    picker.dismiss()
+    navTitleCollapse.isCollapsed = false
+    navTitleCollapse.isPressed = false
+    addingHost = false
+    clearPrivateViews()
+    cleanupDemoEphemeralState()
+    ModexDemoGateway.shared.reset()
+  }
+  @MainActor private func cleanupDemoEphemeralState() {
+    let demo = ModexDemoGateway.shared.demoDevice
+    ModexConnectionPool.shared.invalidate(pin: demo.host.pin)
+    ModexSessionCache.shared.clear(deviceID: demo.id)
+    ModexMediaDiskCache.shared.clear(deviceID: demo.id)
+    BranchHints.clear(demo)
+    ProjectOrder.clear(demo)
+    UserDefaults.standard.removeObject(forKey: "pinned-" + BranchHints.digest(demo.id))
+    UserDefaults.standard.removeObject(forKey: "favorite.models." + demo.id)
   }
   @MainActor private func pair(_ text: String) async {
     guard !pairing, catalog != nil else { return }

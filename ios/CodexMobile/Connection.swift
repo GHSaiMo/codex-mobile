@@ -558,6 +558,10 @@ enum API {
     contentType: String = "application/json", timeout: TimeInterval? = nil,
     grantVersion: String? = nil
   ) async throws -> (Data, String) {
+    if peer.isDemo {
+      return try await ModexDemoGateway.shared.handleRequest(
+        path: path, method: method, body: body, contentType: contentType)
+    }
     let current = ModexE2EE.shared.latestDevice(peer)
     let hasRelay = current.host.relayURL != nil && current.e2eeKeyData != nil
     let cleanPath = normalizePath(path)
@@ -915,6 +919,10 @@ extension API {
   nonisolated static func events(
     _ device: Device, _ id: String, receive: @escaping @Sendable (ChatEvent) async -> Void
   ) async throws {
+    if device.isDemo {
+      try await ModexDemoGateway.shared.streamEvents(threadID: id, receive: receive)
+      return
+    }
     let current = ModexE2EE.shared.latestDevice(device)
     let hasRelay = current.host.relayURL != nil && current.e2eeKeyData != nil
     let endpoint = path("events", ["thread": id])

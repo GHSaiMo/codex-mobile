@@ -9830,6 +9830,34 @@
         }
       }
     },
+    "内存回环 · 零网络请求": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In-Memory Loopback · Zero Network Requests"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メモリ内ループバック · 通信なし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内存回环 · 零网络请求"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "記憶體迴路 · 零網路請求"
+          }
+        }
+      }
+    },
     "内容": {
       "localizations": {
         "en": {
@@ -23382,6 +23410,34 @@
         }
       }
     },
+    "当前处于零网络离线演示模式，所有操作仅在本地内存中模拟，不会修改已配对主机。退出后将清除演示状态并返回连接电脑页面。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You are in zero-network Offline Demo Mode. All actions run locally in memory without modifying paired hosts. Exiting resets demo state and returns to computer pairing."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在ネットワークを使用しないオフラインデモモードです。すべての操作は端末内メモリで模擬され、ペアリング済みホストは変更されません。終了するとデモ状態をリセットしてPC接続画面へ戻ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前处于零网络离线演示模式，所有操作仅在本地内存中模拟，不会修改已配对主机。退出后将清除演示状态并返回连接电脑页面。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前處於零網路離線演示模式，所有操作僅在本機記憶體中模擬，不會修改已配對主機。退出後將清除演示狀態並返回連線電腦頁面。"
+          }
+        }
+      }
+    },
     "当前宿主机（如无头 Linux 服务器）不支持桌面活跃检测，将始终保持正常推送。": {
       "localizations": {
         "en": {
@@ -33014,6 +33070,62 @@
         }
       }
     },
+    "本地模拟 · 无需电脑网关": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Simulation · No Desktop Required"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル模擬 · PC不要"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地模拟 · 无需电脑网关"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機模擬 · 無需電腦閘道"
+          }
+        }
+      }
+    },
+    "本地模拟通道": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Demo Loopback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルデモ模擬チャネル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地模拟通道"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機模擬通道"
+          }
+        }
+      }
+    },
     "本地滚动缓存": {
       "localizations": {
         "en": {
@@ -33066,6 +33178,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "本機滾動快取管理"
+          }
+        }
+      }
+    },
+    "本地离线模拟通道": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local Offline Simulation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルオフライン模擬チャネル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地离线模拟通道"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機離線模擬通道"
           }
         }
       }
@@ -37858,6 +37998,34 @@
         }
       }
     },
+    "演示": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デモ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "演示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "演示"
+          }
+        }
+      }
+    },
     "点 + 弹出轻巧玻璃气泡菜单；关闭时默认显示 4 键与快捷相册网格": {
       "localizations": {
         "en": {
@@ -40206,6 +40374,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "離線"
+          }
+        }
+      }
+    },
+    "离线演示": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline Demo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデモ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线演示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "離線演示"
+          }
+        }
+      }
+    },
+    "离线演示 · 本地模拟": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline Demo · Local"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデモ · ローカル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线演示 · 本地模拟"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "離線演示 · 本機模擬"
+          }
+        }
+      }
+    },
+    "离线演示已就绪": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline Demo Ready"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデモ準備完了"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线演示已就绪"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "離線演示已就緒"
+          }
+        }
+      }
+    },
+    "离线演示模式": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline Demo Mode"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデモモード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线演示模式"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "離線演示模式"
           }
         }
       }
@@ -48750,6 +49030,62 @@
         }
       }
     },
+    "退出体验": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit Demo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "体験を終了"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出体验"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出體驗"
+          }
+        }
+      }
+    },
+    "退出体验并连接电脑": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit demo and connect desktop"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デモを終了してPCに接続"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出体验并连接电脑"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出體驗並連線電腦"
+          }
+        }
+      }
+    },
     "退出分区筛选": {
       "localizations": {
         "en": {
@@ -48774,6 +49110,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "結束分區篩選"
+          }
+        }
+      }
+    },
+    "退出离线演示": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit Offline Demo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデモを終了"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出离线演示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出離線演示"
           }
         }
       }

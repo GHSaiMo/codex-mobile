@@ -23,7 +23,9 @@ struct MobileSettings: View {
   let hosts: PairedHosts
   let actions: HostActions?
   let openTask: (Snapshot.Chat) -> Void
+  var onExitDemo: (() -> Void)? = nil
 
+  @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
   @EnvironmentObject private var deck: ModelDeck
 
@@ -124,6 +126,9 @@ struct MobileSettings: View {
   }
 
   private var networkStatusPresentation: (color: Color, text: String, textColor: Color) {
+    if device.isDemo {
+      return (.indigo, String(localized: "离线演示 · 本地模拟"), .indigo)
+    }
     let latest = ModexE2EE.shared.latestDevice(device)
     let transport = activeTransport ?? ModexConnectionPool.shared.lastActiveTransport(for: latest.host)
     if snapshot?.accountChanged == true {
@@ -260,7 +265,36 @@ struct MobileSettings: View {
   private var devicePairingSection: some View {
     let count = hosts.devices.count
     return Section {
-      if let actions {
+      if device.isDemo {
+        HStack(spacing: 8) {
+          Text("当前主机")
+            .lineLimit(1)
+            .layoutPriority(1)
+          Spacer(minLength: 8)
+          HStack(spacing: 6) {
+            Text(device.displayName)
+              .lineLimit(1)
+              .truncationMode(.middle)
+              .foregroundStyle(.secondary)
+            Text("演示")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(.indigo)
+              .padding(.horizontal, 6.5)
+              .padding(.vertical, 2)
+              .background(Color.indigo.opacity(0.12), in: Capsule())
+              .fixedSize()
+          }
+        }
+        if let onExitDemo {
+          Button(role: .destructive) {
+            dismiss()
+            onExitDemo()
+          } label: {
+            Label("退出离线演示", systemImage: "rectangle.portrait.and.arrow.right")
+          }
+          .accessibilityIdentifier("settings.exitDemo")
+        }
+      } else if let actions {
         NavigationLink {
           PairedHostsView(hosts: hosts, actions: actions, activeSnapshot: snapshot)
         } label: {
@@ -300,9 +334,11 @@ struct MobileSettings: View {
         LabeledContent("当前主机", value: device.displayName)
       }
     } header: {
-      Text("设备配对")
+      Text(device.isDemo ? "离线演示" : "设备配对")
     } footer: {
-      if actions == nil {
+      if device.isDemo {
+        Text("当前处于零网络离线演示模式，所有操作仅在本地内存中模拟，不会修改已配对主机。退出后将清除演示状态并返回连接电脑页面。")
+      } else if actions == nil {
         Text("如需切换、管理主机或解除配对，请先返回会话列表。")
       } else if count > 1 {
         Text("已配对 \(count) 台主机，当前连接「\(device.displayName)」。点击上方可查看设备 ID、切换或添加更多电脑主机。")
@@ -848,7 +884,12 @@ struct MobileSettings: View {
 
   private var allSearchEntries: [SearchEntry] {
     var list: [SearchEntry] = []
-    if actions != nil {
+    if device.isDemo && onExitDemo != nil {
+      list.append(
+        SearchEntry(
+          id: "exitDemo", title: String(localized: "退出离线演示"), section: String(localized: "离线演示"),
+          keywords: "demo exit leave offline pair connect 离线 演示 退出 体验 连接 电脑"))
+    } else if actions != nil {
       list.append(
         SearchEntry(
           id: "hosts", title: String(localized: "已配对主机"), section: String(localized: "设备配对"),
@@ -962,6 +1003,18 @@ struct MobileSettings: View {
   @ViewBuilder
   private func searchResultRow(_ item: SearchEntry) -> some View {
     switch item.id {
+    case "exitDemo":
+      if let onExitDemo {
+        Button(role: .destructive) {
+          dismiss()
+          onExitDemo()
+        } label: {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(item.title)
+            Text(item.section).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+      }
     case "hosts":
       if let actions {
         NavigationLink {
@@ -1485,66 +1538,91 @@ struct NetworkDiagnosticsView: View {
       }
 
       Section {
-        if lanAddresses.isEmpty {
-          LabeledContent("局域网地址", value: String(localized: "未配置（仅远程中继）"))
-        } else {
-          ForEach(lanAddresses, id: \.self) { ip in
-            let isActiveIP = transport?.isLAN == true && transport?.endpoint == ip
-            HStack(spacing: 8) {
-              VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                  Text("局域网直连")
-                    .font(.subheadline)
-                  if isActiveIP {
-                    Text("当前生效")
-                      .font(.system(size: 10.5, weight: .semibold))
-                      .foregroundStyle(.indigo)
-                      .padding(.horizontal, 6)
-                      .padding(.vertical, 1.5)
-                      .background(Color.indigo.opacity(0.12), in: Capsule())
-                  }
-                }
-                Text("\(ip):\(dev.host.port)")
-                  .font(.system(size: 12.5, design: .monospaced))
-                  .foregroundStyle(.secondary)
-              }
-              Spacer()
-              Text("TLS 1.3")
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 1)
-          }
-        }
-
-        HStack(spacing: 8) {
-          VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-              Text("云端中继")
-                .font(.subheadline)
-              if transport?.isRelay == true {
+        if device.isDemo {
+          HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+              HStack(spacing: 6) {
+                Text("本地模拟通道")
+                  .font(.subheadline)
                 Text("当前生效")
                   .font(.system(size: 10.5, weight: .semibold))
-                  .foregroundStyle(.teal)
+                  .foregroundStyle(.indigo)
                   .padding(.horizontal, 6)
                   .padding(.vertical, 1.5)
-                  .background(Color.teal.opacity(0.14), in: Capsule())
+                  .background(Color.indigo.opacity(0.12), in: Capsule())
               }
+              Text("内存回环 · 零网络请求")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
             }
-            Text(dev.host.relayHost ?? String(localized: "未配置"))
-              .font(.system(size: 12.5, design: .monospaced))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-              .truncationMode(.middle)
-          }
-          Spacer()
-          if hasRelay {
-            Text(hasE2EE ? "E2EE" : "未配密钥")
+            Spacer()
+            Text("Demo")
               .font(.caption2.monospaced())
-              .foregroundStyle(hasE2EE ? Color.teal : Color.orange)
+              .foregroundStyle(.indigo)
           }
+          .padding(.vertical, 1)
+        } else {
+          if lanAddresses.isEmpty {
+            LabeledContent("局域网地址", value: String(localized: "未配置（仅远程中继）"))
+          } else {
+            ForEach(lanAddresses, id: \.self) { ip in
+              let isActiveIP = transport?.isLAN == true && transport?.endpoint == ip
+              HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                  HStack(spacing: 6) {
+                    Text("局域网直连")
+                      .font(.subheadline)
+                    if isActiveIP {
+                      Text("当前生效")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.indigo)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.indigo.opacity(0.12), in: Capsule())
+                    }
+                  }
+                  Text("\(ip):\(dev.host.port)")
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("TLS 1.3")
+                  .font(.caption2.monospaced())
+                  .foregroundStyle(.secondary)
+              }
+              .padding(.vertical, 1)
+            }
+          }
+
+          HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+              HStack(spacing: 6) {
+                Text("云端中继")
+                  .font(.subheadline)
+                if transport?.isRelay == true {
+                  Text("当前生效")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.teal)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Color.teal.opacity(0.14), in: Capsule())
+                }
+              }
+              Text(dev.host.relayHost ?? String(localized: "未配置"))
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            }
+            Spacer()
+            if hasRelay {
+              Text(hasE2EE ? "E2EE" : "未配密钥")
+                .font(.caption2.monospaced())
+                .foregroundStyle(hasE2EE ? Color.teal : Color.orange)
+            }
+          }
+          .padding(.vertical, 1)
         }
-        .padding(.vertical, 1)
       } header: {
         Text("配置路由")
       } footer: {
@@ -1621,6 +1699,7 @@ struct NetworkDiagnosticsView: View {
   }
 
   private var statusDotColor: Color {
+    if device.isDemo { return .indigo }
     if effectiveSnapshot?.accountChanged == true { return .orange }
     if effectiveSnapshot?.connected == true { return .green }
     if probeError != nil { return .red }
@@ -1628,6 +1707,7 @@ struct NetworkDiagnosticsView: View {
   }
 
   private var statusHeadline: String {
+    if device.isDemo { return String(localized: "离线演示已就绪") }
     if effectiveSnapshot?.accountChanged == true { return String(localized: "授权已暂停") }
     if effectiveSnapshot?.connected == true { return String(localized: "已连接电脑网关") }
     if probeError != nil { return String(localized: "连接异常") }
@@ -1635,6 +1715,7 @@ struct NetworkDiagnosticsView: View {
   }
 
   private var activeTransportLabel: String {
+    if device.isDemo { return String(localized: "本地离线模拟通道") }
     guard let transport else { return String(localized: "待探测") }
     return transport.isLAN
       ? String(localized: "局域网 TLS 1.3 直连") : String(localized: "E2EE 端到端加密中继")
