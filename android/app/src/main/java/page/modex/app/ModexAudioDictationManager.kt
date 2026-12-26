@@ -515,7 +515,7 @@ class ModexAudioDictationManager(private val context: Context) {
         }
 
         state = DictationState.TRANSCRIBING
-        val keepPunctuation = session.prefs.bool("voiceKeepPunctuation", false)
+        val keepPunctuation = session.prefs.voiceTrailingPunctuation
         transcribeJob?.cancel()
         transcribeJob =
             scope.launch {

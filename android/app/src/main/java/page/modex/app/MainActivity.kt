@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
             ?.filter { it.lastModified() < expiration }
             ?.forEach { it.delete() }
         handleNotificationIntent(intent)
+        ModexNotificationManager.attach(applicationContext, mobile)
         setContent {
             val dark =
                 when (mobile.prefs.text("theme")) {
@@ -135,7 +136,7 @@ private fun MobileRoot(m: Mobile) {
     when {
         !m.ready ->
             if (m.loading) Busy()
-            else EmptyView("设备授权暂不可用", m.issue.orEmpty(), RI.Lock) { m.unlock() }
+            else EmptyView("设备授权暂不可用".loc, m.issue.orEmpty(), RI.Lock) { m.unlock() }
         m.active == null -> Pairing(m)
         s == null -> ConnectionPage(m)
         else -> key(s) { MainPages(s) }
@@ -145,7 +146,7 @@ private fun MobileRoot(m: Mobile) {
             onDismissRequest = { m.alert = null },
             title = { Label("Modex", 18, bold = true) },
             text = { Label(alert, 15, paint.sub) },
-            confirmButton = { TextButton(onClick = { m.alert = null }) { Text("知道了") } },
+            confirmButton = { TextButton(onClick = { m.alert = null }) { Text("知道了".loc) } },
         )
     }
 }
@@ -153,23 +154,40 @@ private fun MobileRoot(m: Mobile) {
 @Composable
 private fun ConnectionPage(m: Mobile) {
     var show by remember { mutableStateOf(false) }
+    val hostName = m.active?.label ?: "Modex"
     Column(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Logo()
-        Spacer(Modifier.height(12.dp))
-        Label(m.active?.label ?: "Modex", 22, bold = true)
-        if (m.issue == null && m.loading) Busy()
-        else
-            EmptyView(
-                if (m.revoked) "设备授权已撤销" else "未能连接到主机",
-                m.issue.orEmpty(),
-                RI.CloudOff,
-                if (m.revoked) null else ({ m.refreshNow() }),
-            )
-        TextButton(onClick = { show = true }) { Text("已配对主机") }
+        when {
+            m.revoked -> {
+                Logo()
+                Spacer(Modifier.height(12.dp))
+                Label(hostName, 22, bold = true)
+                EmptyView("设备授权已撤销".loc, m.issue.orEmpty(), RI.CloudOff, null)
+            }
+            m.issue == null -> {
+                Logo()
+                Spacer(Modifier.height(10.dp))
+                Label(hostName, 20, bold = true)
+                Spacer(Modifier.height(12.dp))
+                HomeRefreshingSkeletonView()
+            }
+            else -> {
+                HomeOfflineErrorCard(
+                    hostName = hostName,
+                    error = m.issue.orEmpty(),
+                    retrying = m.loading,
+                    onRetry = { m.reconnectNow() },
+                    onSwitchHost = if (m.hosts.devices.size > 1) ({ show = true }) else null,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = { show = true }) { Text("已配对主机".loc) }
     }
     if (show) HostsSheet(m) { show = false }
 }
@@ -179,9 +197,9 @@ fun HostsSheet(m: Mobile, close: () -> Unit) {
     var edit by remember { mutableStateOf<Device?>(null) }
     var remove by remember { mutableStateOf<Device?>(null) }
     var add by remember { mutableStateOf("") }
-    Sheet("已配对主机", close) {
+    Sheet("已配对主机".loc, close) {
         ScrollBody {
-            Heading("选择电脑")
+            Heading("选择电脑".loc)
             Panel {
                 m.hosts.devices.forEachIndexed { index, device ->
                     if (index > 0) DividerLine(16)
@@ -199,18 +217,18 @@ fun HostsSheet(m: Mobile, close: () -> Unit) {
                                 )
                             Box {
                                 IconButton(onClick = { menu = true }) {
-                                    Glyph(RI.MoreHoriz, desc = "主机选项")
+                                    Glyph(RI.MoreHoriz, desc = "主机选项".loc)
                                 }
                                 DropdownMenu(menu, { menu = false }, containerColor = paint.card) {
                                     DropdownMenuItem(
-                                        { Text("设置别名") },
+                                        { Text("设置别名".loc) },
                                         onClick = {
                                             menu = false
                                             edit = device
                                         },
                                     )
                                     DropdownMenuItem(
-                                        { Text("解除配对", color = paint.red) },
+                                        { Text("解除配对".loc, color = paint.red) },
                                         onClick = {
                                             menu = false
                                             remove = device
@@ -224,18 +242,18 @@ fun HostsSheet(m: Mobile, close: () -> Unit) {
                     }
                 }
             }
-            Foot("轻点主机切换，也可在首页标题左右轻扫。每台电脑单独配对和授权。")
-            Heading("添加主机")
+            Foot("轻点主机切换，也可在首页标题左右轻扫。每台电脑单独配对和授权。".loc)
+            Heading("添加主机".loc)
             Panel {
-                Line("扫码配对", icon = RI.QrCodeScanner) { add = "scan" }
+                Line("扫码配对".loc, icon = RI.QrCodeScanner) { add = "scan" }
                 DividerLine(16)
-                Line("链接配对", icon = RI.Link) { add = "link" }
+                Line("链接配对".loc, icon = RI.Link) { add = "link" }
                 DividerLine(16)
-                Line("手动安装网关", icon = RI.Terminal) { add = "setup" }
+                Line("手动安装网关".loc, icon = RI.Terminal) { add = "setup" }
             }
         }
         edit?.let { d ->
-            EditDialog("主机别名", d.label, "显示名称", { edit = null }, max = 48) {
+            EditDialog("主机别名".loc, d.label, "显示名称".loc, { edit = null }, max = 48) {
                 m.rename(d.id, it)
                 edit = null
             }
@@ -243,17 +261,17 @@ fun HostsSheet(m: Mobile, close: () -> Unit) {
         remove?.let { d ->
             AlertDialog(
                 onDismissRequest = { remove = null },
-                title = { Label("解除与「${d.label}」的配对？", 18, bold = true) },
+                title = { Label("解除与「%s」的配对？".loc(d.label), 18, bold = true) },
                 text = {
                     Column {
-                        Label("通知电脑会同时撤销网关权限。如果只从手机移除，仍需在电脑端手动撤销权限。", 14, paint.sub)
+                        Label("通知电脑会同时撤销网关权限。如果只从手机移除，仍需在电脑端手动撤销权限。".loc, 14, paint.sub)
                         TextButton(
                             onClick = {
                                 remove = null
                                 m.remove(d, false)
                             }
                         ) {
-                            Text("仅从手机移除", color = paint.red)
+                            Text("仅从手机移除".loc, color = paint.red)
                         }
                     }
                 },
@@ -264,10 +282,10 @@ fun HostsSheet(m: Mobile, close: () -> Unit) {
                             m.remove(d, true)
                         }
                     ) {
-                        Text("通知电脑并移除", color = paint.red)
+                        Text("通知电脑并移除".loc, color = paint.red)
                     }
                 },
-                dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } },
+                dismissButton = { TextButton(onClick = { remove = null }) { Text("取消".loc) } },
             )
         }
         if (add.isNotBlank()) Pairing(m, { add = "" }, add)

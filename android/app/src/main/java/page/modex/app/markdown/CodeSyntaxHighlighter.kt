@@ -12,6 +12,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import java.util.concurrent.atomic.AtomicBoolean
 import page.modex.app.MainActivity
+import page.modex.app.ModexCache
 
 /**
  * Per-language code header metadata (strictly zero magenta/purple/pink — uses Indigo, Blue,
@@ -91,8 +92,18 @@ object CodeSyntaxHighlighter {
 
     fun paletteFor(isDark: Boolean): SyntaxPalette = if (isDark) darkPalette else lightPalette
 
+    fun init() {
+        ensureTrimHookRegistered()
+    }
+
     private fun ensureTrimHookRegistered() {
         if (trimHookRegistered.compareAndSet(false, true)) {
+            ModexCache.registerExtraCache(
+                id = "code_syntax",
+                sizeProvider = { 0L },
+                clearMemory = { trimMemory() },
+                clearAll = { trimMemory() },
+            )
             MainActivity.registerTrimMemoryHook { trimMemory() }
         }
     }

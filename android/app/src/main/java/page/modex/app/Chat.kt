@@ -291,17 +291,16 @@ fun ChatPage(s: Session, row: Obj) {
                 }
 
                 if (count == 0 && room.sendingPreview == null) {
-                    Box(Modifier.fillMaxWidth().align(Alignment.Center)) {
-                        when {
-                            room.local ->
-                                EmptyView(
-                                    s.snapshot.projectName(row.str("project")),
-                                    "发送首条消息后在电脑创建会话。".loc,
-                                    RI.AddComment,
-                                )
-                            !t.online -> Busy()
-                            else -> EmptyView("暂无消息".loc)
-                        }
+                    when {
+                        room.local && !room.expanded ->
+                            DraftLaunchpad(s, room, modifier = Modifier.fillMaxSize())
+                        room.local -> Unit
+                        !t.online ->
+                            Box(Modifier.fillMaxWidth().align(Alignment.Center)) { Busy() }
+                        else ->
+                            Box(Modifier.fillMaxWidth().align(Alignment.Center)) {
+                                EmptyView("暂无消息".loc)
+                            }
                     }
                 }
 

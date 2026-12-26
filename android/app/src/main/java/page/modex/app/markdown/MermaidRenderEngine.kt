@@ -357,6 +357,10 @@ object MermaidRenderEngine {
 
     private val pendingRenders = ConcurrentHashMap<Long, CompletableDeferred<JsRenderResult>>()
 
+    fun init() {
+        ensureLifecycleHooksRegistered()
+    }
+
     private fun ensureLifecycleHooksRegistered() {
         if (!hooksRegistered.compareAndSet(false, true)) return
         ModexCache.registerExtraCache(

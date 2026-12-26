@@ -132,6 +132,10 @@ class Preferences(private val disk: SharedPreferences) {
         get() = bool("codexRealtimeEnabled", false)
         set(value) = set("codexRealtimeEnabled", value)
 
+    var voiceTrailingPunctuation: Boolean
+        get() = bool("voiceTrailingPunctuation", false)
+        set(value) = set("voiceTrailingPunctuation", value)
+
     var cacheRetentionDays: Int
         get() = int("cacheRetentionDays", ModexCache.DEFAULT_RETENTION_DAYS).coerceIn(1, 365)
         set(value) {
@@ -250,6 +254,10 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         val cleanThread = threadId.trim()
         val cleanDevice = deviceId?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanThread.isEmpty() || pairing) return
+        if (!ready) {
+            pendingOpenThread = cleanDevice to cleanThread
+            return
+        }
         if (cleanDevice != null && active?.id != cleanDevice) {
             if (hosts.devices.none { it.id == cleanDevice }) return
             pendingOpenThread = cleanDevice to cleanThread
@@ -262,7 +270,9 @@ class Mobile(app: Application) : AndroidViewModel(app) {
             val matched = currentSession.snapshot.chats.firstOrNull { it.id == cleanThread }
             if (matched != null && currentSession.access.permits(matched.id)) {
                 pendingOpenThread = null
-                currentSession.open(matched)
+                if (currentSession.room?.id != matched.id) {
+                    currentSession.open(matched)
+                }
                 return
             }
         }
@@ -335,7 +345,18 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             loading = true
             try {
-                hosts = withContext(Dispatchers.IO) { vault.read() }
+                var loaded = withContext(Dispatchers.IO) { vault.read() }
+                val targetDeviceId = pendingOpenThread?.first
+                if (
+                    targetDeviceId != null &&
+                        loaded.active != targetDeviceId &&
+                        loaded.devices.any { it.id == targetDeviceId }
+                ) {
+                    val switched = loaded.copy(active = targetDeviceId)
+                    runCatching { withContext(Dispatchers.IO) { vault.replace(loaded, switched) } }
+                    loaded = switched
+                }
+                hosts = loaded
                 ready = true
                 reset()
             } catch (e: Exception) {
@@ -437,7 +458,9 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                     val matched = current.snapshot.chats.firstOrNull { it.id == pending.second }
                     if (matched != null) {
                         pendingOpenThread = null
-                        current.open(matched)
+                        if (current.room?.id != matched.id) {
+                            current.open(matched)
+                        }
                     }
                 }
             } catch (e: CancellationException) {

@@ -2,6 +2,9 @@ package page.modex.app
 
 import android.app.Application
 import android.content.res.Configuration
+import page.modex.app.markdown.CodeSyntaxHighlighter
+import page.modex.app.markdown.KaTeXRenderEngine
+import page.modex.app.markdown.MermaidRenderEngine
 
 class ModexApplication : Application() {
     override fun onCreate() {
@@ -13,6 +16,10 @@ class ModexApplication : Application() {
         L10n.setLanguagePreference(savedLang)
         L10n.init(this)
         ModexCache.init(this)
+        ModexImageCache.init()
+        KaTeXRenderEngine.init(this)
+        MermaidRenderEngine.init()
+        CodeSyntaxHighlighter.init()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

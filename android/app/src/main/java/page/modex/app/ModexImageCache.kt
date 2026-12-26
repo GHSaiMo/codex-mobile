@@ -51,6 +51,10 @@ object ModexImageCache {
 
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
 
+    fun init() {
+        ensureRegistered()
+    }
+
     private fun ensureRegistered() {
         if (registered.compareAndSet(false, true)) {
             ModexCache.registerExtraCache(
@@ -59,6 +63,7 @@ object ModexImageCache {
                 clearMemory = { clearMemory() },
                 clearAll = { clearMemory() },
             )
+            MainActivity.registerTrimMemoryHook { clearMemory() }
         }
     }
 
