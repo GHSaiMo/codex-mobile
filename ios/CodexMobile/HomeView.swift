@@ -5,6 +5,7 @@ import UIKit
 // offline/skeleton states, and quota strip.
 struct HomeView: View {
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(ModexNavTitleCollapseState.self) private var navTitleCollapse
   let device: Device
   let snapshot: Snapshot?
   let error: String?
@@ -18,6 +19,16 @@ struct HomeView: View {
   @State private var renameText = ""
   @State private var showRenameAlert = false
   @State private var pendingRenamePresentTask: Task<Void, Never>?
+  @State private var projectToRename: (id: String, name: String)?
+  @State private var renameProjectText = ""
+  @State private var showRenameProjectAlert = false
+  @State private var pendingProjectRenameTask: Task<Void, Never>?
+  @State private var sectionFilter: String?
+  @State private var showSectionManager = false
+  @State private var showQuickCreateSectionAlert = false
+  @State private var quickSectionName = ""
+  @State private var pendingMoveToNewSectionChat: Snapshot.Chat?
+  @State private var pendingQuickSectionTask: Task<Void, Never>?
   @State private var search = ""
   @State private var branches: Set<String> = []
   @State private var projectOrder = ProjectOrder()
@@ -40,7 +51,7 @@ struct HomeView: View {
   @AppStorage("home.sortOrder") private var sortOrder = "updated"
   @AppStorage("home.paceCursor") private var paceCursor = true
   @AppStorage("home.quotaWindow") private var quotaWindow = QuotaWindowPreference.auto.rawValue
-  @AppStorage("home.hostTitle") private var useHostTitle = true
+  @AppStorage("home.hostTitle") private var useHostTitle = false
   @AppStorage("home.floatingNewChat") private var floatingNewChat = false
   @AppStorage("home.defaultNewTarget") private var defaultNewTarget = "ask"
   @AppStorage("home.lastProjectID") private var lastProjectID = ""
@@ -187,7 +198,36 @@ struct HomeView: View {
     return snapshot?.projects.first { $0.id == project }?.name ?? "项目"
   }
 
+  private var resolvedHomeLargeTitle: String {
+    guard useHostTitle else { return "Modex" }
+    let name = device.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.isEmpty ? "Modex" : name
+  }
+
+  private var usesServerSections: Bool {
+    snapshot?.sections != nil
+  }
+
+  private var customSections: [Snapshot.ThreadSection] {
+    (snapshot?.sections ?? []).filter { $0.id != ChatBrowser.pinnedSectionID }
+  }
+
+  private func customSection(for chat: Snapshot.Chat) -> Snapshot.ThreadSection? {
+    guard let secID = browser.effectiveSectionID(for: chat),
+      secID != ChatBrowser.pinnedSectionID
+    else { return nil }
+    return customSections.first(where: { $0.id == secID })
+  }
+
+  private var activeSectionDisplayName: String? {
+    guard let sectionFilter else { return nil }
+    return customSections.first(where: { $0.id == sectionFilter })?.name
+  }
+
   private var searchPlaceholder: String {
+    if let secName = activeSectionDisplayName {
+      return "在分区「\(secName)」中搜索…"
+    }
     if let name = activeProjectDisplayName {
       return "在「\(name)」中搜索…"
     }
@@ -234,6 +274,12 @@ struct HomeView: View {
   }
 
   private func syncSharedCaches() {
+    browser.syncServerCapabilities(sectionsAvailable: snapshot?.sections != nil)
+    if let activeSec = sectionFilter,
+      !customSections.contains(where: { $0.id == activeSec })
+    {
+      sectionFilter = nil
+    }
     guard let snapshot else { return }
     DraftWorkspaceCache.shared.update(
       projects: snapshot.projects,
@@ -245,9 +291,25 @@ struct HomeView: View {
 
   var body: some View {
     let loaded = self.loaded
-    let matches = loaded.filter { project == nil || project == $0.project }
+    let serverSections = usesServerSections
+    let projectMatches = loaded.filter { project == nil || project == $0.project }
+    let matches = projectMatches.filter { chat in
+      guard let sectionFilter else { return true }
+      return browser.effectiveSectionID(for: chat) == sectionFilter
+    }
     let filtered = statusBar && filter != .all ? matches.filter(filter.includes) : matches
-    let items = filtered.filter { browser.isPinned($0) } + filtered.filter { !browser.isPinned($0) }
+    let pinnedChats = filtered.filter { browser.isPinned($0, serverBacked: serverSections) }
+    let unpinnedChats = filtered.filter { !browser.isPinned($0, serverBacked: serverSections) }
+    let sortedPinned: [Snapshot.Chat] =
+      serverSections
+      ? pinnedChats.sorted { lhs, rhs in
+        let lp = lhs.sectionPosition ?? Int.max
+        let rp = rhs.sectionPosition ?? Int.max
+        if lp != rp { return lp < rp }
+        return (lhs.updated ?? 0) > (rhs.updated ?? 0)
+      }
+      : pinnedChats
+    let items = sortedPinned + unpinnedChats
     let partial = nextPage != nil
     let mode =
       !query.term.isEmpty || (project != nil && grouping == .project)
@@ -284,7 +346,29 @@ struct HomeView: View {
                 allGroupIDs: allGroupIDs,
                 currentFilter: $project,
                 isHighlighted: highlightedGroupID == group.id,
+                canManageProjects: snapshot.full,
                 onMovedFolder: { movedID in pulseHighlightedGroup(movedID, reader: reader) },
+                onReorderProject: { projectId, beforeProjectId in
+                  Task {
+                    await browser.reorderProject(
+                      projectId: projectId,
+                      beforeProjectId: beforeProjectId,
+                      full: snapshot.full,
+                      device: device,
+                      refresh: reload
+                    )
+                  }
+                },
+                onRenameProject: { projectId, currentName in
+                  projectToRename = (id: projectId, name: currentName)
+                  renameProjectText = currentName
+                  pendingProjectRenameTask?.cancel()
+                  pendingProjectRenameTask = Task {
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard !Task.isCancelled, projectToRename?.id == projectId else { return }
+                    showRenameProjectAlert = true
+                  }
+                },
                 add: createInGroup(group, snapshot)
               )
               .id(group.id)
@@ -356,6 +440,9 @@ struct HomeView: View {
       .onChange(of: snapshot) { _, _ in
         syncSharedCaches()
       }
+      .onChange(of: device.id) { _, _ in
+        sectionFilter = nil
+      }
       .onChange(of: grouping) { _, _ in
         collapsed = []
         expandedOverflow = []
@@ -377,6 +464,10 @@ struct HomeView: View {
       .onDisappear {
         pendingRenamePresentTask?.cancel()
         pendingRenamePresentTask = nil
+        pendingProjectRenameTask?.cancel()
+        pendingProjectRenameTask = nil
+        pendingQuickSectionTask?.cancel()
+        pendingQuickSectionTask = nil
         highlightGroupTask?.cancel()
         highlightGroupTask = nil
         returningHighlightTask?.cancel()
@@ -386,8 +477,8 @@ struct HomeView: View {
       .safeAreaInset(edge: .bottom) {
         if snapshot?.accountChanged != true {
           let hasActiveFilter =
-            project != nil || grouping != .none || (statusBar && filter != .all)
-            || sortOrder == "created"
+            project != nil || sectionFilter != nil || grouping != .none
+            || (statusBar && filter != .all) || sortOrder == "created"
           GlassEffectContainerCompat(spacing: 10) {
             HStack(spacing: 10) {
               Menu {
@@ -405,9 +496,46 @@ struct HomeView: View {
                 if snapshot?.workspace == true {
                   Toggle("分支标签", systemImage: "arrow.triangle.branch", isOn: $branchLabels)
                 }
+                if snapshot?.full == true && usesServerSections {
+                  Divider()
+                  Menu {
+                    Button("全部分区", systemImage: sectionFilter == nil ? "checkmark" : "rectangle.stack") {
+                      sectionFilter = nil
+                    }
+                    if !customSections.isEmpty {
+                      Divider()
+                      ForEach(customSections) { sec in
+                        let count = loaded.lazy.filter {
+                          browser.effectiveSectionID(for: $0) == sec.id
+                        }.count
+                        let suffix = !partial ? "  \(count)" : (count == 0 ? "" : "  \(count)+")
+                        Button(
+                          sec.name + suffix,
+                          systemImage: sectionFilter == sec.id ? "checkmark" : "tag"
+                        ) {
+                          sectionFilter = sec.id
+                        }
+                      }
+                    }
+                    Divider()
+                    Button("管理分区…", systemImage: "rectangle.stack.badge.plus") {
+                      focused = false
+                      showSectionManager = true
+                    }
+                  } label: {
+                    Label(
+                      activeSectionDisplayName.map { "分区：\($0)" } ?? "分区",
+                      systemImage: "rectangle.stack"
+                    )
+                  }
+                }
                 Divider()
-                Button("全部对话", systemImage: project == nil ? "checkmark" : "tray.full") {
+                Button(
+                  "全部对话",
+                  systemImage: (project == nil && sectionFilter == nil) ? "checkmark" : "tray.full"
+                ) {
                   project = nil
+                  sectionFilter = nil
                   filter = .all
                 }
                 if snapshot?.full == true {
@@ -528,6 +656,13 @@ struct HomeView: View {
         .padding(.bottom, 68)
         .padding(.trailing, 16)
       }
+      .background(
+        HostNavBarBridge(
+          expectedLargeTitle: resolvedHomeLargeTitle,
+          collapseState: navTitleCollapse,
+          actionBridge: HostNavBarActionBridge.shared
+        )
+      )
     }
     .toolbar {
       if snapshot?.accountChanged != true {
@@ -678,6 +813,71 @@ struct HomeView: View {
     .sheet(isPresented: $limits) {
       QuotaSheet(
         device: device, snapshot: snapshot, online: online, store: quotas, reconnect: refresh)
+    }
+    .sheet(isPresented: $showSectionManager) {
+      SectionManagementSheet(
+        sections: snapshot?.sections ?? [],
+        counts: Dictionary(
+          grouping: loaded.compactMap { browser.effectiveSectionID(for: $0) },
+          by: { $0 }
+        ).mapValues(\.count),
+        browser: browser,
+        device: device,
+        full: snapshot?.full == true,
+        refresh: reload
+      )
+    }
+    .alert("重命名项目", isPresented: $showRenameProjectAlert) {
+      TextField("输入项目名称", text: $renameProjectText)
+      Button("取消", role: .cancel) {
+        projectToRename = nil
+      }
+      Button("保存") {
+        guard let target = projectToRename else { return }
+        let submitted = renameProjectText
+        projectToRename = nil
+        Task {
+          await browser.renameProject(
+            projectId: target.id,
+            newName: submitted,
+            full: snapshot?.full == true,
+            device: device,
+            refresh: reload
+          )
+        }
+      }
+    }
+    .alert("新建分区", isPresented: $showQuickCreateSectionAlert) {
+      TextField("输入分区名称", text: $quickSectionName)
+      Button("取消", role: .cancel) {
+        pendingMoveToNewSectionChat = nil
+      }
+      Button("创建") {
+        let name = quickSectionName
+        let targetChat = pendingMoveToNewSectionChat
+        pendingMoveToNewSectionChat = nil
+        Task {
+          let createdID = await browser.createSection(
+            name: name,
+            full: snapshot?.full == true,
+            device: device,
+            refresh: reload
+          )
+          if let createdID, !createdID.isEmpty, let targetChat {
+            await browser.moveSection(
+              chat: targetChat,
+              sectionId: createdID,
+              full: snapshot?.full == true,
+              device: device,
+              refresh: reload
+            )
+          }
+        }
+      }
+    } message: {
+      if pendingMoveToNewSectionChat != nil {
+        Text("创建后将自动把该会话移入新分区。")
+      }
     }
   }
 
@@ -910,6 +1110,67 @@ struct HomeView: View {
           .overlay(Capsule().stroke(Color.indigo.opacity(0.28), lineWidth: 0.8))
         }
 
+        if let activeSectionID = sectionFilter,
+          let activeSection = customSections.first(where: { $0.id == activeSectionID })
+        {
+          HStack(spacing: 8) {
+            Menu {
+              Button("全部分区", systemImage: "rectangle.stack") {
+                sectionFilter = nil
+              }
+              Divider()
+              ForEach(customSections) { sec in
+                Button(sec.name, systemImage: sec.id == activeSectionID ? "checkmark" : "tag") {
+                  sectionFilter = sec.id
+                }
+              }
+              if snapshot.full {
+                Divider()
+                Button("管理分区…", systemImage: "rectangle.stack.badge.plus") {
+                  showSectionManager = true
+                }
+              }
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: "tag.fill")
+                  .font(.system(size: 11, weight: .semibold))
+                  .foregroundStyle(activeSection.displayTint)
+                Text(activeSection.name)
+                  .font(.system(size: 12.5, weight: .semibold))
+                  .foregroundStyle(.primary)
+                  .lineLimit(1)
+                Image(systemName: "chevron.down")
+                  .font(.system(size: 9.5, weight: .bold))
+                  .foregroundStyle(.secondary)
+              }
+              .padding(.vertical, 2)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .tint(.primary)
+            Spacer(minLength: 4)
+            Text(partial ? "\(matches.count)+ 个会话" : "\(matches.count) 个会话")
+              .font(.system(size: 11.5, weight: .medium))
+              .foregroundStyle(.secondary)
+              .fixedSize()
+            Button {
+              sectionFilter = nil
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 2)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("退出分区筛选")
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 8)
+          .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+          .overlay(Capsule().stroke(activeSection.displayTint.opacity(0.32), lineWidth: 0.8))
+        }
+
         if groups.count > 1 {
           groupTools(groups, reader: reader)
         }
@@ -949,12 +1210,15 @@ struct HomeView: View {
         ContentUnavailableView(
           partial
             ? "已加载的对话中没有匹配项"
-            : query.term.isEmpty && filter == .all && project == nil ? "暂无对话" : "没有匹配的对话",
+            : query.term.isEmpty && filter == .all && project == nil && sectionFilter == nil
+              ? "暂无对话" : "没有匹配的对话",
           systemImage: "bubble.left.and.bubble.right",
           description: Text(partial ? "可继续加载，或更改筛选条件。" : "下拉刷新或更改筛选条件"))
       }
 
-      if snapshot.full && project == nil && query.term.isEmpty && filter == .all {
+      if snapshot.full && project == nil && sectionFilter == nil && query.term.isEmpty
+        && filter == .all
+      {
         Button {
           focused = false
           showArchive = true
@@ -976,8 +1240,11 @@ struct HomeView: View {
     let show = {
       if snapshot.permits(chat) { openChat(chat) } else { accessHint = true }
     }
-    let isPinned = browser.isPinned(chat)
+    let serverSections = snapshot.sections != nil
+    let isPinned = browser.isPinned(chat, serverBacked: serverSections)
     let isUnread = chat.unread == true
+    let currentSection = customSection(for: chat)
+    let currentSectionID = browser.effectiveSectionID(for: chat)
     return ConversationCard(
       item: chat,
       project: projectName(chat),
@@ -985,6 +1252,7 @@ struct HomeView: View {
       sortOrder: sortOrder,
       locked: !snapshot.permits(chat),
       pinned: isPinned,
+      section: currentSection,
       branch: chat.fork == true || branches.contains(BranchHints.digest(chat.id)),
       showBranch: branchLabels,
       isRecentlyReturned: highlightReturningID == chat.id,
@@ -997,7 +1265,16 @@ struct HomeView: View {
     .accessibilityAddTraits(.isButton)
     .accessibilityAction { show() }
     .accessibilityIdentifier("chat." + chat.id)
-    .modifier(ChatRowManagement(id: chat.id, browser: browser, device: device, refresh: reload))
+    .modifier(
+      ChatRowManagement(
+        id: chat.id,
+        browser: browser,
+        device: device,
+        full: snapshot.full,
+        serverBacked: serverSections,
+        refresh: reload
+      )
+    )
     .swipeActions(edge: .leading, allowsFullSwipe: false) {
       Button {
         browser.presentConfirmation(.pin(chat, isPinned: isPinned), delay: 0.12)
@@ -1032,11 +1309,66 @@ struct HomeView: View {
     .contextMenu {
       Button {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.snappy) { browser.pin(chat) }
+        if serverSections && snapshot.full {
+          Task {
+            await browser.togglePin(
+              chat, full: snapshot.full, serverBacked: true, device: device, refresh: reload)
+          }
+        } else {
+          withAnimation(.snappy) { browser.pin(chat) }
+        }
       } label: {
         Label(isPinned ? "取消置顶" : "置顶", systemImage: isPinned ? "pin.slash" : "pin")
       }
       if snapshot.full && !browser.busy {
+        if serverSections {
+          Menu {
+            ForEach(customSections) { sec in
+              let isHere = currentSectionID == sec.id
+              Button {
+                guard !isHere else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task {
+                  await browser.moveSection(
+                    chat: chat, sectionId: sec.id, full: snapshot.full, device: device,
+                    refresh: reload)
+                }
+              } label: {
+                Label(sec.name, systemImage: isHere ? "checkmark" : "tag")
+              }
+            }
+            if let currentSectionID, !currentSectionID.isEmpty,
+              currentSectionID != ChatBrowser.pinnedSectionID
+            {
+              Divider()
+              Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task {
+                  await browser.moveSection(
+                    chat: chat, sectionId: "", full: snapshot.full, device: device,
+                    refresh: reload)
+                }
+              } label: {
+                Label("移出当前分区", systemImage: "xmark.circle")
+              }
+            }
+            Divider()
+            Button {
+              quickSectionName = ""
+              pendingMoveToNewSectionChat = chat
+              pendingQuickSectionTask?.cancel()
+              pendingQuickSectionTask = Task {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+                showQuickCreateSectionAlert = true
+              }
+            } label: {
+              Label("新建分区…", systemImage: "plus")
+            }
+          } label: {
+            Label("移至分区", systemImage: "rectangle.stack")
+          }
+        }
         Button {
           chatToRename = chat
           renameText = chat.title
@@ -1272,6 +1604,7 @@ struct ConversationCard: View {
   var sortOrder: String = "updated"
   let locked: Bool
   let pinned: Bool
+  var section: Snapshot.ThreadSection? = nil
   let branch: Bool
   let showBranch: Bool
   var isRecentlyReturned: Bool = false
@@ -1369,6 +1702,10 @@ struct ConversationCard: View {
             }
           }
 
+          if let section {
+            sectionBadge(section)
+          }
+
           Spacer(minLength: 6)
 
           if let queued = item.queuedCount, queued > 0 {
@@ -1446,6 +1783,22 @@ struct ConversationCard: View {
     .padding(.horizontal, 5)
     .padding(.vertical, 1.5)
     .background(Color.primary.opacity(0.06), in: Capsule())
+    .layoutPriority(0.5)
+  }
+
+  private func sectionBadge(_ section: Snapshot.ThreadSection) -> some View {
+    HStack(spacing: 2.5) {
+      Image(systemName: "tag.fill")
+        .font(.system(size: 8.5, weight: .semibold))
+      Text(section.name)
+        .font(.system(size: 10.5, weight: .medium))
+        .lineLimit(1)
+        .truncationMode(.tail)
+    }
+    .foregroundStyle(section.displayTint)
+    .padding(.horizontal, 5.5)
+    .padding(.vertical, 1.5)
+    .background(section.displayTint.opacity(0.12), in: Capsule())
     .layoutPriority(0.5)
   }
 

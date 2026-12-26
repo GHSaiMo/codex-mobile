@@ -111,6 +111,7 @@ final class HostSummaryCache: ObservableObject {
 
 struct HostTitle: View {
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(ModexNavTitleCollapseState.self) private var collapse
   let hosts: PairedHosts
   let title: String
   let state: HostPickerState
@@ -119,41 +120,63 @@ struct HostTitle: View {
   @State private var pressed = false
   @State private var frame = CGRect.zero
 
+  private var isMultiHost: Bool {
+    hosts.devices.count > 1
+  }
+
   private var hasPendingAction: Bool {
-    summaryCache.hasPendingActionOnInactiveHost(in: hosts)
+    isMultiHost && summaryCache.hasPendingActionOnInactiveHost(in: hosts)
   }
 
   var body: some View {
+    let isCollapsed = collapse.isCollapsed
+    let multiHost = isMultiHost
     HStack(spacing: 4) {
       Text(title)
-        .font(.system(size: 16.5, weight: .semibold))
+        .font(.system(size: multiHost ? 16.5 : 17, weight: .semibold))
+        .foregroundStyle(.primary)
         .lineLimit(1)
         .truncationMode(.tail)
-      Image(systemName: "chevron.down")
-        .font(.system(size: 10.5, weight: .bold))
-        .foregroundStyle(.secondary)
-        .fixedSize()
-        .rotationEffect(.degrees(state.isPresented ? 180 : 0))
-        .animation(.spring(response: 0.25, dampingFraction: 0.82), value: state.isPresented)
-      if hasPendingAction {
-        Circle()
-          .fill(Color.orange)
-          .frame(width: 5.5, height: 5.5)
+      if multiHost {
+        Image(systemName: "chevron.down")
+          .font(.system(size: 10.5, weight: .bold))
+          .foregroundStyle(.secondary)
           .fixedSize()
-          .transition(.scale.combined(with: .opacity))
-          .accessibilityLabel("其他主机有待处理请求")
+          .rotationEffect(.degrees(state.isPresented ? 180 : 0))
+          .animation(.spring(response: 0.25, dampingFraction: 0.82), value: state.isPresented)
+        if hasPendingAction {
+          Circle()
+            .fill(Color.orange)
+            .frame(width: 5.5, height: 5.5)
+            .fixedSize()
+            .transition(.scale.combined(with: .opacity))
+            .accessibilityLabel("其他主机有待处理请求")
+        }
       }
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 8)
     .frame(minWidth: 108, maxWidth: 196, minHeight: 36)
-    .opacity(pressed ? 0.55 : 1)
+    .contentShape(Rectangle())
+    .opacity(isCollapsed ? ((multiHost && pressed) ? 0.55 : 1) : 0)
+    .offset(y: isCollapsed ? 0 : 4)
+    .animation(.easeOut(duration: 0.16), value: isCollapsed)
     .animation(.easeOut(duration: 0.10), value: pressed)
     .animation(.snappy(duration: 0.22), value: hasPendingAction)
     .onGeometryChange(for: CGRect.self) {
       $0.frame(in: .global)
     } action: {
       frame = $0
+    }
+    .onAppear {
+      HostNavBarActionBridge.shared.bind(hosts: hosts, state: state, actions: actions)
+    }
+    .onChange(of: hosts) { _, nextHosts in
+      HostNavBarActionBridge.shared.bind(hosts: nextHosts, state: state, actions: actions)
+      if nextHosts.devices.count <= 1 && (pressed || collapse.isPressed) {
+        pressed = false
+        collapse.isPressed = false
+      }
     }
     .task(id: scenePhase == .active ? "\(hosts.activeID ?? "")|\(hosts.devices.count)" : nil) {
       guard scenePhase == .active, hosts.devices.count > 1 else { return }
@@ -164,9 +187,17 @@ struct HostTitle: View {
     }
     .overlay {
       HostTitleGestures(
-        isEnabled: true,
-        onPressChanged: { pressed = $0 },
-        onTap: { anchor, size in state.openInteractive(anchorRect: anchor, containerSize: size) },
+        isEnabled: isCollapsed,
+        onPressChanged: { isDown in
+          let effective = isDown && multiHost
+          if pressed != effective { pressed = effective }
+          if collapse.isPressed != effective { collapse.isPressed = effective }
+        },
+        canTap: { multiHost },
+        onTap: { anchor, size in
+          guard multiHost else { return }
+          state.openInteractive(anchorRect: anchor, containerSize: size)
+        },
         canBeginLongPress: { !state.isPresented },
         onLongPressBegan: { anchor, size in
           state.containerSize = size
@@ -178,16 +209,34 @@ struct HostTitle: View {
             profiles: hosts.devices, onSelectProfile: actions.select, onAddGateway: actions.add)
         },
         onLongPressCancelled: { state.dismiss() },
-        canHorizontalSwipe: { !state.isPresented },
-        onHorizontalSwipe: move)
+        canHorizontalSwipe: { multiHost && !state.isPresented },
+        onHorizontalSwipe: { step in
+          guard multiHost else { return }
+          UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+          move(step)
+        })
     }
+    .allowsHitTesting(isCollapsed)
     .accessibilityElement(children: .ignore)
-    .accessibilityAddTraits(.isButton)
-    .accessibilityLabel(hasPendingAction ? "当前主机 \(title)，其他主机有待处理" : "当前主机 \(title)")
+    .accessibilityAddTraits(multiHost ? .isButton : .isHeader)
+    .accessibilityHidden(!isCollapsed)
+    .accessibilityLabel(
+      multiHost
+        ? (hasPendingAction ? "当前主机 \(title)，其他主机有待处理" : "当前主机 \(title)")
+        : title
+    )
     .accessibilityIdentifier("home.hosts")
-    .accessibilityHint("轻点展开主机列表，左右轻扫或长按下滑切换")
-    .accessibilityAction { state.openInteractive(anchorRect: frame) }
-    .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
+    .accessibilityHint(multiHost ? "轻点展开主机列表，左右轻扫或长按下滑切换" : "长按可添加主机")
+    .accessibilityAction {
+      if multiHost {
+        state.openInteractive(anchorRect: frame)
+      }
+    }
+    .accessibilityAdjustableAction { direction in
+      if multiHost {
+        move(direction == .increment ? 1 : -1)
+      }
+    }
   }
 
   private func move(_ step: Int) {

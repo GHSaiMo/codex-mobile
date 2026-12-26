@@ -252,6 +252,8 @@ enum ChatRowConfirmation: Equatable {
 
 @MainActor
 final class ChatBrowser: ObservableObject {
+  static let pinnedSectionID = "01984de2-8f74-7c91-a3b2-5c5e937cf318"
+
   struct Page: Decodable {
     let chats: [Snapshot.Chat]
     let cursor: String
@@ -265,12 +267,35 @@ final class ChatBrowser: ObservableObject {
   @Published var confirmation: ChatRowConfirmation?
   private(set) var archived = false
   @Published private var pins: Set<String> = []
+  @Published private var optimisticPins: [String: Bool] = [:]
+  @Published private var optimisticSections: [String: String] = [:]
+  private var serverSectionsEnabled = false
   private var generation = 0
   private var query: ChatQuery?
   private var key: String = ""
   private var pendingConfirmTask: Task<Void, Never>?
 
-  func isPinned(_ chat: Snapshot.Chat) -> Bool { pins.contains(fingerprint(chat.id)) }
+  func syncServerCapabilities(sectionsAvailable: Bool) {
+    serverSectionsEnabled = sectionsAvailable
+  }
+
+  func isPinned(_ chat: Snapshot.Chat, serverBacked: Bool? = nil) -> Bool {
+    if serverBacked ?? serverSectionsEnabled {
+      if let override = optimisticPins[chat.id] {
+        return override
+      }
+      return chat.pinned == true || chat.sectionId == Self.pinnedSectionID
+    }
+    return pins.contains(fingerprint(chat.id))
+  }
+
+  func effectiveSectionID(for chat: Snapshot.Chat) -> String? {
+    if let override = optimisticSections[chat.id] {
+      return override.isEmpty ? nil : override
+    }
+    return chat.sectionId
+  }
+
   func fingerprint(_ value: String) -> String {
     Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
   }
@@ -283,6 +308,260 @@ final class ChatBrowser: ObservableObject {
     let id = fingerprint(chat.id)
     if pins.remove(id) != nil {
       UserDefaults.standard.set(Array(pins), forKey: key)
+    }
+    optimisticPins.removeValue(forKey: chat.id)
+    optimisticSections.removeValue(forKey: chat.id)
+  }
+
+  func togglePin(
+    _ chat: Snapshot.Chat,
+    full: Bool,
+    serverBacked: Bool,
+    device: Device,
+    refresh: () async -> Void
+  ) async {
+    guard serverBacked && full else {
+      withAnimation(.snappy) { pin(chat) }
+      return
+    }
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+
+    let currentlyPinned = isPinned(chat, serverBacked: true)
+    let nextPinned = !currentlyPinned
+    let previousOptimisticPin = optimisticPins[chat.id]
+    let previousOptimisticSection = optimisticSections[chat.id]
+    let pageSnapshot: [(Int, Bool?, String?)] = pages.enumerated().compactMap { idx, row in
+      row.id == chat.id ? (idx, row.pinned, row.sectionId) : nil
+    }
+
+    withAnimation(.snappy) {
+      optimisticPins[chat.id] = nextPinned
+      optimisticSections[chat.id] = nextPinned ? Self.pinnedSectionID : ""
+      for (idx, _, _) in pageSnapshot where pages.indices.contains(idx) && pages[idx].id == chat.id {
+        pages[idx].pinned = nextPinned
+        pages[idx].sectionId = nextPinned ? Self.pinnedSectionID : nil
+      }
+    }
+
+    do {
+      let kind = nextPinned ? "pinThread" : "unpinThread"
+      let r = try await API.mutate(device, Mutation(kind: kind, thread: chat.id))
+      guard r.thread.isEmpty || r.thread == chat.id else { throw LinkFailure.unknown }
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      await refresh()
+      optimisticPins.removeValue(forKey: chat.id)
+      optimisticSections.removeValue(forKey: chat.id)
+      if let query, !query.term.isEmpty || query.sortOrder == "created" {
+        await begin(query, device)
+      }
+    } catch {
+      withAnimation(.snappy) {
+        if let previousOptimisticPin {
+          optimisticPins[chat.id] = previousOptimisticPin
+        } else {
+          optimisticPins.removeValue(forKey: chat.id)
+        }
+        if let previousOptimisticSection {
+          optimisticSections[chat.id] = previousOptimisticSection
+        } else {
+          optimisticSections.removeValue(forKey: chat.id)
+        }
+        for (idx, oldPin, oldSec) in pageSnapshot
+        where pages.indices.contains(idx) && pages[idx].id == chat.id {
+          pages[idx].pinned = oldPin
+          pages[idx].sectionId = oldSec
+        }
+      }
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      self.error = error.localizedDescription
+    }
+  }
+
+  func moveSection(
+    chat: Snapshot.Chat,
+    sectionId: String,
+    beforeThreadId: String = "",
+    full: Bool,
+    device: Device,
+    refresh: () async -> Void
+  ) async {
+    guard !busy, full else { return }
+    busy = true
+    defer { busy = false }
+
+    let nextPinned = sectionId == Self.pinnedSectionID
+    let previousOptimisticPin = optimisticPins[chat.id]
+    let previousOptimisticSection = optimisticSections[chat.id]
+    let pageSnapshot: [(Int, Bool?, String?)] = pages.enumerated().compactMap { idx, row in
+      row.id == chat.id ? (idx, row.pinned, row.sectionId) : nil
+    }
+
+    withAnimation(.snappy) {
+      optimisticPins[chat.id] = nextPinned
+      optimisticSections[chat.id] = sectionId
+      for (idx, _, _) in pageSnapshot where pages.indices.contains(idx) && pages[idx].id == chat.id {
+        pages[idx].pinned = nextPinned
+        pages[idx].sectionId = sectionId.isEmpty ? nil : sectionId
+      }
+    }
+
+    do {
+      let r = try await API.mutate(
+        device,
+        Mutation(
+          kind: "moveSection",
+          thread: chat.id,
+          turn: sectionId.isEmpty ? "" : beforeThreadId,
+          entry: sectionId
+        )
+      )
+      guard r.thread.isEmpty || r.thread == chat.id else { throw LinkFailure.unknown }
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      await refresh()
+      optimisticPins.removeValue(forKey: chat.id)
+      optimisticSections.removeValue(forKey: chat.id)
+      if let query, !query.term.isEmpty || query.sortOrder == "created" {
+        await begin(query, device)
+      }
+    } catch {
+      withAnimation(.snappy) {
+        if let previousOptimisticPin {
+          optimisticPins[chat.id] = previousOptimisticPin
+        } else {
+          optimisticPins.removeValue(forKey: chat.id)
+        }
+        if let previousOptimisticSection {
+          optimisticSections[chat.id] = previousOptimisticSection
+        } else {
+          optimisticSections.removeValue(forKey: chat.id)
+        }
+        for (idx, oldPin, oldSec) in pageSnapshot
+        where pages.indices.contains(idx) && pages[idx].id == chat.id {
+          pages[idx].pinned = oldPin
+          pages[idx].sectionId = oldSec
+        }
+      }
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      self.error = error.localizedDescription
+    }
+  }
+
+  @discardableResult
+  func createSection(
+    name: String,
+    full: Bool,
+    device: Device,
+    refresh: () async -> Void
+  ) async -> String? {
+    let trimmed = name
+      .replacingOccurrences(of: "\r", with: " ")
+      .replacingOccurrences(of: "\n", with: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !busy, full, !trimmed.isEmpty else { return nil }
+    busy = true
+    defer { busy = false }
+    do {
+      let r = try await API.mutate(device, Mutation(kind: "createSection", text: trimmed))
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      await refresh()
+      return r.outcome
+    } catch {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      self.error = error.localizedDescription
+      return nil
+    }
+  }
+
+  func updateSection(
+    sectionId: String,
+    name: String,
+    full: Bool,
+    device: Device,
+    refresh: () async -> Void
+  ) async {
+    let trimmed = name
+      .replacingOccurrences(of: "\r", with: " ")
+      .replacingOccurrences(of: "\n", with: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !busy, full, !sectionId.isEmpty, sectionId != Self.pinnedSectionID, !trimmed.isEmpty
+    else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      _ = try await API.mutate(
+        device, Mutation(kind: "updateSection", text: trimmed, entry: sectionId))
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      await refresh()
+    } catch {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      self.error = error.localizedDescription
+    }
+  }
+
+  func deleteSection(
+    sectionId: String,
+    full: Bool,
+    device: Device,
+    refresh: () async -> Void
+  ) async {
+    guard !busy, full, !sectionId.isEmpty, sectionId != Self.pinnedSectionID else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      _ = try await API.mutate(device, Mutation(kind: "deleteSection", entry: sectionId))
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      await refresh()
+    } catch {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      self.error = error.localizedDescription
+    }
+  }
+
+  func reorderProject(
+    projectId: String,
+    beforeProjectId: String,
+    full: Bool,
+    device: Device,
+    refresh: () async -> Void
+  ) async {
+    guard full, !projectId.isEmpty else { return }
+    do {
+      _ = try await API.mutate(
+        device,
+        Mutation(kind: "reorderProject", project: projectId, entry: beforeProjectId)
+      )
+      await refresh()
+    } catch LinkFailure.rejected {
+      // Older gateway without project/move: local ProjectOrder already applied cleanly.
+    } catch {
+      // Keep local order intact; next snapshot reconciles server state.
+    }
+  }
+
+  func renameProject(
+    projectId: String,
+    newName: String,
+    full: Bool,
+    device: Device,
+    refresh: () async -> Void
+  ) async {
+    let trimmed = newName
+      .replacingOccurrences(of: "\r", with: " ")
+      .replacingOccurrences(of: "\n", with: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !busy, full, !projectId.isEmpty, !trimmed.isEmpty else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      _ = try await API.mutate(
+        device, Mutation(kind: "renameProject", text: trimmed, project: projectId))
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      await refresh()
+    } catch {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      self.error = error.localizedDescription
     }
   }
   func presentConfirmation(_ next: ChatRowConfirmation, delay: TimeInterval = 0) {
@@ -318,7 +597,12 @@ final class ChatBrowser: ObservableObject {
     generation += 1
     query = q
     archived = q.archived
-    key = "pinned-" + fingerprint(device.id)
+    let nextKey = "pinned-" + fingerprint(device.id)
+    if key != nextKey {
+      optimisticPins.removeAll()
+      optimisticSections.removeAll()
+    }
+    key = nextKey
     pins = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
     pages = []
     cursor = nil
@@ -443,6 +727,8 @@ struct ChatRowManagement: ViewModifier {
   let id: String
   @ObservedObject var browser: ChatBrowser
   let device: Device
+  var full: Bool = false
+  var serverBacked: Bool = false
   let refresh: () async -> Void
 
   private var activeConfirmation: ChatRowConfirmation? {
@@ -467,7 +753,14 @@ struct ChatRowManagement: ViewModifier {
           Button(isPinned ? "取消置顶" : "置顶会话") {
             browser.dismissConfirmation(for: id)
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            withAnimation(.snappy) { browser.pin(chat) }
+            if serverBacked && full {
+              Task {
+                await browser.togglePin(
+                  chat, full: full, serverBacked: true, device: device, refresh: refresh)
+              }
+            } else {
+              withAnimation(.snappy) { browser.pin(chat) }
+            }
           }
         case .archive(let chat, let isArchived):
           Button(isArchived ? "取消归档" : "归档会话") {
@@ -579,6 +872,178 @@ struct MoveChatToProjectSheet: View {
         ToolbarItem(placement: .cancellationAction) {
           Button("取消") { dismiss() }
         }
+      }
+    }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
+    .modexPage()
+  }
+}
+
+struct SectionManagementSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  let sections: [Snapshot.ThreadSection]
+  let counts: [String: Int]
+  @ObservedObject var browser: ChatBrowser
+  let device: Device
+  let full: Bool
+  let refresh: () async -> Void
+
+  @State private var showCreateAlert = false
+  @State private var newSectionName = ""
+  @State private var renamingSection: Snapshot.ThreadSection?
+  @State private var renameDraft = ""
+  @State private var showRenameAlert = false
+  @State private var deletingSection: Snapshot.ThreadSection?
+
+  private var customSections: [Snapshot.ThreadSection] {
+    sections.filter { $0.id != ChatBrowser.pinnedSectionID }
+  }
+
+  var body: some View {
+    NavigationStack {
+      List {
+        Section {
+          if customSections.isEmpty {
+            VStack(spacing: 8) {
+              Image(systemName: "rectangle.stack")
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(.secondary)
+              Text("暂无自定义分区")
+                .font(.subheadline.weight(.medium))
+              Text("在 Codex 桌面端或此处创建分区后，可将对话归类并双向同步。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+          } else {
+            ForEach(customSections) { sec in
+              HStack(spacing: 10) {
+                Image(systemName: "tag.fill")
+                  .font(.system(size: 13, weight: .semibold))
+                  .foregroundStyle(sec.displayTint)
+                  .frame(width: 24)
+                Text(sec.name)
+                  .font(.system(size: 15, weight: .medium))
+                  .foregroundStyle(.primary)
+                  .lineLimit(1)
+                Spacer(minLength: 6)
+                let count = counts[sec.id, default: 0]
+                if count > 0 {
+                  Text("\(count)")
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                }
+                Menu {
+                  Button("重命名分区", systemImage: "pencil") {
+                    renamingSection = sec
+                    renameDraft = sec.name
+                    showRenameAlert = true
+                  }
+                  Button("删除分区", systemImage: "trash", role: .destructive) {
+                    deletingSection = sec
+                  }
+                } label: {
+                  Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+                }
+                .disabled(browser.busy)
+              }
+              .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(role: .destructive) {
+                  deletingSection = sec
+                } label: {
+                  Label("删除", systemImage: "trash")
+                }
+                Button {
+                  renamingSection = sec
+                  renameDraft = sec.name
+                  showRenameAlert = true
+                } label: {
+                  Label("重命名", systemImage: "pencil")
+                }
+                .tint(.indigo)
+              }
+            }
+          }
+        } header: {
+          Text("自定义分区（与 Codex 桌面端同步）")
+        } footer: {
+          Text("内置「置顶」分区不可删除；删除自定义分区不会删除其中的会话。")
+        }
+
+        Section {
+          Button {
+            newSectionName = ""
+            showCreateAlert = true
+          } label: {
+            Label("新建分区", systemImage: "plus.circle.fill")
+              .font(.system(size: 15, weight: .medium))
+              .foregroundStyle(.indigo)
+          }
+          .disabled(browser.busy || !full)
+        }
+      }
+      .listStyle(.insetGrouped)
+      .navigationTitle("管理分区")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("完成") { dismiss() }
+            .fontWeight(.semibold)
+        }
+      }
+      .alert("新建分区", isPresented: $showCreateAlert) {
+        TextField("输入分区名称", text: $newSectionName)
+        Button("取消", role: .cancel) {}
+        Button("创建") {
+          let name = newSectionName
+          Task {
+            _ = await browser.createSection(
+              name: name, full: full, device: device, refresh: refresh)
+          }
+        }
+      }
+      .alert("重命名分区", isPresented: $showRenameAlert) {
+        TextField("输入新名称", text: $renameDraft)
+        Button("取消", role: .cancel) { renamingSection = nil }
+        Button("保存") {
+          guard let target = renamingSection else { return }
+          let name = renameDraft
+          renamingSection = nil
+          Task {
+            await browser.updateSection(
+              sectionId: target.id, name: name, full: full, device: device, refresh: refresh)
+          }
+        }
+      }
+      .confirmationDialog(
+        "确定删除分区「\(deletingSection?.name ?? "")」吗？",
+        isPresented: Binding(
+          get: { deletingSection != nil },
+          set: { if !$0 { deletingSection = nil } }
+        ),
+        titleVisibility: .visible,
+        presenting: deletingSection
+      ) { sec in
+        Button("删除分区", role: .destructive) {
+          deletingSection = nil
+          Task {
+            await browser.deleteSection(
+              sectionId: sec.id, full: full, device: device, refresh: refresh)
+          }
+        }
+        Button("取消", role: .cancel) { deletingSection = nil }
+      } message: { _ in
+        Text("分区内的会话不会被删除，只会变为未分区状态。")
       }
     }
     .presentationDetents([.medium, .large])

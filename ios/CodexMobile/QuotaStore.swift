@@ -39,6 +39,50 @@ struct Quotas: Decodable {
     let spendLimited: Bool?
     var id: Int { number }
   }
+  struct ResetCredit: Decodable, Identifiable, Equatable {
+    let index: Int
+    let expiresAt: Int?
+    let resetType: String?
+    var id: Int { index }
+
+    var expireDate: Date? {
+      guard let expiresAt, expiresAt > 0 else { return nil }
+      let seconds = expiresAt > 10_000_000_000 ? Double(expiresAt) / 1000.0 : Double(expiresAt)
+      return Date(timeIntervalSince1970: seconds)
+    }
+
+    func isExpiringSoon(at now: Date = Date()) -> Bool {
+      guard let expireDate else { return false }
+      let delta = expireDate.timeIntervalSince(now)
+      return delta > 0 && delta <= 7 * 86400
+    }
+
+    private static let expireDateFormatter: DateFormatter = {
+      let df = DateFormatter()
+      df.locale = Locale(identifier: "en_US_POSIX")
+      df.dateFormat = "MM/dd"
+      return df
+    }()
+
+    func formattedExpireLabel(at now: Date = Date()) -> String? {
+      guard let expireDate else { return nil }
+      let delta = expireDate.timeIntervalSince(now)
+      if delta <= 0 { return "即将过期" }
+      let days = Int(ceil(delta / 86400.0))
+      if days <= 1 { return "24小时内过期" }
+      if days <= 7 { return "\(days)天后过期" }
+      let formatter = Self.expireDateFormatter
+      formatter.timeZone = .current
+      return "\(formatter.string(from: expireDate)) 过期"
+    }
+
+    var resolvedTitle: String {
+      switch resetType {
+      case "codexRateLimits": return "Codex 额度重置券"
+      default: return "额度重置券"
+      }
+    }
+  }
   struct Limit: Decodable {
     struct PaceInfo {
       let expectedRemainingPercent: Double
@@ -98,9 +142,26 @@ struct Quotas: Decodable {
   let primary, secondary: Limit?
   let plan: String?
   let resets, updated: Int?
+  let resetCredits: [ResetCredit]?
   let additional: [Pool]?
   let partial, spendLimited, ordinaryAllowed: Bool?
   var firstWindow: Limit? { primary ?? secondary }
+  var earliestExpiringResetCredit: ResetCredit? {
+    guard let credits = resetCredits, !credits.isEmpty else { return nil }
+    return credits.min { lhs, rhs in
+      switch (lhs.expiresAt, rhs.expiresAt) {
+      case (let a?, let b?): return a < b
+      case (_?, nil): return true
+      case (nil, _?): return false
+      case (nil, nil): return lhs.index < rhs.index
+      }
+    }
+  }
+  var hasQuotaToSpare: Bool {
+    let windows = [primary, secondary].compactMap { $0 }
+    guard !windows.isEmpty else { return false }
+    return windows.allSatisfy { $0.remaining >= 20 }
+  }
   func window(for preferenceRaw: String) -> Limit? {
     let preference = QuotaWindowPreference(rawValue: preferenceRaw) ?? .auto
     let available = [primary, secondary].compactMap { $0 }
@@ -130,19 +191,47 @@ struct Quotas: Decodable {
   }
 }
 
+struct NativeSessionAccount: Decodable, Identifiable, Equatable {
+  let number: Int
+  let label: String?
+  let workspace: String?
+  let kind: String?
+  let current: Bool
+  let switchHandle: String?
+
+  var id: String {
+    "native-\(number)-\(label ?? "")-\(workspace ?? "")"
+  }
+
+  var displayKindLabel: String? {
+    switch kind {
+    case "personal": return "个人"
+    case "workspace": return "工作区"
+    default: return nil
+    }
+  }
+}
+
+struct NativeSessionsReport: Decodable, Equatable {
+  let supported: Bool
+  let sessions: [NativeSessionAccount]
+}
+
 struct CockpitReport: Decodable {
   struct Account: Decodable, Identifiable {
     let number: Int
     let label: String?
     let status: String
+    let switchHandle: String?
     let quotas: Quotas
     var id: Int { number }
-    enum CodingKeys: String, CodingKey { case number, label, status }
+    enum CodingKeys: String, CodingKey { case number, label, status, switchHandle }
     init(from decoder: Decoder) throws {
       let values = try decoder.container(keyedBy: CodingKeys.self)
       number = try values.decode(Int.self, forKey: .number)
       label = try values.decodeIfPresent(String.self, forKey: .label)
       status = try values.decode(String.self, forKey: .status)
+      switchHandle = try values.decodeIfPresent(String.self, forKey: .switchHandle)
       quotas = try Quotas(from: decoder)
     }
   }
@@ -150,6 +239,7 @@ struct CockpitReport: Decodable {
   let currentLabel: String?
   let backups: [Account]
   let partial: Bool?
+  let refreshAfter: Int?
 }
 
 @MainActor
@@ -158,14 +248,49 @@ final class QuotaStore: ObservableObject {
   @Published private(set) var refreshed: Date?
   @Published private(set) var loading = false
   @Published private(set) var error: String?
+
+  @Published private(set) var sessionsReport: NativeSessionsReport?
+  @Published private(set) var sessionsLoading = false
+
+  @Published private(set) var cockpit: CockpitReport?
+  @Published private(set) var cockpitLoading = false
+  @Published private(set) var cockpitRefreshingLive = false
+  @Published private(set) var cockpitFailed = false
+
   private var version = 0
+  private var sessionsVersion = 0
+  private var cockpitVersion = 0
+
   func clear() {
     version += 1
+    sessionsVersion += 1
+    cockpitVersion += 1
     current = nil
     refreshed = nil
     error = nil
     loading = false
+    sessionsReport = nil
+    sessionsLoading = false
+    cockpit = nil
+    cockpitLoading = false
+    cockpitRefreshingLive = false
+    cockpitFailed = false
   }
+
+  func clearCockpit() {
+    cockpitVersion += 1
+    cockpit = nil
+    cockpitLoading = false
+    cockpitRefreshingLive = false
+    cockpitFailed = false
+  }
+
+  func clearSessions() {
+    sessionsVersion += 1
+    sessionsReport = nil
+    sessionsLoading = false
+  }
+
   func refresh(_ device: Device) async {
     guard !loading else { return }
     version += 1
@@ -184,6 +309,93 @@ final class QuotaStore: ObservableObject {
       refreshed = nil
       self.error = "暂时无法读取当前配额，请检查电脑上的 Codex 登录状态。"
     }
+  }
+
+  func loadSessions(_ device: Device) async {
+    guard !sessionsLoading else { return }
+    sessionsVersion += 1
+    let ticket = sessionsVersion
+    sessionsLoading = true
+    defer { if ticket == sessionsVersion { sessionsLoading = false } }
+    do {
+      let report = try await API.fetch(
+        NativeSessionsReport.self, device, "library?kind=sessions")
+      guard sessionsVersion == ticket, !Task.isCancelled else { return }
+      sessionsReport = report
+    } catch {
+      guard sessionsVersion == ticket, !Task.isCancelled else { return }
+      // Gracefully degrade on older gateways or when native session switching is unavailable.
+      sessionsReport = NativeSessionsReport(supported: false, sessions: [])
+    }
+  }
+
+  @discardableResult
+  func loadCockpit(_ device: Device, liveRefresh: Bool = false) async -> CockpitReport? {
+    guard !cockpitLoading else { return cockpit }
+    cockpitVersion += 1
+    let ticket = cockpitVersion
+    cockpitLoading = true
+    cockpitRefreshingLive = liveRefresh
+    defer {
+      if ticket == cockpitVersion {
+        cockpitLoading = false
+        cockpitRefreshingLive = false
+      }
+    }
+    do {
+      let response: CockpitReport
+      if liveRefresh {
+        let (data, _) = try await API.call(
+          device,
+          path: "library?kind=cockpit&refresh=1",
+          timeout: 35,
+          grantVersion: device.grantVersion
+        )
+        response = try JSONDecoder().decode(CockpitReport.self, from: data)
+      } else {
+        response = try await API.fetch(CockpitReport.self, device, "library?kind=cockpit")
+      }
+      guard cockpitVersion == ticket, !Task.isCancelled else { return nil }
+      cockpit = response
+      cockpitFailed = false
+      return response
+    } catch {
+      guard cockpitVersion == ticket, !Task.isCancelled else { return nil }
+      if !liveRefresh {
+        cockpit = nil
+        cockpitFailed = true
+      }
+      return nil
+    }
+  }
+
+  func consumeResetCredit(_ device: Device) async throws -> String {
+    let receipt = try await API.mutate(device, Mutation(kind: "consumeResetCredit"))
+    await refresh(device)
+    return receipt.outcome ?? "reset"
+  }
+
+  func switchAccount(
+    _ device: Device, handle: String, isCockpit: Bool
+  ) async throws -> Receipt {
+    let mutation = Mutation(kind: "switchAccount", entry: handle)
+    if isCockpit {
+      // Cockpit CLI switch restarts Codex Desktop (up to 20s CLI + 15s reconnect poll).
+      let body = try JSONEncoder().encode(mutation)
+      let (data, _) = try await API.call(
+        device,
+        path: "action",
+        method: "POST",
+        body: body,
+        timeout: 45,
+        grantVersion: device.grantVersion
+      )
+      guard let receipt = try? JSONDecoder().decode(Receipt.self, from: data) else {
+        throw LinkFailure.unknown
+      }
+      return receipt
+    }
+    return try await API.mutate(device, mutation)
   }
 }
 

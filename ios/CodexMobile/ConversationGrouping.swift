@@ -34,6 +34,29 @@ enum ConversationFilter: String, CaseIterable, Identifiable {
   }
 }
 
+extension Snapshot.ThreadSection {
+  /// Maps Codex section color labels onto Modex's approved accent palette
+  /// (Indigo, Blue, Teal/Cyan, Amber/Orange, Emerald/Green, Slate — never purple/pink/magenta).
+  var displayTint: Color {
+    switch color?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "blue", "sky":
+      return .blue
+    case "teal", "cyan", "mint":
+      return .teal
+    case "green", "emerald":
+      return .green
+    case "orange", "amber", "yellow":
+      return .orange
+    case "red":
+      return .red
+    case "gray", "grey", "slate":
+      return Color(red: 0.39, green: 0.45, blue: 0.55)
+    default:
+      return .indigo
+    }
+  }
+}
+
 extension Snapshot.Chat {
   var category: ConversationFilter {
     switch state {
@@ -191,7 +214,10 @@ struct ConversationGroupHeader: View {
   let allGroupIDs: [String]
   @Binding var currentFilter: String?
   let isHighlighted: Bool
+  let canManageProjects: Bool
   let onMovedFolder: ((String) -> Void)?
+  let onReorderProject: ((_ projectId: String, _ beforeProjectId: String) -> Void)?
+  let onRenameProject: ((_ projectId: String, _ currentName: String) -> Void)?
   let add: (() -> Void)?
 
   init(
@@ -203,7 +229,10 @@ struct ConversationGroupHeader: View {
     allGroupIDs: [String] = [],
     currentFilter: Binding<String?>,
     isHighlighted: Bool = false,
+    canManageProjects: Bool = false,
     onMovedFolder: ((String) -> Void)? = nil,
+    onReorderProject: ((_ projectId: String, _ beforeProjectId: String) -> Void)? = nil,
+    onRenameProject: ((_ projectId: String, _ currentName: String) -> Void)? = nil,
     add: (() -> Void)?
   ) {
     self.group = group
@@ -214,7 +243,10 @@ struct ConversationGroupHeader: View {
     self.allGroupIDs = allGroupIDs
     self._currentFilter = currentFilter
     self.isHighlighted = isHighlighted
+    self.canManageProjects = canManageProjects
     self.onMovedFolder = onMovedFolder
+    self.onReorderProject = onReorderProject
+    self.onRenameProject = onRenameProject
     self.add = add
   }
 
@@ -318,6 +350,12 @@ struct ConversationGroupHeader: View {
       Button("仅看此工作区", systemImage: "line.3.horizontal.decrease.circle") {
         currentFilter = group.project
       }
+      if canManageProjects && !group.project.isEmpty {
+        Button("重命名项目", systemImage: "pencil") {
+          onRenameProject?(group.project, group.title)
+        }
+        .accessibilityIdentifier("workspace.rename")
+      }
       Divider()
       Button(pinned ? "取消置顶工作区" : "置顶工作区", systemImage: pinned ? "pin.slash" : "pin") {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -327,11 +365,27 @@ struct ConversationGroupHeader: View {
         if order.canMove(group.project, by: offset, in: visible) {
           Button(offset < 0 ? "上移工作区" : "下移工作区", systemImage: offset < 0 ? "arrow.up" : "arrow.down")
           {
+            let realProjects = visible.filter { !$0.isEmpty }
+            let serverBeforeProjectID: String? = {
+              guard canManageProjects, !group.project.isEmpty,
+                let realIndex = realProjects.firstIndex(of: group.project)
+              else { return nil }
+              if offset < 0 {
+                guard realIndex > 0 else { return nil }
+                return realProjects[realIndex - 1]
+              } else {
+                guard realIndex + 1 < realProjects.count else { return nil }
+                return realIndex + 2 < realProjects.count ? realProjects[realIndex + 2] : ""
+              }
+            }()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.snappy(duration: 0.26)) {
               order.move(group.project, by: offset, in: visible)
             }
             onMovedFolder?(group.id)
+            if let beforeId = serverBeforeProjectID {
+              onReorderProject?(group.project, beforeId)
+            }
           }.accessibilityIdentifier(offset < 0 ? "workspace.up" : "workspace.down")
         }
       }
