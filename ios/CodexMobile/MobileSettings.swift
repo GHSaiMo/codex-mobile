@@ -28,7 +28,7 @@ struct MobileSettings: View {
   @AppStorage("home.sortOrder") private var homeSortOrder = SettingsHomeSortOrder.updated
   @AppStorage("home.statusBar") private var homeStatusBar = false
   @AppStorage("home.branch") private var homeBranchLabels = true
-  @AppStorage("home.hostTitle") private var homeHostTitle = true
+  @AppStorage("home.hostTitle") private var homeHostTitle = false
   @AppStorage("home.projectTap") private var homeProjectTap = false
   @AppStorage("home.paceCursor") private var homePaceCursor = true
   @AppStorage("home.floatingNewChat") private var homeFloatingNewChat = false
@@ -42,10 +42,14 @@ struct MobileSettings: View {
 
   @AppStorage("composer.delivery") private var composerDelivery = MessageDelivery.immediate
   @AppStorage("composer.floating") private var composerFloating = false
+  @AppStorage("composer.glassAttachmentPopover") private var composerGlassPopover = false
   @AppStorage("composer.autofocus") private var composerAutofocus = true
   @AppStorage("composer.slash") private var composerSlash = true
   @AppStorage("chat.confirmBeforeStop") private var chatConfirmBeforeStop = false
+  @AppStorage("voice.enabled") private var voiceEnabled = false
 
+  @State private var notificationManager = ModexNotificationManager.shared
+  @State private var pushChannelsStore = ModexExternalPushChannelsStore.shared
   @State private var searchText = ""
   @State private var showUnpairAlert = false
   @State private var showClearCacheAlert = false
@@ -76,7 +80,7 @@ struct MobileSettings: View {
       && homeSortOrder == .updated
       && !homeStatusBar
       && homeBranchLabels
-      && homeHostTitle
+      && !homeHostTitle
       && !homeProjectTap
       && homePaceCursor
       && !homeFloatingNewChat
@@ -98,9 +102,11 @@ struct MobileSettings: View {
     let isDefault =
       composerDelivery == .immediate
       && !composerFloating
+      && !composerGlassPopover
       && composerAutofocus
       && composerSlash
       && !chatConfirmBeforeStop
+      && !voiceEnabled
     return isDefault ? "默认" : "自定义"
   }
 
@@ -144,6 +150,7 @@ struct MobileSettings: View {
             modelSection
             extensionsSection
           }
+          notificationsSection
           appearanceSection
           gesturesSection
           storageSection
@@ -162,6 +169,13 @@ struct MobileSettings: View {
     .task(id: device.id) {
       refreshTransportState()
       localCacheBytes = await ModexSessionCache.shared.totalDiskUsageBytes()
+      async let authTask: Void = notificationManager.refreshAuthorizationStatus()
+      async let pushSettingsTask: Void = notificationManager.fetchPushSettings(for: device)
+      async let channelsTask: Void = pushChannelsStore.refreshIfNeeded(for: device)
+      _ = await (authTask, pushSettingsTask, channelsTask)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+      Task { await notificationManager.refreshAuthorizationStatus() }
     }
     .onReceive(NotificationCenter.default.publisher(for: .modexRequestReconnect)) { _ in
       Task {
@@ -485,6 +499,85 @@ struct MobileSettings: View {
     }
   }
 
+  // MARK: - 4b. 通知与提醒
+
+  private var notificationsSection: some View {
+    Section {
+      if notificationManager.authorizationStatus == .denied {
+        ModexSystemSettingsRedirectRow(title: "系统通知权限")
+          .accessibilityIdentifier("settings.notificationPermission")
+      } else if notificationManager.authorizationStatus == .notDetermined {
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          Task { _ = await notificationManager.requestAuthorization(for: device) }
+        } label: {
+          HStack(spacing: 8) {
+            Text("开启系统通知权限")
+              .foregroundStyle(.primary)
+              .layoutPriority(1)
+            Spacer(minLength: 8)
+            Text("前往授权")
+              .font(.subheadline)
+              .foregroundStyle(.indigo)
+          }
+          .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("settings.notificationPermission")
+      } else {
+        HStack(spacing: 8) {
+          Text("系统通知权限")
+            .layoutPriority(1)
+          Spacer(minLength: 8)
+          HStack(spacing: 5) {
+            Image(systemName: "checkmark.circle.fill")
+              .font(.system(size: 13.5))
+              .foregroundStyle(.green)
+            Text("已开启")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+          }
+        }
+        .accessibilityIdentifier("settings.notificationPermission")
+      }
+
+      NavigationLink {
+        ModexNotificationSettingsView(device: device, snapshot: snapshot)
+      } label: {
+        HStack(spacing: 8) {
+          Text("提醒规则与免打扰")
+            .layoutPriority(1)
+          Spacer(minLength: 8)
+          Text(notificationManager.rulesSummary)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+      }
+      .accessibilityIdentifier("settings.notificationRules")
+
+      NavigationLink {
+        ExternalPushChannelsView(device: device)
+      } label: {
+        HStack(spacing: 8) {
+          Text("外部推送渠道")
+            .layoutPriority(1)
+          Spacer(minLength: 8)
+          if !pushChannelsStore.entrySummary.isEmpty {
+            Text(pushChannelsStore.entrySummary)
+              .font(.subheadline)
+              .foregroundStyle(pushChannelsStore.isSupported ? Color.secondary : Color.orange)
+              .lineLimit(1)
+          }
+        }
+      }
+      .accessibilityIdentifier("settings.externalPushChannels")
+    } header: {
+      Text("通知与提醒")
+    } footer: {
+      Text("在任务完成、等待审批、等待回答或异常时及时提醒，支持电脑活跃静音、勿扰时段，以及 Bark、飞书、钉钉、Telegram、Discord、Slack 与 Webhook 外部推送。")
+    }
+  }
+
   // MARK: - 5. 外观与界面
 
   private var appearanceSection: some View {
@@ -536,7 +629,7 @@ struct MobileSettings: View {
       .accessibilityIdentifier("settings.appearance")
 
       NavigationLink {
-        InputInteractionSettings()
+        InputInteractionSettings(device: device)
       } label: {
         HStack(spacing: 8) {
           Text("输入与交互").layoutPriority(1)
@@ -757,7 +850,7 @@ struct MobileSettings: View {
     list.append(
       SearchEntry(
         id: "permissions", title: "连接与权限", section: "网络",
-        keywords: "permissions grants scope fingerprint cert pin tls 权限 授权 证书 指纹 访问范围"))
+        keywords: "permissions grants scope fingerprint cert pin tls account switch reset credit 权限 授权 证书 指纹 访问范围 账号切换 重置额度"))
     if snapshot?.full == true {
       list.append(
         SearchEntry(
@@ -778,6 +871,14 @@ struct MobileSettings: View {
     }
     list.append(
       SearchEntry(
+        id: "notifications", title: "提醒规则与免打扰", section: "通知与提醒",
+        keywords: "notification push alert quiet hours dnd desktop mute approval question completed error 通知 提醒 推送 免打扰 勿扰 审批 回答 完成 异常 静音"))
+    list.append(
+      SearchEntry(
+        id: "pushChannels", title: "外部推送渠道", section: "通知与提醒",
+        keywords: "external push channel bark feishu dingtalk telegram discord slack webhook test 外部 推送 渠道 飞书 钉钉 机器人 回调 测试"))
+    list.append(
+      SearchEntry(
         id: "theme", title: "外观模式", section: "外观与界面",
         keywords: "theme dark light system appearance 外观 深色 浅色 跟随系统 主题"))
     list.append(
@@ -795,7 +896,11 @@ struct MobileSettings: View {
     list.append(
       SearchEntry(
         id: "input", title: "输入与交互", section: "外观与界面",
-        keywords: "input composer floating keyboard slash delivery queue immediate stop confirm 输入 悬浮 键盘 斜杠 发送 队列 追加 停止 二次确认"))
+        keywords: "input composer floating keyboard slash delivery queue immediate stop confirm popover attachment voice mic wechat realtime 输入 悬浮 键盘 斜杠 发送 队列 追加 停止 二次确认 气泡 附件 语音 麦克风 实时"))
+    list.append(
+      SearchEntry(
+        id: "voiceEngine", title: "语音识别引擎（自定义 STT）", section: "外观与界面",
+        keywords: "voice stt whisper sensevoice siliconflow groq openai api key dictation punctuation 语音 识别 听写 引擎 模型 标点 热词"))
     list.append(
       SearchEntry(
         id: "guide", title: "功能速查与手势指南", section: "手势与使用技巧",
@@ -909,6 +1014,18 @@ struct MobileSettings: View {
         }
       }
       .tint(.primary)
+    case "notifications":
+      NavigationLink {
+        ModexNotificationSettingsView(device: device, snapshot: snapshot)
+      } label: {
+        searchRowLabel(item)
+      }
+    case "pushChannels":
+      NavigationLink {
+        ExternalPushChannelsView(device: device)
+      } label: {
+        searchRowLabel(item)
+      }
     case "theme":
       VStack(alignment: .leading, spacing: 8) {
         searchRowLabel(item)
@@ -946,7 +1063,13 @@ struct MobileSettings: View {
       }
     case "input":
       NavigationLink {
-        InputInteractionSettings()
+        InputInteractionSettings(device: device)
+      } label: {
+        searchRowLabel(item)
+      }
+    case "voiceEngine":
+      NavigationLink {
+        VoiceSettingsView(device: device)
       } label: {
         searchRowLabel(item)
       }
@@ -1051,6 +1174,8 @@ struct MobileSettings: View {
           access("停止后台任务", snapshot?.terminalStop)
           access("账号 Token 历史", snapshot?.usageHistory)
           access("Cockpit Tools 备用账号配额", snapshot?.cockpitQuotas)
+          access("账号切换", snapshot?.accountSwitch)
+          access("领取重置额度", snapshot?.resetCredit)
         }
         DisclosureGroup("文件与工作区") {
           access("搜索项目文件名", snapshot?.files)
@@ -1568,6 +1693,7 @@ struct NetworkDiagnosticsView: View {
     let grants: [Bool?] = [
       snap?.goals, snap?.review, snap?.compact, snap?.turnSpeed,
       snap?.terminalCommands, snap?.terminalStop, snap?.usageHistory, snap?.cockpitQuotas,
+      snap?.accountSwitch, snap?.resetCredit,
       snap?.files, snap?.workspace, snap?.changes, snap?.patchApproval,
       snap?.mcpAdmin, snap?.mcpDetails, snap?.skillAdmin, snap?.pluginAdmin,
       snap?.pluginLifecycle, snap?.memoryAdmin, snap?.schedules, snap?.scheduleAdmin,
@@ -1600,7 +1726,7 @@ struct NetworkDiagnosticsView: View {
       - **Host Platform**: `\(snap?.platform ?? "unknown")`
       - **Gateway Version**: `\(snap?.gatewayVersion ?? "unknown")`
       - **Access Scope Class**: `\(scopeBucket)`
-      - **Granted Capabilities**: `\(grantedCount)/20`
+      - **Granted Capabilities**: `\(grantedCount)/22`
       """
   }
 }
@@ -1855,7 +1981,7 @@ private struct ModexPrivacyPolicySheet: View {
 
         Section("系统权限用途") {
           Text(
-            "相机仅用于扫描网关配对二维码、对话拍照及扫描文稿；本地网络仅用于探测与直连同一局域网下的配对网关；相册仅用于主动选取图片或将报告/长图保存到相册。"
+            "相机仅用于扫描网关配对二维码、对话拍照及扫描纸质文稿；相册仅用于在对话中选取照片发送、批注，或将用量报告与分享长图保存到相册；麦克风仅在您主动开启并使用语音输入转文字或实验性实时语音对话时采集音频，经配对网关转写或桥接，不会后台静默录音；本地网络仅用于探测与直连同一局域网下的配对网关；通知仅用于在任务完成、等待审批、等待回答或发生异常时向本机推送提醒。"
           )
           .font(.subheadline)
           .foregroundStyle(.secondary)

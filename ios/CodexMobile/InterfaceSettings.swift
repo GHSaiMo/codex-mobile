@@ -134,7 +134,7 @@ struct HomeListSettings: View {
   @AppStorage("home.sortOrder") private var sortOrder = SettingsHomeSortOrder.updated
   @AppStorage("home.statusBar") private var statusBar = false
   @AppStorage("home.branch") private var branchLabels = true
-  @AppStorage("home.hostTitle") private var useHostTitle = true
+  @AppStorage("home.hostTitle") private var useHostTitle = false
   @AppStorage("home.projectTap") private var projectTap = false
   @AppStorage("home.paceCursor") private var paceCursor = true
   @AppStorage("home.floatingNewChat") private var floatingNewChat = false
@@ -372,11 +372,40 @@ struct ChatInterfaceSettings: View {
 }
 
 struct InputInteractionSettings: View {
+  let device: Device?
+
+  init(device: Device? = nil) {
+    self.device = device
+  }
+
   @AppStorage("composer.delivery") private var delivery = MessageDelivery.immediate
   @AppStorage("composer.floating") private var floating = false
+  @AppStorage("composer.glassAttachmentPopover") private var useGlassAttachmentPopover = false
   @AppStorage("composer.autofocus") private var autofocus = true
   @AppStorage("composer.slash") private var slash = true
   @AppStorage("chat.confirmBeforeStop") private var confirmBeforeStop = false
+
+  @AppStorage("voice.enabled") private var voiceEnabled = false
+  @AppStorage("voice.wechatHoldToTalk") private var wechatHoldToTalk = false
+  @AppStorage("voice.autoSendOnRelease") private var autoSendOnRelease = false
+  @AppStorage("voice.codexRealtimeEnabled") private var codexRealtimeEnabled = false
+
+  @State private var voiceStore = ModexVoiceSettingsStore.shared
+
+  private var resolvedDevice: Device? {
+    device ?? (try? Keychain.read().current)
+  }
+
+  private var activeRealtimeVoiceLabel: String {
+    let current = voiceStore.currentRealtimeVoice.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let match = voiceStore.realtimeVoices.first(where: {
+      $0.id.caseInsensitiveCompare(current) == .orderedSame
+    }) {
+      return match.displayLabel
+    }
+    if !current.isEmpty { return current }
+    return voiceStore.realtimeVoices.first?.displayLabel ?? String(localized: "默认音色")
+  }
 
   var body: some View {
     Form {
@@ -391,13 +420,111 @@ struct InputInteractionSettings: View {
       } header: {
         Text("运行中发送消息")
       } footer: {
-        Text("突出显示所选操作，另一种仍可点按。追加会影响当前轮，队列由 Codex 管理，当前轮正常完成后可能自动执行，文字、技能与图片均可排队发送。")
+        Text("运行中轻点发送键遵循上方默认策略；长按发送键 0.38 秒蓄力可随时立即追加到本轮（无论当前设为排队还是追加）。文字、技能与图片均可排队发送。")
       }
 
       Section("输入栏") {
         PreferenceToggle(title: "底部悬浮输入框", subtitle: "把工具栏和输入框放在同一张圆角卡片中。", value: $floating)
+        PreferenceToggle(
+          title: "轻量气泡附件菜单",
+          subtitle: "点 + 弹出轻巧玻璃气泡菜单；关闭时默认显示 4 键与快捷相册网格",
+          value: $useGlassAttachmentPopover
+        )
+        .accessibilityIdentifier("settings.glassAttachmentPopover")
         PreferenceToggle(title: "新建会话时打开键盘", subtitle: "选好项目后直接开始输入。", value: $autofocus)
         PreferenceToggle(title: "斜杠快捷按钮", subtitle: "关闭后仍可输入 / 调出命令。", value: $slash)
+      }
+
+      Section {
+        PreferenceToggle(
+          title: "启用语音输入",
+          subtitle: "开启后可在输入框使用自定义 STT 语音转文字，或按需启用按住说话条与实时语音对话。",
+          value: $voiceEnabled
+        )
+        .accessibilityIdentifier("settings.voiceEnabled")
+
+        if voiceEnabled {
+          if let activeDevice = resolvedDevice {
+            NavigationLink {
+              VoiceSettingsView(device: activeDevice)
+            } label: {
+              HStack(spacing: 8) {
+                Text("语音识别引擎（自定义 STT）")
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.85)
+                  .layoutPriority(1)
+                Spacer(minLength: 8)
+                Text(voiceStore.summaryLabel)
+                  .font(.subheadline)
+                  .foregroundStyle(voiceStore.state.ready ? Color.indigo : Color.secondary)
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+              }
+            }
+            .accessibilityIdentifier("settings.voiceEngine")
+          }
+
+          PreferenceToggle(
+            title: "独立语音输入按钮",
+            subtitle: "在输入框左侧显示微信式语音切换键，切换后按住长条零延迟说话；键盘态自动隐藏框内麦克风避免重复。",
+            value: $wechatHoldToTalk
+          )
+          .accessibilityIdentifier("settings.voiceWechatHoldToTalk")
+
+          PreferenceToggle(
+            title: "松手后直接发送",
+            subtitle: "默认关闭：松手后将转写文字填入输入框供确认；开启后在无报错且未手动编辑时松手自动发送。",
+            value: $autoSendOnRelease
+          )
+          .accessibilityIdentifier("settings.voiceAutoSendOnRelease")
+
+          Toggle(
+            isOn: Binding(
+              get: { codexRealtimeEnabled },
+              set: { next in
+                if next != codexRealtimeEnabled {
+                  UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                  codexRealtimeEnabled = next
+                  if next, let activeDevice = resolvedDevice {
+                    Task { await voiceStore.fetchRealtimeVoices(for: activeDevice) }
+                  }
+                }
+              }
+            )
+          ) {
+            VStack(alignment: .leading, spacing: 4) {
+              HStack(spacing: 6) {
+                Text("实验性：Codex 实时语音对话")
+                Text("实验性")
+                  .font(.caption2.weight(.semibold))
+                  .foregroundStyle(.orange)
+                  .padding(.horizontal, 6)
+                  .padding(.vertical, 1.5)
+                  .background(Color.orange.opacity(0.14), in: Capsule())
+                  .fixedSize()
+              }
+              Text("通过电脑端网关桥接 Codex App Server 实时双工语音通话；输入框空闲时轻点麦克风通话，长按仍为 STT 听写。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 3)
+          }
+          .tint(.indigo)
+          .accessibilityIdentifier("settings.voiceCodexRealtime")
+
+          if codexRealtimeEnabled, let activeDevice = resolvedDevice {
+            realtimeVoicePickerRow(device: activeDevice)
+          }
+        }
+      } header: {
+        Text("语音输入")
+      } footer: {
+        if voiceEnabled {
+          Text("自定义 STT 经配对网关转发至自选 OpenAI 兼容识别服务（支持本机 SenseVoice / whisper.cpp / SiliconFlow / Groq / OpenAI），同时兼容局域网 TLS 与 E2EE 远程中继。")
+        } else {
+          Text("默认关闭，不会请求麦克风权限；开启后可配置自定义语音识别引擎与交互方式。")
+        }
       }
 
       Section {
@@ -410,7 +537,112 @@ struct InputInteractionSettings: View {
       } header: {
         Text("中断保护")
       }
-    }.navigationTitle("输入与交互").navigationBarTitleDisplayMode(.inline)
+    }
+    .navigationTitle("输入与交互")
+    .navigationBarTitleDisplayMode(.inline)
+    .task(id: resolvedDevice?.id) {
+      guard let activeDevice = resolvedDevice else { return }
+      if voiceEnabled {
+        await voiceStore.fetchVoiceSettings(for: activeDevice)
+      }
+      if voiceEnabled && codexRealtimeEnabled {
+        await voiceStore.fetchRealtimeVoices(for: activeDevice)
+      }
+    }
+    .onChange(of: voiceEnabled) { _, enabled in
+      guard enabled, let activeDevice = resolvedDevice else { return }
+      Task {
+        await voiceStore.fetchVoiceSettings(for: activeDevice)
+        if codexRealtimeEnabled {
+          await voiceStore.fetchRealtimeVoices(for: activeDevice)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func realtimeVoicePickerRow(device: Device) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Codex 实时语音音色")
+          Text("与 Codex 桌面端同步，下次实时语音对话生效")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 8)
+        if voiceStore.isLoadingRealtimeVoices {
+          ProgressView().controlSize(.small)
+        } else if voiceStore.realtimeVoicesSupported == false {
+          Text("暂不可用")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        } else if !voiceStore.realtimeVoices.isEmpty {
+          Menu {
+            ForEach(voiceStore.realtimeVoices) { option in
+              Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { await voiceStore.selectRealtimeVoice(option.id, for: device) }
+              } label: {
+                if option.id.caseInsensitiveCompare(voiceStore.currentRealtimeVoice) == .orderedSame
+                {
+                  Label(option.displayLabel, systemImage: "checkmark")
+                } else {
+                  Text(option.displayLabel)
+                }
+              }
+            }
+          } label: {
+            HStack(spacing: 4) {
+              Text(activeRealtimeVoiceLabel)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.indigo)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+              Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+          }
+          .disabled(voiceStore.isSavingRealtimeVoice)
+          .accessibilityIdentifier("settings.realtimeVoicePicker")
+        } else {
+          Button("刷新") {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            Task { await voiceStore.fetchRealtimeVoices(for: device) }
+          }
+          .font(.subheadline)
+          .foregroundStyle(.indigo)
+        }
+      }
+
+      if voiceStore.realtimeVoicesSupported == false {
+        Text("当前电脑端 Codex 或网关未返回可用音色列表，请确认桌面端 Codex 已登录且支持实时语音。")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
+      if let notice = voiceStore.realtimeVoiceNotice, !notice.isEmpty {
+        HStack(alignment: .top, spacing: 6) {
+          Image(
+            systemName: voiceStore.realtimeVoiceNoticeIsError
+              ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+          )
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(voiceStore.realtimeVoiceNoticeIsError ? Color.orange : Color.indigo)
+          .padding(.top, 1)
+          Text(notice)
+            .font(.caption)
+            .foregroundStyle(voiceStore.realtimeVoiceNoticeIsError ? Color.orange : Color.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+    .padding(.vertical, 2)
+    .opacity(voiceStore.isSavingRealtimeVoice ? 0.65 : 1.0)
   }
 }
 
@@ -454,9 +686,9 @@ struct GesturesGuide: View {
         if full {
           tip("模型胶囊手势", "轻点轮换首选与次选模型；长按上滑任选可用模型，向右滑动快捷切换推理强度。")
         }
-        tip("轻点 + 附件菜单", "支持现场拍照、扫描文稿、相册多图与批注、导入代码文档、引用项目文件以及直接粘贴剪贴板图片。")
+        tip("轻点 + 附件菜单", "默认拉起 4 键与快捷相册网格（支持横滑多选与批注）；可在「输入与交互」切换为轻量玻璃气泡菜单。")
         tip("输入 / 与 @", "输入 / 调出内置斜杠命令与本地快捷模板；已授权文件搜索时输入 @ 引用项目文件。")
-        tip("追加或排队", "运行中可按设定追加到本轮或排入队列，也可按需即时切换另一种发送方式。")
+        tip("追加或排队", "运行中轻点遵循默认策略，长按发送键 0.38 秒蓄力可随时立即追加到本轮。")
       }
       Section("网络与本地存储") {
         tip("局域网与 E2EE 中继自动切换", "同局域网优先走 TLS 证书锁定直连，离开后自动切入端到端加密中继；可在「设置 → 网络」测速重连与导出脱敏诊断报告。")
