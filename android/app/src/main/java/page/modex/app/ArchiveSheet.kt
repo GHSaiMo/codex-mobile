@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,8 @@ fun ArchiveSheet(
     var loadedOnce by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
+    var refreshTriggerToken by remember { mutableIntStateOf(0) }
+    val pullRefreshState = rememberPullToRefreshState()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<Obj?>(null) }
@@ -212,6 +215,7 @@ fun ArchiveSheet(
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = {
+                    refreshTriggerToken++
                     scope.launch {
                         refreshing = true
                         try {
@@ -220,6 +224,17 @@ fun ArchiveSheet(
                             refreshing = false
                         }
                     }
+                },
+                state = pullRefreshState,
+                indicator = {
+                    ModexPullToRefreshIndicator(
+                        state = pullRefreshState,
+                        isRefreshing = refreshing,
+                        refreshTriggerToken = refreshTriggerToken,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        containerColor = paint.card,
+                        color = paint.accent,
+                    )
                 },
                 modifier = Modifier.fillMaxSize(),
             ) {

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -916,6 +917,8 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
     var sessionsReport by remember { mutableStateOf(Empty) }
     var report by remember { mutableStateOf(Empty) }
     var attempt by remember { mutableIntStateOf(0) }
+    var refreshTriggerToken by remember { mutableIntStateOf(0) }
+    val pullRefreshState = rememberPullToRefreshState()
     var loading by remember { mutableStateOf(false) }
     var liveRefreshingCockpit by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -1208,7 +1211,21 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
         Box(Modifier.fillMaxSize()) {
             PullToRefreshBox(
                 isRefreshing = loading,
-                onRefresh = { attempt++ },
+                onRefresh = {
+                    refreshTriggerToken++
+                    attempt++
+                },
+                state = pullRefreshState,
+                indicator = {
+                    ModexPullToRefreshIndicator(
+                        state = pullRefreshState,
+                        isRefreshing = loading,
+                        refreshTriggerToken = refreshTriggerToken,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        containerColor = paint.card,
+                        color = paint.accent,
+                    )
+                },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 key(tab) {

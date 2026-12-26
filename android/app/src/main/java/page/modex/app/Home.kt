@@ -16,7 +16,7 @@ import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -597,6 +597,8 @@ private fun HomePage(
     var retryingOffline by remember { mutableStateOf(false) }
     val tray = remember { mutableStateOf<String?>(null) }
     var refreshing by remember { mutableStateOf(false) }
+    var refreshTriggerToken by remember { mutableIntStateOf(0) }
+    val pullRefreshState = rememberPullToRefreshState()
     var cycle by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) tray.value = null }
@@ -828,91 +830,136 @@ private fun HomePage(
 
     // Track group item indices for "定位分组" smooth scrolling
     val groupScrollIndices = remember { mutableMapOf<String, Int>() }
-
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            // Sticky Compact Top Bar with draw-phase fading centered HostTitle + hairline divider
-            Box(Modifier.fillMaxWidth().background(paint.canvas)) {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .padding(start = 16.dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RoundButton(RI.Settings, "设置".loc) { s.modal = "settings" }
-                    Box(
-                        Modifier.weight(1f)
-                            .padding(horizontal = 8.dp)
-                            .graphicsLayer {
-                                val a = inlineTitleAlphaProvider()
-                                alpha = a
-                                translationY = (1f - a) * 8.dp.toPx()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        HostTitle(vm, collapsed = true, gestureEnabled = inlineTitleEnabled) {
-                            s.modal = if (s.isDemo) "settings" else "hosts"
-                        }
-                    }
-                    Box(
-                        Modifier.size(43.dp)
-                            .shadow(
-                                3.dp,
-                                CircleShape,
-                                ambientColor = Color.Black.copy(alpha = 0.15f),
-                                spotColor = Color.Black.copy(alpha = 0.09f),
-                            )
-                            .clip(CircleShape)
-                            .background(paint.card)
-                            .border(0.65.dp, paint.line, CircleShape)
-                            .combinedClickable(
-                                onClick = { triggerNewChat() },
-                                onLongClick = {
-                                    if (p.bool("haptic", true)) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    }
-                                    if (s.access.full) s.draft("") else s.notify(Fault.DENIED.note)
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Glyph(
-                            RI.Add,
-                            if (s.access.full) paint.accent else paint.muted,
-                            24,
-                            "新建会话".loc,
-                        )
+    val topBarHeight = 60.dp
+    val listItemHeightCache = remember { FloatArray(3) }
+    val listScrollOffsetPxProvider: () -> Float =
+        remember(list, density) {
+            {
+                val visible = list.layoutInfo.visibleItemsInfo
+                for (info in visible) {
+                    val idx = info.index
+                    if (idx in 0..2 && info.size > 0) {
+                        listItemHeightCache[idx] = info.size.toFloat()
                     }
                 }
-                Box(
-                    Modifier.fillMaxWidth()
-                        .height(0.6.dp)
-                        .align(Alignment.BottomCenter)
-                        .graphicsLayer { alpha = topBarDividerAlphaProvider() }
-                        .background(paint.line)
-                )
+                val fallbackItemPx = with(density) { 64.dp.toPx() }
+                val h0 =
+                    if (listItemHeightCache[0] > 0f) listItemHeightCache[0]
+                    else with(density) { 52.dp.toPx() }
+                val h1 =
+                    if (listItemHeightCache[1] > 0f) listItemHeightCache[1] else fallbackItemPx
+                val h2 =
+                    if (listItemHeightCache[2] > 0f) listItemHeightCache[2] else fallbackItemPx
+                when (val idx = list.firstVisibleItemIndex) {
+                    0 -> list.firstVisibleItemScrollOffset.toFloat()
+                    1 -> h0 + list.firstVisibleItemScrollOffset.toFloat()
+                    2 -> h0 + h1 + list.firstVisibleItemScrollOffset.toFloat()
+                    else ->
+                        h0 +
+                            h1 +
+                            h2 +
+                            (idx - 2).coerceAtLeast(1) * fallbackItemPx +
+                            list.firstVisibleItemScrollOffset.toFloat()
+                }
             }
+        }
 
-            PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = {
-                    scope.launch {
-                        refreshing = true
-                        try {
-                            reloadAll()
-                        } finally {
-                            refreshing = false
+    Box(Modifier.fillMaxSize().background(paint.canvas)) {
+        ModexPullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshTriggerToken++
+                scope.launch {
+                    refreshing = true
+                    try {
+                        reloadAll()
+                    } finally {
+                        refreshing = false
+                    }
+                }
+            },
+            state = pullRefreshState,
+            refreshTriggerToken = refreshTriggerToken,
+            topBarHeight = topBarHeight,
+            isDark = paint.dark,
+            hapticEnabled = p.bool("haptic", true),
+            listScrollOffsetPxProvider = listScrollOffsetPxProvider,
+            modifier = Modifier.fillMaxSize(),
+            topBarOverlay = {
+                // Sticky Compact Top Bar with draw-phase fading centered HostTitle + hairline divider.
+                // Hosted below the Modex Rainbow Spring canvas so scrolled cards pass cleanly behind
+                // the Top Bar while the blooming/lifting Modex logo floats freely unobstructed.
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(topBarHeight)
+                        .background(paint.canvas)
+                ) {
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RoundButton(RI.Settings, "设置".loc) { s.modal = "settings" }
+                        Box(
+                            Modifier.weight(1f)
+                                .padding(horizontal = 8.dp)
+                                .graphicsLayer {
+                                    val a = inlineTitleAlphaProvider()
+                                    alpha = a
+                                    translationY = (1f - a) * 8.dp.toPx()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            HostTitle(vm, collapsed = true, gestureEnabled = inlineTitleEnabled) {
+                                s.modal = if (s.isDemo) "settings" else "hosts"
+                            }
+                        }
+                        Box(
+                            Modifier.size(43.dp)
+                                .shadow(
+                                    3.dp,
+                                    CircleShape,
+                                    ambientColor = Color.Black.copy(alpha = 0.15f),
+                                    spotColor = Color.Black.copy(alpha = 0.09f),
+                                )
+                                .clip(CircleShape)
+                                .background(paint.card)
+                                .border(0.65.dp, paint.line, CircleShape)
+                                .combinedClickable(
+                                    onClick = { triggerNewChat() },
+                                    onLongClick = {
+                                        if (p.bool("haptic", true)) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        }
+                                        if (s.access.full) s.draft("") else s.notify(Fault.DENIED.note)
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Glyph(
+                                RI.Add,
+                                if (s.access.full) paint.accent else paint.muted,
+                                24,
+                                "新建会话".loc,
+                            )
                         }
                     }
-                },
-                modifier = Modifier.fillMaxSize(),
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(0.6.dp)
+                            .align(Alignment.BottomCenter)
+                            .graphicsLayer { alpha = topBarDividerAlphaProvider() }
+                            .background(paint.line)
+                    )
+                }
+            },
+        ) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = list,
+                contentPadding = PaddingValues(16.dp, topBarHeight + 3.dp, 16.dp, 100.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    state = list,
-                    contentPadding = PaddingValues(16.dp, 3.dp, 16.dp, 100.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
                     var itemCursor = 0
                     fun nextIdx(): Int = itemCursor++
 
@@ -1586,15 +1633,16 @@ private fun HomePage(
                         }
                     }
                 }
+        }
 
-                // Right-bottom floating buttons stack: Scroll-direction Edge Jump + Optional Quick New Chat FAB
-                Column(
-                    modifier =
-                        Modifier.align(Alignment.BottomEnd)
-                            .padding(end = 16.dp, bottom = 74.dp),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+        // Right-bottom floating buttons stack: Scroll-direction Edge Jump + Optional Quick New Chat FAB
+        Column(
+            modifier =
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 74.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
                     if (p.bool("jump", true)) {
                         ListEdgeJumpFloatingButton(
                             listState = list,
@@ -1858,8 +1906,6 @@ private fun HomePage(
                         background = paint.card.copy(alpha = 0.965f),
                     )
                 }
-            }
-        }
 
         // Top 1.8s host switch toast banner
         HostSwitchToastBanner(vm.switchBannerText)
