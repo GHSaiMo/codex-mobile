@@ -2,7 +2,7 @@
 import QuartzCore
 import UIKit
 
-/// Native 120Hz "Modex 7-Color Rainbow Spring" pull-to-refresh control for `HomeView`.
+/// Native 120Hz "Modex Blue Gradient Spring" pull-to-refresh control for `HomeView`.
 ///
 /// Architecture note (iOS 18 / 26 / 27 Large Title NavigationBar compatibility):
 /// UIKit's `_UINavigationBarRefreshControlHost` reparents/clips custom subviews inside `UIRefreshControl`
@@ -13,17 +13,17 @@ import UIKit
 /// tracking the exact live gap between the top toolbar row and the moving large title.
 ///
 /// Four-stage choreography synced 1:1 with Modex Android (zero white card, true EvenOdd hollow M cutout):
-/// 1. Pulling (Rainbow Spring Stretch): Glossy blue Modex cloud with transparent hollow M rides near the
-///    bottom of the open pull gap while 7 feather-light translucent rainbow wireframe cloud+M coils
-///    (Coral Red closest -> Warm Orange -> Solar Gold -> Emerald Green -> Teal Cyan -> Sky Blue ->
-///    Indigo-Violet topmost, strictly zero magenta) stretch upward like a damped spring with micro-lag.
+/// 1. Pulling (Blue Gradient Spring Stretch): Glossy blue Modex cloud with transparent hollow M rides near the
+///    bottom of the open pull gap while 7 monochromatic Modex-blue wireframe cloud+M coils (deep royal blue
+///    closest -> vivid cobalt/azure -> sky blue -> translucent mist blue topmost; strictly zero rainbow or
+///    magenta) stretch upward like a damped spring with micro-lag.
 /// 2. Releasing / Converging (Elastic Spring Rebound): Releasing above threshold fires a staggered
-///    top-down underdamped spring recoil — the 7 rainbow coils snap back into the solid Modex cloud with
-///    genuine elastic overshoot & squash-and-bounce, blooming one crisp blue confirmation ring.
+///    top-down underdamped spring recoil — the 7 blue gradient coils snap back into the solid Modex cloud with
+///    genuine elastic overshoot & squash-and-bounce, blooming one crisp blue gradient confirmation ring.
 /// 3. Refreshing (Weightless Hover): Unified Modex cloud floats weightlessly in clean negative space with
-///    a subtle periodic translucent contour breath.
+///    a subtle periodic translucent blue gradient contour breath.
 /// 4. Completing (Prism Shimmer Lift-Off): Diagonal specular sheen glides across the Modex cloud with one
-///    delicate outer echo contour, then lifts weightlessly upward and dissolves cleanly to `isHidden = true`.
+///    delicate blue gradient outer echo contour, then lifts weightlessly upward and dissolves cleanly to `isHidden = true`.
 @MainActor
 final class ModexRefreshControl: UIRefreshControl {
   var onRefresh: (() async -> Void)?
@@ -255,7 +255,7 @@ final class ModexRefreshControl: UIRefreshControl {
     let scrolledCompletelyOutOfView = resolvedSignedGap <= -(activeTopBleed + 24.0)
 
     // If the user starts a deliberate downward pull while the previous exit is still floating away,
-    // immediately preempt `.completing` so the rainbow spring maps 1:1 to their pull without delay.
+    // immediately preempt `.completing` so the blue gradient spring maps 1:1 to their pull without delay.
     let deliberateNewPull = isRefreshing ? (clampedRawPull > 5.0) : (clampedPull > 5.0)
     if isDragging && deliberateNewPull && refreshTask == nil && overlayCanvas.isCompleting {
       preemptCompletingIfNeeded()
@@ -277,7 +277,7 @@ final class ModexRefreshControl: UIRefreshControl {
 
     // While actively converging / refreshing / completing, keep tracking the live signed list gap
     // so the logo rides 1:1 with the list Y-axis (hiding above the nav bar when scrolled up)
-    // and still stretches the rainbow spring when over-pulled downward during `.refreshing`.
+    // and still stretches the blue gradient spring when over-pulled downward during `.refreshing`.
     if overlayCanvas.isActiveCycle {
       if overlayCanvas.isHidden != scrolledCompletelyOutOfView {
         overlayCanvas.isHidden = scrolledCompletelyOutOfView
@@ -573,7 +573,7 @@ final class ModexRefreshControl: UIRefreshControl {
   }
 }
 
-// MARK: - 120Hz Rainbow Spring Vector Canvas
+// MARK: - 120Hz Blue Gradient Spring Vector Canvas
 
 @MainActor
 private final class ModexPullRefreshCanvasView: UIView {
@@ -585,7 +585,7 @@ private final class ModexPullRefreshCanvasView: UIView {
     case completing
   }
 
-  private struct RainbowSpringCoil {
+  private struct BlueSpringCoil {
     let emergeStart: CGFloat
     let emergeEnd: CGFloat
     let coilFrac: CGFloat
@@ -611,7 +611,7 @@ private final class ModexPullRefreshCanvasView: UIView {
     }
   }
 
-  /// Soft upward headroom above `slotTop` for the 7 rainbow spring coils while dragging downward,
+  /// Soft upward headroom above `slotTop` for the 7 blue gradient spring coils while dragging downward,
   /// keeping coils cleanly framed without restricting the floating exit canvas above.
   private static let pullCoilHeadroomAboveSlot: CGFloat = 30.0
 
@@ -664,58 +664,58 @@ private final class ModexPullRefreshCanvasView: UIView {
   private static let logoAspectRatio: CGFloat = ModexLogoVector.aspectRatio
   private static let baseLogoHeight: CGFloat = 29.0
 
-  /// 7 whisper-light translucent rainbow wireframe coils stacked upward from the main Modex cloud
-  /// (Coral Red closest -> Warm Orange -> Solar Gold -> Emerald Green -> Teal Cyan -> Sky Blue ->
-  /// Indigo-Violet topmost; strictly zero magenta).
-  private static let rainbowCoils: [RainbowSpringCoil] = [
-    // 1 (closest): Coral Red (#E6484F / #FF636B)
-    RainbowSpringCoil(
-      emergeStart: 0.06, emergeEnd: 0.30, coilFrac: 0.15, scale: 0.97, lineWidth: 0.92,
+  /// 7 monochromatic Modex-blue wireframe coils stacked upward from the main Modex cloud logo,
+  /// stepping smoothly from deep royal blue (closest) -> cobalt/electric blue -> azure -> sky blue ->
+  /// translucent mist blue (topmost tail tip; strictly pure blue hues 205°-228°, zero rainbow/magenta).
+  private static let blueSpringCoils: [BlueSpringCoil] = [
+    // 1 (closest): Deep Modex Royal Blue (#1D44D8 / #2E5BFF)
+    BlueSpringCoil(
+      emergeStart: 0.06, emergeEnd: 0.30, coilFrac: 0.15, scale: 0.97, lineWidth: 0.96,
       pullStiffness: 380, reboundDelay: 0.072,
-      lightRGB: (0.902, 0.282, 0.310), darkRGB: (1.000, 0.388, 0.420),
-      lightAlpha: 0.40, darkAlpha: 0.44
+      lightRGB: (0.114, 0.267, 0.847), darkRGB: (0.180, 0.357, 1.000),
+      lightAlpha: 0.52, darkAlpha: 0.60
     ),
-    // 2: Warm Orange (#EA7622 / #FF9642)
-    RainbowSpringCoil(
-      emergeStart: 0.12, emergeEnd: 0.40, coilFrac: 0.29, scale: 0.93, lineWidth: 0.86,
+    // 2: Deep Cobalt Blue (#2550EE / #3F70FF)
+    BlueSpringCoil(
+      emergeStart: 0.12, emergeEnd: 0.40, coilFrac: 0.29, scale: 0.93, lineWidth: 0.90,
       pullStiffness: 350, reboundDelay: 0.060,
-      lightRGB: (0.918, 0.463, 0.133), darkRGB: (1.000, 0.588, 0.259),
-      lightAlpha: 0.34, darkAlpha: 0.38
+      lightRGB: (0.145, 0.314, 0.933), darkRGB: (0.247, 0.439, 1.000),
+      lightAlpha: 0.45, darkAlpha: 0.52
     ),
-    // 3: Solar Gold Yellow (#D69B06 / #FBD34D)
-    RainbowSpringCoil(
-      emergeStart: 0.18, emergeEnd: 0.50, coilFrac: 0.43, scale: 0.89, lineWidth: 0.81,
+    // 3: Modex Electric Blue (#3266F8 / #5286FF)
+    BlueSpringCoil(
+      emergeStart: 0.18, emergeEnd: 0.50, coilFrac: 0.43, scale: 0.89, lineWidth: 0.84,
       pullStiffness: 320, reboundDelay: 0.048,
-      lightRGB: (0.839, 0.608, 0.024), darkRGB: (0.984, 0.827, 0.302),
-      lightAlpha: 0.29, darkAlpha: 0.33
+      lightRGB: (0.196, 0.400, 0.973), darkRGB: (0.322, 0.525, 1.000),
+      lightAlpha: 0.38, darkAlpha: 0.44
     ),
-    // 4: Emerald Green (#12A86C / #2AE096)
-    RainbowSpringCoil(
-      emergeStart: 0.24, emergeEnd: 0.60, coilFrac: 0.57, scale: 0.85, lineWidth: 0.76,
+    // 4: Vivid Azure Blue (#4282FA / #629BFF)
+    BlueSpringCoil(
+      emergeStart: 0.24, emergeEnd: 0.60, coilFrac: 0.57, scale: 0.85, lineWidth: 0.78,
       pullStiffness: 292, reboundDelay: 0.036,
-      lightRGB: (0.071, 0.659, 0.424), darkRGB: (0.165, 0.878, 0.588),
-      lightAlpha: 0.24, darkAlpha: 0.28
+      lightRGB: (0.259, 0.510, 0.980), darkRGB: (0.384, 0.608, 1.000),
+      lightAlpha: 0.32, darkAlpha: 0.36
     ),
-    // 5: Teal Cyan (#089EB8 / #24D4EE)
-    RainbowSpringCoil(
-      emergeStart: 0.30, emergeEnd: 0.70, coilFrac: 0.71, scale: 0.81, lineWidth: 0.70,
+    // 5: Clear Sky Blue (#579FFB / #75B3FD)
+    BlueSpringCoil(
+      emergeStart: 0.30, emergeEnd: 0.70, coilFrac: 0.71, scale: 0.81, lineWidth: 0.72,
       pullStiffness: 266, reboundDelay: 0.024,
-      lightRGB: (0.031, 0.620, 0.722), darkRGB: (0.141, 0.831, 0.933),
-      lightAlpha: 0.20, darkAlpha: 0.23
+      lightRGB: (0.341, 0.624, 0.984), darkRGB: (0.459, 0.702, 0.992),
+      lightAlpha: 0.26, darkAlpha: 0.28
     ),
-    // 6: Sky Blue (#257BE8 / #4CA3FF)
-    RainbowSpringCoil(
-      emergeStart: 0.36, emergeEnd: 0.80, coilFrac: 0.85, scale: 0.77, lineWidth: 0.65,
+    // 6: Soft Ice Sky (#70BCFC / #91C9FE)
+    BlueSpringCoil(
+      emergeStart: 0.36, emergeEnd: 0.80, coilFrac: 0.85, scale: 0.77, lineWidth: 0.66,
       pullStiffness: 242, reboundDelay: 0.012,
-      lightRGB: (0.145, 0.482, 0.910), darkRGB: (0.298, 0.639, 1.000),
-      lightAlpha: 0.16, darkAlpha: 0.19
+      lightRGB: (0.439, 0.737, 0.988), darkRGB: (0.569, 0.788, 0.996),
+      lightAlpha: 0.20, darkAlpha: 0.21
     ),
-    // 7 (topmost): Indigo-Violet (#5B5CE6 / #8183FA; cool indigo, zero magenta; recoils first)
-    RainbowSpringCoil(
+    // 7 (topmost): Translucent Mist Blue (#8CCDFD / #B3DDFE; recoils first on release)
+    BlueSpringCoil(
       emergeStart: 0.42, emergeEnd: 0.90, coilFrac: 1.00, scale: 0.73, lineWidth: 0.60,
       pullStiffness: 220, reboundDelay: 0.000,
-      lightRGB: (0.357, 0.361, 0.902), darkRGB: (0.506, 0.514, 0.980),
-      lightAlpha: 0.12, darkAlpha: 0.15
+      lightRGB: (0.549, 0.804, 0.992), darkRGB: (0.702, 0.867, 0.996),
+      lightAlpha: 0.15, darkAlpha: 0.14
     ),
   ]
 
@@ -816,7 +816,7 @@ private final class ModexPullRefreshCanvasView: UIView {
     }
   }
 
-  /// Starts the release choreography directly from the live stretched rainbow spring.
+  /// Starts the release choreography directly from the live stretched blue gradient spring.
   /// Only if the user executed an ultra-shallow rapid flick before the Y gap opened enough (`< 40pt`),
   /// inserts a short bloom-out beat so all 7 coils still fan cleanly before elastic rebound.
   @discardableResult
@@ -837,7 +837,7 @@ private final class ModexPullRefreshCanvasView: UIView {
 
     // Ensure `coilLift` reflects at least the direct Y-axis span at release (never starts empty).
     let span = computePullSpringSpan(slotH: initialSlotH, mainCenterY: pullMainY)
-    for (i, spec) in Self.rainbowCoils.enumerated() {
+    for (i, spec) in Self.blueSpringCoils.enumerated() {
       let direct = span * spec.coilFrac
       if !coilActive[i] || coilLift[i] < direct * 0.78 {
         coilLift[i] = direct
@@ -858,7 +858,7 @@ private final class ModexPullRefreshCanvasView: UIView {
         topBleed + max(Self.baseLogoHeight * 0.5 + 4.0, initialSlotH - 10.0 - Self.baseLogoHeight * 0.5)
       let coilCeilingY = max(Self.baseLogoHeight * 0.5, topBleed - Self.pullCoilHeadroomAboveSlot)
       bloomTargetSpan = min(max(50.0, lowMainY - coilCeilingY), 72.0)
-      for (i, spec) in Self.rainbowCoils.enumerated() {
+      for (i, spec) in Self.blueSpringCoils.enumerated() {
         coilActive[i] = true
         let desired = bloomTargetSpan * spec.coilFrac
         let gap = max(0, desired - coilLift[i])
@@ -897,7 +897,7 @@ private final class ModexPullRefreshCanvasView: UIView {
     exitLiftDistance = ModexPullRefreshGeometry.resolveExitLiftDistance(signedSlotGap: signedSlotGap)
 
     refreshingOverPull = 0
-    for i in 0..<Self.rainbowCoils.count {
+    for i in 0..<Self.blueSpringCoils.count {
       directCoilLift[i] = 0
       coilOsc[i] = 0
       coilOscVel[i] = 0
@@ -933,7 +933,7 @@ private final class ModexPullRefreshCanvasView: UIView {
     exitStartSignedGap = 62.0
     exitMinSignedGap = 62.0
     exitAnchorAboveList = 30.0
-    for i in 0..<Self.rainbowCoils.count {
+    for i in 0..<Self.blueSpringCoils.count {
       directCoilLift[i] = 0
       coilOsc[i] = 0
       coilOscVel[i] = 0
@@ -985,7 +985,7 @@ private final class ModexPullRefreshCanvasView: UIView {
         phaseStartTime = now
         bloomExpandDuration = 0
         refreshingOverPull = 0
-        for i in 0..<Self.rainbowCoils.count {
+        for i in 0..<Self.blueSpringCoils.count {
           directCoilLift[i] = 0
           coilOsc[i] = 0
           coilOscVel[i] = 0
@@ -1037,7 +1037,7 @@ private final class ModexPullRefreshCanvasView: UIView {
     let mainY = computePullMainCenterY(slotH: slotH, progress: progress)
     let targetSpan = computePullSpringSpan(slotH: slotH, mainCenterY: mainY)
 
-    for (i, spec) in Self.rainbowCoils.enumerated() {
+    for (i, spec) in Self.blueSpringCoils.enumerated() {
       let target = targetSpan * spec.coilFrac
       if resetOsc {
         directCoilLift[i] = target
@@ -1065,7 +1065,7 @@ private final class ModexPullRefreshCanvasView: UIView {
       ? rawSpan
       : 104.0 + (1.0 - exp(-(rawSpan - 104.0) / 48.0)) * 42.0
 
-    for (i, spec) in Self.rainbowCoils.enumerated() {
+    for (i, spec) in Self.blueSpringCoils.enumerated() {
       let target = targetSpan * spec.coilFrac
       let delta = target - directCoilLift[i]
       directCoilLift[i] = target
@@ -1084,7 +1084,7 @@ private final class ModexPullRefreshCanvasView: UIView {
     let zeta: CGFloat = 0.46
 
     var allSettled = true
-    for (i, spec) in Self.rainbowCoils.enumerated() {
+    for (i, spec) in Self.blueSpringCoils.enumerated() {
       let target = directCoilLift[i]
       let stiffness = spec.pullStiffness * 2.35
       let damping = 2.0 * zeta * sqrt(stiffness)
@@ -1125,7 +1125,7 @@ private final class ModexPullRefreshCanvasView: UIView {
       let stiffness: CGFloat = 440.0
       let zeta: CGFloat = 0.66
       let damping = 2.0 * zeta * sqrt(stiffness)
-      for (i, spec) in Self.rainbowCoils.enumerated() {
+      for (i, spec) in Self.blueSpringCoils.enumerated() {
         guard coilActive[i] else { continue }
         let target = bloomTargetSpan * spec.coilFrac
         var x = coilLift[i]
@@ -1146,7 +1146,7 @@ private final class ModexPullRefreshCanvasView: UIView {
     let zeta: CGFloat = 0.42
     let damping = 2.0 * zeta * sqrt(stiffness)
 
-    for (i, spec) in Self.rainbowCoils.enumerated() {
+    for (i, spec) in Self.blueSpringCoils.enumerated() {
       guard coilActive[i], reboundElapsed >= spec.reboundDelay else { continue }
       var x = coilLift[i]
       var v = coilVel[i]
@@ -1214,8 +1214,8 @@ private final class ModexPullRefreshCanvasView: UIView {
       let liveSpan = computePullSpringSpan(slotH: visibleSlotH, mainCenterY: mainCenterY)
 
       let armedBoost: CGFloat = p >= 1.0 ? 1.06 : 1.0
-      for i in stride(from: Self.rainbowCoils.count - 1, through: 0, by: -1) {
-        let spec = Self.rainbowCoils[i]
+      for i in stride(from: Self.blueSpringCoils.count - 1, through: 0, by: -1) {
+        let spec = Self.blueSpringCoils[i]
         let direct = liveSpan * spec.coilFrac
         let lift = max(0, direct + coilOsc[i])
         guard lift > 0.8 else { continue }
@@ -1232,7 +1232,7 @@ private final class ModexPullRefreshCanvasView: UIView {
         let sy = s * (1.0 + stretchRatio * 0.055)
         let rgb = isDark ? spec.darkRGB : spec.lightRGB
         let maxA = (isDark ? spec.darkAlpha : spec.lightAlpha) * armedBoost
-        let alpha = min(0.56, revealK * maxA) * pullCollapseAlpha * scrollFade
+        let alpha = min(0.72, revealK * maxA) * pullCollapseAlpha * scrollFade
 
         drawColoredOutline(
           ctx: ctx,
@@ -1304,8 +1304,8 @@ private final class ModexPullRefreshCanvasView: UIView {
       let bloomVisibility = isBlooming
         ? Self.smoothstep(0.0, 0.35, CGFloat(elapsed / max(bloomExpandDuration, 0.01)))
         : 1.0
-      for i in stride(from: Self.rainbowCoils.count - 1, through: 0, by: -1) {
-        let spec = Self.rainbowCoils[i]
+      for i in stride(from: Self.blueSpringCoils.count - 1, through: 0, by: -1) {
+        let spec = Self.blueSpringCoils[i]
         guard coilActive[i] else { continue }
         let localRebound = max(0, reboundElapsed - spec.reboundDelay)
         let localT = Self.clamp(CGFloat(localRebound / (reboundDuration - spec.reboundDelay)), 0, 1)
@@ -1324,11 +1324,11 @@ private final class ModexPullRefreshCanvasView: UIView {
         let alpha: CGFloat
         if isBlooming {
           alpha = min(
-            0.56, maxA * 1.06 * max(bloomVisibility, Self.clamp(lift / 16.0, 0, 1)))
+            0.72, maxA * 1.06 * max(bloomVisibility, Self.clamp(lift / 16.0, 0, 1)))
         } else {
           let boost = 1.0 + sin(Self.clamp(localT / 0.55, 0, 1) * .pi) * 0.16
           let fade = 1.0 - Self.smoothstep(0.52, 0.94, localT)
-          alpha = min(0.56, maxA * boost * fade)
+          alpha = min(0.72, maxA * boost * fade)
         }
         guard alpha > 0.01 else { continue }
 
@@ -1398,9 +1398,9 @@ private final class ModexPullRefreshCanvasView: UIView {
       let visibility = scrollFade
       guard visibility > 0.01 else { return }
 
-      // If user pulls further down while already refreshing, immediately fan the rainbow spring coils.
-      for i in stride(from: Self.rainbowCoils.count - 1, through: 0, by: -1) {
-        let spec = Self.rainbowCoils[i]
+      // If user pulls further down while already refreshing, immediately fan the blue gradient spring coils.
+      for i in stride(from: Self.blueSpringCoils.count - 1, through: 0, by: -1) {
+        let spec = Self.blueSpringCoils[i]
         let lift = coilLift[i]
         guard lift > 0.8 else { continue }
         let py = logoCenterY - lift
@@ -1418,7 +1418,7 @@ private final class ModexPullRefreshCanvasView: UIView {
           width: baseW * s * (1.0 - stretchRatio * 0.045),
           height: baseH * s * (1.0 + stretchRatio * 0.055),
           rgb: rgb,
-          alpha: min(0.56, revealK * maxA) * visibility,
+          alpha: min(0.72, revealK * maxA) * visibility,
           lineWidth: spec.lineWidth
         )
       }
@@ -1428,14 +1428,13 @@ private final class ModexPullRefreshCanvasView: UIView {
         let eu = cycle / 0.72
         let grow = Self.easeOutCubic(eu)
         let fade = sin(eu * .pi) * (1.0 - eu * 0.42) * (1.0 - overBlend / 0.35) * idleBobDamping
-        drawNeutralOutline(
+        drawBrandGradientOutline(
           ctx: ctx,
           center: CGPoint(x: centerX, y: logoCenterY),
           width: baseW * (1.04 + grow * 0.38),
           height: baseH * (1.04 + grow * 0.36),
-          alpha: fade * (isDark ? 0.26 : 0.22) * visibility,
-          lineWidth: 1.15,
-          isDark: isDark
+          alpha: fade * (isDark ? 0.34 : 0.28) * visibility,
+          lineWidth: 1.20
         )
       }
 
@@ -1474,14 +1473,13 @@ private final class ModexPullRefreshCanvasView: UIView {
       if eu > 0 && eu < 1 && scrollFade > 0.01 {
         let grow = Self.easeOutCubic(eu)
         let fade = sin(eu * .pi) * (1.0 - eu * 0.38) * scrollFade
-        drawNeutralOutline(
+        drawBrandGradientOutline(
           ctx: ctx,
           center: CGPoint(x: centerX, y: logoCenterY),
           width: baseW * (1.04 + grow * 0.42),
           height: baseH * (1.04 + grow * 0.40),
-          alpha: fade * (isDark ? 0.36 : 0.30),
-          lineWidth: 1.25,
-          isDark: isDark
+          alpha: fade * (isDark ? 0.42 : 0.36),
+          lineWidth: 1.25
         )
       }
 
@@ -1568,27 +1566,6 @@ private final class ModexPullRefreshCanvasView: UIView {
       ctx.strokePath()
     }
     ctx.restoreGState()
-  }
-
-  private func drawNeutralOutline(
-    ctx: CGContext,
-    center: CGPoint,
-    width: CGFloat,
-    height: CGFloat,
-    alpha: CGFloat,
-    lineWidth: CGFloat,
-    isDark: Bool
-  ) {
-    let rgb: (CGFloat, CGFloat, CGFloat) = isDark ? (0.76, 0.84, 0.96) : (0.45, 0.50, 0.58)
-    drawColoredOutline(
-      ctx: ctx,
-      center: center,
-      width: width,
-      height: height,
-      rgb: rgb,
-      alpha: alpha,
-      lineWidth: lineWidth
-    )
   }
 
   private func drawBrandGradientOutline(
@@ -1839,7 +1816,7 @@ enum ModexLogoVector {
   /// (21 cubic Beziers) and the inner hollow M contour (30 cubic Beziers).
   /// - Fill with `.evenOdd` (`ctx.clip(using: .evenOdd)` / `ctx.fillPath(using: .evenOdd)`) for
   ///   a solid blue cloud with a 100% transparent hollow M cutout and zero white background.
-  /// - Stroke directly (`ctx.strokePath()`) for rainbow wireframe coils tracing both silhouettes.
+  /// - Stroke directly (`ctx.strokePath()`) for blue gradient wireframe coils tracing both silhouettes.
   static func makeUnitCompoundPath() -> CGPath {
     let path = CGMutablePath()
     path.move(to: cloudStart)

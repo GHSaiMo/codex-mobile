@@ -26,12 +26,29 @@ class ModexPullToRefreshTest {
         return if (deg < 0.0) deg + 360.0 else deg
     }
 
+    private fun lightness(argb: Int): Double {
+        val r = ((argb shr 16) and 0xff) / 255.0
+        val g = ((argb shr 8) and 0xff) / 255.0
+        val b = (argb and 0xff) / 255.0
+        return (maxOf(r, g, b) + minOf(r, g, b)) * 0.5
+    }
+
     private fun assertNoMagentaPurpleOrPink(label: String, color: Color) {
         val argb = color.toArgb()
         val hue = hueDegrees(argb) ?: return
         assertFalse(
             "$label (#%08x) hue=%.1f° violates zero-magenta/purple/pink redline".format(argb, hue),
             hue in 255.0..350.0,
+        )
+    }
+
+    private fun assertModexBlueBand(label: String, color: Color) {
+        assertNoMagentaPurpleOrPink(label, color)
+        val argb = color.toArgb()
+        val hue = hueDegrees(argb)
+        assertTrue(
+            "$label (#%08x) hue=$hue must stay within monochromatic Modex blue band [195°, 235°]".format(argb),
+            hue != null && hue in 195.0..235.0,
         )
     }
 
@@ -86,22 +103,38 @@ class ModexPullToRefreshTest {
     }
 
     @Test
-    fun rainbowCoilsAndModexBlueGradientsContainZeroMagentaPurpleOrPink() {
-        assertEquals(7, MODEX_RAINBOW_COILS.size)
-        for (i in MODEX_RAINBOW_COILS.indices) {
-            val coil = MODEX_RAINBOW_COILS[i]
-            assertNoMagentaPurpleOrPink("coil[$i].light", coil.lightColor)
-            assertNoMagentaPurpleOrPink("coil[$i].dark", coil.darkColor)
+    fun blueSpringCoilsProgressFromDeepToLightToTranslucentWithinModexBlueBand() {
+        assertEquals(7, MODEX_BLUE_COILS.size)
+        for (i in MODEX_BLUE_COILS.indices) {
+            val coil = MODEX_BLUE_COILS[i]
+            assertModexBlueBand("coil[$i].light", coil.lightColor)
+            assertModexBlueBand("coil[$i].dark", coil.darkColor)
             if (i > 0) {
-                assertTrue(coil.coilFrac > MODEX_RAINBOW_COILS[i - 1].coilFrac)
-                assertTrue(coil.reboundDelaySec < MODEX_RAINBOW_COILS[i - 1].reboundDelaySec)
+                val prev = MODEX_BLUE_COILS[i - 1]
+                assertTrue(coil.coilFrac > prev.coilFrac)
+                assertTrue(coil.reboundDelaySec < prev.reboundDelaySec)
+                assertTrue(coil.strokeWidthDp < prev.strokeWidthDp)
+                // Strictly deep -> light blue progression along the tail
+                assertTrue(
+                    "coil[$i].light must lighten from coil[${i - 1}].light",
+                    lightness(coil.lightColor.toArgb()) > lightness(prev.lightColor.toArgb()),
+                )
+                assertTrue(
+                    "coil[$i].dark must lighten from coil[${i - 1}].dark",
+                    lightness(coil.darkColor.toArgb()) > lightness(prev.darkColor.toArgb()),
+                )
+                // Strictly solid/rich -> translucent fade along the tail
+                assertTrue(coil.lightAlpha < prev.lightAlpha)
+                assertTrue(coil.darkAlpha < prev.darkAlpha)
             }
         }
-        assertEquals(1.0f, MODEX_RAINBOW_COILS.last().coilFrac, 1e-5f)
-        assertEquals(0.0f, MODEX_RAINBOW_COILS.last().reboundDelaySec, 1e-5f)
+        assertEquals(1.0f, MODEX_BLUE_COILS.last().coilFrac, 1e-5f)
+        assertEquals(0.0f, MODEX_BLUE_COILS.last().reboundDelaySec, 1e-5f)
+        assertTrue(MODEX_BLUE_COILS.last().lightAlpha <= 0.16f)
+        assertTrue(MODEX_BLUE_COILS.last().darkAlpha <= 0.16f)
 
         fun assertGradientListClean(prefix: String, colors: List<Color>) {
-            colors.forEachIndexed { idx, c -> assertNoMagentaPurpleOrPink("$prefix[$idx]", c) }
+            colors.forEachIndexed { idx, c -> assertModexBlueBand("$prefix[$idx]", c) }
             for (i in 0 until colors.lastIndex) {
                 val a = colors[i]
                 val b = colors[i + 1]
@@ -111,7 +144,7 @@ class ModexPullToRefreshTest {
                     blue = (a.blue + b.blue) * 0.5f,
                     alpha = 1f,
                 )
-                assertNoMagentaPurpleOrPink("$prefix.mid[$i]", mid)
+                assertModexBlueBand("$prefix.mid[$i]", mid)
             }
         }
 

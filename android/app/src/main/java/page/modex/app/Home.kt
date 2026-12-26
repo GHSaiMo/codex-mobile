@@ -887,7 +887,7 @@ private fun HomePage(
             modifier = Modifier.fillMaxSize(),
             topBarOverlay = {
                 // Sticky Compact Top Bar with draw-phase fading centered HostTitle + hairline divider.
-                // Hosted below the Modex Rainbow Spring canvas so scrolled cards pass cleanly behind
+                // Hosted below the Modex Blue Gradient Spring canvas so scrolled cards pass cleanly behind
                 // the Top Bar while the blooming/lifting Modex logo floats freely unobstructed.
                 Box(
                     Modifier.align(Alignment.TopCenter)

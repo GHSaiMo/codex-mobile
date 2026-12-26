@@ -79,7 +79,7 @@ private enum class ModexPullPhase {
     Completing,
 }
 
-internal data class RainbowSpringCoilSpec(
+internal data class BlueSpringCoilSpec(
     val emergeStart: Float,
     val emergeEnd: Float,
     val coilFrac: Float,
@@ -94,59 +94,59 @@ internal data class RainbowSpringCoilSpec(
 )
 
 /**
- * 7 whisper-light translucent rainbow wireframe coils stacked upward from the main Modex cloud logo
- * (Coral Red closest -> Orange -> Gold -> Green -> Cyan -> Sky Blue -> Indigo-Violet topmost;
- * strictly zero magenta/purple/pink).
+ * 7 monochromatic Modex-blue wireframe coils stacked upward from the main Modex cloud logo,
+ * stepping smoothly from deep royal blue (closest) -> cobalt/electric blue -> azure -> sky blue ->
+ * translucent mist blue (topmost tail tip; strictly pure blue hues 205°-228°, zero rainbow/magenta).
  */
-internal val MODEX_RAINBOW_COILS: List<RainbowSpringCoilSpec> = listOf(
-    // 1 (closest): Coral Red
-    RainbowSpringCoilSpec(
-        emergeStart = 0.06f, emergeEnd = 0.30f, coilFrac = 0.15f, scale = 0.97f, strokeWidthDp = 0.92f,
+internal val MODEX_BLUE_COILS: List<BlueSpringCoilSpec> = listOf(
+    // 1 (closest): Deep Modex Royal Blue (#1D44D8 / #2E5BFF)
+    BlueSpringCoilSpec(
+        emergeStart = 0.06f, emergeEnd = 0.30f, coilFrac = 0.15f, scale = 0.97f, strokeWidthDp = 0.96f,
         pullStiffness = 380f, reboundDelaySec = 0.072f,
-        lightColor = Color(0xFFE6484F), darkColor = Color(0xFFFF636B),
-        lightAlpha = 0.40f, darkAlpha = 0.44f
+        lightColor = Color(0xFF1D44D8), darkColor = Color(0xFF2E5BFF),
+        lightAlpha = 0.52f, darkAlpha = 0.60f
     ),
-    // 2: Warm Orange
-    RainbowSpringCoilSpec(
-        emergeStart = 0.12f, emergeEnd = 0.40f, coilFrac = 0.29f, scale = 0.93f, strokeWidthDp = 0.86f,
+    // 2: Deep Cobalt Blue (#2550EE / #3F70FF)
+    BlueSpringCoilSpec(
+        emergeStart = 0.12f, emergeEnd = 0.40f, coilFrac = 0.29f, scale = 0.93f, strokeWidthDp = 0.90f,
         pullStiffness = 350f, reboundDelaySec = 0.060f,
-        lightColor = Color(0xFFEA7622), darkColor = Color(0xFFFF9642),
-        lightAlpha = 0.34f, darkAlpha = 0.38f
+        lightColor = Color(0xFF2550EE), darkColor = Color(0xFF3F70FF),
+        lightAlpha = 0.45f, darkAlpha = 0.52f
     ),
-    // 3: Solar Gold Yellow
-    RainbowSpringCoilSpec(
-        emergeStart = 0.18f, emergeEnd = 0.50f, coilFrac = 0.43f, scale = 0.89f, strokeWidthDp = 0.81f,
+    // 3: Modex Electric Blue (#3266F8 / #5286FF)
+    BlueSpringCoilSpec(
+        emergeStart = 0.18f, emergeEnd = 0.50f, coilFrac = 0.43f, scale = 0.89f, strokeWidthDp = 0.84f,
         pullStiffness = 320f, reboundDelaySec = 0.048f,
-        lightColor = Color(0xFFD69B06), darkColor = Color(0xFFFBD34D),
-        lightAlpha = 0.29f, darkAlpha = 0.33f
+        lightColor = Color(0xFF3266F8), darkColor = Color(0xFF5286FF),
+        lightAlpha = 0.38f, darkAlpha = 0.44f
     ),
-    // 4: Emerald Green
-    RainbowSpringCoilSpec(
-        emergeStart = 0.24f, emergeEnd = 0.60f, coilFrac = 0.57f, scale = 0.85f, strokeWidthDp = 0.76f,
+    // 4: Vivid Azure Blue (#4282FA / #629BFF)
+    BlueSpringCoilSpec(
+        emergeStart = 0.24f, emergeEnd = 0.60f, coilFrac = 0.57f, scale = 0.85f, strokeWidthDp = 0.78f,
         pullStiffness = 292f, reboundDelaySec = 0.036f,
-        lightColor = Color(0xFF12A86C), darkColor = Color(0xFF2AE096),
-        lightAlpha = 0.24f, darkAlpha = 0.28f
+        lightColor = Color(0xFF4282FA), darkColor = Color(0xFF629BFF),
+        lightAlpha = 0.32f, darkAlpha = 0.36f
     ),
-    // 5: Teal Cyan
-    RainbowSpringCoilSpec(
-        emergeStart = 0.30f, emergeEnd = 0.70f, coilFrac = 0.71f, scale = 0.81f, strokeWidthDp = 0.70f,
+    // 5: Clear Sky Blue (#579FFB / #75B3FD)
+    BlueSpringCoilSpec(
+        emergeStart = 0.30f, emergeEnd = 0.70f, coilFrac = 0.71f, scale = 0.81f, strokeWidthDp = 0.72f,
         pullStiffness = 266f, reboundDelaySec = 0.024f,
-        lightColor = Color(0xFF089EB8), darkColor = Color(0xFF24D4EE),
-        lightAlpha = 0.20f, darkAlpha = 0.23f
+        lightColor = Color(0xFF579FFB), darkColor = Color(0xFF75B3FD),
+        lightAlpha = 0.26f, darkAlpha = 0.28f
     ),
-    // 6: Sky Blue
-    RainbowSpringCoilSpec(
-        emergeStart = 0.36f, emergeEnd = 0.80f, coilFrac = 0.85f, scale = 0.77f, strokeWidthDp = 0.65f,
+    // 6: Soft Ice Sky (#70BCFC / #91C9FE)
+    BlueSpringCoilSpec(
+        emergeStart = 0.36f, emergeEnd = 0.80f, coilFrac = 0.85f, scale = 0.77f, strokeWidthDp = 0.66f,
         pullStiffness = 242f, reboundDelaySec = 0.012f,
-        lightColor = Color(0xFF257BE8), darkColor = Color(0xFF4CA3FF),
-        lightAlpha = 0.16f, darkAlpha = 0.19f
+        lightColor = Color(0xFF70BCFC), darkColor = Color(0xFF91C9FE),
+        lightAlpha = 0.20f, darkAlpha = 0.21f
     ),
-    // 7 (topmost): Indigo-Violet (restrained cool indigo, zero magenta; recoils first on release)
-    RainbowSpringCoilSpec(
+    // 7 (topmost): Translucent Mist Blue (#8CCDFD / #B3DDFE; recoils first on release)
+    BlueSpringCoilSpec(
         emergeStart = 0.42f, emergeEnd = 0.90f, coilFrac = 1.00f, scale = 0.73f, strokeWidthDp = 0.60f,
         pullStiffness = 220f, reboundDelaySec = 0.000f,
-        lightColor = Color(0xFF5B5CE6), darkColor = Color(0xFF8183FA),
-        lightAlpha = 0.12f, darkAlpha = 0.15f
+        lightColor = Color(0xFF8CCDFD), darkColor = Color(0xFFB3DDFE),
+        lightAlpha = 0.15f, darkAlpha = 0.14f
     ),
 )
 
@@ -174,13 +174,13 @@ internal val MODEX_CONVERGE_RING_COLORS: List<Color> = listOf(
     Color(0xFF2546F0),
 )
 
-private class RainbowSpringPhysicsState {
-    val directLiftDp = FloatArray(MODEX_RAINBOW_COILS.size)
-    val oscDp = FloatArray(MODEX_RAINBOW_COILS.size)
-    val oscVelDp = FloatArray(MODEX_RAINBOW_COILS.size)
-    val liftDp = FloatArray(MODEX_RAINBOW_COILS.size)
-    val velDp = FloatArray(MODEX_RAINBOW_COILS.size)
-    val active = BooleanArray(MODEX_RAINBOW_COILS.size)
+private class BlueSpringPhysicsState {
+    val directLiftDp = FloatArray(MODEX_BLUE_COILS.size)
+    val oscDp = FloatArray(MODEX_BLUE_COILS.size)
+    val oscVelDp = FloatArray(MODEX_BLUE_COILS.size)
+    val liftDp = FloatArray(MODEX_BLUE_COILS.size)
+    val velDp = FloatArray(MODEX_BLUE_COILS.size)
+    val active = BooleanArray(MODEX_BLUE_COILS.size)
     var mainReleaseOffsetAboveListDp: Float = 24f
     var settleReferenceGapDp: Float = 74f
     var bloomExpandDurationSec: Float = 0f
@@ -231,8 +231,8 @@ private class RainbowSpringPhysicsState {
         val resetOsc = !hasSyncedPull
         hasSyncedPull = true
 
-        for (i in MODEX_RAINBOW_COILS.indices) {
-            val spec = MODEX_RAINBOW_COILS[i]
+        for (i in MODEX_BLUE_COILS.indices) {
+            val spec = MODEX_BLUE_COILS[i]
             val target = targetSpanDp * spec.coilFrac
             if (resetOsc) {
                 directLiftDp[i] = target
@@ -257,8 +257,8 @@ private class RainbowSpringPhysicsState {
         val subDt = dt / substeps
         val zeta = 0.46f
 
-        for (i in MODEX_RAINBOW_COILS.indices) {
-            val spec = MODEX_RAINBOW_COILS[i]
+        for (i in MODEX_BLUE_COILS.indices) {
+            val spec = MODEX_BLUE_COILS[i]
             val target = directLiftDp[i]
             val stiffness = spec.pullStiffness * 2.35f
             val damping = 2f * zeta * sqrt(stiffness)
@@ -315,8 +315,8 @@ private class RainbowSpringPhysicsState {
         mainReleaseOffsetAboveListDp = max(minOffsetAboveList, (topBleedDp + initialSlotDp) - mainYDp)
 
         val spanDp = computePullSpringSpanDp(initialSlotDp, mainYDp, topBleedDp)
-        for (i in MODEX_RAINBOW_COILS.indices) {
-            val direct = spanDp * MODEX_RAINBOW_COILS[i].coilFrac
+        for (i in MODEX_BLUE_COILS.indices) {
+            val direct = spanDp * MODEX_BLUE_COILS[i].coilFrac
             if (!active[i] || liftDp[i] < direct * 0.78f) {
                 liftDp[i] = direct
                 velDp[i] = 0f
@@ -335,8 +335,8 @@ private class RainbowSpringPhysicsState {
             val lowMainYDp = topBleedDp + max(BASE_LOGO_HEIGHT_DP * 0.5f + 4f, initialSlotDp - 10f - BASE_LOGO_HEIGHT_DP * 0.5f)
             val coilCeilingYDp = max(BASE_LOGO_HEIGHT_DP * 0.5f, topBleedDp - PULL_COIL_HEADROOM_ABOVE_SLOT_DP)
             bloomTargetSpanDp = min(max(50f, lowMainYDp - coilCeilingYDp), 72f)
-            for (i in MODEX_RAINBOW_COILS.indices) {
-                val spec = MODEX_RAINBOW_COILS[i]
+            for (i in MODEX_BLUE_COILS.indices) {
+                val spec = MODEX_BLUE_COILS[i]
                 active[i] = true
                 val desired = bloomTargetSpanDp * spec.coilFrac
                 val gap = max(0f, desired - liftDp[i])
@@ -353,13 +353,13 @@ private class RainbowSpringPhysicsState {
         val subDt = dt / substeps
 
         if (elapsedSec < bloomExpandDurationSec) {
-            // Beat 1 (Fast Flick Only): Spring coils swiftly bloom open upward into full rainbow fan.
+            // Beat 1 (Fast Flick Only): Spring coils swiftly bloom open upward into full blue gradient fan.
             val stiffness = 440f
             val zeta = 0.66f
             val damping = 2f * zeta * sqrt(stiffness)
-            for (i in MODEX_RAINBOW_COILS.indices) {
+            for (i in MODEX_BLUE_COILS.indices) {
                 if (!active[i]) continue
-                val target = bloomTargetSpanDp * MODEX_RAINBOW_COILS[i].coilFrac
+                val target = bloomTargetSpanDp * MODEX_BLUE_COILS[i].coilFrac
                 var x = liftDp[i]
                 var v = velDp[i]
                 repeat(substeps) {
@@ -379,8 +379,8 @@ private class RainbowSpringPhysicsState {
         val zeta = 0.42f
         val damping = 2f * zeta * sqrt(stiffness)
 
-        for (i in MODEX_RAINBOW_COILS.indices) {
-            val spec = MODEX_RAINBOW_COILS[i]
+        for (i in MODEX_BLUE_COILS.indices) {
+            val spec = MODEX_BLUE_COILS[i]
             if (!active[i] || reboundElapsed < spec.reboundDelaySec) continue
             var x = liftDp[i]
             var v = velDp[i]
@@ -423,19 +423,21 @@ private fun upwardScrollOpacity(signedSlotGapDp: Float, topBleedDp: Float): Floa
 }
 
 /**
- * Custom "Modex 7-Color Rainbow Spring" pull-to-refresh container for the home list.
+ * Custom "Modex Blue Gradient Spring" pull-to-refresh container for the home list.
  *
  * Pushes list content downward smoothly via GPU [graphicsLayer] translation (zero relayout) and
- * renders the four-stage choreography synced with Multigravity & Modex iOS:
+ * renders the four-stage choreography synced 1:1 with Modex iOS:
  * 1. Pulling: Glossy royal-blue Modex cloud with a true hollow transparent M cutout (`EvenOdd`)
- *    rides near the bottom of the open pull gap while 7 feather-light translucent rainbow wireframe
- *    coils (Coral Red closest -> Indigo-Violet topmost) stretch upward like a real damped spring.
+ *    rides near the bottom of the open pull gap while 7 monochromatic Modex-blue wireframe coils
+ *    (deep royal blue closest -> cobalt/azure -> sky blue -> translucent mist blue topmost)
+ *    stretch upward like a real damped spring.
  * 2. Converging: Releasing above threshold fires a staggered top-down underdamped spring recoil
  *    into the main Modex cloud logo with elastic overshoot, squash-and-bounce, diagonal sheen, and
- *    a luminous blue contour ring.
- * 3. Refreshing: Unified Modex cloud floats weightlessly in clean negative space with a gentle breath.
- * 4. Completing: Diagonal specular sheen sweeps across the blue cloud + single echo contour, then
- *    the logo lifts weightlessly upward and dissolves cleanly before unmounting at `Idle`.
+ *    a luminous blue gradient contour ring.
+ * 3. Refreshing: Unified Modex cloud floats weightlessly in clean negative space with a gentle
+ *    translucent blue gradient contour breath.
+ * 4. Completing: Diagonal specular sheen sweeps across the blue cloud + single blue gradient echo
+ *    contour, then the logo lifts weightlessly upward and dissolves cleanly before unmounting at `Idle`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -470,7 +472,7 @@ fun ModexPullToRefreshBox(
         }.getOrDefault(false)
     }
 
-    val springPhysics = remember { RainbowSpringPhysicsState() }
+    val springPhysics = remember { BlueSpringPhysicsState() }
     var visualRefreshing by remember { mutableStateOf(isRefreshing) }
     var phase by remember { mutableStateOf(if (isRefreshing) ModexPullPhase.Refreshing else ModexPullPhase.Idle) }
     var phaseStartNanos by remember { mutableLongStateOf(0L) }
@@ -790,7 +792,7 @@ private fun ModexPullRefreshCanvas(
     phase: ModexPullPhase,
     pullFraction: Float,
     signedSlotGapDp: Float,
-    springPhysics: RainbowSpringPhysicsState,
+    springPhysics: BlueSpringPhysicsState,
     topBleedDp: Dp,
     frameTick: Long,
     phaseElapsedSec: Float,
@@ -877,8 +879,8 @@ private fun ModexPullRefreshCanvas(
                 val liveSpanDp = computePullSpringSpanDp(visibleSlotDp, mainCenterYDp, bleedDp)
 
                 val armedBoost = if (p >= 1f) 1.06f else 1f
-                for (i in MODEX_RAINBOW_COILS.lastIndex downTo 0) {
-                    val spec = MODEX_RAINBOW_COILS[i]
+                for (i in MODEX_BLUE_COILS.lastIndex downTo 0) {
+                    val spec = MODEX_BLUE_COILS[i]
                     val liftDp = max(0f, liveSpanDp * spec.coilFrac + springPhysics.oscDp[i])
                     if (liftDp <= 0.8f) continue
                     val py = mainCenterY - liftDp * dpPx
@@ -894,7 +896,7 @@ private fun ModexPullRefreshCanvas(
                     val sy = s * (1f + stretchRatio * 0.055f)
                     val c = if (isDark) spec.darkColor else spec.lightColor
                     val maxA = (if (isDark) spec.darkAlpha else spec.lightAlpha) * armedBoost
-                    val alpha = (revealK * maxA).coerceIn(0f, 0.56f) * pullCollapseAlpha * scrollFade
+                    val alpha = (revealK * maxA).coerceIn(0f, 0.72f) * pullCollapseAlpha * scrollFade
                     drawColoredOutline(
                         path = echoPath,
                         center = Offset(centerX, py),
@@ -970,8 +972,8 @@ private fun ModexPullRefreshCanvas(
                 } else {
                     1f
                 }
-                for (i in MODEX_RAINBOW_COILS.lastIndex downTo 0) {
-                    val spec = MODEX_RAINBOW_COILS[i]
+                for (i in MODEX_BLUE_COILS.lastIndex downTo 0) {
+                    val spec = MODEX_BLUE_COILS[i]
                     if (!springPhysics.active[i]) continue
                     val localRebound = max(0f, reboundElapsed - spec.reboundDelaySec)
                     val localT = (localRebound / (CONVERGE_DURATION_SEC - spec.reboundDelaySec)).coerceIn(0f, 1f)
@@ -988,11 +990,11 @@ private fun ModexPullRefreshCanvas(
                     val c = if (isDark) spec.darkColor else spec.lightColor
                     val maxA = if (isDark) spec.darkAlpha else spec.lightAlpha
                     val alpha = if (isBlooming) {
-                        (maxA * 1.06f * max(bloomVisibility, (liftDp / 16f).coerceIn(0f, 1f))).coerceIn(0f, 0.56f)
+                        (maxA * 1.06f * max(bloomVisibility, (liftDp / 16f).coerceIn(0f, 1f))).coerceIn(0f, 0.72f)
                     } else {
                         val boost = 1f + sin((localT / 0.55f).coerceIn(0f, 1f) * PI.toFloat()) * 0.16f
                         val fade = 1f - smoothstep(0.52f, 0.94f, localT)
-                        (maxA * boost * fade).coerceIn(0f, 0.56f)
+                        (maxA * boost * fade).coerceIn(0f, 0.72f)
                     } * visibility
                     if (alpha <= 0.01f) continue
 
@@ -1062,14 +1064,13 @@ private fun ModexPullRefreshCanvas(
                     val eu = cycle / 0.72f
                     val grow = easeOutCubic(eu)
                     val fade = sin(eu * PI.toFloat()) * (1f - eu * 0.42f) * idleBobDamping
-                    val nc = if (isDark) Color(0.76f, 0.84f, 0.96f) else Color(0.45f, 0.50f, 0.58f)
-                    drawColoredOutline(
+                    drawBrandGradientOutline(
                         path = echoPath,
                         center = Offset(centerX, logoCenterY),
                         width = baseW * (1.04f + grow * 0.38f),
                         height = baseH * (1.04f + grow * 0.36f),
-                        color = nc.copy(alpha = (fade * (if (isDark) 0.26f else 0.22f) * visibility).coerceIn(0f, 1f)),
-                        strokeWidthPx = 1.15f * dpPx
+                        alpha = (fade * (if (isDark) 0.34f else 0.28f) * visibility).coerceIn(0f, 1f),
+                        strokeWidthPx = 1.20f * dpPx
                     )
                 }
 
@@ -1113,13 +1114,12 @@ private fun ModexPullRefreshCanvas(
                 if (eu > 0f && eu < 1f && scrollFade > 0.01f) {
                     val grow = easeOutCubic(eu)
                     val fade = sin(eu * PI.toFloat()) * (1f - eu * 0.38f) * scrollFade
-                    val nc = if (isDark) Color(0.76f, 0.84f, 0.96f) else Color(0.45f, 0.50f, 0.58f)
-                    drawColoredOutline(
+                    drawBrandGradientOutline(
                         path = echoPath,
                         center = Offset(centerX, logoCenterY),
                         width = baseW * (1.04f + grow * 0.42f),
                         height = baseH * (1.04f + grow * 0.40f),
-                        color = nc.copy(alpha = (fade * (if (isDark) 0.36f else 0.30f)).coerceIn(0f, 1f)),
+                        alpha = (fade * (if (isDark) 0.42f else 0.36f)).coerceIn(0f, 1f),
                         strokeWidthPx = 1.25f * dpPx
                     )
                 }
