@@ -144,13 +144,17 @@ type InnerHTTPMeta struct {
 
 // StreamOpenRequest is the decrypted plaintext of POST /v1/e2ee/stream.
 type StreamOpenRequest struct {
-	Thread  string `json:"thread,omitempty"`
-	Session string `json:"session,omitempty"`
-	Path    string `json:"path,omitempty"`
-	Grant   string `json:"grant,omitempty"`
-	Auth    string `json:"auth"`
-	TSMs    int64  `json:"ts"`
-	ReqID   string `json:"id"`
+	Thread     string `json:"thread,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Grant      string `json:"grant,omitempty"`
+	ItemWindow int    `json:"itemWindow,omitempty"`
+	SinceRev   string `json:"sinceRev,omitempty"`
+	AnchorTurn string `json:"anchorTurn,omitempty"`
+	AnchorItem string `json:"anchorItem,omitempty"`
+	Auth       string `json:"auth"`
+	TSMs       int64  `json:"ts"`
+	ReqID      string `json:"id"`
 }
 
 // EncryptedPairEnvelope is the outer JSON envelope for POST /v1/e2ee/pair.
@@ -783,6 +787,18 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q := url.Values{"thread": {threadID}}
+		if openReq.ItemWindow > 0 {
+			q.Set("itemWindow", strconv.Itoa(openReq.ItemWindow))
+		}
+		if sr := strings.TrimSpace(openReq.SinceRev); sr != "" {
+			q.Set("sinceRev", sr)
+		}
+		if at := strings.TrimSpace(openReq.AnchorTurn); at != "" {
+			q.Set("anchorTurn", at)
+		}
+		if ai := strings.TrimSpace(openReq.AnchorItem); ai != "" {
+			q.Set("anchorItem", ai)
+		}
 		innerURL = "https://localhost/v1/events?" + q.Encode()
 	default:
 		writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")

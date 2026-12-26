@@ -575,4 +575,54 @@ func TestHandleStream_PropagatesFlushErrorAndPreventsFinishCorruptReemit(t *test
 			t.Fatalf("empty 200 stream missing %s=%q, got %q", HeaderCaps, SupportedCaps, caps)
 		}
 	})
+
+	t.Run("forwards incremental sync query parameters to inner /v1/events", func(t *testing.T) {
+		var gotQuery map[string]string
+		h := &Handler{
+			StrictReplay:  true,
+			LookupKey:     func(id string) ([]byte, bool) { return devKey, id == devID },
+			ValidateToken: func(raw string) (string, bool) { return devID, raw == tok },
+			InnerHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				gotQuery = map[string]string{
+					"thread":     q.Get("thread"),
+					"itemWindow": q.Get("itemWindow"),
+					"sinceRev":   q.Get("sinceRev"),
+					"anchorTurn": q.Get("anchorTurn"),
+					"anchorItem": q.Get("anchorItem"),
+				}
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = io.WriteString(w, "{\"kind\":\"sync\",\"unchanged\":true}\n")
+			}),
+		}
+
+		openBody, _ := json.Marshal(StreamOpenRequest{
+			Thread:     "thread-sync-1",
+			ItemWindow: 200,
+			SinceRev:   "REV-1:11",
+			AnchorTurn: "turn-9",
+			AnchorItem: "item-42",
+			Auth:       "Bearer " + tok,
+			TSMs:       time.Now().UnixMilli(),
+			ReqID:      "stream-sync-params-1",
+		})
+		openEnc, err := Encrypt(devKey, openBody, FrameAAD(devID, "stream-open"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/v1/e2ee/stream", bytes.NewReader(openEnc))
+		req = req.WithContext(WithRelayTransport(req.Context()))
+		req.Header.Set(HeaderDeviceID, devID)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d", rec.Code)
+		}
+		if gotQuery["thread"] != "thread-sync-1" || gotQuery["itemWindow"] != "200" ||
+			gotQuery["sinceRev"] != "REV-1:11" || gotQuery["anchorTurn"] != "turn-9" ||
+			gotQuery["anchorItem"] != "item-42" {
+			t.Fatalf("unexpected inner query params: %+v", gotQuery)
+		}
+	})
 }

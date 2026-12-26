@@ -5,6 +5,7 @@ import SwiftUI
 
 enum TranscriptRowKind: Equatable {
   case timestamp(startedAt: Int)
+  case loadOlderItems(turnId: String, loading: Bool)
   case reasoning(item: ChatItem, streaming: Bool)
   case imageStrip(items: [ChatItem])
   case toolGroup(items: [ChatItem])
@@ -44,7 +45,8 @@ enum TranscriptRowBuilder {
     canReadChanges: Bool,
     canForkBase: Bool,
     canRevertBase: Bool,
-    sendingPreview: SendingPreview?
+    sendingPreview: SendingPreview?,
+    loadingTurnItems: Set<String> = []
   ) -> [TranscriptRow] {
     let pendingQuestionsByTurn: [String: Set<String>] = {
       guard !reviews.isEmpty else { return [:] }
@@ -77,9 +79,19 @@ enum TranscriptRowBuilder {
             kind: .timestamp(startedAt: turn.startedAt)))
       }
 
+      var pendingOlderItemsBanner = (turn.hasMoreItems == true)
+      if pendingOlderItemsBanner && items.first?.role != "user" {
+        rows.append(
+          TranscriptRow(
+            id: "more|\(turn.id)", turnId: turn.id, isTurnJumpTarget: false,
+            kind: .loadOlderItems(turnId: turn.id, loading: loadingTurnItems.contains(turn.id))))
+        pendingOlderItemsBanner = false
+      }
+
       var idx = 0
       while idx < items.count {
         let item = items[idx]
+        let isLeadingUser = (idx == 0 && item.role == "user")
 
         if item.role == "reasoning" {
           if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -220,6 +232,13 @@ enum TranscriptRowBuilder {
                 kind: .message(
                   item: item, streaming: isStreaming, canFork: canForkHere, canRevert: canRevertHere
                 )))
+          }
+          if isLeadingUser && pendingOlderItemsBanner {
+            rows.append(
+              TranscriptRow(
+                id: "more|\(turn.id)", turnId: turn.id, isTurnJumpTarget: false,
+                kind: .loadOlderItems(turnId: turn.id, loading: loadingTurnItems.contains(turn.id))))
+            pendingOlderItemsBanner = false
           }
         }
         idx += 1
@@ -473,6 +492,7 @@ struct ChatScreen: View {
       scrollHUD: scrollHUD,
       cursor: chat.cursor,
       paging: chat.paging,
+      loadingTurnItems: chat.loadingTurnItems,
       hasError: chat.error != nil,
       isArchived: isArchived,
       archivedLoaded: chat.archivedLoaded,
@@ -708,7 +728,6 @@ struct ChatScreen: View {
     .task(id: chat.streaming) {
       if !isArchived && chat.streaming {
         await chat.indexEarlierTurns()
-        await chat.refreshHubSummary()
       }
     }
     .task(id: chat.detailsRevision) {
@@ -1105,6 +1124,7 @@ private struct ChatTranscriptScrollView: View, Equatable {
   let scrollHUD: ModexScrollHUD
   let cursor: String
   let paging: Bool
+  let loadingTurnItems: Set<String>
   let hasError: Bool
   let isArchived: Bool
   let archivedLoaded: Bool
@@ -1160,6 +1180,7 @@ private struct ChatTranscriptScrollView: View, Equatable {
     lhs.chat === rhs.chat
       && lhs.cursor == rhs.cursor
       && lhs.paging == rhs.paging
+      && lhs.loadingTurnItems == rhs.loadingTurnItems
       && lhs.hasError == rhs.hasError
       && lhs.isArchived == rhs.isArchived
       && lhs.archivedLoaded == rhs.archivedLoaded
@@ -1240,6 +1261,13 @@ private struct ChatTranscriptScrollView: View, Equatable {
         openGallery: openGallery,
         read: read,
         loadImages: { await chat.inlineImages($0) },
+        loadOlderTurnItems: { tid in
+          scrollHUD.enterUserBrowsing()
+          Task { await chat.loadOlderItems(in: tid) }
+        },
+        loadItemOutput: { tid, iid in
+          await chat.loadItemOutput(turnID: tid, itemID: iid)
+        },
         fork: { fork(row.turnId) },
         revert: { revert(row.turnId) },
         viewChanges: viewChanges,
@@ -1267,7 +1295,8 @@ private struct ChatTranscriptScrollView: View, Equatable {
       canReadChanges: canReadChanges,
       canForkBase: canForkBase,
       canRevertBase: canRevertBase,
-      sendingPreview: sendingPreview
+      sendingPreview: sendingPreview,
+      loadingTurnItems: loadingTurnItems
     )
     let orderedTurnIDs = turns.map(\.id)
 
@@ -1404,7 +1433,8 @@ private struct ChatTranscriptScrollView: View, Equatable {
             canReadChanges: canReadChanges,
             canForkBase: full && !isArchived && canFork && streaming && !busy,
             canRevertBase: full && !isArchived && streaming && !busy && !transcript.isLive,
-            sendingPreview: sendingPreview
+            sendingPreview: sendingPreview,
+            loadingTurnItems: loadingTurnItems
           )
           guard let targetRowID = jumpTargetRowID(for: id, in: latestRows) else { return }
 
@@ -1466,6 +1496,8 @@ private struct EquatableTranscriptRow: View, Equatable {
   let openGallery: (GalleryPresentation) -> Void
   let read: (ReadingTarget) -> Void
   let loadImages: (ChatItem) async -> [String: UIImage]
+  let loadOlderTurnItems: (String) -> Void
+  let loadItemOutput: (String, String) async -> String?
   let fork: () -> Void
   let revert: () -> Void
   let viewChanges: (ChangeReference) -> Void
@@ -1510,6 +1542,34 @@ private struct EquatableTranscriptRow: View, Equatable {
         .padding(.vertical, 4)
         .accessibilityIdentifier("turn." + row.turnId)
 
+    case .loadOlderItems(let turnId, let loading):
+      Button {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        loadOlderTurnItems(turnId)
+      } label: {
+        HStack(spacing: 6) {
+          if loading {
+            ProgressView().controlSize(.mini).tint(.indigo)
+            Text("正在加载更早记录…")
+          } else {
+            Image(systemName: "clock.arrow.circlepath")
+              .font(.system(size: 11, weight: .semibold))
+            Text("展开更早的过程记录")
+          }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.indigo)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+        .overlay(Capsule().stroke(Color.indigo.opacity(0.22), lineWidth: 0.7))
+      }
+      .buttonStyle(.plain)
+      .disabled(loading)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.vertical, 2)
+      .accessibilityIdentifier("turn.loadOlderItems." + turnId)
+
     case .reasoning(let item, let streaming):
       ReasoningAccordionRow(item: item, streaming: streaming).equatable()
 
@@ -1519,7 +1579,9 @@ private struct EquatableTranscriptRow: View, Equatable {
       ).equatable()
 
     case .toolGroup(let items):
-      ToolSummary(items: items).equatable()
+      ToolSummary(items: items, onLoadOutput: { itemID in
+        await loadItemOutput(row.turnId, itemID)
+      }).equatable()
 
     case .changes(let item):
       Button {
@@ -1573,7 +1635,9 @@ private struct EquatableTranscriptRow: View, Equatable {
       .accessibilityIdentifier("context.item")
 
     case .activity(let item):
-      ActivityRow(item: item).equatable()
+      ActivityRow(item: item, onLoadOutput: {
+        await loadItemOutput(row.turnId, item.id)
+      }).equatable()
 
     case .userPhotos(_, let refs, let alignTrailing):
       UserPhotoStripView(
@@ -2381,7 +2445,10 @@ extension ChatItem {
 
 private struct ActivityRow: View, Equatable {
   let item: ChatItem
+  var onLoadOutput: (() async -> String?)? = nil
   @State private var outputExpanded = false
+  @State private var loadingOutput = false
+  @State private var loadedOutput: String? = nil
 
   static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item }
 
@@ -2396,11 +2463,12 @@ private struct ActivityRow: View, Equatable {
   }
 
   private var trimmedOutput: String {
-    item.toolOutput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let raw = item.toolOutput ?? loadedOutput ?? ""
+    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private var hasExpandableOutput: Bool {
-    !trimmedOutput.isEmpty
+    !trimmedOutput.isEmpty || (item.outputDeferred == true && onLoadOutput != nil)
   }
 
   private var durationText: String? {
@@ -2491,7 +2559,18 @@ private struct ActivityRow: View, Equatable {
       if hasExpandableOutput {
         Button {
           UIImpactFeedbackGenerator(style: .light).impactOccurred()
-          withAnimation(.snappy(duration: 0.22, extraBounce: 0)) { outputExpanded.toggle() }
+          let nextExpanded = !outputExpanded
+          withAnimation(.snappy(duration: 0.22, extraBounce: 0)) { outputExpanded = nextExpanded }
+          if nextExpanded && trimmedOutput.isEmpty && item.outputDeferred == true && !loadingOutput,
+            let loader = onLoadOutput
+          {
+            loadingOutput = true
+            Task {
+              let fetched = await loader()
+              loadingOutput = false
+              if let fetched { loadedOutput = fetched }
+            }
+          }
         } label: {
           rowHeader
         }
@@ -2507,16 +2586,18 @@ private struct ActivityRow: View, Equatable {
               .font(.system(size: 10.5, weight: .semibold))
               .foregroundStyle(.secondary)
             Spacer()
-            Button {
-              UIPasteboard.general.string = trimmedOutput
-              UIImpactFeedbackGenerator(style: .light).impactOccurred()
-              CopiedHUD.show(String(localized: "已复制输出"))
-            } label: {
-              Label("复制", systemImage: "doc.on.doc")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
+            if !trimmedOutput.isEmpty {
+              Button {
+                UIPasteboard.general.string = trimmedOutput
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                CopiedHUD.show(String(localized: "已复制输出"))
+              } label: {
+                Label("复制", systemImage: "doc.on.doc")
+                  .font(.system(size: 10.5, weight: .medium))
+                  .foregroundStyle(.secondary)
+              }
+              .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
           }
           .padding(.horizontal, 10)
           .padding(.vertical, 5)
@@ -2524,15 +2605,32 @@ private struct ActivityRow: View, Equatable {
 
           Divider().opacity(0.35)
 
-          ScrollView([.horizontal, .vertical], showsIndicators: true) {
-            Text(verbatim: trimmedOutput)
-              .font(.system(size: 11.5, design: .monospaced))
-              .foregroundStyle(.primary.opacity(0.88))
-              .textSelection(.enabled)
+          if loadingOutput && trimmedOutput.isEmpty {
+            HStack(spacing: 8) {
+              ProgressView().controlSize(.mini).tint(.indigo)
+              Text("正在加载输出…")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          } else if trimmedOutput.isEmpty {
+            Text("暂无输出内容")
+              .font(.system(size: 11.5))
+              .foregroundStyle(.secondary)
               .padding(10)
               .frame(maxWidth: .infinity, alignment: .leading)
+          } else {
+            ScrollView([.horizontal, .vertical], showsIndicators: true) {
+              Text(verbatim: trimmedOutput)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(.primary.opacity(0.88))
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 220)
           }
-          .frame(maxHeight: 220)
         }
         .background(Color(uiColor: .secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -2549,6 +2647,7 @@ private struct ActivityRow: View, Equatable {
 
 private struct ToolSummary: View, Equatable {
   let items: [ChatItem]
+  var onLoadOutput: ((String) async -> String?)? = nil
   @State private var expanded = false
 
   static func == (lhs: Self, rhs: Self) -> Bool { lhs.items == rhs.items }
@@ -2626,7 +2725,9 @@ private struct ToolSummary: View, Equatable {
       if expanded {
         VStack(alignment: .leading, spacing: 2) {
           ForEach(items) { item in
-            ActivityRow(item: item).equatable()
+            ActivityRow(item: item, onLoadOutput: onLoadOutput.map { loader in
+              { await loader(item.id) }
+            }).equatable()
           }
         }
         .padding(.vertical, 6)

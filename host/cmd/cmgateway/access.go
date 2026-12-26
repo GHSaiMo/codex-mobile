@@ -287,6 +287,7 @@ func (g *gateway) forgetThread(id string) {
 	g.recentMu.Lock()
 	delete(g.recentThreads, id)
 	g.recentMu.Unlock()
+	g.getSyncCache().invalidateThread(id)
 }
 
 func (g *gateway) isRecentThread(id, account string) bool {

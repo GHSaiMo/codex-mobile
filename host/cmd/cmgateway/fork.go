@@ -26,7 +26,10 @@ func (g *gateway) fork(c *rpc, device string, grant access, a action) (response,
 	var child struct {
 		Thread struct{ ID, ForkedFromID string }
 	}
-	defer g.invalidate()
+	defer func() {
+		g.getSyncCache().invalidateThread(a.Thread)
+		g.invalidate()
+	}()
 	if err := c.call("thread/fork", params, &child); err != nil {
 		return none, err
 	}
@@ -70,7 +73,10 @@ func (g *gateway) revert(c *rpc, device string, grant access, a action) (respons
 	if err := g.checkOwner(c, device, grant); err != nil {
 		return none, err
 	}
-	defer g.invalidate()
+	defer func() {
+		g.getSyncCache().invalidateThread(a.Thread)
+		g.invalidate()
+	}()
 	if err := c.call("thread/revert", wire{"threadId": a.Thread, "beforeTurnId": a.Turn}, nil); err != nil {
 		return none, err
 	}

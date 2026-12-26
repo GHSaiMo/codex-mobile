@@ -1,0 +1,465 @@
+package main
+
+import (
+	"compress/gzip"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func TestFastRedactionMatchesReference(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	cases := []string{
+		"",
+		"normal stdout line 1\nline 2 without any secrets",
+		"path inside " + home + "/work/file.py and /Users/otheruser/dev/a.go",
+		"C:\\Users\\alice\\project\\secret.txt",
+		"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123",
+		"authorization=abcdef0123456789ABCDEF",
+		"API_KEY=\"sk-proj-1234567890abcdef\"",
+		"my_secret_token=superSecretValue12345",
+		"password='p@ssword123' flag=true count=null",
+		"ghp_1234567890abcdef123456 and AKIA1234567890ABCDEF",
+		"before -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY----- after",
+		"dangling -----BEGIN EC PRIVATE KEY-----\nMHcCAQEEI",
+		"control\x00chars\r\nand\u200bbidi\ttab",
+	}
+
+	for i, tc := range cases {
+		gotDetail := cleanToolDetail(tc, maxToolDetailBytes)
+		gotOut := cleanToolOutput(tc, maxToolOutputBytes)
+		if strings.Contains(gotDetail, "sk-proj-1234567890abcdef") ||
+			strings.Contains(gotDetail, "superSecretValue12345") ||
+			strings.Contains(gotDetail, "p@ssword123") ||
+			strings.Contains(gotDetail, "MIIEowIBAAKCAQEA") ||
+			strings.Contains(gotDetail, "MHcCAQEEI") ||
+			strings.Contains(gotDetail, "ghp_1234567890abcdef123456") ||
+			strings.Contains(gotDetail, "AKIA1234567890ABCDEF") ||
+			strings.Contains(gotDetail, home) ||
+			strings.Contains(gotDetail, "/Users/otheruser") ||
+			strings.Contains(gotDetail, "C:\\Users\\alice") {
+			t.Fatalf("case %d leaked secret/home in detail: %q", i, gotDetail)
+		}
+		if strings.Contains(gotOut, "sk-proj-1234567890abcdef") ||
+			strings.Contains(gotOut, "superSecretValue12345") ||
+			strings.Contains(gotOut, "p@ssword123") ||
+			strings.Contains(gotOut, "MIIEowIBAAKCAQEA") ||
+			strings.Contains(gotOut, "MHcCAQEEI") ||
+			strings.Contains(gotOut, home) {
+			t.Fatalf("case %d leaked secret/home in output: %q", i, gotOut)
+		}
+	}
+
+	// Secret straddling maxToolOutputBytes boundary must still be redacted before final truncation.
+	pad := strings.Repeat("a", maxToolOutputBytes-12) + " "
+	boundary := pad + "sk-proj-9999888877776666 " + strings.Repeat("z", 10000)
+	cleaned := cleanToolOutput(boundary, maxToolOutputBytes)
+	if strings.Contains(cleaned, "sk-proj") || strings.Contains(cleaned, "9999") {
+		t.Fatalf("boundary secret leaked: tail=%q", cleaned[len(cleaned)-32:])
+	}
+	if !strings.Contains(cleaned, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] near boundary, got tail=%q", cleaned[len(cleaned)-32:])
+	}
+	tightPad := strings.Repeat("a", maxToolOutputBytes-5) + " "
+	tightCleaned := cleanToolOutput(tightPad+"sk-proj-9999888877776666 "+strings.Repeat("z", 10000), maxToolOutputBytes)
+	if strings.Contains(tightCleaned, "sk-p") || strings.Contains(tightCleaned, "9999") {
+		t.Fatalf("tight boundary secret leaked: tail=%q", tightCleaned[len(tightCleaned)-20:])
+	}
+}
+
+func TestWindowedHistoryAndDeferredOutputAndItemRead(t *testing.T) {
+	fullGrant := access{Account: "acc1", Scope: "*"}
+	limitedGrant := access{Account: "acc1", Scope: "t1"} // allowsCommandDetails() == false
+
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params map[string]any
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "thread/turns/list":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"itemsRevision": "REV-1",
+						"nextCursor":    "older-turns-cur",
+						"data": []wire{
+							{
+								"id": "turn-2", "status": "inProgress", "startedAt": 200,
+								"items": []wire{
+									{"id": "u2", "type": "userMessage", "content": []wire{{"type": "text", "text": "Build Nanjing"}}},
+									{"id": "a2", "type": "agentMessage", "text": "Latest update"},
+								},
+							},
+							{
+								"id": "turn-1", "status": "completed", "startedAt": 100,
+								"items": []wire{
+									{"id": "u1", "type": "userMessage", "content": []wire{{"type": "text", "text": "First prompt"}}},
+									{"id": "a1", "type": "agentMessage", "text": "First answer"},
+								},
+							},
+						},
+					},
+				})
+			case "thread/items/list":
+				turnID, _ := req.Params["turnId"].(string)
+				if turnID == "turn-2" {
+					// Return descending newest items + nextCursor simulating a huge active turn.
+					_ = ws.WriteJSON(wire{
+						"id": req.ID,
+						"result": wire{
+							"nextCursor": "items-cur-2",
+							"data": []wire{
+								{
+									"turnId": "turn-2", "outputDeferred": false,
+									"item": wire{"id": "a2", "type": "agentMessage", "text": "Latest update"},
+								},
+								{
+									"turnId": "turn-2", "outputDeferred": true,
+									"item": wire{"id": "cmd-99", "type": "commandExecution", "status": "completed", "command": "echo ok", "aggregatedOutput": ""},
+								},
+							},
+						},
+					})
+				} else {
+					_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{}, "nextCursor": ""}})
+				}
+			case "thread/items/read":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"data": []wire{
+							{
+								"turnId": "turn-2", "outputDeferred": false,
+								"item": wire{"id": "cmd-99", "type": "commandExecution", "status": "completed", "command": "echo ok", "aggregatedOutput": "full output API_KEY=sk-proj-secret12345678"},
+							},
+						},
+					},
+				})
+			}
+		}
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	c := &rpc{ws: ws, pid: 42}
+
+	h, err := c.historyWindowedFor("t1", fullGrant, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ItemsRevision != "REV-1" || h.Cursor != "older-turns-cur" || len(h.Turns) != 2 {
+		t.Fatalf("unexpected history header: %+v", h)
+	}
+	// Chronological order: turn-1 first (summary + HasMoreItems), turn-2 second (u2 prepended + cmd-99 deferred + a2).
+	t1, t2 := h.Turns[0], h.Turns[1]
+	if t1.ID != "turn-1" || !t1.HasMoreItems || len(t1.Items) != 2 {
+		t.Fatalf("unexpected turn-1: %+v", t1)
+	}
+	if t2.ID != "turn-2" || !t2.HasMoreItems || t2.ItemsCursor != "items-cur-2" || len(t2.Items) != 3 {
+		t.Fatalf("unexpected turn-2: %+v", t2)
+	}
+	if t2.Items[0].ID != "u2" || t2.Items[1].ID != "cmd-99" || !t2.Items[1].OutputDeferred || t2.Items[2].ID != "a2" {
+		t.Fatalf("unexpected turn-2 items: %+v", t2.Items)
+	}
+
+	// Single-item lazy hydration redacts secrets for full grant and hides command output for limited grant.
+	hydrated, err := c.readSingleItem("t1", "turn-2", "cmd-99", fullGrant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hydrated.OutputDeferred || !strings.Contains(hydrated.ToolOutput, "[REDACTED]") || strings.Contains(hydrated.ToolOutput, "secret12345678") {
+		t.Fatalf("unexpected hydrated item: %+v", hydrated)
+	}
+	limitedItem, err := c.readSingleItem("t1", "turn-2", "cmd-99", limitedGrant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limitedItem.ToolOutput != "" || limitedItem.ToolDetail != "" || limitedItem.OutputDeferred {
+		t.Fatalf("limited grant leaked command details: %+v", limitedItem)
+	}
+}
+
+func TestEventsIncrementalSyncAndGrantIsolation(t *testing.T) {
+	var turnsFullCalls atomic.Int32
+	var itemsListCalls atomic.Int32
+	var currentRev atomic.Value
+	currentRev.Store("REV-A")
+	var currentStatus atomic.Value
+	currentStatus.Store("idle")
+
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params map[string]any
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			rev := currentRev.Load().(string)
+			status := currentStatus.Load().(string)
+			switch req.Method {
+			case "collaborationMode/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{"mode": "default"}, {"mode": "plan"}}}})
+			case "thread/resume":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"thread":        wire{"id": "t1", "status": wire{"type": status}},
+						"itemsRevision": rev,
+						"model":         "gpt-6.3",
+					},
+				})
+			case "account/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": wire{"type": "chatgpt", "email": "u@test", "id": "acc1"}}})
+			case "thread/turns/list":
+				view, _ := req.Params["itemsView"].(string)
+				if view == "full" {
+					turnsFullCalls.Add(1)
+				}
+				turnStatus := "completed"
+				if status == "active" {
+					turnStatus = "inProgress"
+				}
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"itemsRevision": rev,
+						"data": []wire{
+							{
+								"id": "turn-1", "status": turnStatus, "startedAt": 100,
+								"items": []wire{
+									{"id": "u1", "type": "userMessage", "content": []wire{{"type": "text", "text": "hello"}}},
+									{"id": "a1", "type": "agentMessage", "text": "world"},
+								},
+							},
+						},
+					},
+				})
+			case "thread/items/read":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"data": []wire{
+							{"turnId": "turn-1", "item": wire{"id": "a1", "type": "agentMessage", "text": "world"}},
+						},
+					},
+				})
+			case "thread/items/list":
+				itemsListCalls.Add(1)
+				if req.Params["sortDirection"] == "asc" {
+					_ = ws.WriteJSON(wire{
+						"id": req.ID,
+						"result": wire{
+							"data": []wire{
+								{"turnId": "turn-1", "item": wire{"id": "a2", "type": "agentMessage", "text": "delta msg"}},
+							},
+						},
+					})
+				} else {
+					_ = ws.WriteJSON(wire{
+						"id": req.ID,
+						"result": wire{
+							"data": []wire{
+								{"turnId": "turn-1", "item": wire{"id": "a1", "type": "agentMessage", "text": "world"}},
+								{"turnId": "turn-1", "item": wire{"id": "u1", "type": "userMessage", "content": []wire{{"type": "text", "text": "hello"}}}},
+							},
+						},
+					})
+				}
+			}
+		}
+	}))
+	defer s.Close()
+
+	accKey := (desktopAccount{Type: "chatgpt", Email: "u@test", ID: "acc1"}).key()
+	g := &gateway{dir: t.TempDir(), last: map[string]lastSync{}}
+	g.peers = []device{
+		{ID: "dev-full", Access: access{Account: accKey, Scope: "*"}},
+		{ID: "dev-limited", Access: access{Account: accKey, Scope: "t1"}},
+	}
+
+	openOnce := func(devID, query string) map[string]any {
+		t.Helper()
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &rpc{ws: ws, pid: 777}
+		req := httptest.NewRequest("GET", "https://gateway/v1/events?"+query, nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		rec := httptest.NewRecorder()
+		// Close upstream WS shortly after first frame so g.events exits cleanly.
+		go func() {
+			time.Sleep(40 * time.Millisecond)
+			ws.Close()
+		}()
+		g.events(rec, req, c, devID, g.access(devID), "t1")
+		line := strings.SplitN(strings.TrimSpace(rec.Body.String()), "\n", 2)[0]
+		var evt map[string]any
+		if err := json.Unmarshal([]byte(line), &evt); err != nil {
+			t.Fatalf("bad event %q: %v", rec.Body.String(), err)
+		}
+		return evt
+	}
+
+	// 1. Cold open with itemWindow=200 -> returns windowed snapshot with grant-scoped itemsRevision.
+	e1 := openOnce("dev-full", "thread=t1&itemWindow=200")
+	if e1["kind"] != "snapshot" || e1["itemsRevision"] != "REV-A:11" {
+		t.Fatalf("expected snapshot with REV-A:11, got %v", e1)
+	}
+	if turnsFullCalls.Load() != 0 {
+		t.Fatalf("windowed open should not call itemsView=full, got %d", turnsFullCalls.Load())
+	}
+
+	// 2. Re-open unchanged idle thread with matching sinceRev -> returns sync(unchanged=true) with ZERO items/list calls!
+	beforeItems := itemsListCalls.Load()
+	e2 := openOnce("dev-full", "thread=t1&itemWindow=200&sinceRev=REV-A:11&anchorTurn=turn-1&anchorItem=a1")
+	if e2["kind"] != "sync" || e2["unchanged"] != true || e2["itemsRevision"] != "REV-A:11" {
+		t.Fatalf("expected sync unchanged, got %v", e2)
+	}
+	if itemsListCalls.Load() != beforeItems {
+		t.Fatalf("unchanged idle sync should make zero items/list calls")
+	}
+
+	// 3. Grant downgrade/mismatch: dev-limited presenting dev-full's REV-A:11 MUST NOT match unchanged!
+	eLimited := openOnce("dev-limited", "thread=t1&itemWindow=200&sinceRev=REV-A:11")
+	if eLimited["kind"] != "snapshot" || eLimited["itemsRevision"] != "REV-A:00" {
+		t.Fatalf("grant mismatch must force fresh snapshot with REV-A:00, got %v", eLimited)
+	}
+
+	// 4. Thread becomes active and advances to REV-B -> anchorTurn + anchorItem yields incremental sync delta!
+	currentStatus.Store("active")
+	currentRev.Store("REV-B")
+	e3 := openOnce("dev-full", "thread=t1&itemWindow=200&sinceRev=REV-A:11&anchorTurn=turn-1&anchorItem=a1")
+	if e3["kind"] != "sync" || e3["unchanged"] == true || e3["itemsRevision"] != "REV-B:11" {
+		t.Fatalf("expected incremental delta sync, got %v", e3)
+	}
+	deltaTurn, _ := e3["turn"].(map[string]any)
+	items, _ := deltaTurn["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("expected anchor + 1 new item in delta sync, got %v", deltaTurn)
+	}
+}
+
+func TestJsonOutReqGzip(t *testing.T) {
+	payload := map[string]string{"blob": strings.Repeat("compressible-data-", 200)}
+
+	// With Accept-Encoding: gzip -> compressed response.
+	req := httptest.NewRequest("GET", "https://gateway/v1/history", nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate")
+	rec := httptest.NewRecorder()
+	jsonOutReq(rec, req, payload)
+	if rec.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip encoding, got %q", rec.Header().Get("Content-Encoding"))
+	}
+	gr, err := gzip.NewReader(rec.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gr.Close()
+	raw, err := io.ReadAll(gr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]string
+	if err := json.Unmarshal(raw, &decoded); err != nil || decoded["blob"] != payload["blob"] {
+		t.Fatalf("gzip roundtrip mismatch: %v", err)
+	}
+
+	// Without Accept-Encoding -> raw JSON.
+	reqPlain := httptest.NewRequest("GET", "https://gateway/v1/history", nil)
+	recPlain := httptest.NewRecorder()
+	jsonOutReq(recPlain, reqPlain, payload)
+	if recPlain.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("unexpected Content-Encoding: %q", recPlain.Header().Get("Content-Encoding"))
+	}
+}
+
+func TestCachedAppliedChangesHitsByRevision(t *testing.T) {
+	var fullListCalls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params map[string]any
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			if req.Method == "thread/turns/list" {
+				if req.Params["itemsView"] == "notLoaded" {
+					_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"itemsRevision": "REV-CHG-1", "data": []wire{{"id": "turn-1"}}}})
+					continue
+				}
+				fullListCalls.Add(1)
+				patch := wire{"type": "fileChange", "id": "fc1", "status": "completed", "changes": []wire{{"path": "a.go", "diff": "+hi\n", "kind": wire{"type": "add"}}}}
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{"id": "turn-1", "status": "completed", "items": []wire{patch}}}}})
+			}
+		}
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	c := &rpc{ws: ws, pid: 99}
+	g := &gateway{}
+	grant := access{Account: "acc1", Scope: "*", Changes: true}
+
+	p1, err := g.cachedAppliedChanges(c, grant, "t1", "")
+	if err != nil || len(p1.Items) != 1 {
+		t.Fatalf("first call failed: %v %+v", err, p1)
+	}
+	p2, err := g.cachedAppliedChanges(c, grant, "t1", "")
+	if err != nil || len(p2.Items) != 1 {
+		t.Fatalf("second call failed: %v %+v", err, p2)
+	}
+	if fullListCalls.Load() != 1 {
+		t.Fatalf("expected second appliedChanges to hit revision cache (1 full call), got %d", fullListCalls.Load())
+	}
+}

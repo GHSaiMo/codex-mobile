@@ -87,6 +87,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
   var toolExitCode: Int?
   var toolDurationMs: Int?
   var toolQuery: String?
+  var outputDeferred: Bool?
 
   init(
     id: String,
@@ -100,7 +101,8 @@ struct ChatItem: Codable, Identifiable, Equatable {
     toolOutput: String? = nil,
     toolExitCode: Int? = nil,
     toolDurationMs: Int? = nil,
-    toolQuery: String? = nil
+    toolQuery: String? = nil,
+    outputDeferred: Bool? = nil
   ) {
     self.id = id
     self.role = role
@@ -114,6 +116,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
     self.toolExitCode = toolExitCode
     self.toolDurationMs = toolDurationMs
     self.toolQuery = toolQuery
+    self.outputDeferred = outputDeferred
   }
 }
 struct ChatTurn: Codable, Identifiable, Equatable {
@@ -122,24 +125,37 @@ struct ChatTurn: Codable, Identifiable, Equatable {
   let startedAt: Int
   var items: [ChatItem]
   var errorKind: String?
+  var hasMoreItems: Bool?
+  var itemsCursor: String?
 
   init(
     id: String,
     status: String,
     startedAt: Int,
     items: [ChatItem],
-    errorKind: String? = nil
+    errorKind: String? = nil,
+    hasMoreItems: Bool? = nil,
+    itemsCursor: String? = nil
   ) {
     self.id = id
     self.status = status
     self.startedAt = startedAt
     self.items = items
     self.errorKind = errorKind
+    self.hasMoreItems = hasMoreItems
+    self.itemsCursor = itemsCursor
   }
 }
 struct ChatPage: Decodable {
   let turns: [ChatTurn]
   let cursor: String
+  let itemsRevision: String?
+}
+struct TurnItemsPage: Decodable {
+  let turnId: String
+  let items: [ChatItem]
+  let cursor: String
+  let hasMore: Bool
 }
 struct ChatSettings: Codable, Equatable {
   let mode, model, effort: String
@@ -164,6 +180,8 @@ struct ChatEvent: Decodable, @unchecked Sendable {
   let input, cached, output, reasoning, total: Int?
   let title: String?
   let forkParentId: String?
+  let itemsRevision: String?
+  let unchanged: Bool?
 }
 struct Mutation: Encodable {
   let kind: String
@@ -220,6 +238,20 @@ extension API {
     var args = ["thread": id, "cursor": cursor]
     if archived { args["archived"] = "1" }
     return try await fetch(ChatPage.self, device, path("history", args))
+  }
+  static func turnItems(
+    _ device: Device, thread: String, turn: String, cursor: String = "", before: String = "",
+    limit: Int = 120
+  ) async throws -> TurnItemsPage {
+    var args = ["thread": thread, "turn": turn, "limit": String(limit)]
+    if !cursor.isEmpty { args["cursor"] = cursor }
+    if !before.isEmpty { args["before"] = before }
+    return try await fetch(TurnItemsPage.self, device, path("items", args))
+  }
+  static func readItem(
+    _ device: Device, thread: String, turn: String, item: String
+  ) async throws -> ChatItem {
+    try await fetch(ChatItem.self, device, path("item", ["thread": thread, "turn": turn, "item": item]))
   }
   static func library(_ device: Device, _ kind: String) async throws -> [Resource] {
     try await fetch([Resource].self, device, path("library", ["kind": kind]))
@@ -443,7 +475,9 @@ final class Conversation: ObservableObject {
   @Published var denied = false
   @Published var busy = false
   @Published var paging = false
+  @Published var loadingTurnItems: Set<String> = []
   @Published var cursor = ""
+  var itemsRevision: String?
   @Published var earlier: [OutlineRow]?
   @Published var canReadWorkspace = false
   @Published var canReadDocuments = false
@@ -582,8 +616,19 @@ final class Conversation: ObservableObject {
     }
   }
 
-  func refreshHubSummary() async {
+  private var hubRefreshInFlight = false
+  private var lastHubRefreshAt: CFTimeInterval = 0
+
+  func refreshHubSummary(force: Bool = false) async {
     guard !chat.localDraft, !isArchived, streaming, !denied else { return }
+    let now = CACurrentMediaTime()
+    if hubRefreshInFlight { return }
+    if !force && (now - lastHubRefreshAt) < 1.5 { return }
+    hubRefreshInFlight = true
+    defer {
+      hubRefreshInFlight = false
+      lastHubRefreshAt = CACurrentMediaTime()
+    }
     do {
       let details = try await API.fetch(
         ChatDetails.self, device, API.path("details", ["thread": chat.id]))
@@ -638,6 +683,7 @@ final class Conversation: ObservableObject {
     guard turns.isEmpty else { return }
     turns = cached.turns
     cursor = cached.cursor
+    itemsRevision = cached.itemsRevision
     earlier = cached.earlier
     settings = cached.settings
     canReadWorkspace = cached.canReadWorkspace
@@ -658,6 +704,7 @@ final class Conversation: ObservableObject {
       threadID: chat.id,
       turns: turns,
       cursor: cursor,
+      itemsRevision: itemsRevision,
       earlier: earlier,
       settings: settings,
       canReadWorkspace: canReadWorkspace,
@@ -670,6 +717,111 @@ final class Conversation: ObservableObject {
       savedAt: Date()
     )
     ModexSessionCache.shared.save(snapshot, isStreaming: live)
+  }
+
+  private func currentSyncParams() -> StreamSyncParams {
+    let window = 200
+    // Only reuse cached turns for incremental sync if they carry a windowed itemsRevision
+    // and haven't bloated beyond 600 items in memory (old unwindowed 9MB caches cleanly
+    // re-window to the newest 200 items on first open after upgrade).
+    let totalItems = turns.reduce(0) { $0 + $1.items.count }
+    guard let rev = itemsRevision, !rev.isEmpty, !turns.isEmpty, totalItems <= 600,
+      let lastTurn = turns.last
+    else {
+      return StreamSyncParams(itemWindow: window, sinceRev: nil, anchorTurn: nil, anchorItem: nil)
+    }
+    let anchorItem = lastTurn.items.last(where: { !$0.id.hasSuffix("-error") })?.id
+    return StreamSyncParams(
+      itemWindow: window,
+      sinceRev: rev,
+      anchorTurn: lastTurn.id,
+      anchorItem: anchorItem
+    )
+  }
+
+  func loadOlderItems(in turnID: String) async {
+    guard !isArchived, !denied, !loadingTurnItems.contains(turnID),
+      let idx = turns.firstIndex(where: { $0.id == turnID }),
+      turns[idx].hasMoreItems == true
+    else { return }
+    loadingTurnItems.insert(turnID)
+    defer { loadingTurnItems.remove(turnID) }
+    let currentTurn = turns[idx]
+    let storedCursor = currentTurn.itemsCursor ?? ""
+    var beforeID = ""
+    // If we have no opaque cursor yet:
+    // - A summary-only earlier turn (<= 2 items, user+assistant) fetches its newest page (before="").
+    // - A mid-turn window cut (multiple items) pages before its oldest non-leading-user item.
+    if storedCursor.isEmpty {
+      let nonUserItems = currentTurn.items.filter { $0.role != "user" && !$0.id.hasSuffix("-error") }
+      if nonUserItems.count > 1, let firstNonUser = nonUserItems.first {
+        beforeID = firstNonUser.id
+      }
+    }
+    do {
+      let page = try await API.turnItems(
+        device, thread: chat.id, turn: turnID, cursor: storedCursor, before: beforeID, limit: 120)
+      guard !denied, !Task.isCancelled,
+        let targetIdx = turns.firstIndex(where: { $0.id == turnID })
+      else { return }
+      var copy = turns[targetIdx]
+      let pageIDs = Set(page.items.map(\.id))
+      if storedCursor.isEmpty && beforeID.isEmpty {
+        // Hydrating a summary-only turn with its newest page of items.
+        var merged: [ChatItem] = []
+        if page.hasMore, let leadingUser = copy.items.first(where: { $0.role == "user" }),
+          !pageIDs.contains(leadingUser.id)
+        {
+          merged.append(leadingUser)
+        }
+        merged.append(contentsOf: page.items)
+        for existing in copy.items where existing.id.hasSuffix("-error") && !pageIDs.contains(existing.id) {
+          merged.append(existing)
+        }
+        copy.items = merged
+      } else {
+        // Prepending older items ahead of the already-loaded tail, keeping any leading user prompt pinned first.
+        var leadingUsers: [ChatItem] = []
+        var tailStart = 0
+        if let first = copy.items.first, first.role == "user", !pageIDs.contains(first.id) {
+          leadingUsers.append(first)
+          tailStart = 1
+        }
+        let existingTail = Array(copy.items[tailStart...])
+        let existingIDs = Set(existingTail.map(\.id))
+        let freshOlder = page.items.filter { !existingIDs.contains($0.id) }
+        copy.items = leadingUsers + freshOlder + existingTail
+      }
+      copy.itemsCursor = page.cursor
+      copy.hasMoreItems = page.hasMore
+      turns[targetIdx] = copy
+      revision += 1
+      persistSessionSnapshot()
+    } catch {
+      if !Task.isCancelled { self.error = error.localizedDescription }
+    }
+  }
+
+  func loadItemOutput(turnID: String, itemID: String) async -> String? {
+    guard !isArchived, !denied else { return nil }
+    do {
+      let full = try await API.readItem(device, thread: chat.id, turn: turnID, item: itemID)
+      guard !denied, !Task.isCancelled else { return nil }
+      if let tIdx = turns.firstIndex(where: { $0.id == turnID }),
+        let iIdx = turns[tIdx].items.firstIndex(where: { $0.id == itemID })
+      {
+        turns[tIdx].items[iIdx].toolOutput = full.toolOutput
+        turns[tIdx].items[iIdx].outputDeferred = false
+        if let d = full.toolDetail, !d.isEmpty {
+          turns[tIdx].items[iIdx].toolDetail = d
+        }
+        revision += 1
+        persistSessionSnapshot()
+      }
+      return full.toolOutput
+    } catch {
+      return nil
+    }
   }
 
   func loadOlder() async {
@@ -749,6 +901,35 @@ final class Conversation: ObservableObject {
     }
   }
 
+  private func applyEventCapabilities(_ event: ChatEvent) {
+    if !reviews.isEmpty { reviews = [] }
+    if !awaiting.isEmpty { awaiting = [] }
+    let nextCompact = event.canCompact == true
+    if canCompact != nextCompact { canCompact = nextCompact }
+    let nextWorkspace = event.canReadWorkspace == true
+    if canReadWorkspace != nextWorkspace { canReadWorkspace = nextWorkspace }
+    let nextDocs = event.canReadDocuments == true
+    if canReadDocuments != nextDocs { canReadDocuments = nextDocs }
+    let nextSearch = event.canSearchFiles == true
+    if canSearchFiles != nextSearch { canSearchFiles = nextSearch }
+    let nextChanges = event.canReadChanges == true
+    if canReadChanges != nextChanges { canReadChanges = nextChanges }
+    let nextFork = event.canFork == true
+    if canFork != nextFork { canFork = nextFork }
+    if event.isFork == true { BranchHints.record(device, chat.id) }
+    if let parentId = event.forkParentId, !parentId.isEmpty, forkParentId != parentId {
+      forkParentId = parentId
+    }
+    if let newTitle = event.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !newTitle.isEmpty, liveTitle != newTitle
+    {
+      liveTitle = newTitle
+    }
+    let nextSwitch = event.canSwitchMode == true
+    if canSwitchMode != nextSwitch { canSwitchMode = nextSwitch }
+    updateSettings(event.settings)
+  }
+
   func receive(_ event: ChatEvent) {
     if event.kind == "delta" {
       guard let tid = event.turnId, let item = event.item else { return }
@@ -759,37 +940,61 @@ final class Conversation: ObservableObject {
     streamCoalescer.flushImmediately()
 
     switch event.kind {
+    case "sync":
+      if let rev = event.itemsRevision, !rev.isEmpty {
+        itemsRevision = rev
+      }
+      applyEventCapabilities(event)
+      if event.unchanged != true, let delta = event.turn {
+        if let idx = turns.firstIndex(where: { $0.id == delta.id }) {
+          var copy = turns[idx]
+          copy.status = delta.status
+          if let ek = delta.errorKind { copy.errorKind = ek }
+          for item in delta.items {
+            if let pos = copy.items.firstIndex(where: { $0.id == item.id }) {
+              var mergedItem = item
+              if mergedItem.outputDeferred == true, let existingOut = copy.items[pos].toolOutput, !existingOut.isEmpty {
+                mergedItem.toolOutput = existingOut
+                mergedItem.outputDeferred = false
+              }
+              copy.items[pos] = mergedItem
+            } else {
+              copy.items.append(item)
+            }
+          }
+          if turns[idx] != copy {
+            turns[idx] = copy
+            revision += 1
+          }
+        } else {
+          turns.append(delta)
+          revision += 1
+        }
+        if let preview = sendingPreview,
+          delta.items.contains(where: { $0.role == "user" })
+            || (preview.turnId == delta.id && delta.status != "inProgress")
+        {
+          sendingPreview = nil
+        }
+        persistSessionSnapshot()
+      }
+      let wasNotStreaming = !streaming
+      if !streaming { streaming = true }
+      if isShowingCached { isShowingCached = false }
+      if denied { denied = false }
+      queueRevision += 1
+      if wasNotStreaming || event.unchanged != true {
+        detailsRevision += 1
+      }
     case "snapshot":
       if let history = event.history {
+        if let rev = event.itemsRevision ?? history.itemsRevision, !rev.isEmpty {
+          itemsRevision = rev
+        }
         if history.turns.last?.id != turns.last?.id || history.turns.last?.status == "inProgress" {
           nextSpeed = nil
         }
-        if !reviews.isEmpty { reviews = [] }
-        if !awaiting.isEmpty { awaiting = [] }
-        let nextCompact = event.canCompact == true
-        if canCompact != nextCompact { canCompact = nextCompact }
-        let nextWorkspace = event.canReadWorkspace == true
-        if canReadWorkspace != nextWorkspace { canReadWorkspace = nextWorkspace }
-        let nextDocs = event.canReadDocuments == true
-        if canReadDocuments != nextDocs { canReadDocuments = nextDocs }
-        let nextSearch = event.canSearchFiles == true
-        if canSearchFiles != nextSearch { canSearchFiles = nextSearch }
-        let nextChanges = event.canReadChanges == true
-        if canReadChanges != nextChanges { canReadChanges = nextChanges }
-        let nextFork = event.canFork == true
-        if canFork != nextFork { canFork = nextFork }
-        if event.isFork == true { BranchHints.record(device, chat.id) }
-        if let parentId = event.forkParentId, !parentId.isEmpty, forkParentId != parentId {
-          forkParentId = parentId
-        }
-        if let newTitle = event.title?.trimmingCharacters(in: .whitespacesAndNewlines),
-          !newTitle.isEmpty, liveTitle != newTitle
-        {
-          liveTitle = newTitle
-        }
-        let nextSwitch = event.canSwitchMode == true
-        if canSwitchMode != nextSwitch { canSwitchMode = nextSwitch }
-        updateSettings(event.settings)
+        applyEventCapabilities(event)
         if !steps.isEmpty { steps = [:] }
         apply(history)
         if let preview = sendingPreview,
@@ -928,13 +1133,39 @@ final class Conversation: ObservableObject {
     }
   }
 
-  // Merge completed turns in one read after a burst. Keep the event reader
-  // free to receive new text, requests or a desktop interruption meanwhile.
-  private func scheduleHistoryRefresh() {
+  // Reconcile a single settled turn via lightweight /v1/items instead of pulling
+  // 12 full turns (28+ MB on giant threads). Falls back to /v1/history for older gateways.
+  private func scheduleHistoryRefresh(turnID: String? = nil) {
     reconciliation?.cancel()
     reconciliation = Task { [weak self] in
       do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
       guard let self, streaming, !denied else { return }
+      if let tid = turnID, !tid.isEmpty,
+        let page = try? await API.turnItems(device, thread: chat.id, turn: tid, limit: 200),
+        !Task.isCancelled, streaming, !denied,
+        let i = turns.lastIndex(where: { $0.id == tid }), turns[i].status != "inProgress"
+      {
+        var copy = turns[i]
+        let pageIDs = Set(page.items.map(\.id))
+        var merged = page.items
+        if page.hasMore, let leadingUser = copy.items.first(where: { $0.role == "user" }),
+          !pageIDs.contains(leadingUser.id)
+        {
+          merged.insert(leadingUser, at: 0)
+        }
+        for existing in copy.items where existing.id.hasSuffix("-error") && !pageIDs.contains(existing.id) {
+          merged.append(existing)
+        }
+        copy.items = merged
+        copy.hasMoreItems = page.hasMore
+        copy.itemsCursor = page.cursor
+        if turns[i] != copy {
+          turns[i] = copy
+          revision += 1
+          persistSessionSnapshot()
+        }
+        return
+      }
       guard let page = try? await API.history(device, chat.id), !Task.isCancelled, streaming,
         !denied
       else { return }
@@ -969,7 +1200,7 @@ final class Conversation: ObservableObject {
       return
     }
     receive(event)
-    if event.kind == "snapshot" {
+    if event.kind == "snapshot" || event.kind == "sync" {
       streamRetry = 0
       if error != nil { error = nil }
       if !hasMarkedInitialRead && !chat.localDraft && !denied {
@@ -978,7 +1209,7 @@ final class Conversation: ObservableObject {
       }
     }
     if let finished = event.turn, finished.status != "inProgress" {
-      scheduleHistoryRefresh()
+      scheduleHistoryRefresh(turnID: finished.id)
       scheduleTurnReadSync(serial: serial)
     }
   }
@@ -996,28 +1227,28 @@ final class Conversation: ObservableObject {
       }
     }
 
-    // Warm from L2 disk cache off-main-thread while SSE establishes if L1 memory missed.
+    // Warm from L2 disk cache off-main-thread before opening SSE if L1 memory missed
+    // so cold launches render immediately AND send sinceRev/anchor for incremental sync.
     if !chat.localDraft && turns.isEmpty {
-      let devID = device.id
-      let tid = chat.id
-      Task { @MainActor [weak self] in
-        guard let self, self.turns.isEmpty, !self.denied else { return }
-        if let disk = await ModexSessionCache.shared.loadAsync(deviceID: devID, threadID: tid),
-          self.turns.isEmpty, !self.denied, !self.streaming, serial == self.subscriptionID
-        {
-          self.hydrateFromCache(disk)
-        }
+      if let disk = await ModexSessionCache.shared.loadAsync(deviceID: device.id, threadID: chat.id),
+        self.turns.isEmpty, !self.denied, !self.streaming, serial == self.subscriptionID,
+        isCurrent(), !Task.isCancelled
+      {
+        self.hydrateFromCache(disk)
       }
     }
 
     let weakBox = WeakConversationBox(self)
     while !Task.isCancelled && serial == subscriptionID && isCurrent() {
+      let syncParams = currentSyncParams()
+      var cleanEOF = false
       do {
-        try await API.events(device, chat.id) { event in
+        try await API.events(device, chat.id, sync: syncParams) { event in
           await MainActor.run {
             weakBox.value?.handleStreamEvent(event, serial: serial)
           }
         }
+        cleanEOF = true
       } catch let e as LinkFailure where e == .denied || e == .revoked {
         guard serial == subscriptionID else { return }
         self.error = e.localizedDescription
@@ -1035,6 +1266,7 @@ final class Conversation: ObservableObject {
         canFork = false
         turns = []
         cursor = ""
+        itemsRevision = nil
         earlier = nil
         usage = nil
         queue = nil
@@ -1056,8 +1288,14 @@ final class Conversation: ObservableObject {
       }
       guard serial == subscriptionID else { return }
       disconnected()
-      streamRetry = min(streamRetry + 1, 5)
-      try? await Task.sleep(for: .seconds(streamRetry))
+      if cleanEOF {
+        // Server renew boundary: reconnect quickly using incremental sync.
+        streamRetry = 0
+        try? await Task.sleep(for: .milliseconds(150))
+      } else {
+        streamRetry = min(streamRetry + 1, 5)
+        try? await Task.sleep(for: .seconds(streamRetry))
+      }
     }
   }
   func submit(_ kind: String, expected: String) async {

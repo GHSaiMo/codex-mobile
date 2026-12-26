@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -32,18 +34,98 @@ var (
 	bearerTokenRe     = regexp.MustCompile(`(?i)\b(bearer\s+)([A-Za-z0-9._~+/=-]{12,})`)
 	knownTokenRe      = regexp.MustCompile(`\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b`)
 	kvSecretRe        = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|AUTH_?HEADER|ACCESS_?KEY|PRIVATE_?KEY|CLIENT_?SECRET|COOKIE|CREDENTIAL|SESSION_?KEY)[A-Z0-9_]*["']?\s*[:=]\s*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'` + "`" + `,;\)\]}]+))`)
+	homePrefixCache   sync.Map
 )
+
+// containsFoldASCII performs a zero-allocation ASCII case-insensitive substring check.
+// needle must be lowercase ASCII.
+func containsFoldASCII(s, needle string) bool {
+	n := len(needle)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := needle[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func mayContainKnownToken(s string) bool {
+	return strings.Contains(s, "sk-") ||
+		strings.Contains(s, "ghp_") ||
+		strings.Contains(s, "gho_") ||
+		strings.Contains(s, "ghu_") ||
+		strings.Contains(s, "ghs_") ||
+		strings.Contains(s, "ghr_") ||
+		strings.Contains(s, "github_pat_") ||
+		strings.Contains(s, "glpat-") ||
+		strings.Contains(s, "xox") ||
+		strings.Contains(s, "AIza") ||
+		strings.Contains(s, "AKIA") ||
+		strings.Contains(s, "ASIA") ||
+		strings.Contains(s, "eyJ")
+}
+
+func mayContainKVSecret(s string) bool {
+	if !strings.ContainsAny(s, ":=") {
+		return false
+	}
+	return containsFoldASCII(s, "key") ||
+		containsFoldASCII(s, "secret") ||
+		containsFoldASCII(s, "token") ||
+		containsFoldASCII(s, "pass") ||
+		containsFoldASCII(s, "auth") ||
+		containsFoldASCII(s, "cookie") ||
+		containsFoldASCII(s, "cred")
+}
 
 func redactSecrets(s string) string {
 	if s == "" {
 		return ""
 	}
-	s = pemBlockRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
-	s = pemDanglingRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
-	s = authHeaderRe.ReplaceAllString(s, "${1}[REDACTED]")
-	s = authRawRe.ReplaceAllString(s, "${1}[REDACTED]${3}")
-	s = bearerTokenRe.ReplaceAllString(s, "${1}[REDACTED]")
-	s = knownTokenRe.ReplaceAllString(s, "[REDACTED]")
+	if strings.Contains(s, "-----BEGIN ") {
+		s = pemBlockRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+		s = pemDanglingRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+	}
+	if containsFoldASCII(s, "authorization") {
+		s = authHeaderRe.ReplaceAllString(s, "${1}[REDACTED]")
+		s = authRawRe.ReplaceAllString(s, "${1}[REDACTED]${3}")
+	}
+	if containsFoldASCII(s, "bearer") {
+		s = bearerTokenRe.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	if mayContainKnownToken(s) {
+		s = knownTokenRe.ReplaceAllString(s, "[REDACTED]")
+	}
+	if !mayContainKVSecret(s) {
+		return s
+	}
 	locs := kvSecretRe.FindAllStringSubmatchIndex(s, -1)
 	if len(locs) == 0 {
 		return s
@@ -90,25 +172,56 @@ func truncateUTF8(s string, maxBytes int) string {
 	return s[:n] + "…"
 }
 
+func preTruncateForClean(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return s
+	}
+	preLimit := maxBytes * 3
+	if minLimit := maxBytes + 4096; preLimit < minLimit {
+		preLimit = minLimit
+	}
+	if len(s) <= preLimit {
+		return s
+	}
+	n := preLimit
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func homePrefixCandidates() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || len(home) <= 1 {
+		return nil
+	}
+	if cached, ok := homePrefixCache.Load(home); ok {
+		return cached.([]string)
+	}
+	clean := filepath.Clean(home)
+	candidates := []string{clean}
+	if real := canonicalIfPresent(clean); real != "" && real != clean && len(real) > 1 {
+		candidates = append(candidates, real)
+	}
+	if slash := filepath.ToSlash(clean); slash != clean {
+		candidates = append(candidates, slash)
+	}
+	sort.Slice(candidates, func(i, j int) bool { return len(candidates[i]) > len(candidates[j]) })
+	homePrefixCache.Store(home, candidates)
+	return candidates
+}
+
 func redactHomePrefix(s string) string {
 	if s == "" {
 		return ""
 	}
-	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
-		clean := filepath.Clean(home)
-		candidates := []string{clean}
-		if real := canonicalIfPresent(clean); real != "" && real != clean && len(real) > 1 {
-			candidates = append(candidates, real)
+	for _, prefix := range homePrefixCandidates() {
+		if strings.Contains(s, prefix) {
+			s = strings.ReplaceAll(s, prefix, "~")
 		}
-		if slash := filepath.ToSlash(clean); slash != clean {
-			candidates = append(candidates, slash)
-		}
-		sort.Slice(candidates, func(i, j int) bool { return len(candidates[i]) > len(candidates[j]) })
-		for _, prefix := range candidates {
-			if strings.Contains(s, prefix) {
-				s = strings.ReplaceAll(s, prefix, "~")
-			}
-		}
+	}
+	if !strings.Contains(s, "Users/") && !strings.Contains(s, "Users\\") && !strings.Contains(s, "/home/") {
+		return s
 	}
 	return genericHomePathRe.ReplaceAllString(s, "${1}~")
 }
@@ -116,6 +229,21 @@ func redactHomePrefix(s string) string {
 func stripUnsafeControl(s string, allowNewline bool) string {
 	if s == "" {
 		return ""
+	}
+	fastClean := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x20 && c <= 0x7e {
+			continue
+		}
+		if c == '\t' || (allowNewline && c == '\n') {
+			continue
+		}
+		fastClean = false
+		break
+	}
+	if fastClean {
+		return s
 	}
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -137,11 +265,19 @@ func stripUnsafeControl(s string, allowNewline bool) string {
 }
 
 func cleanToolDetail(s string, maxBytes int) string {
+	if s == "" {
+		return ""
+	}
+	s = preTruncateForClean(s, maxBytes)
 	s = strings.TrimSpace(stripUnsafeControl(redactSecrets(redactHomePrefix(s)), false))
 	return truncateUTF8(s, maxBytes)
 }
 
 func cleanToolOutput(s string, maxBytes int) string {
+	if s == "" {
+		return ""
+	}
+	s = preTruncateForClean(s, maxBytes)
 	s = strings.TrimRight(stripUnsafeControl(redactSecrets(redactHomePrefix(s)), true), " \t\n")
 	return truncateUTF8(s, maxBytes)
 }
@@ -288,17 +424,21 @@ type entry struct {
 	ToolExitCode   *int       `json:"toolExitCode,omitempty"`
 	ToolDurationMs *int64     `json:"toolDurationMs,omitempty"`
 	ToolQuery      string     `json:"toolQuery,omitempty"`
+	OutputDeferred bool       `json:"outputDeferred,omitempty"`
 }
 type turn struct {
-	ID        string  `json:"id"`
-	Status    string  `json:"status"`
-	StartedAt int64   `json:"startedAt"`
-	ErrorKind string  `json:"errorKind,omitempty"`
-	Items     []entry `json:"items"`
+	ID           string  `json:"id"`
+	Status       string  `json:"status"`
+	StartedAt    int64   `json:"startedAt"`
+	ErrorKind    string  `json:"errorKind,omitempty"`
+	Items        []entry `json:"items"`
+	HasMoreItems bool    `json:"hasMoreItems,omitempty"`
+	ItemsCursor  string  `json:"itemsCursor,omitempty"`
 }
 type history struct {
-	Turns  []turn `json:"turns"`
-	Cursor string `json:"cursor"`
+	Turns         []turn `json:"turns"`
+	Cursor        string `json:"cursor"`
+	ItemsRevision string `json:"itemsRevision,omitempty"`
 }
 type rawTurnError struct {
 	Message        string          `json:"message"`
@@ -385,6 +525,20 @@ func classifyTurnError(err *rawTurnError) string {
 
 func display(raw json.RawMessage, turnID string) (entry, bool) {
 	return displayFor(raw, turnID, access{})
+}
+
+func displayEntryFor(raw json.RawMessage, turnID string, a access, outputDeferred bool) (entry, bool) {
+	e, ok := displayFor(raw, turnID, a)
+	if !ok {
+		return entry{}, false
+	}
+	if outputDeferred && e.ToolOutput == "" {
+		if (e.ToolKind == "command" && a.allowsCommandDetails()) ||
+			(e.ToolKind == "mcp" && a.allowsRichTools()) {
+			e.OutputDeferred = true
+		}
+	}
+	return e, true
 }
 
 func displayFor(raw json.RawMessage, turnID string, a access) (entry, bool) {
@@ -1389,12 +1543,17 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		value = page
 	} else if r.URL.Path == "/v1/changes" {
 		if query.Get("scope") == "conversation" {
-			value, err = c.appliedChanges(id, query.Get("cursor"))
+			value, err = g.cachedAppliedChanges(c, a, id, query.Get("cursor"))
 		} else if query.Has("review") {
 			value, err = c.patchPreview(a, id, query.Get("turn"), query.Get("review"), query.Get("version"))
 		} else {
 			value, err = c.readChanges(id, query.Get("turn"), query.Get("item"))
 		}
+	} else if r.URL.Path == "/v1/items" {
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		value, err = c.turnItemsPage(id, query.Get("turn"), query.Get("cursor"), query.Get("before"), limit, a)
+	} else if r.URL.Path == "/v1/item" {
+		value, err = c.readSingleItem(id, query.Get("turn"), query.Get("item"), a)
 	} else if r.URL.Path == "/v1/workspace" {
 		value, err = g.workspaceRead(r.Context(), c, id, query)
 	} else if r.URL.Path == "/v1/files" {
@@ -1421,7 +1580,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	// A paged traversal or local scan can span an account or thread change.
-	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/image" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline") && g.checkThreadVisible(c, a, id) != nil {
+	if (r.URL.Path == "/v1/workspace" || r.URL.Path == "/v1/image" || r.URL.Path == "/v1/changes" || r.URL.Path == "/v1/outline" || r.URL.Path == "/v1/items" || r.URL.Path == "/v1/item") && g.checkThreadVisible(c, a, id) != nil {
 		fail(w, errDenied)
 		return
 	}
@@ -1429,7 +1588,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		fail(w, errDenied)
 		return
 	}
-	jsonOut(w, value)
+	jsonOutReq(w, r, value)
 }
 
 func canCompactAfter(t turn) bool {

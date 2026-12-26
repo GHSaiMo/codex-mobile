@@ -226,6 +226,7 @@ final class ModexConnectionPool: @unchecked Sendable {
 
   private let lock = NSLock()
   private var lanSessions: [String: URLSession] = [:]
+  private var streamSessions: [String: URLSession] = [:]
   private var probeSessions: [String: URLSession] = [:]
   private var sharedRelaySession: URLSession?
   private var lanRoutes: [String: RouteEntry] = [:]
@@ -251,6 +252,23 @@ final class ModexConnectionPool: @unchecked Sendable {
     config.tlsMinimumSupportedProtocolVersion = .TLSv13
     let session = URLSession(configuration: config, delegate: PinnedSession(pin), delegateQueue: nil)
     lanSessions[pin] = session
+    return session
+  }
+
+  func streamSession(pin: String) -> URLSession {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = streamSessions[pin] { return existing }
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 28
+    config.timeoutIntervalForResource = 900
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.httpMaximumConnectionsPerHost = 4
+    config.tlsMinimumSupportedProtocolVersion = .TLSv13
+    let session = URLSession(configuration: config, delegate: PinnedSession(pin), delegateQueue: nil)
+    streamSessions[pin] = session
     return session
   }
 
@@ -355,11 +373,13 @@ final class ModexConnectionPool: @unchecked Sendable {
   func invalidate(pin: String) {
     lock.lock()
     let lan = lanSessions.removeValue(forKey: pin)
+    let stream = streamSessions.removeValue(forKey: pin)
     let probe = probeSessions.removeValue(forKey: pin)
     lanRoutes = lanRoutes.filter { !$0.key.hasPrefix(pin + "|") }
     activeTransports.removeValue(forKey: pin)
     lock.unlock()
     lan?.finishTasksAndInvalidate()
+    stream?.finishTasksAndInvalidate()
     probe?.finishTasksAndInvalidate()
   }
 }
@@ -917,7 +937,8 @@ extension API {
   /// Runs SSE stream reading, E2EE decryption, and JSON decoding off `@MainActor` so rapid
   /// streaming tokens never block UI rendering or touch handling on the main thread.
   nonisolated static func events(
-    _ device: Device, _ id: String, receive: @escaping @Sendable (ChatEvent) async -> Void
+    _ device: Device, _ id: String, sync: StreamSyncParams? = nil,
+    receive: @escaping @Sendable (ChatEvent) async -> Void
   ) async throws {
     if device.isDemo {
       try await ModexDemoGateway.shared.streamEvents(threadID: id, receive: receive)
@@ -925,7 +946,14 @@ extension API {
     }
     let current = ModexE2EE.shared.latestDevice(device)
     let hasRelay = current.host.relayURL != nil && current.e2eeKeyData != nil
-    let endpoint = path("events", ["thread": id])
+    var args = ["thread": id]
+    if let sync {
+      if sync.itemWindow > 0 { args["itemWindow"] = String(sync.itemWindow) }
+      if let rev = sync.sinceRev, !rev.isEmpty { args["sinceRev"] = rev }
+      if let t = sync.anchorTurn, !t.isEmpty { args["anchorTurn"] = t }
+      if let i = sync.anchorItem, !i.isEmpty { args["anchorItem"] = i }
+    }
+    let endpoint = path("events", args)
     let mac = current.host
     var lanAddresses = mac.addresses.filter(Host.lan)
     if !lanAddresses.isEmpty && hasRelay {
@@ -947,22 +975,13 @@ extension API {
     let decoder = JSONDecoder()
     for address in lanAddresses {
       try Task.checkCancellation()
-      let config = URLSessionConfiguration.ephemeral
-      config.timeoutIntervalForRequest = 28
-      config.timeoutIntervalForResource = 300
-      config.urlCache = nil
-      config.httpShouldSetCookies = false
-      config.urlCredentialStorage = nil
-      config.tlsMinimumSupportedProtocolVersion = .TLSv13
-      let pinDelegate = PinnedSession(mac.pin)
-      let session = URLSession(configuration: config, delegate: pinDelegate, delegateQueue: nil)
-      defer { session.invalidateAndCancel() }
+      let session = ModexConnectionPool.shared.streamSession(pin: mac.pin)
       guard let u = URL(string: "https://\(address):\(mac.port)/v1/\(endpoint)") else { continue }
       var req = URLRequest(url: u)
       req.setValue("Bearer " + current.token, forHTTPHeaderField: "Authorization")
       req.setValue(current.grantVersion, forHTTPHeaderField: "X-Modex-Grant")
       do {
-        let (bytes, res) = try await session.bytes(for: req, delegate: pinDelegate)
+        let (bytes, res) = try await session.bytes(for: req)
         switch (res as? HTTPURLResponse)?.statusCode {
         case 200: break
         case 401: throw LinkFailure.revoked
@@ -986,21 +1005,21 @@ extension API {
       throw LinkFailure.offline
     }
     try await relayEvents(
-      device: current, relayURL: relayURL, key: key, threadID: id,
+      device: current, relayURL: relayURL, key: key, threadID: id, sync: sync,
       allowClockRetry: true, allowFailover: true, receive: receive)
   }
 
   nonisolated private static func relayEvents(
-    device: Device, relayURL: String, key: Data, threadID: String,
+    device: Device, relayURL: String, key: Data, threadID: String, sync: StreamSyncParams?,
     allowClockRetry: Bool, allowFailover: Bool,
     receive: @escaping @Sendable (ChatEvent) async -> Void
   ) async throws {
     try Task.checkCancellation()
-    let session = makeRelaySession(requestTimeout: 30, resourceTimeout: 300)
+    let session = makeRelaySession(requestTimeout: 30, resourceTimeout: 900)
     defer { session.invalidateAndCancel() }
     let req = try ModexE2EE.shared.buildEncryptedStreamRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key,
-      token: device.token, thread: threadID, grantVersion: device.grantVersion)
+      token: device.token, thread: threadID, grantVersion: device.grantVersion, sync: sync)
 
     let bytes: URLSession.AsyncBytes
     let res: URLResponse
@@ -1015,7 +1034,7 @@ extension API {
         updated.host.relayURL = migrated
         ModexE2EE.shared.updateDevice(updated)
         try await relayEvents(
-          device: updated, relayURL: migrated, key: key, threadID: threadID,
+          device: updated, relayURL: migrated, key: key, threadID: threadID, sync: sync,
           allowClockRetry: allowClockRetry, allowFailover: false, receive: receive)
         return
       }
@@ -1036,7 +1055,7 @@ extension API {
         {
           ModexE2EE.shared.recordClockSkew(host: host, serverTsMs: serverTS)
           try await relayEvents(
-            device: device, relayURL: relayURL, key: key, threadID: threadID,
+            device: device, relayURL: relayURL, key: key, threadID: threadID, sync: sync,
             allowClockRetry: false, allowFailover: allowFailover, receive: receive)
           return
         }
@@ -1051,7 +1070,7 @@ extension API {
           updated.host.relayURL = migrated
           ModexE2EE.shared.updateDevice(updated)
           try await relayEvents(
-            device: updated, relayURL: migrated, key: key, threadID: threadID,
+            device: updated, relayURL: migrated, key: key, threadID: threadID, sync: sync,
             allowClockRetry: allowClockRetry, allowFailover: false, receive: receive)
           return
         }

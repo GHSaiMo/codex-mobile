@@ -48,8 +48,11 @@ func (p *pendingText) merge(h history) {
 	if len(h.Turns) == 0 {
 		return
 	}
-	live := &h.Turns[len(h.Turns)-1]
-	if live.Status != "inProgress" {
+	p.mergeTurn(&h.Turns[len(h.Turns)-1])
+}
+
+func (p *pendingText) mergeTurn(live *turn) {
+	if live == nil || live.Status != "inProgress" {
 		return
 	}
 	for _, m := range p.ordered {
@@ -69,4 +72,22 @@ func (p *pendingText) merge(h history) {
 			live.Items = append(live.Items, entry{ID: m.id, Role: m.role, Text: m.text.String()})
 		}
 	}
+}
+
+func (p *pendingText) asEvents(turnID string) []wire {
+	if len(p.ordered) == 0 {
+		return nil
+	}
+	var out []wire
+	for _, m := range p.ordered {
+		if (turnID != "" && m.turn != turnID) || m.text.Len() == 0 {
+			continue
+		}
+		out = append(out, wire{
+			"kind":   "item",
+			"turnId": m.turn,
+			"item":   entry{ID: m.id, Role: m.role, Text: m.text.String()},
+		})
+	}
+	return out
 }

@@ -128,6 +128,10 @@ func (c *rpc) call(method string, params, result any) error {
 		c.ws.SetReadLimit(100 << 20)
 		deadline = time.Now().Add(18 * time.Second)
 	}
+	if method == "thread/turns/list" || method == "thread/items/list" || method == "thread/items/read" {
+		c.ws.SetReadLimit(128 << 20)
+		deadline = time.Now().Add(15 * time.Second)
+	}
 	c.ws.SetWriteDeadline(deadline)
 	c.ws.SetReadDeadline(deadline)
 	if err := c.ws.WriteJSON(map[string]any{"id": c.n, "method": method, "params": params}); err != nil {
@@ -141,7 +145,11 @@ func (c *rpc) call(method string, params, result any) error {
 			Error  json.RawMessage
 			Result json.RawMessage
 		}
-		if err := c.ws.ReadJSON(&env); err != nil {
+		_, raw, err := c.ws.ReadMessage()
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
 			return err
 		}
 		if env.Method != "" {

@@ -367,7 +367,7 @@ final class ModexE2EE: Sendable {
 
   func buildEncryptedStreamRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
-    thread: String, grantVersion: String?
+    thread: String, grantVersion: String?, sync: StreamSyncParams? = nil
   ) throws -> URLRequest {
     let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
@@ -377,13 +377,24 @@ final class ModexE2EE: Sendable {
     struct StreamOpen: Encodable {
       let thread: String
       let grant: String?
+      let itemWindow: Int?
+      let sinceRev: String?
+      let anchorTurn: String?
+      let anchorItem: String?
       let auth: String
       let ts: Int64
       let id: String
     }
     let open = StreamOpen(
-      thread: thread, grant: grantVersion, auth: "Bearer " + token,
-      ts: adjustedTimestampMs(forHost: host), id: Self.generateRequestID())
+      thread: thread,
+      grant: grantVersion,
+      itemWindow: sync?.itemWindow,
+      sinceRev: sync?.sinceRev,
+      anchorTurn: sync?.anchorTurn,
+      anchorItem: sync?.anchorItem,
+      auth: "Bearer " + token,
+      ts: adjustedTimestampMs(forHost: host),
+      id: Self.generateRequestID())
     let plain = try JSONEncoder().encode(open)
     let enc = try Self.encrypt(key: key, plaintext: plain, aad: Self.frameAAD(deviceID: deviceID, direction: "stream-open"))
 
@@ -406,4 +417,11 @@ final class ModexE2EE: Sendable {
     default: throw ModexE2EEError.invalidEnvelope
     }
   }
+}
+
+struct StreamSyncParams: Sendable {
+  let itemWindow: Int
+  let sinceRev: String?
+  let anchorTurn: String?
+  let anchorItem: String?
 }

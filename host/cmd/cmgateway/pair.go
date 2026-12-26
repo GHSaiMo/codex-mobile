@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,6 +17,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -70,6 +73,8 @@ type gateway struct {
 	voice                     *voiceSTTManager
 	realtimeMu                sync.Mutex
 	realtime                  *realtimeManager
+	syncMu                    sync.Mutex
+	sync                      *syncCache
 }
 
 func random(size int) string {
@@ -229,9 +234,64 @@ func (g *gateway) authorize(r *http.Request) string {
 	}
 	return ""
 }
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func acceptsGzip(r *http.Request) bool {
+	if r == nil || e2ee.IsE2EEDecrypted(r.Context()) {
+		return false
+	}
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		enc := strings.TrimSpace(strings.Split(part, ";")[0])
+		if strings.EqualFold(enc, "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
 func jsonOut(w http.ResponseWriter, msg any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(msg)
+}
+
+func jsonOutReq(w http.ResponseWriter, r *http.Request, msg any) {
+	if !acceptsGzip(r) {
+		jsonOut(w, msg)
+		return
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	raw = append(raw, '\n')
+	if len(raw) < 1024 {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+		return
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(raw)/3 + 32)
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	gw.Reset(&buf)
+	_, wErr := gw.Write(raw)
+	cErr := gw.Close()
+	gw.Reset(io.Discard)
+	gzipWriterPool.Put(gw)
+	if wErr != nil || cErr != nil || buf.Len() >= len(raw) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Vary", "Accept-Encoding")
+	_, _ = w.Write(buf.Bytes())
 }
 func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -372,9 +432,9 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ov.PendingAttention = countPendingAttention(ov.Chats)
-		jsonOut(w, ov)
+		jsonOutReq(w, r, ov)
 		g.stamp(id, r)
-	case "GET /v1/outline", "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
+	case "GET /v1/outline", "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/items", "GET /v1/item", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
 		g.conversations(w, r, id)
 	case "POST /v1/push/register", "DELETE /v1/push/register":
 		g.handlePushRegister(w, r, id)

@@ -158,6 +158,21 @@ func (l *outputLimiter) trim(e wire) (wire, bool) {
 	return e, item.ToolOutput != ""
 }
 
+func formatSyncRevision(raw string, a access) string {
+	if raw == "" {
+		return ""
+	}
+	c := "0"
+	if a.allowsCommandDetails() {
+		c = "1"
+	}
+	r := "0"
+	if a.allowsRichTools() {
+		r = "1"
+	}
+	return raw + ":" + c + r
+}
+
 // One device stream owns one App Server subscription. Fetch history after
 // resume so an event while the app opens a conversation is covered by the page.
 func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device string, a access, tid string) {
@@ -192,7 +207,24 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			early = append(early, e)
 		}
 	}
-	supports := c.supportsModes()
+
+	q := r.URL.Query()
+	itemWindow := parseSyncItemWindow(q.Get("itemWindow"))
+	sinceRev := q.Get("sinceRev")
+	anchorTurn := q.Get("anchorTurn")
+	anchorItem := q.Get("anchorItem")
+	if len(sinceRev) > 256 {
+		sinceRev = ""
+	}
+	if !validEntityID(anchorTurn) {
+		anchorTurn = ""
+	}
+	if !validEntityID(anchorItem) {
+		anchorItem = ""
+	}
+
+	sc := g.getSyncCache()
+	supports := sc.supportsModesCached(c)
 	settings, err := c.resumeSettings(tid)
 	if err != nil {
 		fail(w, err)
@@ -202,18 +234,113 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		fail(w, err)
 		return
 	}
-	initial, err := c.historyFor(tid, "", a)
-	if err != nil {
-		fail(w, err)
-		return
+
+	effectiveRev := formatSyncRevision(settings.itemsRevision, a)
+	cacheKey := historyCacheKey{
+		pid:        c.pid,
+		account:    a.Account,
+		threadID:   tid,
+		cursor:     "",
+		itemWindow: itemWindow,
+		cmdDetails: a.allowsCommandDetails(),
+		richTools:  a.allowsRichTools(),
 	}
+
+	var (
+		useSyncEvent bool
+		syncPayload  wire
+		initial      history
+		latest       turn
+		replayEvents []wire
+	)
+
+	// Fast Path 1: Client already holds the exact persisted itemsRevision for this grant.
+	if itemWindow > 0 && sinceRev != "" && effectiveRev != "" && sinceRev == effectiveRev {
+		if settings.threadStatus != "active" {
+			useSyncEvent = true
+			syncPayload = wire{
+				"kind":          "sync",
+				"unchanged":     true,
+				"itemsRevision": effectiveRev,
+			}
+		} else if anchorTurn != "" && anchorItem != "" {
+			// Active thread with identical persisted revision: do a tiny tail read (~2ms)
+			// to catch any in-flight item update and seed pending async questions cleanly.
+			if delta, deltaRev, ok := c.historyDeltaFor(tid, a, anchorTurn, anchorItem, itemWindow); ok {
+				if rev := formatSyncRevision(deltaRev, a); rev != "" {
+					effectiveRev = rev
+				}
+				partial.mergeTurn(&delta)
+				latest = delta
+				useSyncEvent = true
+				syncPayload = wire{
+					"kind":          "sync",
+					"itemsRevision": effectiveRev,
+					"turn":          delta,
+				}
+			}
+		}
+	}
+
+	// Fast Path 2: Client is behind on the same active turn — fetch only new items after anchorItem.
+	if !useSyncEvent && itemWindow > 0 && anchorTurn != "" && anchorItem != "" {
+		if delta, deltaRev, ok := c.historyDeltaFor(tid, a, anchorTurn, anchorItem, itemWindow); ok {
+			if rev := formatSyncRevision(deltaRev, a); rev != "" {
+				effectiveRev = rev
+			}
+			partial.mergeTurn(&delta)
+			latest = delta
+			useSyncEvent = true
+			syncPayload = wire{
+				"kind":          "sync",
+				"itemsRevision": effectiveRev,
+				"turn":          delta,
+			}
+		}
+	}
+
+	// Standard Path: Serve from gateway syncCache if revision matches, else fetch windowed/full history.
+	if !useSyncEvent {
+		if cached, hit := sc.getHistory(cacheKey, settings.itemsRevision); hit {
+			initial = cached
+		} else if itemWindow > 0 {
+			initial, err = c.historyWindowedFor(tid, a, itemWindow)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			revToCache := initial.ItemsRevision
+			if revToCache == "" {
+				revToCache = settings.itemsRevision
+			}
+			sc.putHistory(cacheKey, revToCache, initial)
+			if rev := formatSyncRevision(revToCache, a); rev != "" {
+				effectiveRev = rev
+			}
+		} else {
+			initial, err = c.historyFor(tid, "", a)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			sc.putHistory(cacheKey, settings.itemsRevision, initial)
+		}
+		initial.ItemsRevision = effectiveRev
+		partial.merge(initial)
+		if len(initial.Turns) > 0 {
+			latest = initial.Turns[len(initial.Turns)-1]
+		}
+	} else {
+		replayEvents = partial.asEvents(anchorTurn)
+	}
+
 	c.observe = nil
-	partial.merge(initial)
 	partial = pendingText{}
 	if stale {
 		// account/updated can also mean a token refresh. Discard this
 		// snapshot and require a new, fully checked subscription.
 		g.invalidate()
+		sc.invalidateThread(tid)
 		fail(w, errDesktopUnavailable)
 		return
 	}
@@ -227,29 +354,46 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
 		return json.NewEncoder(w).Encode(event) == nil && controller.Flush() == nil
 	}
-	snap := wire{
-		"kind":             "snapshot",
-		"history":          initial,
-		"canReadChanges":   a.Changes,
-		"canSearchFiles":   a.Files,
-		"canReadWorkspace": a.Workspace && a.Files,
-		"canReadDocuments": a.permitsWorkspace(tid, "document"),
-		"canCompact":       a.Compact,
-		"settings":         settings.visible(),
-		"canSwitchMode":    supports,
-		"canFork":          a.Scope == "*",
-		"isFork":           settings.isFork,
+
+	attachCapabilities := func(evt wire) {
+		evt["canReadChanges"] = a.Changes
+		evt["canSearchFiles"] = a.Files
+		evt["canReadWorkspace"] = a.Workspace && a.Files
+		evt["canReadDocuments"] = a.permitsWorkspace(tid, "document")
+		evt["canCompact"] = a.Compact
+		evt["settings"] = settings.visible()
+		evt["canSwitchMode"] = supports
+		evt["canFork"] = a.Scope == "*"
+		evt["isFork"] = settings.isFork
+		if effectiveRev != "" {
+			evt["itemsRevision"] = effectiveRev
+		}
+		if settings.forkedFromID != "" && a.Scope == "*" {
+			evt["forkParentId"] = settings.forkedFromID
+		}
 	}
-	if settings.forkedFromID != "" && a.Scope == "*" {
-		snap["forkParentId"] = settings.forkedFromID
+
+	if useSyncEvent {
+		attachCapabilities(syncPayload)
+		if !send(syncPayload) {
+			return
+		}
+		for _, re := range replayEvents {
+			if !send(re) {
+				return
+			}
+		}
+	} else {
+		snap := wire{
+			"kind":    "snapshot",
+			"history": initial,
+		}
+		attachCapabilities(snap)
+		if !send(snap) {
+			return
+		}
 	}
-	if !send(snap) {
-		return
-	}
-	var latest turn
-	if len(initial.Turns) > 0 {
-		latest = initial.Turns[len(initial.Turns)-1]
-	}
+
 	questions := questionsFor(tid, c.pid, latest)
 	for _, r := range questions.pending() {
 		if !send(wire{"kind": "review", "review": r}) {
@@ -286,6 +430,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			if n.Method == "account/updated" || ((n.Method == "thread/archived" || n.Method == "thread/deleted") && n.Params.ThreadID == tid) {
 				if n.Method == "thread/archived" || n.Method == "thread/deleted" {
 					g.forgetThread(tid)
+					sc.invalidateThread(tid)
 				}
 				g.invalidate()
 				return
@@ -316,7 +461,11 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	}()
 	ticker := time.NewTicker(8 * time.Second)
 	defer ticker.Stop()
-	renew := time.NewTimer(4 * time.Minute)
+	renewDur := 4 * time.Minute
+	if itemWindow > 0 {
+		renewDur = 12 * time.Minute
+	}
+	renew := time.NewTimer(renewDur)
 	defer renew.Stop()
 	for {
 		select {

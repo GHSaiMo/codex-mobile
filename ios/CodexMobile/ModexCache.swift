@@ -40,6 +40,7 @@ struct CachedModexSession: Codable {
   let threadID: String
   let turns: [ChatTurn]
   let cursor: String
+  let itemsRevision: String?
   let earlier: [OutlineRow]?
   let settings: ChatSettings?
   let canReadWorkspace: Bool
@@ -51,10 +52,44 @@ struct CachedModexSession: Codable {
   let canCompact: Bool
   let savedAt: Date
 
+  init(
+    deviceID: String,
+    threadID: String,
+    turns: [ChatTurn],
+    cursor: String,
+    itemsRevision: String? = nil,
+    earlier: [OutlineRow]?,
+    settings: ChatSettings?,
+    canReadWorkspace: Bool,
+    canReadDocuments: Bool,
+    canSearchFiles: Bool,
+    canReadChanges: Bool,
+    canFork: Bool,
+    canSwitchMode: Bool,
+    canCompact: Bool,
+    savedAt: Date
+  ) {
+    self.deviceID = deviceID
+    self.threadID = threadID
+    self.turns = turns
+    self.cursor = cursor
+    self.itemsRevision = itemsRevision
+    self.earlier = earlier
+    self.settings = settings
+    self.canReadWorkspace = canReadWorkspace
+    self.canReadDocuments = canReadDocuments
+    self.canSearchFiles = canSearchFiles
+    self.canReadChanges = canReadChanges
+    self.canFork = canFork
+    self.canSwitchMode = canSwitchMode
+    self.canCompact = canCompact
+    self.savedAt = savedAt
+  }
+
   func withSavedAt(_ date: Date) -> CachedModexSession {
     CachedModexSession(
       deviceID: deviceID, threadID: threadID, turns: turns, cursor: cursor,
-      earlier: earlier, settings: settings,
+      itemsRevision: itemsRevision, earlier: earlier, settings: settings,
       canReadWorkspace: canReadWorkspace, canReadDocuments: canReadDocuments,
       canSearchFiles: canSearchFiles, canReadChanges: canReadChanges,
       canFork: canFork, canSwitchMode: canSwitchMode, canCompact: canCompact,
