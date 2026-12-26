@@ -557,8 +557,19 @@ object ModexNotificationManager {
             builder.setSubText(deviceName)
         }
 
-        runCatching {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+            // Permission may be revoked concurrently on Android 13+.
         }
     }
 

@@ -185,6 +185,6 @@ Saving, pausing, enabling, editing and setting notification preferences require 
 
 ## Version-specific behavior
 
-These interfaces are based on a locally installed build, including experimental capabilities. They may change independently of the mobile app. The host targets macOS and Windows 11 x64 (preview). The clients target iOS 17+ and Android 10+. Host launch, process identification, Unix socket transport and service registration are separate portability concerns.
+These interfaces are based on a locally installed build, including experimental capabilities. They may change independently of the mobile app. The host targets macOS and Windows 10 (2004+) / Windows 11 x64 (preview). The clients target iOS 17+ and Android 10+. Host launch, process identification, Unix socket transport and service registration are separate portability concerns.
 
 The gateway does not expose arbitrary shell commands, RPC forwarding, general tool arguments or full memory stores. Schedule proposals require the desktop to advertise support for the heartbeat and proposal schema. Submitting a proposal cannot confirm that a desktop user later saved it. Unsupported attachments are represented as placeholders. Remote media embedded in Markdown is not fetched automatically.

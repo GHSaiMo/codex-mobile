@@ -1,6 +1,6 @@
 # Windows 主机端预览
 
-在当前用户的 Windows 11 x64 桌面安装后，Modex 随用户登录启动。平时可以直接打开官方桌面。完全退出再重开时，网关自动查找新的 App Server，手机沿用原配对。Codex 需要在该用户的桌面中运行。Windows 预览版尚未验证 WSL 项目和 Tailscale 子网路由。[安卓预览版](../android/README.md)可以直接在 Windows 上用 Gradle 构建安装，iPhone 客户端使用 Mac 上的 Xcode 签名和安装。
+在当前用户的 Windows 10（2004 / Build 19041 及以上）或 Windows 11 x64 桌面安装后，Modex 随用户登录启动。平时可以直接打开官方桌面。完全退出再重开时，网关自动查找新的 App Server，手机沿用原配对。Codex 需要在该用户的桌面中运行。Windows 预览版尚未验证 WSL 项目和 Tailscale 子网路由。[安卓预览版](../android/README.md)可以直接在 Windows 上用 Gradle 构建安装，iPhone 客户端使用 Mac 上的 Xcode 签名和安装。
 
 ## 安装
 
@@ -33,7 +33,7 @@ $bin = Join-Path $HOME '.codex-mobile\bin'
 & "$bin\cmgateway.exe" diagnose
 ```
 
-`loginRegistered=true` 表示登录项已登记。管理页还会显示当前进程是否由常驻程序管理。`sharedDesktop=true` 和 `accountReady=true` 表示网关已经接入官方桌面的共享服务并确认账户。点「生成配对码」，用同一可信局域网中的 iPhone 或安卓手机扫码。新设备默认只有概览权限。在主机管理页单独授权对话控制。切勿复制其他主机的凭据、配对文件或管理链接。
+`loginRegistered=true` 表示登录项已登记。管理页还会显示当前进程是否由常驻程序管理。`sharedDesktop=true` 和 `accountReady=true` 表示网关已经接入官方桌面的共享服务并确认账户（支持 ChatGPT 账号、API Key 与自定义模型提供方）。点「生成配对码」，用同一可信局域网中的 iPhone 或安卓手机扫码，配对成功后即可在手机端完整使用。切勿复制其他主机的凭据、配对文件或管理链接。
 
 桌面退出后，手机可能继续显示上次加载的对话和「正在恢复」。桌面重新就绪后，手机会重新核验账号、权限和对话。历史记录可以恢复。退出桌面可能中断正在运行的任务。网关不会重发未确认的操作，也不会替你启动或强制退出 Codex。
 
@@ -74,7 +74,7 @@ $bin = Join-Path $HOME '.codex-mobile\bin'
 
 ## 实现与验证
 
-已在 Windows 11 x64 测试开始菜单对应的应用入口、`codex://` 对话链接和直接启动官方可执行文件。依赖当前官方桌面支持 `CODEX_CLI_PATH`。明确清空或覆盖环境变量的启动器、其他 Windows 账户和未继承新环境的旧进程不在保证范围内。
+已在 Windows 11 x64 实机测试开始菜单对应的应用入口、`codex://` 对话链接和直接启动官方可执行文件，并将安装与运行兼容门槛对齐官方 `OpenAI.Codex` 最低要求放宽至 Windows 10 2004（Build 19041+）x64（预览）。依赖当前官方桌面支持 `CODEX_CLI_PATH`。明确清空或覆盖环境变量的启动器、其他 Windows 账户和未继承新环境的旧进程不在保证范围内。
 
 适配器核对安装位置、官方父进程、共享设置和启动参数。普通 CLI 调用会转给官方程序。适配器保留桌面的标准输入输出接口，让安装包内的 `codex.exe app-server` 监听私有 AF_UNIX 套接字。网关经同一个套接字另建连接，核对 Windows 返回的进程 ID、服务诊断、进程用户、程序路径和父进程链。退出适配器时由 Windows Job Object 清理它启动的子进程。每次启动都有独立的受保护目录和锁。适配器意外退出后，网关可回收已释放锁的套接字，不会清理不带标记的旧目录。
 

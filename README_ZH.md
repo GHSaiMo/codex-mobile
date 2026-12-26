@@ -23,7 +23,7 @@
 | [安卓客户端](android/README.md) | 原生 Kotlin 和 Jetpack Compose，支持 Android 10 及以上的手机和平板。安装已签名 APK，界面为简体中文。 |
 | iPhone 客户端 | 原生 SwiftUI，支持 iOS 17 及以上。下载 IPA 自行签名，或用 Xcode 编译安装，界面为简体中文。 |
 | Mac 主机端 | Go 网关，以及已登录 Codex 的兼容桌面应用 `/Applications/ChatGPT.app` |
-| Windows 主机端（实验性） | Windows 11 x64 和官方 `OpenAI.Codex` 安装包，参见 [Windows 安装指南](docs/WINDOWS.md) |
+| Windows 主机端（实验性） | Windows 10 (2004+) / Windows 11 x64 和官方 `OpenAI.Codex` 安装包，参见 [Windows 安装指南](docs/WINDOWS.md) |
 | 连接环境 | 首次配对时，两台设备位于同一可信私网 IPv4 子网。使用期间请保持电脑唤醒、桌面应用运行。 |
 
 Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓库沿用 `codex-mobile` 这一名称。Mac 支持局域网和 Tailscale 子网路由。Windows 预览版支持登录后常驻、默认共享启动和桌面重开后自动重连。安卓预览版已通过两种主机的局域网联调。Modex 不提供公网中继。
@@ -49,11 +49,11 @@ Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓
 
 - **安卓** · 直接安装 `Modex-vX.Y.Z.apk`。正式包使用固定签名，能与本机构建的 `.preview` 版共存，首次使用需单独配对。
 - **iPhone** · 下载 `Modex-vX.Y.Z-unsigned.ipa`，为自己的设备签名后安装。也可[使用 Xcode 构建](#iphone)。
-- **电脑** · 同一版本提供 Apple 芯片 Mac、Intel Mac 和 Windows 11 x64 的预编译网关。安装前请用 `checksums.txt` 核对对应文件。
+- **电脑** · 同一版本提供 Apple 芯片 Mac、Intel Mac 和 Windows 10 (2004+) / Windows 11 x64 的预编译网关。安装前请用 `checksums.txt` 核对对应文件。
 
 ### 推荐用 AI 安装网关
 
-支持 macOS 和 Windows 11 x64（预览版）。请先在官方桌面端登录 Codex。安装指令用于部署电脑端网关。
+支持 macOS 和 Windows 10 (2004+) / Windows 11 x64（预览版）。请先在官方桌面端登录 Codex。安装指令用于部署电脑端网关。
 
 在运行官方 Codex 桌面端的电脑上，把这句话发给能在本机执行命令的 AI 助手，例如 Codex、Claude Code 或 Antigravity。
 
@@ -61,7 +61,7 @@ Modex 是独立开发的实验性开源项目，与 OpenAI 无官方关联。仓
 
 AI 会从 GitHub Releases 下载对应的网关，校验 SHA-256，设置登录后自动运行，并检查共享桌面。无需安装 Go，也不用手动运行 PowerShell。
 
-如果已连接共享桌面，直接继续。若仍是私有模式，等任务结束并保存后，完全退出 ChatGPT 一次再重开（Mac 用 ⌘Q，Windows 用 Ctrl+Q）。打开手机上的 Modex，扫描电脑上显示的二维码。配对码五分钟内仅能使用一次。新设备默认仅能看概览，请在电脑的「已配对设备」里自行授权。
+如果已连接共享桌面，直接继续。若仍是私有模式，等任务结束并保存后，完全退出 ChatGPT 一次再重开（Mac 用 ⌘Q，Windows 用 Ctrl+Q）。打开手机上的 Modex，扫描电脑上显示的二维码。配对码五分钟内仅能使用一次。新配对设备默认即可完整控制当前电脑的 Codex，可随时在电脑的「已配对设备」中撤销访问。
 
 [install.md](https://modex.page/install.md) · [随版本发布的安装指南](https://github.com/GHSaiMo/codex-mobile/releases/latest/download/install.md)
 

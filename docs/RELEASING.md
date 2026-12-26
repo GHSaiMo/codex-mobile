@@ -23,7 +23,7 @@ git push origin refs/tags/vX.Y.Z
 | `Modex-vX.Y.Z-unsigned.ipa` | Unsigned arm64 iPhone build for iOS 17+ |
 | `modex-darwin-arm64.tar.gz` | Apple silicon gateway and `install.sh` |
 | `modex-darwin-amd64.tar.gz` | Intel Mac gateway and `install.sh` |
-| `modex-windows-amd64.zip` | Windows 11 x64 gateway and `install.ps1` |
+| `modex-windows-amd64.zip` | Windows 10 (2004+) / Windows 11 x64 gateway and `install.ps1` |
 | `checksums.txt` | SHA-256 of each of the five packages |
 | `install.md` | AI setup guide pinned to this tag, source commit and manifest hash |
 

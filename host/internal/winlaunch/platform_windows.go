@@ -4,6 +4,7 @@ package winlaunch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -16,6 +17,14 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+// ErrPeerPIDUnsupported indicates the Windows AF_UNIX driver on this OS build
+// does not implement SIO_AF_UNIX_GETPEERPID.
+var ErrPeerPIDUnsupported = errors.New("AF_UNIX peer PID query unsupported on this Windows build")
+
+func isPeerPIDUnsupported(err error) bool {
+	return errors.Is(err, windows.WSAEOPNOTSUPP) || errors.Is(err, windows.ERROR_NOT_SUPPORTED)
+}
 
 func Private(path string, mode os.FileMode) bool {
 	return checkACL(path, mode, false, false)
@@ -179,9 +188,12 @@ func PeerPID(conn net.Conn) (int, error) {
 		return 0, err
 	}
 	if inner != nil {
+		if isPeerPIDUnsupported(inner) {
+			return 0, fmt.Errorf("%w: %w", ErrPeerPIDUnsupported, inner)
+		}
 		return 0, inner
 	}
-	// Winsock on Windows 11 can fill the PID while returning a zero byte count.
+	// Winsock on Windows 10/11 can fill the PID while returning a zero byte count.
 	// The initially zero PID must still match the authenticated process.
 	if (n != 0 && n != 4) || pid < 2 {
 		return 0, os.ErrPermission

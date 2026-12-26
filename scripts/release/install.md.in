@@ -1,6 +1,6 @@
 ---
 name: modex-setup
-description: Install, verify, pair, upgrade or stop Modex Gateway for the official Codex desktop on macOS or Windows 11 x64. Use the GitHub release, check SHA-256, run at user sign-in and open pairing locally.
+description: Install, verify, pair, upgrade or stop Modex Gateway for the official Codex desktop on macOS or Windows 10 (2004+) / Windows 11 x64. Use the GitHub release, check SHA-256, run at user sign-in and open pairing locally.
 ---
 
 # Modex Gateway · AI installation guide
@@ -17,7 +17,7 @@ Use a coding agent with local terminal access on the computer running Codex. Rep
 
 - Use the signed-in desktop user's ordinary session. No administrator elevation, `sudo`, SSH service session, WSL, container or cloud workspace. Never install on a different computer by default.
 - **Mac** requires a compatible signed-in `/Applications/ChatGPT.app` containing the bundled Codex CLI. Support Apple silicon and Intel only where that CLI is present.
-- **Windows 11 x64 preview** requires the official `OpenAI.Codex` package for this user. Check `Get-AppxPackage -Name OpenAI.Codex`. WSL projects and Windows Tailscale routing are unverified. Start with a trusted private IPv4 LAN. This release has no Linux or Windows ARM gateway.
+- **Windows 10 (2004 / Build 19041+) / Windows 11 x64 preview** requires the official `OpenAI.Codex` package for this user. Check `Get-AppxPackage -Name OpenAI.Codex`. WSL projects and Windows Tailscale routing are unverified. Start with a trusted private IPv4 LAN. This release has no Linux or Windows ARM gateway.
 - If Codex needs sign-in, let the user do it in the official desktop. Never read login stores, credentials, pairing records or the local panel URL. Never change firewall rules, expose TCP 47357 to the internet, grant device permissions or approve tools as part of setup.
 - Look for `~/.codex-mobile/bin/cmgateway` (Windows adds `.exe`), the Mac symlink `~/.local/bin/modex`, and any existing Modex installation. **If installed, go to step 3 first.** Reuse a healthy service. Do not overwrite a different installation, replace a running binary, reset opt-outs or clear user data. If another service owns TCP 47357, stop and report the conflict.
 - A fresh install registers a per-user background gateway and configures default sharing via `CODEX_CLI_PATH`. On macOS this affects the graphical login. On Windows it affects the current user's environment and future processes. Keep custom CLI, WebSocket or daemon settings. Do not edit the official app, login credentials or shell profiles.
@@ -60,15 +60,16 @@ MODEX
 
 The LaunchAgent is `local.codexmobile.gateway`. The panel launcher is `~/Applications/Modex Gateway.app`. The CLI symlink points to the gateway in `~/.codex-mobile/bin`.
 
-### Windows 11 x64 · Windows PowerShell 5.1
+### Windows 10 (2004+) / Windows 11 x64 · Windows PowerShell 5.1
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     if ([Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Use the logged-in desktop.' }
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    if ($arch -ne 'AMD64' -or [Environment]::OSVersion.Version.Build -lt 22000) { throw 'Windows 11 x64 required.' }
+    if ($arch -ne 'AMD64' -or [Environment]::OSVersion.Version.Build -lt 19041) { throw 'Windows 10 (2004 / Build 19041+) or Windows 11 x64 required.' }
     if (!(Get-AppxPackage -Name OpenAI.Codex)) { throw 'Official Codex desktop missing.' }
     $base = 'https://github.com/GHSaiMo/codex-mobile/releases/download/@TAG@'
     $file = 'modex-windows-amd64.zip'
@@ -136,7 +137,7 @@ When pairing was requested, the desktop is ready and the user has their phone re
 
 To reopen the panel without renewing the code, use `modex open` (Windows uses the same full executable path with `open`). Never print `modex link`, capture a screenshot of the panel or send a QR image, token or admin URL through chat. The invitation expires after one use or five minutes. If it expires, the user can generate a new code in the panel.
 
-On the same trusted private IPv4 network, open Modex on iPhone or Android and scan the QR. Confirm the device appears under **已配对设备**. A new device starts at **仅概览** (overview only). Let the user grant access to a particular conversation or all conversations in the panel. Keep existing permissions unchanged.
+On the same trusted private IPv4 network, open Modex on iPhone or Android and scan the QR. Confirm the device appears under **已配对设备**. Newly paired devices receive full mobile control by default, and users can revoke access anytime in the panel.
 
 If the phone cannot connect, check iOS Local Network permission, Wi-Fi isolation and whether the host's firewall blocks the gateway. Do not open a public port. Mac hosts can also use a Tailscale subnet route after LAN pairing. See [network and access](https://modex.page/guide.html) · [中文指南](https://modex.page/zh-guide.html).
 
