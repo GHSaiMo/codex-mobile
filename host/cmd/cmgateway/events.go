@@ -210,7 +210,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				g.invalidate()
 				return
 			}
-			if n.Method == "thread/readState/changed" {
+			if n.Method == "thread/readState/changed" || n.Method == "thread/name/updated" {
 				g.invalidate()
 			}
 			e := n.reviewEvent(tid, a, c.pid)

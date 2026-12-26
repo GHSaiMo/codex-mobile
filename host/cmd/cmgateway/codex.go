@@ -85,6 +85,7 @@ type rpc struct {
 // The peer returned a complete RPC error envelope. The connection is
 // still usable, unlike a socket timeout or a malformed transport frame.
 var errRPC = errors.New("RPC failed")
+var errRetryableRename = errors.New("retryable rename")
 
 func (c *rpc) call(method string, params, result any) error {
 	if c.accountStale {
@@ -143,6 +144,18 @@ func (c *rpc) call(method string, params, result any) error {
 				}
 				if json.Unmarshal(env.Error, &detail) == nil && detail.Data.Code == "configVersionConflict" {
 					return errChanged
+				}
+			}
+			if method == "thread/name/set" {
+				var detail struct {
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(env.Error, &detail) == nil {
+					msg := strings.ToLower(detail.Message)
+					if (strings.Contains(msg, "rollout") && strings.Contains(msg, "is empty")) ||
+						strings.Contains(msg, "automatic title") {
+						return errRetryableRename
+					}
 				}
 			}
 			return errRPC

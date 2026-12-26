@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -258,5 +260,16 @@ func (g *gateway) organizeChatWithRPC(c *rpc, device string, grant access, a act
 		g.forgetThread(a.Thread)
 	}
 	r.Thread = a.Thread
-	return r, c.call(method, params, nil)
+	callErr := c.call(method, params, nil)
+	if a.Kind == "rename" && errors.Is(callErr, errRetryableRename) {
+		time.Sleep(500 * time.Millisecond)
+		if ownerErr := g.checkOwner(c, device, grant); ownerErr != nil {
+			return r, ownerErr
+		}
+		callErr = c.call(method, params, nil)
+		if errors.Is(callErr, errRetryableRename) {
+			callErr = errChanged
+		}
+	}
+	return r, callErr
 }

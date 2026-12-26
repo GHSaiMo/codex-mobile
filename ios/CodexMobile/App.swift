@@ -47,8 +47,26 @@ struct MainView: View {
   @State private var path: [Route] = []
   @State private var pendingMarkRead: Set<String> = []
   @State private var recentMarkReadAt: [String: Date] = [:]
+  @State private var pendingRenames: [String: String] = [:]
   private func route(_ chat: Snapshot.Chat, on device: Device) -> Route {
     Route(owner: device.id, epoch: accessEpoch, chat: chat)
+  }
+  @MainActor private func beginOptimisticRename(_ threadId: String, title: String) {
+    pendingRenames[threadId] = title
+    if var current = snapshot, let idx = current.chats.firstIndex(where: { $0.id == threadId }) {
+      current.chats[idx].title = title
+      snapshot = current
+    }
+  }
+  @MainActor private func commitOptimisticRename(_ threadId: String) {
+    pendingRenames.removeValue(forKey: threadId)
+  }
+  @MainActor private func revertOptimisticRename(_ threadId: String, originalTitle: String) {
+    pendingRenames.removeValue(forKey: threadId)
+    if var current = snapshot, let idx = current.chats.firstIndex(where: { $0.id == threadId }) {
+      current.chats[idx].title = originalTitle
+      snapshot = current
+    }
   }
   @MainActor private func markThreadRead(
     _ threadId: String, for device: Device, force: Bool = false
@@ -103,6 +121,9 @@ struct MainView: View {
               }
               path.append(route(chat, on: peer))
             },
+            onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
+            onCommitRename: { id in commitOptimisticRename(id) },
+            onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
             refresh: refresh)
         } else {
           welcome
@@ -399,6 +420,9 @@ struct MainView: View {
   @MainActor private func clearPrivateViews() {
     path = []
     settings = false
+    pendingMarkRead.removeAll()
+    recentMarkReadAt.removeAll()
+    pendingRenames.removeAll()
     accessEpoch += 1
     MarkdownBlockCache.shared.clearAll()
     InlineMarkdownCache.shared.clearAll()
@@ -450,6 +474,9 @@ struct MainView: View {
           reconciled.chats[idx].unread = false
         } else if reconciled.chats[idx].unread == true {
           recentMarkReadAt.removeValue(forKey: tid)
+        }
+        if let pendingTitle = pendingRenames[tid] {
+          reconciled.chats[idx].title = pendingTitle
         }
       }
       if snapshot != reconciled {

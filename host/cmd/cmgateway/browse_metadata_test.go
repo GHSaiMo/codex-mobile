@@ -210,3 +210,88 @@ func TestOrganizeChatDeleteMoveAndReadState(t *testing.T) {
 		t.Fatalf("unexpected RPC sequence:\n got: %v\nwant: %v", calls, want)
 	}
 }
+
+func TestOrganizeChatRename(t *testing.T) {
+	acct := desktopAccount{Email: "user@example.test"}
+	grant := access{Scope: "*", Account: acct.key()}
+	g := gateway{peers: []device{{ID: "phone", Access: grant}}}
+
+	if err := (action{Kind: "rename", Thread: "t1", Text: "  New Title  ", RequestID: random(16)}).validate(); err != nil {
+		t.Fatalf("valid rename rejected: %v", err)
+	}
+	if err := (action{Kind: "rename", Thread: "t1", Text: "   ", RequestID: random(16)}).validate(); err == nil {
+		t.Fatal("blank rename should be rejected")
+	}
+	if err := (action{Kind: "rename", Thread: "t1", Text: "ok", Project: "p1", RequestID: random(16)}).validate(); err == nil {
+		t.Fatal("rename with project should be rejected")
+	}
+	if err := (action{Kind: "rename", Thread: "t1", Text: strings.Repeat("a", 513), RequestID: random(16)}).validate(); err == nil {
+		t.Fatal("overlong rename should be rejected")
+	}
+
+	var calls []string
+	flakyAttempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params struct {
+					ThreadID    string   `json:"threadId"`
+					Name        string   `json:"name"`
+					IncludedIDs []string `json:"includedThreadIds"`
+				}
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "account/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": wire{"email": acct.Email}}})
+			case "thread/list":
+				tid := ""
+				if len(req.Params.IncludedIDs) == 1 {
+					tid = req.Params.IncludedIDs[0]
+				}
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{"id": tid, "status": wire{"type": "notLoaded"}}}}})
+			case "thread/name/set":
+				calls = append(calls, req.Params.ThreadID+"="+req.Params.Name)
+				if req.Params.ThreadID == "t-retry" && flakyAttempts == 0 {
+					flakyAttempts++
+					_ = ws.WriteJSON(wire{"id": req.ID, "error": wire{"code": -32000, "message": "rollout file is empty"}})
+					continue
+				}
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{}})
+			}
+		}
+	}))
+	defer server.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	c := &rpc{ws: ws}
+
+	if res, err := g.organizeChatWithRPC(c, "phone", grant, action{Kind: "rename", Thread: "t-1", Text: "  Refined Title  "}); err != nil || res.Thread != "t-1" {
+		t.Fatalf("rename failed: res=%+v err=%v", res, err)
+	}
+	if res, err := g.organizeChatWithRPC(c, "phone", grant, action{Kind: "rename", Thread: "t-retry", Text: "Retry Title"}); err != nil || res.Thread != "t-retry" {
+		t.Fatalf("retryable rename failed: res=%+v err=%v", res, err)
+	}
+	want := []string{
+		"t-1=Refined Title",
+		"t-retry=Retry Title",
+		"t-retry=Retry Title",
+	}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("unexpected rename RPCs:\n got: %v\nwant: %v", calls, want)
+	}
+}

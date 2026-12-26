@@ -195,10 +195,8 @@ final class ChatBrowser: ObservableObject {
   @Published var loading = false
   @Published var busy = false
   @Published var error: String?
-  @Published var renaming: Snapshot.Chat?
   @Published var movingProject: Snapshot.Chat?
   @Published var confirmation: ChatRowConfirmation?
-  @Published var name = ""
   private(set) var archived = false
   @Published private var pins: Set<String> = []
   private var generation = 0
@@ -262,7 +260,6 @@ final class ChatBrowser: ObservableObject {
     guard q.full else {
       archived = false
       confirmation = nil
-      renaming = nil
       movingProject = nil
       return
     }
@@ -298,10 +295,11 @@ final class ChatBrowser: ObservableObject {
     }
   }
   func organize(
-    _ kind: String, chat: Snapshot.Chat, title: String = "", project: String = "", device: Device,
-    refresh: () async -> Void
+    _ kind: String, chat: Snapshot.Chat, title: String = "", project: String = "",
+    full: Bool? = nil, device: Device, refresh: () async -> Void
   ) async {
-    guard !busy, query?.full == true else { return }
+    let isFull = full ?? (query?.full == true)
+    guard !busy, isFull else { return }
     busy = true
     defer { busy = false }
     do {
@@ -321,6 +319,46 @@ final class ChatBrowser: ObservableObject {
       self.error = error.localizedDescription
     }
   }
+
+  func rename(
+    chat: Snapshot.Chat, newTitle: String, full: Bool, device: Device,
+    onBegin: (String) -> Void, onCommit: () -> Void, onRevert: (String) -> Void,
+    refresh: () async -> Void
+  ) async {
+    let trimmed = newTitle
+      .replacingOccurrences(of: "\r", with: " ")
+      .replacingOccurrences(of: "\n", with: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed != chat.title else { return }
+    guard !busy, full else { return }
+    busy = true
+    defer { busy = false }
+
+    let originalTitle = chat.title
+    for idx in pages.indices where pages[idx].id == chat.id {
+      pages[idx].title = trimmed
+    }
+    onBegin(trimmed)
+
+    do {
+      let r = try await API.mutate(
+        device, Mutation(kind: "rename", thread: chat.id, text: trimmed))
+      guard r.thread == chat.id else { throw LinkFailure.unknown }
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      onCommit()
+      await refresh()
+      if let query, !query.term.isEmpty || query.archived {
+        await begin(query, device)
+      }
+    } catch {
+      for idx in pages.indices where pages[idx].id == chat.id {
+        pages[idx].title = originalTitle
+      }
+      onRevert(originalTitle)
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      self.error = error.localizedDescription
+    }
+  }
 }
 
 // Anchor confirmations to the selected row, as in Multigravity. A new
@@ -331,35 +369,12 @@ struct ChatRowManagement: ViewModifier {
   let device: Device
   let refresh: () async -> Void
 
-  private var isRenamingThisRow: Binding<Bool> {
-    Binding(
-      get: { browser.renaming?.id == id },
-      set: { visible in
-        if !visible && browser.renaming?.id == id { browser.renaming = nil }
-      })
-  }
-
   private var activeConfirmation: ChatRowConfirmation? {
     browser.confirmation?.targetId == id ? browser.confirmation : nil
   }
 
   func body(content: Content) -> some View {
     content
-      .alert(
-        "重命名会话",
-        isPresented: isRenamingThisRow,
-        presenting: browser.renaming
-      ) { chat in
-        TextField("输入新标题", text: $browser.name)
-        Button("取消", role: .cancel) {}
-        Button("保存") {
-          let name = browser.name
-          Task {
-            await browser.organize(
-              "rename", chat: chat, title: name, device: device, refresh: refresh)
-          }
-        }.disabled(browser.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-      }
       .confirmationDialog(
         activeConfirmation?.title ?? "",
         isPresented: Binding(
@@ -395,7 +410,6 @@ struct ChatRowManagement: ViewModifier {
         }
       }
       .onDisappear {
-        if browser.renaming?.id == id { browser.renaming = nil }
         browser.dismissConfirmation(for: id)
       }
   }

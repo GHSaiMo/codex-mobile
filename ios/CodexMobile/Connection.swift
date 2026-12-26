@@ -8,7 +8,9 @@ struct Snapshot: Codable, Equatable {
     var unavailable: Bool?
   }
   struct Chat: Codable, Identifiable, Hashable {
-    let id, title, project: String
+    let id: String
+    var title: String
+    let project: String
     let active: Bool
     let updated: Int?
     let model: String?

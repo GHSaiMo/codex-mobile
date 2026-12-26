@@ -7,8 +7,15 @@ struct HomeView: View {
   let snapshot: Snapshot?
   let error: String?
   let open: (Snapshot.Chat) -> Void
+  let onBeginRename: (String, String) -> Void
+  let onCommitRename: (String) -> Void
+  let onRevertRename: (String, String) -> Void
   let refresh: () async -> Void
   @StateObject private var browser = ChatBrowser()
+  @State private var chatToRename: Snapshot.Chat?
+  @State private var renameText = ""
+  @State private var showRenameAlert = false
+  @State private var pendingRenamePresentTask: Task<Void, Never>?
   @State private var search = ""
   @State private var branches: Set<String> = []
   @State private var projectOrder = ProjectOrder()
@@ -180,6 +187,10 @@ struct HomeView: View {
           browser.pages[idx].unread = false
         }
       }
+      .onDisappear {
+        pendingRenamePresentTask?.cancel()
+        pendingRenamePresentTask = nil
+      }
       .refreshable { await reload() }
       .safeAreaInset(edge: .bottom) {
         if snapshot?.accountChanged != true {
@@ -329,8 +340,8 @@ struct HomeView: View {
         browser.movingProject = nil
         Task {
           await browser.organize(
-            "moveProject", chat: target, project: targetProjectId, device: device,
-            refresh: reload)
+            "moveProject", chat: target, project: targetProjectId, full: snapshot?.full == true,
+            device: device, refresh: reload)
         }
       }
     }
@@ -377,6 +388,28 @@ struct HomeView: View {
       while !Task.isCancelled {
         await quotas.refresh(device)
         do { try await Task.sleep(for: .seconds(quotas.loading ? 2 : 120)) } catch { break }
+      }
+    }
+    .alert("重命名会话", isPresented: $showRenameAlert) {
+      TextField("输入新标题", text: $renameText)
+      Button("取消", role: .cancel) {
+        chatToRename = nil
+      }
+      Button("保存") {
+        guard let target = chatToRename else { return }
+        let submitted = renameText
+        chatToRename = nil
+        Task {
+          await browser.rename(
+            chat: target,
+            newTitle: submitted,
+            full: snapshot?.full == true,
+            device: device,
+            onBegin: { updatedTitle in onBeginRename(target.id, updatedTitle) },
+            onCommit: { onCommitRename(target.id) },
+            onRevert: { originalTitle in onRevertRename(target.id, originalTitle) },
+            refresh: refresh)
+        }
       }
     }
     .alert("需要电脑端授权", isPresented: $accessHint) {
@@ -644,8 +677,15 @@ struct HomeView: View {
       }
       if snapshot.full && !browser.busy {
         Button {
-          browser.name = chat.title
-          browser.renaming = chat
+          chatToRename = chat
+          renameText = chat.title
+          pendingRenamePresentTask?.cancel()
+          pendingRenamePresentTask = Task {
+            // Let the context menu dismiss cleanly before presenting UIAlertController.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, chatToRename?.id == chat.id else { return }
+            showRenameAlert = true
+          }
         } label: {
           Label("重命名", systemImage: "pencil")
         }
@@ -667,7 +707,10 @@ struct HomeView: View {
           Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             let kind = isUnread ? "markRead" : "markUnread"
-            Task { await browser.organize(kind, chat: chat, device: device, refresh: reload) }
+            Task {
+              await browser.organize(
+                kind, chat: chat, full: snapshot.full, device: device, refresh: reload)
+            }
           } label: {
             Label(
               isUnread ? "标为已读" : "标为未读",
