@@ -232,7 +232,13 @@ private class Browser(
 
 @Composable
 fun MainPages(s: Session) {
-    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
+    val activeLang = LocalAppLanguage.current
+    LaunchedEffect(activeLang, s.isDemo) {
+        if (s.isDemo) {
+            s.mobile.refreshNow()
+            s.updateLibrary(true)
+        }
+    }
     val row = s.chat
     val state = remember { HomeState() }
     val metrics = androidx.compose.ui.platform.LocalConfiguration.current
@@ -845,7 +851,7 @@ private fun HomePage(
                         contentAlignment = Alignment.Center,
                     ) {
                         HostTitle(vm, collapsed = true, gestureEnabled = inlineTitleEnabled) {
-                            s.modal = "hosts"
+                            s.modal = if (s.isDemo) "settings" else "hosts"
                         }
                     }
                     Box(
@@ -914,7 +920,44 @@ private fun HomePage(
                     item("main") {
                         Box(Modifier.graphicsLayer { alpha = largeTitleAlphaProvider() }) {
                             HostTitle(vm, collapsed = false, gestureEnabled = largeTitleEnabled) {
-                                s.modal = "hosts"
+                                s.modal = if (s.isDemo) "settings" else "hosts"
+                            }
+                        }
+                    }
+
+                    if (s.isDemo) {
+                        nextIdx()
+                        item("demo_banner") {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(paint.accent.copy(alpha = if (paint.dark) 0.14f else 0.08f))
+                                    .border(
+                                        0.75.dp,
+                                        paint.accent.copy(alpha = 0.28f),
+                                        RoundedCornerShape(14.dp),
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Glyph(RI.PlayCircle, paint.accent, 18)
+                                Column(
+                                    Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    Label("离线演示模式".loc, 13, paint.ink, bold = true, lines = 1)
+                                    Label("模拟本地运行 · 无需电脑".loc, 11, paint.sub, lines = 1)
+                                }
+                                Row(
+                                    Modifier.clip(CircleShape)
+                                        .background(paint.brand)
+                                        .clickable { vm.exitDemoMode() }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Label("退出体验".loc, 12, Color.White, bold = true, lines = 1)
+                                }
                             }
                         }
                     }

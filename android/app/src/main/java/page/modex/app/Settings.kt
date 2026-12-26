@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -130,6 +131,7 @@ fun Settings(s: Session, dismiss: () -> Unit) {
     val effectiveTransport = activeTransport ?: s.api.lastActiveTransport()
     val (netDotColor, netStatusText, netTextColor) =
         when {
+            s.isDemo -> Triple(paint.accent, "离线演示".loc, paint.accent)
             s.snapshot.access.changed -> Triple(paint.orange, "授权已暂停".loc, paint.orange)
             !s.snapshot.connected -> Triple(paint.orange, "桌面未就绪".loc, paint.orange)
             effectiveTransport != null -> {
@@ -153,24 +155,35 @@ fun Settings(s: Session, dismiss: () -> Unit) {
     val currentFontScale = FontSizeScale.fromKey(p.fontSizeScale)
 
     val allSearchEntries =
-        remember(activeLang, s.access.full) {
+        remember(activeLang, s.access.full, s.isDemo) {
             buildList {
-                add(
-                    SettingsSearchEntry(
-                        "hosts",
-                        "已配对主机".loc,
-                        "设备配对".loc,
-                        "hosts pair device id switch add rename remove 主机 配对 设备 切换 添加 重命名",
+                if (s.isDemo) {
+                    add(
+                        SettingsSearchEntry(
+                            "exitDemo",
+                            "退出离线演示".loc,
+                            "离线演示模式".loc,
+                            "demo exit offline leave pair connect computer 退出 离线 演示 体验 连接电脑",
+                        )
                     )
-                )
-                add(
-                    SettingsSearchEntry(
-                        "unpair",
-                        "解除设备配对".loc,
-                        "设备配对".loc,
-                        "unpair disconnect remove host 解除 配对 断开 移除",
+                } else {
+                    add(
+                        SettingsSearchEntry(
+                            "hosts",
+                            "已配对主机".loc,
+                            "设备配对".loc,
+                            "hosts pair device id switch add rename remove 主机 配对 设备 切换 添加 重命名",
+                        )
                     )
-                )
+                    add(
+                        SettingsSearchEntry(
+                            "unpair",
+                            "解除设备配对".loc,
+                            "设备配对".loc,
+                            "unpair disconnect remove host 解除 配对 断开 移除",
+                        )
+                    )
+                }
                 add(
                     SettingsSearchEntry(
                         "network",
@@ -460,7 +473,10 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                                     }
                                 }
                                 else -> {
-                                    val isDestructive = item.id == "unpair" || item.id == "clearCache"
+                                    val isDestructive =
+                                        item.id == "unpair" ||
+                                            item.id == "clearCache" ||
+                                            item.id == "exitDemo"
                                     Line(
                                         text = item.title,
                                         sub = item.section,
@@ -473,6 +489,10 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                                             },
                                     ) {
                                         when (item.id) {
+                                            "exitDemo" -> {
+                                                dismiss()
+                                                s.mobile.exitDemoMode()
+                                            }
                                             "hosts" -> page = "主机"
                                             "unpair" -> showUnpairDialog = true
                                             "network" -> page = "网络诊断"
@@ -500,58 +520,82 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                     }
                 }
             } else {
-                // 1. 设备配对
-                Heading("设备配对".loc)
-                Panel {
-                    Line(
-                        "已配对主机".loc,
-                        end = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Glyph(
-                                    RI.CheckCircle,
-                                    if (s.mobile.issue == null) paint.green else paint.orange,
-                                    15,
-                                )
-                                Label(
-                                    s.host,
-                                    14,
-                                    paint.sub,
-                                    lines = 1,
-                                    modifier = Modifier.widthIn(max = 140.dp),
-                                )
-                                if (hostCount > 1) {
-                                    Box(
-                                        Modifier.clip(CircleShape)
-                                            .background(paint.soft)
-                                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                                    ) {
-                                        Label("$hostCount", 11, paint.sub, bold = true, mono = true)
-                                    }
-                                }
-                                Glyph(RI.ChevronRight, paint.muted, 18)
-                            }
-                        },
-                    ) {
-                        page = "主机"
-                    }
-                    DividerLine(15)
-                    Line("解除设备配对".loc, tint = paint.red, end = {}) {
-                        showUnpairDialog = true
-                    }
-                }
-                Foot(
-                    if (hostCount > 1) {
-                        "已配对 %d 台主机，当前连接「%s」。点击上方可查看设备 ID、切换或添加更多电脑主机。".loc(
-                            hostCount,
+                // 1. 设备配对 / 离线演示模式
+                if (s.isDemo) {
+                    Heading("离线演示模式".loc)
+                    Panel {
+                        Line(
+                            "当前体验主机".loc,
                             s.host,
+                            icon = RI.PlayCircle,
+                            detailTint = paint.accent,
+                            end = {},
                         )
-                    } else {
-                        "管理当前设备与「%s」的配对状态。点击上方可查看设备 ID、切换或添加更多电脑主机。".loc(s.host)
+                        DividerLine(15)
+                        Line(
+                            "退出离线演示".loc,
+                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            tint = paint.red,
+                            end = {},
+                        ) {
+                            dismiss()
+                            s.mobile.exitDemoMode()
+                        }
                     }
-                )
+                    Foot("当前所有会话、配额与工具面板均在本地模拟运行，不产生任何网络请求。退出后可扫码配对你的电脑网关。".loc)
+                } else {
+                    Heading("设备配对".loc)
+                    Panel {
+                        Line(
+                            "已配对主机".loc,
+                            end = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Glyph(
+                                        RI.CheckCircle,
+                                        if (s.mobile.issue == null) paint.green else paint.orange,
+                                        15,
+                                    )
+                                    Label(
+                                        s.host,
+                                        14,
+                                        paint.sub,
+                                        lines = 1,
+                                        modifier = Modifier.widthIn(max = 140.dp),
+                                    )
+                                    if (hostCount > 1) {
+                                        Box(
+                                            Modifier.clip(CircleShape)
+                                                .background(paint.soft)
+                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        ) {
+                                            Label("$hostCount", 11, paint.sub, bold = true, mono = true)
+                                        }
+                                    }
+                                    Glyph(RI.ChevronRight, paint.muted, 18)
+                                }
+                            },
+                        ) {
+                            page = "主机"
+                        }
+                        DividerLine(15)
+                        Line("解除设备配对".loc, tint = paint.red, end = {}) {
+                            showUnpairDialog = true
+                        }
+                    }
+                    Foot(
+                        if (hostCount > 1) {
+                            "已配对 %d 台主机，当前连接「%s」。点击上方可查看设备 ID、切换或添加更多电脑主机。".loc(
+                                hostCount,
+                                s.host,
+                            )
+                        } else {
+                            "管理当前设备与「%s」的配对状态。点击上方可查看设备 ID、切换或添加更多电脑主机。".loc(s.host)
+                        }
+                    )
+                }
 
                 // 2. 网络
                 Heading("网络".loc)

@@ -27,17 +27,26 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
@@ -51,8 +60,15 @@ import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val OnboardingBrandDark = Color(0xFF4F56DB)
+private val OnboardingBrandLight = Color(0xFF4A4FD9)
+private val OnboardingAccentTextDark = Color(0xFF8A94FA)
+private val OnboardingCyan = Color(0xFF06B6D4)
+private val OnboardingTeal = Color(0xFF14B8A6)
 
 private fun installPrompt(): String =
     "请阅读 https://modex.page/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。".loc
@@ -123,105 +139,446 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
         }
     }
     if (dismiss == null) {
-        BoxWithConstraints(
+        val isDark = c.dark
+        val brandColor = if (isDark) OnboardingBrandDark else OnboardingBrandLight
+        val accentColor = if (isDark) OnboardingAccentTextDark else OnboardingBrandLight
+        val surfaceColor = if (isDark) c.soft else c.soft.copy(alpha = 0.88f)
+        val borderColor = c.ink.copy(alpha = if (isDark) 0.10f else 0.07f)
+        val haptic = LocalHapticFeedback.current
+
+        Box(
             Modifier.fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(c.accent.copy(if (c.dark) .1f else .045f), c.canvas, c.canvas)
+                .background(c.canvas)
+                .drawBehind {
+                    // Restrained Indigo + Cyan ambient backdrop matching iOS OnboardingGuide.swift
+                    // (strictly zero magenta/purple/pink)
+                    val endRadius = minOf(size.width, 460.dp.toPx()) * 0.85f
+                    drawRect(
+                        brush =
+                            Brush.radialGradient(
+                                colors =
+                                    listOf(
+                                        OnboardingBrandDark.copy(
+                                            alpha = if (isDark) 0.16f else 0.065f
+                                        ),
+                                        OnboardingCyan.copy(
+                                            alpha = if (isDark) 0.055f else 0.02f
+                                        ),
+                                        Color.Transparent,
+                                    ),
+                                center = Offset(size.width * 0.5f, size.height * 0.10f),
+                                radius = endRadius.coerceAtLeast(1f),
+                            )
                     )
-                )
-        ) {
-            val height = maxHeight
-            Column(
-                Modifier.fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .heightIn(min = height)
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Logo()
-                    Spacer(Modifier.height(11.dp))
-                    Label("Modex", 28, bold = true)
-                    Label("Codex 电脑端开源移动伴侣".loc, 14, c.sub)
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        Modifier.clip(CircleShape)
-                            .background(c.soft)
-                            .border(.65.dp, c.line, CircleShape)
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Glyph(RI.DesktopWindows, size = 14)
-                        Label("电脑端网关".loc, 12, bold = true)
-                        Glyph(RI.Lock, Color(0xff0eb7b0), 11)
-                        Glyph(RI.PhoneAndroid, size = 14)
-                        Label("手机远程操控".loc, 12, bold = true)
-                    }
                 }
+        ) {
+            BoxWithConstraints(
+                Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            ) {
+                val minHeight = maxHeight
                 Column(
-                    Modifier.widthIn(max = 460.dp)
-                        .padding(vertical = 22.dp)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(c.soft)
-                        .border(.6.dp, c.line, RoundedCornerShape(20.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    Modifier.fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = minHeight)
+                        .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterVertically),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    // 1. Brand Hero + Mental Model
+                    Column(
+                        Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Glyph(RI.AutoAwesome, size = 15)
-                        Label("发给电脑 AI 一键安装网关".loc, 14, bold = true, modifier = Modifier.weight(1f))
+                        Box(
+                            Modifier.size(62.dp)
+                                .shadow(
+                                    elevation = if (isDark) 12.dp else 8.dp,
+                                    shape = RoundedCornerShape(18.dp),
+                                    ambientColor =
+                                        if (isDark) OnboardingBrandDark.copy(alpha = 0.30f)
+                                        else Color.Black.copy(alpha = 0.12f),
+                                    spotColor =
+                                        if (isDark) OnboardingBrandDark.copy(alpha = 0.30f)
+                                        else Color.Black.copy(alpha = 0.12f),
+                                )
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (isDark) Color(0xFF1C1C1E) else Color.White)
+                                .border(
+                                    width = 1.dp,
+                                    brush =
+                                        Brush.linearGradient(
+                                            colors =
+                                                if (isDark)
+                                                    listOf(
+                                                        Color.White.copy(alpha = 0.20f),
+                                                        Color.White.copy(alpha = 0.05f),
+                                                    )
+                                                else
+                                                    listOf(
+                                                        Color.Black.copy(alpha = 0.04f),
+                                                        Color.Black.copy(alpha = 0.09f),
+                                                    )
+                                        ),
+                                    shape = RoundedCornerShape(18.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.app_logo_transparent),
+                                contentDescription = "Modex",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(44.dp),
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        Text(
+                            text = "Modex",
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.4).sp,
+                            color = c.ink,
+                            textAlign = TextAlign.Center,
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+
+                        Text(
+                            text = "Codex 电脑端开源移动伴侣".loc,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.sub,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+
+                        Spacer(Modifier.height(10.dp))
+
+                        // Architecture pill matching iOS OnboardingGuide.swift
                         Row(
-                            Modifier.clickable { page = "setup" },
+                            Modifier.clip(CircleShape)
+                                .background(surfaceColor)
+                                .border(0.8.dp, borderColor, CircleShape)
+                                .padding(horizontal = 12.dp, vertical = 5.5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Label("手动命令".loc, 12, c.sub)
-                            Glyph(RI.ChevronRight, c.sub, 15)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Glyph(RI.DesktopWindows, accentColor, 13)
+                                Text(
+                                    text = "电脑端网关".loc,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.ink.copy(alpha = 0.84f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier.size(2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(c.sub.copy(alpha = 0.35f))
+                                )
+                                Glyph(RI.Lock, OnboardingTeal, 10)
+                                Box(
+                                    Modifier.size(2.5.dp)
+                                        .clip(CircleShape)
+                                        .background(c.sub.copy(alpha = 0.35f))
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Glyph(RI.Smartphone, accentColor, 13)
+                                Text(
+                                    text = "手机远程操控".loc,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.ink.copy(alpha = 0.84f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
-                    CommandCard(installPrompt(), true)
-                    Label(
-                        "支持 macOS 和 Windows 11 x64（预览） · 无需安装 Go".loc,
-                        11,
-                        c.sub,
-                        modifier = Modifier.fillMaxWidth(),
-                        center = true,
-                    )
-                }
-                Column(
-                    Modifier.widthIn(max = 460.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+
+                    // 2. Single-Layer AI Quick-Setup Card
+                    Column(
+                        Modifier.widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(17.dp))
+                            .background(surfaceColor)
+                            .border(0.9.dp, borderColor, RoundedCornerShape(17.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Glyph(RI.VerifiedUser, Color(0xff0eb7b0), 14)
-                        Label("同一局域网扫码直连 · 在电脑上授权对话".loc, 12, c.sub)
-                    }
-                    Solid(
-                        if (m.pairing) "正在与电脑配对…".loc else "扫描电脑端配对二维码".loc,
-                        Modifier.fillMaxWidth().height(52.dp),
-                        RI.QrCodeScanner,
-                        !m.pairing,
-                    ) {
-                        page = "scan"
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { page = "link" }, enabled = !m.pairing) {
-                            Glyph(RI.Link, c.sub, 16)
-                            Label(" " + "粘贴配对链接或手动输入".loc, 12, c.sub)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Glyph(RI.AutoAwesome, accentColor, 14)
+                                Text(
+                                    text = "发给电脑 AI 一键安装网关".loc,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Box(
+                                    Modifier.clip(CircleShape)
+                                        .background(
+                                            brandColor.copy(alpha = if (isDark) 0.22f else 0.10f)
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "推荐".loc,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accentColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+
+                            Row(
+                                Modifier.clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        if (m.prefs.bool("haptic", true)) {
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove
+                                            )
+                                        }
+                                        page = "setup"
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Text(
+                                    text = "手动命令".loc,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.sub,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Glyph(RI.ChevronRight, c.sub, 14)
+                            }
                         }
-                        Label("·", 12, c.sub)
-                        TextButton(onClick = { context.openSite(GUIDE) }) {
-                            Label("GitHub 指南 ↗".loc, 12, c.sub)
+
+                        CommandCard(installPrompt(), prompt = true)
+
+                        Text(
+                            text = "支持 macOS 和 Windows 11 x64（预览） · 无需安装 Go".loc,
+                            fontSize = 11.sp,
+                            color = c.sub.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    // 3. Thumb-Zone Action Stack (Always Above the Fold)
+                    Column(
+                        Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Row(
+                            Modifier.padding(bottom = 9.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Glyph(RI.VerifiedUser, OnboardingTeal, 13)
+                            Text(
+                                text = "同一局域网扫码直连 · 在电脑上授权对话".loc,
+                                fontSize = 12.sp,
+                                color = c.sub,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            // Primary CTA: Scan QR Code
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .height(51.dp)
+                                    .shadow(
+                                        elevation = if (isDark) 8.dp else 6.dp,
+                                        shape = RoundedCornerShape(14.5.dp),
+                                        ambientColor = brandColor.copy(alpha = 0.26f),
+                                        spotColor = brandColor.copy(alpha = 0.26f),
+                                    )
+                                    .clip(RoundedCornerShape(14.5.dp))
+                                    .background(if (m.pairing) c.line else brandColor)
+                                    .border(
+                                        width = 0.75.dp,
+                                        brush =
+                                            Brush.verticalGradient(
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.22f),
+                                                    Color.White.copy(alpha = 0.02f),
+                                                )
+                                            ),
+                                        shape = RoundedCornerShape(14.5.dp),
+                                    )
+                                    .clickable(enabled = !m.pairing) {
+                                        if (m.prefs.bool("haptic", true)) {
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.LongPress
+                                            )
+                                        }
+                                        page = "scan"
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                if (m.pairing) {
+                                    CircularProgressIndicator(
+                                        Modifier.size(18.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Glyph(RI.QrCodeScanner, Color.White, 19)
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text =
+                                        if (m.pairing) "正在与电脑配对…".loc
+                                        else "扫描电脑端配对二维码".loc,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            // Secondary CTA: Offline Demo (above the fold on first launch)
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(14.5.dp))
+                                    .background(surfaceColor)
+                                    .border(
+                                        width = 1.dp,
+                                        color = c.ink.copy(alpha = if (isDark) 0.12f else 0.08f),
+                                        shape = RoundedCornerShape(14.5.dp),
+                                    )
+                                    .clickable(enabled = !m.pairing) {
+                                        if (m.prefs.bool("haptic", true)) {
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove
+                                            )
+                                        }
+                                        m.enterDemoMode()
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Glyph(RI.PlayCircle, accentColor, 19)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "体验离线演示".loc,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    Modifier.clip(CircleShape)
+                                        .background(
+                                            brandColor.copy(alpha = if (isDark) 0.20f else 0.10f)
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                                ) {
+                                    Text(
+                                        text = "无需电脑".loc,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accentColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Quiet utility links row
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !m.pairing) { page = "link" }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Glyph(RI.Link, c.sub, 14)
+                                Text(
+                                    text = "粘贴配对链接或手动输入".loc,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.sub,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Text(
+                                text = "·",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.sub.copy(alpha = 0.45f),
+                            )
+
+                            Row(
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable { context.openSite(GUIDE) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "GitHub 指南 ↗".loc,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = c.sub,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -345,23 +702,89 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
 @Composable
 private fun CommandCard(content: String, prompt: Boolean = false) {
     val context = LocalContext.current
-    Label(
-        content,
-        13,
-        modifier =
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(13.dp))
-                .background(paint.card)
-                .border(.7.dp, paint.accent.copy(.17f), RoundedCornerShape(13.dp))
-                .padding(11.dp),
-        mono = !prompt,
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Solid("一键复制".loc, Modifier.weight(1f), RI.ContentCopy, filled = false) {
-            context.copyText(content)
+    val c = paint
+    val isDark = c.dark
+    val brandColor = if (isDark) OnboardingBrandDark else OnboardingBrandLight
+    val accentColor = if (isDark) OnboardingAccentTextDark else OnboardingBrandLight
+    var copied by remember(content) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun copyNow() {
+        context.copyText(content)
+        copied = true
+        scope.launch {
+            delay(2000L)
+            copied = false
         }
-        Solid("发送到电脑".loc, Modifier.weight(1f), RI.IosShare, color = paint.ink, filled = false) {
-            context.shareText(content)
+    }
+
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (isDark) c.card else Color.White)
+            .border(
+                width = 0.9.dp,
+                color =
+                    if (copied) c.green.copy(alpha = 0.45f)
+                    else brandColor.copy(alpha = if (isDark) 0.24f else 0.14f),
+                shape = RoundedCornerShape(11.dp),
+            )
+            .clickable { copyNow() }
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = content,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            fontFamily = if (prompt) FontFamily.Default else FontFamily.Monospace,
+            color = c.ink.copy(alpha = 0.90f),
+        )
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(
+            Modifier.weight(1f)
+                .height(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    (if (copied) c.green else brandColor)
+                        .copy(alpha = if (isDark) 0.18f else 0.10f)
+                )
+                .clickable { copyNow() }
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Glyph(if (copied) RI.Check else RI.ContentCopy, if (copied) c.green else accentColor, 14)
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = if (copied) "已复制".loc else "一键复制".loc,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (copied) c.green else accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            Modifier.weight(1f)
+                .height(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.ink.copy(alpha = if (isDark) 0.08f else 0.06f))
+                .clickable { context.shareText(content) }
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Glyph(RI.IosShare, c.ink.copy(alpha = 0.85f), 14)
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = "发送到电脑".loc,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = c.ink.copy(alpha = 0.88f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

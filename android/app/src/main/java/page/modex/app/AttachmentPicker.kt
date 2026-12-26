@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -238,24 +239,31 @@ fun AttachmentPickerSheet(
         }
     }
 
+    val hostTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    val hostBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = paint.group,
+        sheetMaxWidth = Dp.Unspecified,
+        containerColor = Color.Transparent,
         contentColor = paint.ink,
+        shape = RectangleShape,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                Modifier.padding(top = 8.dp, bottom = 4.dp)
-                    .size(44.dp, 4.dp)
-                    .clip(CircleShape)
-                    .background(paint.muted.copy(0.55f))
-            )
-        },
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Box(Modifier.fillMaxWidth().fillMaxHeight(0.86f).navigationBarsPadding()) {
-            Column(Modifier.fillMaxSize()) {
+        TallSheetBody(
+            containerColor = paint.group,
+            onDismiss = onDismiss,
+            minTopInset = hostTopInset,
+            minBottomInset = hostBottomInset,
+            full = true,
+        ) {
+            SheetGrabHandle()
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                Column(Modifier.fillMaxSize()) {
                 // 4 Top Square Action Tiles
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -600,6 +608,7 @@ fun AttachmentPickerSheet(
                     }
                 }
             }
+        }
         }
     }
 

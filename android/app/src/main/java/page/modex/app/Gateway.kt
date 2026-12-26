@@ -254,20 +254,25 @@ private constructor(
 ) {
     constructor(device: Device) : this(device.host, device.token, device.id, device.e2eeKey)
 
-    private val http = pinned(host)
+    private val isDemo: Boolean = DemoGateway.isDemoDevice(deviceId)
+    private val http: OkHttpClient by lazy { pinned(host) }
     // Stale connections can be replaced for reads, never for a mutation.
-    private val reads = http.newBuilder().retryOnConnectionFailure(true).build()
-    private val lanStreamClient =
+    private val reads: OkHttpClient by lazy {
+        http.newBuilder().retryOnConnectionFailure(true).build()
+    }
+    private val lanStreamClient: OkHttpClient by lazy {
         reads
             .newBuilder()
             .callTimeout(0, TimeUnit.MILLISECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .build()
-    private val lanProbeClient =
+    }
+    private val lanProbeClient: OkHttpClient by lazy {
         http.newBuilder()
             .connectTimeout(1800, TimeUnit.MILLISECONDS)
             .readTimeout(1800, TimeUnit.MILLISECONDS)
             .build()
+    }
     @Volatile private var last: String? = host.addresses.firstOrNull()
 
     private fun candidates(): List<String> =
@@ -844,7 +849,10 @@ private constructor(
         body: ByteArray? = null,
         contentType: String = "application/json",
         timeoutSec: Long? = null,
-    ): ByteArray = sendRaw(path, params, grant, method, body, contentType, timeoutSec)
+    ): ByteArray {
+        if (isDemo) return DemoGateway.requestRaw(path, method, params, body, contentType)
+        return sendRaw(path, params, grant, method, body, contentType, timeoutSec)
+    }
 
     suspend fun requestJson(
         grant: String,
@@ -853,17 +861,28 @@ private constructor(
         params: Map<String, String> = emptyMap(),
         body: Obj? = null,
         timeoutSec: Long? = null,
-    ): Value = send(path, params, grant, method, body, timeoutSec)
+    ): Value {
+        if (isDemo) return DemoGateway.requestJson(path, method, params, body)
+        return send(path, params, grant, method, body, timeoutSec)
+    }
 
-    suspend fun state() = Snapshot(send("state", emptyMap(), "").obj())
+    suspend fun state(): Snapshot {
+        if (isDemo) return DemoGateway.snapshot()
+        return Snapshot(send("state", emptyMap(), "").obj())
+    }
 
     suspend fun revoke() {
+        if (isDemo) return
         sendRaw("device", emptyMap(), "", "DELETE")
     }
 
-    fun lastActiveTransport(): ActiveTransport? = ModexRouteCache.lastTransport(host)
+    fun lastActiveTransport(): ActiveTransport? {
+        if (isDemo) return DemoGateway.demoTransport()
+        return ModexRouteCache.lastTransport(host)
+    }
 
     fun clearRouteCache() {
+        if (isDemo) return
         val (mergedHost, _, _) = currentRelayState()
         ModexRouteCache.invalidateLan(host)
         ModexRouteCache.invalidateLan(mergedHost)
@@ -879,6 +898,7 @@ private constructor(
         params: Map<String, String>,
         timeoutSec: Long? = null,
     ): Value {
+        if (isDemo) return DemoGateway.read(path, params)
         val cleanPath = normalizeGatewayPath(path)
         if (cleanPath != "workspace") return send(cleanPath, params, grant, timeoutSec = timeoutSec)
         return workspace.withLock { send(cleanPath, params, grant, timeoutSec = timeoutSec) }
@@ -886,6 +906,7 @@ private constructor(
 
     suspend fun write(grant: String, change: Obj, timeoutSec: Long? = null): Obj {
         if (grant.isBlank()) fail(Fault.DENIED)
+        if (isDemo) return checkReceipt(change, DemoGateway.write(change))
         val reply = send("action", emptyMap(), grant, "POST", change, timeoutSec = timeoutSec).obj()
         return checkReceipt(change, reply)
     }
@@ -1173,6 +1194,7 @@ private constructor(
 
     fun events(thread: String, version: String): Flow<Obj> {
         if (thread.isBlank() || version.isBlank()) return flow { fail(Fault.DENIED) }
+        if (isDemo) return DemoGateway.events(thread)
         return openEventFlow(
             lanPath = "events",
             lanQuery = mapOf("thread" to thread),
@@ -1186,6 +1208,7 @@ private constructor(
 
     fun realtimeEvents(sessionId: String, version: String): Flow<Obj> {
         if (sessionId.isBlank() || version.isBlank()) return flow { fail(Fault.DENIED) }
+        if (isDemo) return DemoGateway.realtimeEvents(sessionId)
         return openEventFlow(
             lanPath = "realtime/events",
             lanQuery = mapOf("session" to sessionId),

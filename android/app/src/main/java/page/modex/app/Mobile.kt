@@ -225,6 +225,12 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     var revoked by mutableStateOf(false)
         private set
 
+    var isDemoMode by mutableStateOf(false)
+        private set
+
+    private var demoDevice: Device? = null
+    private var pendingDemoLaunch: Boolean = false
+
     private val _snapshotUpdates = MutableSharedFlow<SnapshotUpdate>(extraBufferCapacity = 16)
     val snapshotUpdates: SharedFlow<SnapshotUpdate> = _snapshotUpdates.asSharedFlow()
 
@@ -233,8 +239,49 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     private var bannerJob: Job? = null
     private var pendingOpenThread: Pair<String?, String>? = null
     private val lock = Mutex()
-    val active
-        get() = hosts.current
+    val active: Device?
+        get() = if (isDemoMode) demoDevice else hosts.current
+
+    /**
+     * Enters ephemeral in-memory Offline Demo Mode without writing to `Vault` or altering any
+     * real paired host profiles.
+     */
+    fun enterDemoMode() {
+        if (pairing) return
+        if (!ready) {
+            pendingDemoLaunch = true
+            return
+        }
+        pendingDemoLaunch = false
+        DemoGateway.reset()
+        demoDevice = DemoGateway.createDemoDevice()
+        isDemoMode = true
+        reset()
+        // Immediately load initial demo snapshot even before onStart/foreground settles
+        refreshNow()
+    }
+
+    /**
+     * Exits Offline Demo Mode, clears ephemeral demo caches/state, and restores real paired hosts
+     * (or returns cleanly to Onboarding if no real host is paired).
+     */
+    fun exitDemoMode() {
+        if (!isDemoMode) return
+        pendingDemoLaunch = false
+        polling?.cancel()
+        session = null
+        api = null
+        issue = null
+        revoked = false
+        isDemoMode = false
+        demoDevice = null
+        DemoGateway.reset()
+        ModexCache.clearDevice(DemoGateway.DEMO_DEVICE_ID)
+        HostSummaryCache.clear()
+        if (hosts.current != null) {
+            reset()
+        }
+    }
 
     internal var pendingCopy: PendingCopy? = null
 
@@ -318,7 +365,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun persistRelayState(deviceId: String, state: ModexE2EE.RuntimeRelayState) {
-        if (!ready) return
+        if (!ready || DemoGateway.isDemoDevice(deviceId)) return
         lock.withLock {
             val before = hosts
             var changed = false
@@ -358,7 +405,14 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 }
                 hosts = loaded
                 ready = true
+                if (pendingDemoLaunch) {
+                    pendingDemoLaunch = false
+                    DemoGateway.reset()
+                    demoDevice = DemoGateway.createDemoDevice()
+                    isDemoMode = true
+                }
                 reset()
+                if (isDemoMode) refreshNow()
             } catch (e: Exception) {
                 issue = e.notice().loc
             } finally {
@@ -494,7 +548,14 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 val after = operation(before)
                 withContext(Dispatchers.IO) { vault.replace(before, after) }
                 hosts = after
-                if (before.active != after.active) reset()
+                val exitedDemo = isDemoMode
+                if (exitedDemo) {
+                    isDemoMode = false
+                    demoDevice = null
+                    DemoGateway.reset()
+                    ModexCache.clearDevice(DemoGateway.DEMO_DEVICE_ID)
+                }
+                if (exitedDemo || before.active != after.active) reset()
                 done()
             } catch (e: CancellationException) {
                 throw e
@@ -561,8 +622,13 @@ class Session(
     val active
         get() = mobile.session === this
 
+    val isDemo: Boolean
+        get() = DemoGateway.isDemoDevice(device.id)
+
     val host
-        get() = mobile.active?.label ?: device.label
+        get() =
+            if (isDemo) "MacBook Pro · 离线演示".loc
+            else (mobile.active?.label ?: device.label)
 
     fun key(name: String) = device.id + "/" + name
 
@@ -657,6 +723,7 @@ class Session(
         val leavingId = room?.id?.takeIf { it.isNotBlank() && room?.local != true }
         chat = null
         if (leavingId != null) markRecentlyReturned(leavingId)
+        if (isDemo) mobile.refreshNow()
     }
 
     fun open(row: Obj) {

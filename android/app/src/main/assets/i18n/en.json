@@ -1693,5 +1693,16 @@
   "默认新建目标": "Default Target",
   "默认模型": "Default Model",
   "默认音色": "Default Voice",
-  "（最早 %s）": " (earliest %s)"
+  "（最早 %s）": " (earliest %s)",
+  "体验离线演示": "Try Offline Demo",
+  "无需电脑": "No Computer",
+  "离线演示": "Offline Demo",
+  "离线演示模式": "Offline Demo Mode",
+  "模拟本地运行 · 无需电脑": "Simulated locally · No computer required",
+  "退出体验": "Exit Demo",
+  "退出离线演示": "Exit Offline Demo",
+  "当前体验主机": "Demo Host",
+  "MacBook Pro · 离线演示": "MacBook Pro · Offline Demo",
+  "当前所有会话、配额与工具面板均在本地模拟运行，不产生任何网络请求。退出后可扫码配对你的电脑网关。": "All conversations, quotas, and tool boards run locally in memory with zero network traffic. Exit anytime to scan and pair your computer gateway.",
+  "新建定时任务": "New Schedule"
 }

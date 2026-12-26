@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
             .listFiles()
             ?.filter { it.lastModified() < expiration }
             ?.forEach { it.delete() }
-        handleNotificationIntent(intent)
+        handleLaunchIntent(intent)
         ModexNotificationManager.attach(applicationContext, mobile)
         setContent {
             val dark =
@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
             }
             ModexStyle(dark = dark, fontScale = fontScale) {
                 CompositionLocalProvider(LocalAppLanguage provides activeLanguage) {
-                    Box(Modifier.fillMaxSize().background(paint.canvas).safeDrawingPadding()) {
+                    Box(Modifier.fillMaxSize().background(paint.canvas)) {
                         ExportHost(mobile) { MobileRoot(mobile) }
                     }
                 }
@@ -60,11 +60,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        handleLaunchIntent(intent)
     }
 
-    private fun handleNotificationIntent(intent: Intent?) {
+    private fun handleLaunchIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_DEMO_MODE, false)) {
+            intent.removeExtra(EXTRA_DEMO_MODE)
+            mobile.enterDemoMode()
+            return
+        }
         val threadId = intent.getStringExtra(EXTRA_THREAD_ID)?.trim().orEmpty()
         if (threadId.isEmpty()) return
         val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)?.trim()?.ifBlank { null }
@@ -98,6 +103,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_THREAD_ID = "extra_thread_id"
         const val EXTRA_DEVICE_ID = "extra_device_id"
+        const val EXTRA_DEMO_MODE = "demo_mode"
 
         private val trimMemoryHooks = CopyOnWriteArrayList<(Int) -> Unit>()
         private val destroyHooks = CopyOnWriteArrayList<() -> Unit>()
@@ -136,11 +142,19 @@ private fun MobileRoot(m: Mobile) {
     val s = m.session
     when {
         !m.ready ->
-            if (m.loading) Busy()
-            else EmptyView("设备授权暂不可用".loc, m.issue.orEmpty(), RI.Lock) { m.unlock() }
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                if (m.loading) Busy()
+                else EmptyView("设备授权暂不可用".loc, m.issue.orEmpty(), RI.Lock) { m.unlock() }
+            }
         m.active == null -> Pairing(m)
-        s == null -> ConnectionPage(m)
-        else -> key(s) { MainPages(s) }
+        s == null ->
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                ConnectionPage(m)
+            }
+        else ->
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                key(s) { MainPages(s) }
+            }
     }
     m.alert?.let { alert ->
         AlertDialog(

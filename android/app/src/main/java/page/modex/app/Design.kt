@@ -1,6 +1,7 @@
 package page.modex.app
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
@@ -536,6 +538,93 @@ internal fun compactEditing(): Boolean =
     shortWindow() &&
         WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
 
+/**
+ * Safe-top-inset body wrapper for Modex Android bottom sheets (adapted from Multigravity's
+ * `TallSheetBody`).
+ *
+ * The enclosing [ModalBottomSheet] runs edge-to-edge (`fillMaxSize()`, transparent container,
+ * `RectangleShape`, `dragHandle = null`, `contentWindowInsets = { WindowInsets(0, 0, 0, 0) }`).
+ * This body reserves a guaranteed transparent dismiss gap at the top that always clears the status
+ * bar and display cutout (`maxOf(minTopInset, safeDrawingTop, 24.dp) + 10.dp`), draws the rounded
+ * sheet card flush to the bottom edge, and applies safe navigation-bar + IME insets to the card's
+ * inner content.
+ */
+@Composable
+fun TallSheetBody(
+    containerColor: Color,
+    onDismiss: () -> Unit,
+    minTopInset: Dp = 0.dp,
+    minBottomInset: Dp = 0.dp,
+    full: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dialogTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    val dialogBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topGap = maxOf(minTopInset, dialogTopInset, 24.dp) + 10.dp
+    val bottomInset = maxOf(minBottomInset, dialogBottomInset)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Transparent top safe-inset strip: always clears status bar & display cutout and dismisses on tap.
+        Box(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .height(topGap)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+        )
+        if (full) {
+            Column(
+                modifier =
+                    Modifier.align(Alignment.BottomCenter)
+                        .fillMaxSize()
+                        .padding(top = topGap)
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        .background(containerColor)
+                        .padding(bottom = bottomInset)
+                        .imePadding(),
+                content = content,
+            )
+        } else {
+            Column(modifier = Modifier.fillMaxSize().padding(top = topGap)) {
+                Box(
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .weight(1f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss,
+                            )
+                )
+                Column(
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .heightIn(max = 560.dp)
+                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                            .background(containerColor)
+                            .padding(bottom = bottomInset)
+                            .imePadding(),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+/** Crisp top grab handle matching Multigravity Android's safe-inset bottom sheets. */
+@Composable
+fun SheetGrabHandle(color: Color = paint.muted.copy(alpha = 0.42f)) {
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(modifier = Modifier.width(36.dp).height(5.dp).clip(CircleShape).background(color))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Sheet(
@@ -547,30 +636,31 @@ fun Sheet(
     leading: (@Composable () -> Unit)? = null,
     body: @Composable ColumnScope.() -> Unit,
 ) {
+    val hostTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    val hostBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = state,
-        containerColor = paint.group,
+        sheetMaxWidth = Dp.Unspecified,
+        containerColor = Color.Transparent,
         contentColor = paint.ink,
+        shape = RectangleShape,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        dragHandle = {
-            Box(
-                Modifier.padding(top = 8.dp, bottom = 4.dp)
-                    .size(48.dp, 4.dp)
-                    .clip(CircleShape)
-                    .background(paint.muted.copy(.55f))
-            )
-        },
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Column(
-            Modifier.fillMaxWidth()
-                .then(if (full) Modifier.fillMaxHeight(.966f) else Modifier.heightIn(max = 520.dp))
-                .imePadding()
+        TallSheetBody(
+            containerColor = paint.group,
+            onDismiss = dismiss,
+            minTopInset = hostTopInset,
+            minBottomInset = hostBottomInset,
+            full = full,
         ) {
+            SheetGrabHandle()
             if (!immersive || !shortWindow())
-                Box(Modifier.fillMaxWidth().height(47.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().height(45.dp), contentAlignment = Alignment.Center) {
                     if (leading != null)
                         Box(Modifier.align(Alignment.CenterStart).padding(start = 16.dp)) {
                             leading()

@@ -317,9 +317,9 @@ fun HostTitle(
     gestureEnabled: Boolean = true,
     manage: () -> Unit,
 ) {
-    val devices = m.hosts.devices
+    val devices = if (m.isDemoMode) listOfNotNull(m.active) else m.hosts.devices
     val ids = devices.map { it.id }
-    val active = m.hosts.active
+    val active = m.active?.id.orEmpty()
     val multiHost = shouldShowHostChevron(ids.size)
     val density = LocalDensity.current
     val dp = density.density
@@ -335,21 +335,22 @@ fun HostTitle(
     }
 
     // Periodic 45s inactive host probe while foregrounded and multi-host (run once from collapsed/expanded)
-    LaunchedEffect(m.foreground, active, ids.size, collapsed) {
-        if (!collapsed || !m.foreground || ids.size <= 1) return@LaunchedEffect
+    LaunchedEffect(m.foreground, active, ids.size, collapsed, m.isDemoMode) {
+        if (m.isDemoMode || !collapsed || !m.foreground || ids.size <= 1) return@LaunchedEffect
         while (true) {
             HostSummaryCache.refreshInactive(m.hosts, force = false)
             delay(45_000L)
         }
     }
 
-    val title = resolveHomeTitleText(m.prefs.hostTitle, m.active?.label)
+    val title = resolveHomeTitleText(m.prefs.hostTitle, m.session?.host ?: m.active?.label)
     val hasPendingAction =
-        shouldShowInactiveHostPendingDot(
-            hostCount = ids.size,
-            collapsed = collapsed,
-            hasInactivePending = HostSummaryCache.hasPendingActionOnInactiveHost(m.hosts),
-        )
+        !m.isDemoMode &&
+            shouldShowInactiveHostPendingDot(
+                hostCount = ids.size,
+                collapsed = collapsed,
+                hasInactivePending = HostSummaryCache.hasPendingActionOnInactiveHost(m.hosts),
+            )
 
     var anchor by remember { mutableStateOf(Rect.Zero) }
     val widthPx = minOf(336f, (config.screenWidthDp - 28f).coerceAtLeast(220f)) * dp
