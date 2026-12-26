@@ -194,6 +194,10 @@ func TestOrganizeChatDeleteMoveAndReadState(t *testing.T) {
 	if _, err := g.organizeChatWithRPC(c, "phone", grant, action{Kind: "markUnread", Thread: "t-idle"}); err != nil {
 		t.Fatalf("markUnread failed: %v", err)
 	}
+	// Marking an already-read thread (firstUnread == nil) is an idempotent no-op with zero write RPCs.
+	if res, err := g.organizeChatWithRPC(c, "phone", grant, action{Kind: "markRead", Thread: "t-active"}); err != nil || res.Thread != "t-active" {
+		t.Fatalf("idempotent markRead on already-read thread failed: res=%+v err=%v", res, err)
+	}
 	want := []string{
 		"delete:t-idle",
 		"delete:t-arch",

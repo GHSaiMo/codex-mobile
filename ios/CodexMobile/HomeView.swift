@@ -174,6 +174,12 @@ struct HomeView: View {
         }
       }
       .onChange(of: projectOrder) { _, order in order.save(device) }
+      .onReceive(NotificationCenter.default.publisher(for: .modexThreadMarkedRead)) { note in
+        guard let threadId = note.object as? String else { return }
+        for idx in browser.pages.indices where browser.pages[idx].id == threadId {
+          browser.pages[idx].unread = false
+        }
+      }
       .refreshable { await reload() }
       .safeAreaInset(edge: .bottom) {
         if snapshot?.accountChanged != true {
@@ -656,6 +662,8 @@ struct HomeView: View {
           } label: {
             Label("归档", systemImage: "archivebox")
           }
+        }
+        if isUnread || !chat.active {
           Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             let kind = isUnread ? "markRead" : "markUnread"

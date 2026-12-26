@@ -260,6 +260,7 @@ struct ChatScreen: View {
   let showSettings: () -> Void
   let openTask: (Snapshot.Chat) -> Void
   let openBranch: (Snapshot.Chat) -> Void
+  let onMarkRead: () -> Void
   @State private var forkTurn: String?
   @State private var showPhotos = false
   @State private var selected: [PhotosPickerItem] = []
@@ -287,13 +288,17 @@ struct ChatScreen: View {
     isCurrent: @escaping () -> Bool,
     showSettings: @escaping () -> Void,
     openTask: @escaping (Snapshot.Chat) -> Void,
+    onMarkRead: @escaping () -> Void = {},
     openBranch: @escaping (Snapshot.Chat) -> Void
   ) {
     self.showSettings = showSettings
     self.isCurrent = isCurrent
     self.openBranch = openBranch
     self.openTask = openTask
-    _chat = StateObject(wrappedValue: Conversation(device, item))
+    self.onMarkRead = onMarkRead
+    let conversation = Conversation(device, item)
+    conversation.onMarkRead = onMarkRead
+    _chat = StateObject(wrappedValue: conversation)
     self.full = full
   }
 
@@ -511,7 +516,10 @@ struct ChatScreen: View {
         DocumentLinkCache.shared.clearAll()
       }
     }
-    .task(id: phase) { if phase == .active { await chat.subscribe(while: isCurrent) } }
+    .task(id: phase) {
+      chat.onMarkRead = onMarkRead
+      if phase == .active { await chat.subscribe(while: isCurrent) }
+    }
     .task(id: chat.queueRevision) { await chat.refreshQueue() }
     .photosPicker(
       isPresented: $showPhotos, selection: $selected,

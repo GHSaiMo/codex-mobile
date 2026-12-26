@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Notification.Name {
+  static let modexThreadMarkedRead = Notification.Name("modexThreadMarkedRead")
+}
+
 @main struct MobileApp: App {
   init() {
     _ = ModexSwipeActionAdjuster.activateOnce
@@ -41,8 +45,41 @@ struct MainView: View {
     let chat: Snapshot.Chat
   }
   @State private var path: [Route] = []
+  @State private var pendingMarkRead: Set<String> = []
+  @State private var recentMarkReadAt: [String: Date] = [:]
   private func route(_ chat: Snapshot.Chat, on device: Device) -> Route {
     Route(owner: device.id, epoch: accessEpoch, chat: chat)
+  }
+  @MainActor private func markThreadRead(
+    _ threadId: String, for device: Device, force: Bool = false
+  ) {
+    guard !threadId.isEmpty, peer?.id == device.id, snapshot?.full == true else { return }
+    if var current = snapshot,
+      let idx = current.chats.firstIndex(where: { $0.id == threadId }),
+      current.chats[idx].unread == true
+    {
+      current.chats[idx].unread = false
+      snapshot = current
+    }
+    NotificationCenter.default.post(name: .modexThreadMarkedRead, object: threadId)
+    guard !pendingMarkRead.contains(threadId) else { return }
+    if !force, let last = recentMarkReadAt[threadId], Date().timeIntervalSince(last) < 2.0 {
+      return
+    }
+    pendingMarkRead.insert(threadId)
+    recentMarkReadAt[threadId] = Date()
+    Task {
+      defer { pendingMarkRead.remove(threadId) }
+      do {
+        _ = try await API.mutate(device, Mutation(kind: "markRead", thread: threadId))
+        if peer?.id == device.id && path.isEmpty {
+          await refresh()
+        }
+      } catch {
+        recentMarkReadAt.removeValue(forKey: threadId)
+        // Best-effort read-receipt sync; subsequent overview refresh reconciles server truth.
+      }
+    }
   }
   @Environment(\.scenePhase) var phase
   var body: some View {
@@ -59,7 +96,13 @@ struct MainView: View {
         } else if let peer {
           HomeView(
             device: peer, snapshot: snapshot, error: message,
-            open: { if self.peer?.id == peer.id { path.append(route($0, on: peer)) } },
+            open: { chat in
+              guard self.peer?.id == peer.id else { return }
+              if !chat.localDraft && chat.unread == true {
+                markThreadRead(chat.id, for: peer, force: true)
+              }
+              path.append(route(chat, on: peer))
+            },
             refresh: refresh)
         } else {
           welcome
@@ -91,7 +134,13 @@ struct MainView: View {
               openTask: { item in
                 guard self.peer?.id == peer.id, snapshot?.full == true, path.last == destination
                 else { return }
+                if !item.localDraft && item.unread == true {
+                  markThreadRead(item.id, for: peer, force: true)
+                }
                 path.append(route(item, on: peer))
+              },
+              onMarkRead: {
+                markThreadRead(chat.id, for: peer)
               }
             ) { branch in
               guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
@@ -162,6 +211,11 @@ struct MainView: View {
     }
     .onChange(of: phase) { _, value in
       if value != .active { picker.dismiss() }
+    }
+    .onChange(of: path.isEmpty) { wasEmpty, isEmpty in
+      if !wasEmpty && isEmpty {
+        Task { await refresh() }
+      }
     }
     .sheet(isPresented: $addingHost, onDismiss: { pairingMessage = nil }) {
       AddHostPage(pairing: pairing, error: pairingMessage) { text in
@@ -389,8 +443,17 @@ struct MainView: View {
       } else if let old = snapshot?.scope, !old.isEmpty, old != next.scope && next.scope != "*" {
         clearPrivateViews()
       }
-      if snapshot != next {
-        snapshot = next
+      var reconciled = next
+      for idx in reconciled.chats.indices {
+        let tid = reconciled.chats[idx].id
+        if pendingMarkRead.contains(tid) {
+          reconciled.chats[idx].unread = false
+        } else if reconciled.chats[idx].unread == true {
+          recentMarkReadAt.removeValue(forKey: tid)
+        }
+      }
+      if snapshot != reconciled {
+        snapshot = reconciled
       }
       if message != nil {
         message = nil

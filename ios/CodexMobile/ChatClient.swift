@@ -579,9 +579,23 @@ final class Conversation: ObservableObject {
     }
   }
   private var reconciliation: Task<Void, Never>?
+  private var readSyncTask: Task<Void, Never>?
+  private var hasMarkedInitialRead = false
   private var subscriptionID = UUID()
   private var isCurrentChecker: (() -> Bool)?
   private var streamRetry = 0
+  var onMarkRead: (() -> Void)?
+
+  private func scheduleTurnReadSync(serial: UUID) {
+    readSyncTask?.cancel()
+    readSyncTask = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+      guard let self, serial == self.subscriptionID, self.streaming, !self.denied,
+        self.isCurrentChecker?() == true
+      else { return }
+      self.onMarkRead?()
+    }
+  }
 
   // Merge completed turns in one read after a burst. Keep the event reader
   // free to receive new text, requests or a desktop interruption meanwhile.
@@ -611,6 +625,8 @@ final class Conversation: ObservableObject {
     streamCoalescer.reset()
     reconciliation?.cancel()
     reconciliation = nil
+    readSyncTask?.cancel()
+    readSyncTask = nil
     if streaming { streaming = false }
     usage = nil
     canCompact = false
@@ -625,9 +641,14 @@ final class Conversation: ObservableObject {
     if event.kind == "snapshot" {
       streamRetry = 0
       if error != nil { error = nil }
+      if !hasMarkedInitialRead && !chat.localDraft && !denied {
+        hasMarkedInitialRead = true
+        onMarkRead?()
+      }
     }
     if let finished = event.turn, finished.status != "inProgress" {
       scheduleHistoryRefresh()
+      scheduleTurnReadSync(serial: serial)
     }
   }
   func subscribe(while isCurrent: @escaping () -> Bool) async {

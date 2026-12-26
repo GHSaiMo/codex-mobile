@@ -25,7 +25,7 @@ struct Snapshot: Codable, Equatable {
   let projectsPartial: Bool?
   let accountChanged: Bool?
   let grantVersion: String?
-  let chats: [Chat]
+  var chats: [Chat]
   let scope: String?
   let workspace, documents, patchApproval: Bool?
   let review, changes, goals, files, skillAdmin, mcpDetails: Bool?

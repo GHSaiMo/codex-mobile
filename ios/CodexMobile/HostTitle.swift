@@ -89,7 +89,7 @@ struct HostStatus: View {
             let more = value.partial ? "+" : ""
             if value.action > 0 { pill("\(value.action)\(more) 待确认", .orange) }
             if value.running > 0 { pill("\(value.running)\(more) 工作中", .blue) }
-            if value.unread > 0 && value.action == 0 { pill("\(value.unread)\(more) 未读", .indigo) }
+            if value.unread > 0 && value.action == 0 { pill("\(value.unread)\(more) 未读", .blue) }
           }
         } else {
           Text(value.partial ? "已连接" : "空闲").font(.system(size: 10.5, weight: .medium))

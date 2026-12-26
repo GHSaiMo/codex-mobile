@@ -31,9 +31,8 @@ func (t threadSummary) card(projects []projectRecord) Chat {
 	return Chat{ID: t.ID, Title: title, Project: projectID(t.ProjectID, t.Cwd, projects), Active: t.Status.Type == "active", Updated: t.UpdatedAt, Model: t.Model}
 }
 
-// These are observations reported by the desktop. Opening a thread on
-// mobile never edits the desktop's read receipts or resolves a request.
-// Explicit markRead/markUnread actions use Revision with thread/readState/update.
+// Read receipts mirror Codex Desktop via thread/list readStates and
+// thread/readState/update (triggered on open, turn completion, or explicit menu actions).
 type readReceipt struct {
 	FirstUnread *struct{ Type string }
 	Revision    string
@@ -234,6 +233,10 @@ func (g *gateway) organizeChatWithRPC(c *rpc, device string, grant access, a act
 		method = "thread/metadata/update"
 		params["projectId"] = targetProject
 	case "markRead", "markUnread":
+		if a.Kind == "markRead" && receipt.FirstUnread == nil {
+			r.Thread = a.Thread
+			return r, nil
+		}
 		if receipt.Revision == "" {
 			return r, errChanged
 		}
