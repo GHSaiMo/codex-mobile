@@ -345,6 +345,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.TerminalCommands = a.TerminalCommands
 			ov.TerminalStop = a.TerminalCommands && a.TerminalStop
 		}
+		ov.applyExtendedAccess(a)
 		if ov.Platform == "" {
 			ov.Platform = runtime.GOOS
 		}

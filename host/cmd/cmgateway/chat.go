@@ -1268,6 +1268,10 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			fail(w, errInput)
 			return
 		}
+		if act.Kind == "switchAccount" {
+			rc := http.NewResponseController(w)
+			_ = rc.SetWriteDeadline(time.Now().Add(45 * time.Second))
+		}
 		g.actions.Lock()
 		defer g.actions.Unlock()
 		if !g.routeAllowsReq(r, device) {

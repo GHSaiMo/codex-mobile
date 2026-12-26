@@ -86,6 +86,8 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 				MCPDetails:      r.PostFormValue("mcp") == "details",
 				TurnSpeed:       r.PostFormValue("speed") == "turn",
 				CockpitQuotas:   r.PostFormValue("cockpit") == "quota",
+				AccountSwitch:   r.PostFormValue("accountSwitch") == "allow",
+				ResetCredit:     r.PostFormValue("resetCredit") == "allow",
 				UsageHistory:    r.PostFormValue("usage") == "history",
 				PluginLifecycle: r.PostFormValue("packages") == "manage",
 				PluginAdmin:     r.PostFormValue("plugins") == "manage",

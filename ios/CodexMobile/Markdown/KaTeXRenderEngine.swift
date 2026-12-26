@@ -227,24 +227,43 @@ nonisolated private final class KaTeXDiskCache: @unchecked Sendable {
         }
     }
 
-    func clearAll() {
+    private func resetIndexInMemory() {
         indexLock.lock()
         knownHashes.removeAll(keepingCapacity: false)
         indexLoaded = true
         indexLock.unlock()
+    }
+
+    func clearAll() {
+        resetIndexInMemory()
 
         guard let dir = directoryURL else { return }
         ioQueue.async { [weak self] in
-            let fm = FileManager.default
-            try? fm.removeItem(at: dir)
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            guard let self else { return }
-            self.indexLock.lock()
-            self.knownHashes.removeAll(keepingCapacity: false)
-            self.indexLoaded = true
-            self.indexLock.unlock()
-            self.writesSincePrune = 0
+            self?.clearDirectoryOnIOQueue(dir)
         }
+    }
+
+    func clearAllAsync() async {
+        resetIndexInMemory()
+
+        guard let dir = directoryURL else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            ioQueue.async { [weak self] in
+                self?.clearDirectoryOnIOQueue(dir)
+                continuation.resume()
+            }
+        }
+    }
+
+    private func clearDirectoryOnIOQueue(_ dir: URL) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: dir)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        indexLock.lock()
+        knownHashes.removeAll(keepingCapacity: false)
+        indexLoaded = true
+        indexLock.unlock()
+        writesSincePrune = 0
     }
 
     private func pruneIfNeededLockedOnIOQueue(prefetchedURLs: [URL]?) {
@@ -476,6 +495,12 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
     public func clearDiskCache() {
         clearMemoryCaches()
         diskCache.clearAll()
+    }
+
+    /// Awaits removal of the persistent L2 KaTeX disk cache after clearing L1 RAM bitmaps.
+    public func clearDiskCacheAsync() async {
+        clearMemoryCaches()
+        await diskCache.clearAllAsync()
     }
 
     private func teardownWebViewIfIdle(force: Bool) {

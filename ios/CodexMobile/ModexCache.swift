@@ -394,32 +394,34 @@ final class ModexSessionCache: @unchecked Sendable {
     lock.unlock()
   }
 
-  /// Computes total bytes occupied by session and media caches under `Caches/ModexCache` off the main thread.
+  /// Computes total bytes occupied by session, media, and KaTeX formula caches off the main thread.
   func totalDiskUsageBytes() async -> Int64 {
     let dir = rootDir
+    let katexDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("KaTeXFormulaCache", isDirectory: true)
     return await Task.detached(priority: .utility) {
       let fm = FileManager.default
-      guard fm.fileExists(atPath: dir.path),
-        let enumerator = fm.enumerator(
-          at: dir,
-          includingPropertiesForKeys: [
-            .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey,
-          ],
-          options: [.skipsHiddenFiles]
-        )
-      else {
-        return Int64(0)
-      }
       var total: Int64 = 0
-      while let item = enumerator.nextObject() as? URL {
-        guard
-          let values = try? item.resourceValues(forKeys: [
-            .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey,
-          ]),
-          values.isRegularFile == true
+      for target in [dir, katexDir].compactMap({ $0 }) {
+        guard fm.fileExists(atPath: target.path),
+          let enumerator = fm.enumerator(
+            at: target,
+            includingPropertiesForKeys: [
+              .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey,
+            ],
+            options: [.skipsHiddenFiles]
+          )
         else { continue }
-        let size = values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0
-        total += Int64(max(0, size))
+        while let item = enumerator.nextObject() as? URL {
+          guard
+            let values = try? item.resourceValues(forKeys: [
+              .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey,
+            ]),
+            values.isRegularFile == true
+          else { continue }
+          let size = values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0
+          total += Int64(max(0, size))
+        }
       }
       return total
     }.value
@@ -469,6 +471,7 @@ final class ModexSessionCache: @unchecked Sendable {
       }
     }
     await ModexMediaDiskCache.shared.clearAllAsync()
+    await KaTeXRenderEngine.shared.clearDiskCacheAsync()
   }
 
   private func writePending(forKey k: String) {
