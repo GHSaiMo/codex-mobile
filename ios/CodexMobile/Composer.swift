@@ -864,7 +864,7 @@ struct ChatComposer: View {
     }
   }
 
-  private var composerWithLifecycle: some View {
+  private var composerWithAppearanceLifecycle: some View {
     composerMainStack
       .onAppear {
         if chat.chat.localDraft && autofocus { writing = true }
@@ -894,6 +894,10 @@ struct ChatComposer: View {
       }
       .onChange(of: more) { _, _ in syncAttachmentPopover() }
       .onChange(of: plusAnchorRect) { _, _ in if more { syncAttachmentPopover() } }
+  }
+
+  private var composerWithDraftLifecycle: some View {
+    composerWithAppearanceLifecycle
       .onChange(of: expanded) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: chat.photos.count) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: chat.busy) { _, busy in
@@ -928,6 +932,10 @@ struct ChatComposer: View {
           selection = DraftSelection(range: NSRange(location: text.utf16.count, length: 0))
         }
       }
+  }
+
+  private var composerWithLifecycle: some View {
+    composerWithDraftLifecycle
       .onChange(of: chat.denied) { _, denied in
         if denied {
           dictationManager.cancel()
@@ -952,10 +960,14 @@ struct ChatComposer: View {
         }
       }
       .task(id: stopGuardToken) {
-        guard stopGuard else { return }
-        try? await Task.sleep(for: .milliseconds(650))
-        if !Task.isCancelled { stopGuard = false }
+        await clearStopGuardAfterDelay()
       }
+  }
+
+  private func clearStopGuardAfterDelay() async {
+    guard stopGuard else { return }
+    try? await Task.sleep(for: .milliseconds(650))
+    if !Task.isCancelled { stopGuard = false }
   }
 
   var body: some View {

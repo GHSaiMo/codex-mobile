@@ -329,78 +329,170 @@ struct HomeView: View {
     let visibleProjects = groups.map(\.project)
     let allGroupIDs = groups.map(\.id)
 
-    return ScrollViewReader { reader in
-      List {
+    let base = homeScrollContent(
+      loaded: loaded,
+      matches: matches,
+      items: items,
+      groups: groups,
+      projects: projects,
+      rows: rows,
+      visibleProjects: visibleProjects,
+      allGroupIDs: allGroupIDs,
+      mode: mode,
+      partial: partial
+    )
+    let withSheets = applyHomeSheets(
+      to: base,
+      loaded: loaded,
+      projects: projects,
+      partial: partial
+    )
+    return applyHomeAlerts(to: withSheets)
+  }
+
+  private func handleHomeAppear() {
+    _ = ModexSwipeActionAdjuster.activateOnce
+    branches = BranchHints.list(device)
+    projectOrder = .load(device)
+    syncSharedCaches()
+    if let chats = snapshot?.chats, !chats.isEmpty {
+      ModexSessionCache.shared.prewarmSessions(
+        deviceID: device.id, threadIDs: Array(chats.prefix(6).map(\.id)))
+    }
+    if let returningID = recentlyOpenedID {
+      recentlyOpenedID = nil
+      returningHighlightTask?.cancel()
+      highlightReturningID = returningID
+      returningHighlightTask = Task {
+        try? await Task.sleep(for: .milliseconds(2400))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.45)) {
+          if highlightReturningID == returningID {
+            highlightReturningID = nil
+          }
+        }
+      }
+    }
+  }
+
+  private func cancelPendingHomeTasks() {
+    pendingRenamePresentTask?.cancel()
+    pendingRenamePresentTask = nil
+    pendingProjectRenameTask?.cancel()
+    pendingProjectRenameTask = nil
+    pendingQuickSectionTask?.cancel()
+    pendingQuickSectionTask = nil
+    highlightGroupTask?.cancel()
+    highlightGroupTask = nil
+    returningHighlightTask?.cancel()
+    returningHighlightTask = nil
+  }
+
+  @ViewBuilder
+  private func homeRowView(
+    _ row: ConversationRow,
+    snapshot: Snapshot,
+    groups: [ConversationGroup],
+    mode: ConversationGrouping,
+    visibleProjects: [String],
+    allGroupIDs: [String],
+    reader: ScrollViewProxy
+  ) -> some View {
+    switch row {
+    case .group(let group):
+      ConversationGroupHeader(
+        group: group,
+        grouping: mode,
+        collapsed: $collapsed,
+        order: $projectOrder,
+        visible: visibleProjects,
+        allGroupIDs: allGroupIDs,
+        currentFilter: $project,
+        isHighlighted: highlightedGroupID == group.id,
+        canManageProjects: snapshot.full,
+        onMovedFolder: { movedID in pulseHighlightedGroup(movedID, reader: reader) },
+        onReorderProject: { projectId, beforeProjectId in
+          Task {
+            await browser.reorderProject(
+              projectId: projectId,
+              beforeProjectId: beforeProjectId,
+              full: snapshot.full,
+              device: device,
+              refresh: reload
+            )
+          }
+        },
+        onRenameProject: { projectId, currentName in
+          projectToRename = (id: projectId, name: currentName)
+          renameProjectText = currentName
+          pendingProjectRenameTask?.cancel()
+          pendingProjectRenameTask = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, projectToRename?.id == projectId else { return }
+            showRenameProjectAlert = true
+          }
+        },
+        add: createInGroup(group, snapshot)
+      )
+      .id(group.id)
+      .listRowInsets(
+        EdgeInsets(
+          top: group.id == groups.first?.id ? 4 : 10, leading: 16, bottom: 2, trailing: 16)
+      )
+      .listRowSeparator(.hidden).listRowBackground(Color.clear)
+    case .chat(let chat):
+      card(chat, snapshot, hideProjectTag: mode == .project)
+        .listRowInsets(
+          EdgeInsets(
+            top: mode == .none ? 6 : 4, leading: 16, bottom: mode == .none ? 6 : 4,
+            trailing: 16)
+        )
+        .listRowSeparator(.hidden).listRowBackground(Color.clear)
+    case .overflow(let group, let hiddenChats, let isExpanded):
+      ConversationOverflowRow(
+        hiddenChats: hiddenChats,
+        isExpanded: isExpanded
+      ) {
+        if expandedOverflow.contains(group.id) {
+          expandedOverflow.remove(group.id)
+        } else {
+          expandedOverflow.insert(group.id)
+        }
+      }
+      .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
+      .listRowSeparator(.hidden).listRowBackground(Color.clear)
+    }
+  }
+
+  private func homeScrollContent(
+    loaded: [Snapshot.Chat],
+    matches: [Snapshot.Chat],
+    items: [Snapshot.Chat],
+    groups: [ConversationGroup],
+    projects: [Snapshot.Project],
+    rows: [ConversationRow],
+    visibleProjects: [String],
+    allGroupIDs: [String],
+    mode: ConversationGrouping,
+    partial: Bool
+  ) -> some View {
+    ScrollViewReader { reader in
+      let list = List {
         listHeader(loaded, matches, groups, partial, reader)
           .id("top")
           .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
           .listRowSeparator(.hidden).listRowBackground(Color.clear)
         if let snapshot, snapshot.accountChanged != true {
           ForEach(rows) { row in
-            switch row {
-            case .group(let group):
-              ConversationGroupHeader(
-                group: group,
-                grouping: mode,
-                collapsed: $collapsed,
-                order: $projectOrder,
-                visible: visibleProjects,
-                allGroupIDs: allGroupIDs,
-                currentFilter: $project,
-                isHighlighted: highlightedGroupID == group.id,
-                canManageProjects: snapshot.full,
-                onMovedFolder: { movedID in pulseHighlightedGroup(movedID, reader: reader) },
-                onReorderProject: { projectId, beforeProjectId in
-                  Task {
-                    await browser.reorderProject(
-                      projectId: projectId,
-                      beforeProjectId: beforeProjectId,
-                      full: snapshot.full,
-                      device: device,
-                      refresh: reload
-                    )
-                  }
-                },
-                onRenameProject: { projectId, currentName in
-                  projectToRename = (id: projectId, name: currentName)
-                  renameProjectText = currentName
-                  pendingProjectRenameTask?.cancel()
-                  pendingProjectRenameTask = Task {
-                    try? await Task.sleep(for: .milliseconds(120))
-                    guard !Task.isCancelled, projectToRename?.id == projectId else { return }
-                    showRenameProjectAlert = true
-                  }
-                },
-                add: createInGroup(group, snapshot)
-              )
-              .id(group.id)
-              .listRowInsets(
-                EdgeInsets(
-                  top: group.id == groups.first?.id ? 4 : 10, leading: 16, bottom: 2, trailing: 16)
-              )
-              .listRowSeparator(.hidden).listRowBackground(Color.clear)
-            case .chat(let chat):
-              card(chat, snapshot, hideProjectTag: mode == .project)
-                .listRowInsets(
-                  EdgeInsets(
-                    top: mode == .none ? 6 : 4, leading: 16, bottom: mode == .none ? 6 : 4,
-                    trailing: 16)
-                )
-                .listRowSeparator(.hidden).listRowBackground(Color.clear)
-            case .overflow(let group, let hiddenChats, let isExpanded):
-              ConversationOverflowRow(
-                hiddenChats: hiddenChats,
-                isExpanded: isExpanded
-              ) {
-                if expandedOverflow.contains(group.id) {
-                  expandedOverflow.remove(group.id)
-                } else {
-                  expandedOverflow.insert(group.id)
-                }
-              }
-              .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
-              .listRowSeparator(.hidden).listRowBackground(Color.clear)
-            }
+            homeRowView(
+              row,
+              snapshot: snapshot,
+              groups: groups,
+              mode: mode,
+              visibleProjects: visibleProjects,
+              allGroupIDs: allGroupIDs,
+              reader: reader
+            )
           }
           listFooter(snapshot, items.isEmpty, partial)
             .id("end")
@@ -415,30 +507,28 @@ struct HomeView: View {
       .scrollContentBackground(.hidden)
       .scrollDismissesKeyboard(.immediately)
       .background(HomeListScrollObserver(state: edgeJumpState))
-      .onAppear {
-        _ = ModexSwipeActionAdjuster.activateOnce
-        branches = BranchHints.list(device)
-        projectOrder = .load(device)
-        syncSharedCaches()
-        if let chats = snapshot?.chats, !chats.isEmpty {
-          ModexSessionCache.shared.prewarmSessions(
-            deviceID: device.id, threadIDs: Array(chats.prefix(6).map(\.id)))
+
+      applyHomeLifecycle(to: list)
+        .safeAreaInset(edge: .bottom) {
+          homeBottomBar(loaded: loaded, projects: projects, partial: partial)
         }
-        if let returningID = recentlyOpenedID {
-          recentlyOpenedID = nil
-          returningHighlightTask?.cancel()
-          highlightReturningID = returningID
-          returningHighlightTask = Task {
-            try? await Task.sleep(for: .milliseconds(2400))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.45)) {
-              if highlightReturningID == returningID {
-                highlightReturningID = nil
-              }
-            }
-          }
+        .overlay(alignment: .bottomTrailing) {
+          homeFloatingButtons(projects: projects, reader: reader)
         }
-      }
+        .background(
+          HostNavBarBridge(
+            expectedLargeTitle: resolvedHomeLargeTitle,
+            collapseState: navTitleCollapse,
+            actionBridge: HostNavBarActionBridge.shared,
+            onPullRefresh: { await reload() }
+          )
+        )
+    }
+  }
+
+  private func applyHomeLifecycle<V: View>(to content: V) -> some View {
+    content
+      .onAppear(perform: handleHomeAppear)
       .onChange(of: snapshot) { _, _ in
         syncSharedCaches()
       }
@@ -463,413 +553,389 @@ struct HomeView: View {
           browser.pages[idx].unread = false
         }
       }
-      .onDisappear {
-        pendingRenamePresentTask?.cancel()
-        pendingRenamePresentTask = nil
-        pendingProjectRenameTask?.cancel()
-        pendingProjectRenameTask = nil
-        pendingQuickSectionTask?.cancel()
-        pendingQuickSectionTask = nil
-        highlightGroupTask?.cancel()
-        highlightGroupTask = nil
-        returningHighlightTask?.cancel()
-        returningHighlightTask = nil
-      }
-      .safeAreaInset(edge: .bottom) {
-        if snapshot?.accountChanged != true {
-          let hasActiveFilter =
-            project != nil || sectionFilter != nil || grouping != .none
-            || (statusBar && filter != .all) || sortOrder == "created"
-          GlassEffectContainerCompat(spacing: 10) {
-            HStack(spacing: 10) {
-              Menu {
-                Picker("列表分组", selection: $grouping) {
-                  ForEach(ConversationGrouping.allCases) { option in
-                    Text(option.displayName).tag(option)
-                  }
-                }.pickerStyle(.menu)
-                Picker("排序方式", selection: $sortOrder) {
-                  Label("最近活跃", systemImage: "clock").tag("updated")
-                  Label("创建时间", systemImage: "calendar").tag("created")
-                }.pickerStyle(.menu)
-                Toggle("状态筛选", systemImage: "line.3.horizontal.decrease", isOn: $statusBar)
-                Toggle("项目聚合", systemImage: "hand.tap", isOn: $projectTap)
-                if snapshot?.workspace == true {
-                  Toggle("分支标签", systemImage: "arrow.triangle.branch", isOn: $branchLabels)
-                }
-                if snapshot?.full == true && usesServerSections {
-                  Divider()
-                  Menu {
-                    Button("全部分区", systemImage: sectionFilter == nil ? "checkmark" : "rectangle.stack") {
-                      sectionFilter = nil
-                    }
-                    if !customSections.isEmpty {
-                      Divider()
-                      ForEach(customSections) { sec in
-                        let count = loaded.lazy.filter {
-                          browser.effectiveSectionID(for: $0) == sec.id
-                        }.count
-                        let suffix = !partial ? "  \(count)" : (count == 0 ? "" : "  \(count)+")
-                        Button(
-                          sec.name + suffix,
-                          systemImage: sectionFilter == sec.id ? "checkmark" : "tag"
-                        ) {
-                          sectionFilter = sec.id
-                        }
-                      }
-                    }
-                    Divider()
-                    Button("管理分区…", systemImage: "rectangle.stack.badge.plus") {
-                      focused = false
-                      showSectionManager = true
-                    }
-                  } label: {
-                    Label(
-                      activeSectionDisplayName.map { String(localized: "分区：\($0)") }
-                        ?? String(localized: "分区"),
-                      systemImage: "rectangle.stack"
-                    )
-                  }
-                }
-                Divider()
-                Button(
-                  "全部对话",
-                  systemImage: (project == nil && sectionFilter == nil) ? "checkmark" : "tray.full"
-                ) {
-                  project = nil
-                  sectionFilter = nil
-                  filter = .all
-                }
-                if snapshot?.full == true {
-                  Button(
-                    ungroupedName,
-                    systemImage: project == "" ? "checkmark" : "bubble.left.and.bubble.right"
-                  ) { project = "" }
-                  Button(archivedMenuLabel(snapshot), systemImage: "archivebox") {
-                    focused = false
-                    showArchive = true
-                  }.accessibilityIdentifier("home.archive")
-                }
-                ForEach(projects) { p in
-                  let number = loaded.lazy.filter { $0.project == p.id }.count
-                  let suffix = !partial ? "  \(number)" : (number == 0 ? "" : "  \(number)+")
-                  Button(p.name + suffix, systemImage: project == p.id ? "checkmark" : "folder") {
-                    project = p.id
-                  }
-                }
-                Divider()
-                Button("刷新", systemImage: "arrow.clockwise") { Task { await reload() } }
-              } label: {
-                ZStack(alignment: .topTrailing) {
-                  Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(hasActiveFilter ? Color.indigo : Color.primary)
-                  if hasActiveFilter {
-                    Circle()
-                      .fill(Color.indigo)
-                      .frame(width: 7, height: 7)
-                      .offset(x: 4, y: -3)
-                  }
-                }
-                .frame(width: 48, height: 48)
-                .mgyGlassCapsule(interactive: true)
-              }
-              .menuOrder(.fixed)
-              .accessibilityLabel("项目筛选").accessibilityIdentifier("home.filter")
+      .onDisappear(perform: cancelPendingHomeTasks)
+  }
 
-              HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                  .font(.system(size: 15, weight: .medium))
-                  .foregroundStyle(.secondary)
-                TextField(searchPlaceholder, text: $search)
-                  .focused($focused)
-                  .submitLabel(.search)
-                  .autocorrectionDisabled()
-                if !search.isEmpty {
-                  Button {
-                    search = ""
-                  } label: {
-                    Image(systemName: "xmark.circle.fill")
-                      .foregroundStyle(.secondary)
-                  }
-                }
+  @ViewBuilder
+  private func homeBottomBar(
+    loaded: [Snapshot.Chat],
+    projects: [Snapshot.Project],
+    partial: Bool
+  ) -> some View {
+    if snapshot?.accountChanged != true {
+      let hasActiveFilter =
+        project != nil || sectionFilter != nil || grouping != .none
+        || (statusBar && filter != .all) || sortOrder == "created"
+      GlassEffectContainerCompat(spacing: 10) {
+        HStack(spacing: 10) {
+          Menu {
+            Picker("列表分组", selection: $grouping) {
+              ForEach(ConversationGrouping.allCases) { option in
+                Text(option.displayName).tag(option)
               }
-              .padding(.horizontal, 15)
-              .frame(height: 48)
-              .frame(maxWidth: .infinity)
-              .mgyGlassCapsule(interactive: false)
+            }.pickerStyle(.menu)
+            Picker("排序方式", selection: $sortOrder) {
+              Label("最近活跃", systemImage: "clock").tag("updated")
+              Label("创建时间", systemImage: "calendar").tag("created")
+            }.pickerStyle(.menu)
+            Toggle("状态筛选", systemImage: "line.3.horizontal.decrease", isOn: $statusBar)
+            Toggle("项目聚合", systemImage: "hand.tap", isOn: $projectTap)
+            if snapshot?.workspace == true {
+              Toggle("分支标签", systemImage: "arrow.triangle.branch", isOn: $branchLabels)
             }
-          }
-          .padding(.horizontal, 16)
-          .padding(.vertical, 6)
-        }
-      }
-      .overlay(alignment: .bottomTrailing) {
-        VStack(alignment: .trailing, spacing: 10) {
-          HomeEdgeJumpFloatingButton(
-            state: edgeJumpState,
-            isSuppressed: focused || snapshot == nil || snapshot?.accountChanged == true,
-            onJumpToTop: {
-              withAnimation(.snappy(duration: 0.3)) { reader.scrollTo("top", anchor: .top) }
-            },
-            onJumpToBottom: {
-              withAnimation(.snappy(duration: 0.3)) { reader.scrollTo("end", anchor: .bottom) }
-            }
-          )
-
-          if floatingNewChat && !focused && snapshot != nil && snapshot?.accountChanged != true {
-            Button {
-              UIImpactFeedbackGenerator(style: .light).impactOccurred()
-              newConversation()
-            } label: {
-              Image(systemName: "plus")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 48, height: 48)
-                .background(Color.indigo, in: Circle())
-                .overlay(
-                  Circle()
-                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
-                )
-                .shadow(color: Color.indigo.opacity(0.32), radius: 10, x: 0, y: 4)
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
-              Button("独立会话", systemImage: "bubble.left.and.bubble.right") {
-                start(.independent)
-              }
-              if !projects.isEmpty {
-                Divider()
-                ForEach(projects.filter { $0.unavailable != true }.prefix(4)) { item in
-                  Button(item.name, systemImage: "folder") {
-                    start(item)
-                  }
-                }
-              }
+            if snapshot?.full == true && usesServerSections {
               Divider()
-              Button("选择全部工作区…", systemImage: "square.grid.2x2") {
-                newMenu = true
-              }
-            }
-            .accessibilityLabel(newLabel)
-            .accessibilityIdentifier("home.floatingNew")
-          }
-        }
-        .padding(.bottom, 68)
-        .padding(.trailing, 16)
-      }
-      .background(
-        HostNavBarBridge(
-          expectedLargeTitle: resolvedHomeLargeTitle,
-          collapseState: navTitleCollapse,
-          actionBridge: HostNavBarActionBridge.shared,
-          onPullRefresh: { await reload() }
-        )
-      )
-    }
-    .toolbar {
-      if snapshot?.accountChanged != true {
-        ToolbarItem(placement: .topBarTrailing) {
-          Image(systemName: "plus").foregroundStyle(Color.indigo).frame(width: 36, height: 36)
-            .overlay {
-              ChipLongPressSlideGestureOverlay(
-                minimumPressDuration: 0.44, anchorRectProvider: { .zero },
-                onTap: newConversation,
-                onLongPressBegan: { _ in
-                  UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                  start(.independent)
-                },
-                onLongPressChanged: { _ in }, onLongPressEnded: {}, onLongPressCancelled: {})
-            }
-            .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
-            .accessibilityLabel(newLabel).accessibilityHint("长按直接发起独立会话")
-            .accessibilityIdentifier("home.new").accessibilityAction { newConversation() }
-            .accessibilityAction(named: "独立会话") { start(.independent) }
-        }
-      }
-    }
-    .sheet(
-      isPresented: $newMenu,
-      onDismiss: {
-        if let pendingProject {
-          self.pendingProject = nil
-          start(pendingProject)
-        }
-      }
-    ) {
-      if let snapshot {
-        NewConversationSheet(
-          snapshot: snapshot, projects: projects,
-          counts: Dictionary(grouping: query.term.isEmpty ? loaded : snapshot.chats, by: \.project)
-            .mapValues(\.count),
-          partial: query.term.isEmpty ? partial : !(snapshot.cursor ?? "").isEmpty
-        ) { p in
-          pendingProject = p
-          newMenu = false
-        }
-        .modexPage()
-      }
-    }
-    .task(id: query) { await browser.resume(query, device) }
-    .sheet(item: $browser.movingProject) { target in
-      MoveChatToProjectSheet(
-        chat: target,
-        projects: projects
-      ) { targetProjectId in
-        browser.movingProject = nil
-        Task {
-          await browser.organize(
-            "moveProject", chat: target, project: targetProjectId, full: snapshot?.full == true,
-            device: device, refresh: reload)
-        }
-      }
-    }
-    .sheet(isPresented: $showArchive) {
-      if let snapshot, snapshot.full {
-        ArchiveSheet(device: device, snapshot: snapshot, refresh: reload) { archivedChat in
-          showArchive = false
-          Task {
-            try? await Task.sleep(for: .milliseconds(120))
-            openChat(archivedChat)
-          }
-        }
-      }
-    }
-    .sheet(
-      isPresented: $showRunning,
-      onDismiss: {
-        guard let task = pendingTask else { return }
-        pendingTask = nil
-        if snapshot?.permits(task) == true { openChat(task) } else { accessHint = true }
-      }
-    ) {
-      NavigationStack {
-        if snapshot?.full == true {
-          LibraryScreen(device: device, kind: "tasks", openTask: selectTask)
-        } else {
-          // Limited pairings see only the same summary rows as the main list.
-          List {
-            ForEach(snapshot?.chats.filter(\.active) ?? []) { chat in
-              Button {
-                selectTask(chat)
+              Menu {
+                Button("全部分区", systemImage: sectionFilter == nil ? "checkmark" : "rectangle.stack") {
+                  sectionFilter = nil
+                }
+                if !customSections.isEmpty {
+                  Divider()
+                  ForEach(customSections) { sec in
+                    let count = loaded.lazy.filter {
+                      browser.effectiveSectionID(for: $0) == sec.id
+                    }.count
+                    let suffix = !partial ? "  \(count)" : (count == 0 ? "" : "  \(count)+")
+                    Button(
+                      sec.name + suffix,
+                      systemImage: sectionFilter == sec.id ? "checkmark" : "tag"
+                    ) {
+                      sectionFilter = sec.id
+                    }
+                  }
+                }
+                Divider()
+                Button("管理分区…", systemImage: "rectangle.stack.badge.plus") {
+                  focused = false
+                  showSectionManager = true
+                }
               } label: {
                 Label(
-                  chat.title, systemImage: snapshot?.permits(chat) == true ? "bolt.fill" : "lock")
+                  activeSectionDisplayName.map { String(localized: "分区：\($0)") }
+                    ?? String(localized: "分区"),
+                  systemImage: "rectangle.stack"
+                )
               }
             }
-            if snapshot?.chats.contains(where: \.active) != true {
-              Text("当前没有运行中的对话").foregroundStyle(.secondary)
+            Divider()
+            Button(
+              "全部对话",
+              systemImage: (project == nil && sectionFilter == nil) ? "checkmark" : "tray.full"
+            ) {
+              project = nil
+              sectionFilter = nil
+              filter = .all
             }
-          }.navigationTitle("运行中的对话").navigationBarTitleDisplayMode(.inline)
+            if snapshot?.full == true {
+              Button(
+                ungroupedName,
+                systemImage: project == "" ? "checkmark" : "bubble.left.and.bubble.right"
+              ) { project = "" }
+              Button(archivedMenuLabel(snapshot), systemImage: "archivebox") {
+                focused = false
+                showArchive = true
+              }.accessibilityIdentifier("home.archive")
+            }
+            ForEach(projects) { p in
+              let number = loaded.lazy.filter { $0.project == p.id }.count
+              let suffix = !partial ? "  \(number)" : (number == 0 ? "" : "  \(number)+")
+              Button(p.name + suffix, systemImage: project == p.id ? "checkmark" : "folder") {
+                project = p.id
+              }
+            }
+            Divider()
+            Button("刷新", systemImage: "arrow.clockwise") { Task { await reload() } }
+          } label: {
+            ZStack(alignment: .topTrailing) {
+              Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(hasActiveFilter ? Color.indigo : Color.primary)
+              if hasActiveFilter {
+                Circle()
+                  .fill(Color.indigo)
+                  .frame(width: 7, height: 7)
+                  .offset(x: 4, y: -3)
+              }
+            }
+            .frame(width: 48, height: 48)
+            .mgyGlassCapsule(interactive: true)
+          }
+          .menuOrder(.fixed)
+          .accessibilityLabel("项目筛选").accessibilityIdentifier("home.filter")
+
+          HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+              .font(.system(size: 15, weight: .medium))
+              .foregroundStyle(.secondary)
+            TextField(searchPlaceholder, text: $search)
+              .focused($focused)
+              .submitLabel(.search)
+              .autocorrectionDisabled()
+            if !search.isEmpty {
+              Button {
+                search = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .foregroundStyle(.secondary)
+              }
+            }
+          }
+          .padding(.horizontal, 15)
+          .frame(height: 48)
+          .frame(maxWidth: .infinity)
+          .mgyGlassCapsule(interactive: false)
         }
-      }.modexPage()
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 6)
     }
-    .task(id: snapshot?.full == true && online ? scenePhase : nil) {
-      guard snapshot?.full == true && online else {
-        quotas.clear()
-        return
-      }
-      guard scenePhase == .active else { return }
-      while !Task.isCancelled {
-        await quotas.refresh(device)
-        do { try await Task.sleep(for: .seconds(quotas.loading ? 2 : 120)) } catch { break }
-      }
-    }
-    .alert("重命名会话", isPresented: $showRenameAlert) {
-      TextField("输入新标题", text: $renameText)
-      Button("取消", role: .cancel) {
-        chatToRename = nil
-      }
-      Button("保存") {
-        guard let target = chatToRename else { return }
-        let submitted = renameText
-        chatToRename = nil
-        Task {
-          await browser.rename(
-            chat: target,
-            newTitle: submitted,
-            full: snapshot?.full == true,
-            device: device,
-            onBegin: { updatedTitle in onBeginRename(target.id, updatedTitle) },
-            onCommit: { onCommitRename(target.id) },
-            onRevert: { originalTitle in onRevertRename(target.id, originalTitle) },
-            refresh: refresh)
+  }
+
+  private func homeFloatingButtons(
+    projects: [Snapshot.Project],
+    reader: ScrollViewProxy
+  ) -> some View {
+    VStack(alignment: .trailing, spacing: 10) {
+      HomeEdgeJumpFloatingButton(
+        state: edgeJumpState,
+        isSuppressed: focused || snapshot == nil || snapshot?.accountChanged == true,
+        onJumpToTop: {
+          withAnimation(.snappy(duration: 0.3)) { reader.scrollTo("top", anchor: .top) }
+        },
+        onJumpToBottom: {
+          withAnimation(.snappy(duration: 0.3)) { reader.scrollTo("end", anchor: .bottom) }
         }
-      }
-    }
-    .alert("需要电脑端授权", isPresented: $accessHint) {
-      Button("知道了", role: .cancel) {}
-    } message: {
-      Text("在 Modex 网关的「已配对设备」中，选择允许控制的对话，保存权限后下拉刷新。")
-    }
-    .alert(
-      "操作失败",
-      isPresented: Binding(
-        get: { browser.error != nil },
-        set: { if !$0 { browser.error = nil } }
       )
-    ) {
-      Button("知道了", role: .cancel) { browser.error = nil }
-    } message: {
-      Text(browser.error ?? "")
-    }
-    .sheet(isPresented: $limits) {
-      QuotaSheet(
-        device: device, snapshot: snapshot, online: online, store: quotas, reconnect: refresh)
-    }
-    .sheet(isPresented: $showSectionManager) {
-      SectionManagementSheet(
-        sections: snapshot?.sections ?? [],
-        counts: Dictionary(
-          grouping: loaded.compactMap { browser.effectiveSectionID(for: $0) },
-          by: { $0 }
-        ).mapValues(\.count),
-        browser: browser,
-        device: device,
-        full: snapshot?.full == true,
-        refresh: reload
-      )
-    }
-    .alert("重命名项目", isPresented: $showRenameProjectAlert) {
-      TextField("输入项目名称", text: $renameProjectText)
-      Button("取消", role: .cancel) {
-        projectToRename = nil
+
+      if floatingNewChat && !focused && snapshot != nil && snapshot?.accountChanged != true {
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          newConversation()
+        } label: {
+          Image(systemName: "plus")
+            .font(.system(size: 18, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 48, height: 48)
+            .background(Color.indigo, in: Circle())
+            .overlay(
+              Circle()
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+            )
+            .shadow(color: Color.indigo.opacity(0.32), radius: 10, x: 0, y: 4)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+          Button("独立会话", systemImage: "bubble.left.and.bubble.right") {
+            start(.independent)
+          }
+          if !projects.isEmpty {
+            Divider()
+            ForEach(projects.filter { $0.unavailable != true }.prefix(4)) { item in
+              Button(item.name, systemImage: "folder") {
+                start(item)
+              }
+            }
+          }
+          Divider()
+          Button("选择全部工作区…", systemImage: "square.grid.2x2") {
+            newMenu = true
+          }
+        }
+        .accessibilityLabel(newLabel)
+        .accessibilityIdentifier("home.floatingNew")
       }
-      Button("保存") {
-        guard let target = projectToRename else { return }
-        let submitted = renameProjectText
-        projectToRename = nil
-        Task {
-          await browser.renameProject(
-            projectId: target.id,
-            newName: submitted,
-            full: snapshot?.full == true,
-            device: device,
-            refresh: reload
-          )
+    }
+    .padding(.bottom, 68)
+    .padding(.trailing, 16)
+  }
+
+  private func applyHomeSheets<V: View>(
+    to content: V,
+    loaded: [Snapshot.Chat],
+    projects: [Snapshot.Project],
+    partial: Bool
+  ) -> some View {
+    content
+      .toolbar {
+        if snapshot?.accountChanged != true {
+          ToolbarItem(placement: .topBarTrailing) {
+            Image(systemName: "plus").foregroundStyle(Color.indigo).frame(width: 36, height: 36)
+              .overlay {
+                ChipLongPressSlideGestureOverlay(
+                  minimumPressDuration: 0.44, anchorRectProvider: { .zero },
+                  onTap: newConversation,
+                  onLongPressBegan: { _ in
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    start(.independent)
+                  },
+                  onLongPressChanged: { _ in }, onLongPressEnded: {}, onLongPressCancelled: {})
+              }
+              .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
+              .accessibilityLabel(newLabel).accessibilityHint("长按直接发起独立会话")
+              .accessibilityIdentifier("home.new").accessibilityAction { newConversation() }
+              .accessibilityAction(named: "独立会话") { start(.independent) }
+          }
         }
       }
-    }
-    .alert("新建分区", isPresented: $showQuickCreateSectionAlert) {
-      TextField("输入分区名称", text: $quickSectionName)
-      Button("取消", role: .cancel) {
-        pendingMoveToNewSectionChat = nil
+      .sheet(
+        isPresented: $newMenu,
+        onDismiss: {
+          if let pendingProject {
+            self.pendingProject = nil
+            start(pendingProject)
+          }
+        }
+      ) {
+        if let snapshot {
+          NewConversationSheet(
+            snapshot: snapshot, projects: projects,
+            counts: Dictionary(grouping: query.term.isEmpty ? loaded : snapshot.chats, by: \.project)
+              .mapValues(\.count),
+            partial: query.term.isEmpty ? partial : !(snapshot.cursor ?? "").isEmpty
+          ) { p in
+            pendingProject = p
+            newMenu = false
+          }
+          .modexPage()
+        }
       }
-      Button("创建") {
-        let name = quickSectionName
-        let targetChat = pendingMoveToNewSectionChat
-        pendingMoveToNewSectionChat = nil
-        Task {
-          let createdID = await browser.createSection(
-            name: name,
-            full: snapshot?.full == true,
-            device: device,
-            refresh: reload
-          )
-          if let createdID, !createdID.isEmpty, let targetChat {
-            await browser.moveSection(
-              chat: targetChat,
-              sectionId: createdID,
+      .task(id: query) { await browser.resume(query, device) }
+      .sheet(item: $browser.movingProject) { target in
+        MoveChatToProjectSheet(
+          chat: target,
+          projects: projects
+        ) { targetProjectId in
+          browser.movingProject = nil
+          Task {
+            await browser.organize(
+              "moveProject", chat: target, project: targetProjectId, full: snapshot?.full == true,
+              device: device, refresh: reload)
+          }
+        }
+      }
+      .sheet(isPresented: $showArchive) {
+        if let snapshot, snapshot.full {
+          ArchiveSheet(device: device, snapshot: snapshot, refresh: reload) { archivedChat in
+            showArchive = false
+            Task {
+              try? await Task.sleep(for: .milliseconds(120))
+              openChat(archivedChat)
+            }
+          }
+        }
+      }
+      .sheet(
+        isPresented: $showRunning,
+        onDismiss: {
+          guard let task = pendingTask else { return }
+          pendingTask = nil
+          if snapshot?.permits(task) == true { openChat(task) } else { accessHint = true }
+        }
+      ) {
+        NavigationStack {
+          if snapshot?.full == true {
+            LibraryScreen(device: device, kind: "tasks", openTask: selectTask)
+          } else {
+            // Limited pairings see only the same summary rows as the main list.
+            List {
+              ForEach(snapshot?.chats.filter(\.active) ?? []) { chat in
+                Button {
+                  selectTask(chat)
+                } label: {
+                  Label(
+                    chat.title, systemImage: snapshot?.permits(chat) == true ? "bolt.fill" : "lock")
+                }
+              }
+              if snapshot?.chats.contains(where: \.active) != true {
+                Text("当前没有运行中的对话").foregroundStyle(.secondary)
+              }
+            }.navigationTitle("运行中的对话").navigationBarTitleDisplayMode(.inline)
+          }
+        }.modexPage()
+      }
+      .task(id: snapshot?.full == true && online ? scenePhase : nil) {
+        guard snapshot?.full == true && online else {
+          quotas.clear()
+          return
+        }
+        guard scenePhase == .active else { return }
+        while !Task.isCancelled {
+          await quotas.refresh(device)
+          do { try await Task.sleep(for: .seconds(quotas.loading ? 2 : 120)) } catch { break }
+        }
+      }
+      .sheet(isPresented: $limits) {
+        QuotaSheet(
+          device: device, snapshot: snapshot, online: online, store: quotas, reconnect: refresh)
+      }
+      .sheet(isPresented: $showSectionManager) {
+        SectionManagementSheet(
+          sections: snapshot?.sections ?? [],
+          counts: Dictionary(
+            grouping: loaded.compactMap { browser.effectiveSectionID(for: $0) },
+            by: { $0 }
+          ).mapValues(\.count),
+          browser: browser,
+          device: device,
+          full: snapshot?.full == true,
+          refresh: reload
+        )
+      }
+  }
+
+  private func applyHomeAlerts<V: View>(to content: V) -> some View {
+    content
+      .alert("重命名会话", isPresented: $showRenameAlert) {
+        TextField("输入新标题", text: $renameText)
+        Button("取消", role: .cancel) {
+          chatToRename = nil
+        }
+        Button("保存") {
+          guard let target = chatToRename else { return }
+          let submitted = renameText
+          chatToRename = nil
+          Task {
+            await browser.rename(
+              chat: target,
+              newTitle: submitted,
+              full: snapshot?.full == true,
+              device: device,
+              onBegin: { updatedTitle in onBeginRename(target.id, updatedTitle) },
+              onCommit: { onCommitRename(target.id) },
+              onRevert: { originalTitle in onRevertRename(target.id, originalTitle) },
+              refresh: refresh)
+          }
+        }
+      }
+      .alert("需要电脑端授权", isPresented: $accessHint) {
+        Button("知道了", role: .cancel) {}
+      } message: {
+        Text("在 Modex 网关的「已配对设备」中，选择允许控制的对话，保存权限后下拉刷新。")
+      }
+      .alert(
+        "操作失败",
+        isPresented: Binding(
+          get: { browser.error != nil },
+          set: { if !$0 { browser.error = nil } }
+        )
+      ) {
+        Button("知道了", role: .cancel) { browser.error = nil }
+      } message: {
+        Text(browser.error ?? "")
+      }
+      .alert("重命名项目", isPresented: $showRenameProjectAlert) {
+        TextField("输入项目名称", text: $renameProjectText)
+        Button("取消", role: .cancel) {
+          projectToRename = nil
+        }
+        Button("保存") {
+          guard let target = projectToRename else { return }
+          let submitted = renameProjectText
+          projectToRename = nil
+          Task {
+            await browser.renameProject(
+              projectId: target.id,
+              newName: submitted,
               full: snapshot?.full == true,
               device: device,
               refresh: reload
@@ -877,11 +943,38 @@ struct HomeView: View {
           }
         }
       }
-    } message: {
-      if pendingMoveToNewSectionChat != nil {
-        Text("创建后将自动把该会话移入新分区。")
+      .alert("新建分区", isPresented: $showQuickCreateSectionAlert) {
+        TextField("输入分区名称", text: $quickSectionName)
+        Button("取消", role: .cancel) {
+          pendingMoveToNewSectionChat = nil
+        }
+        Button("创建") {
+          let name = quickSectionName
+          let targetChat = pendingMoveToNewSectionChat
+          pendingMoveToNewSectionChat = nil
+          Task {
+            let createdID = await browser.createSection(
+              name: name,
+              full: snapshot?.full == true,
+              device: device,
+              refresh: reload
+            )
+            if let createdID, !createdID.isEmpty, let targetChat {
+              await browser.moveSection(
+                chat: targetChat,
+                sectionId: createdID,
+                full: snapshot?.full == true,
+                device: device,
+                refresh: reload
+              )
+            }
+          }
+        }
+      } message: {
+        if pendingMoveToNewSectionChat != nil {
+          Text("创建后将自动把该会话移入新分区。")
+        }
       }
-    }
   }
 
   private func listHeader(
