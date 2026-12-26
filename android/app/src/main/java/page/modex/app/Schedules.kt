@@ -11,31 +11,63 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.*
 import java.util.Locale
 import kotlin.math.abs
 
-private val periods =
-    linkedMapOf(
-        "minutes" to "每隔几分钟",
-        "hourly" to "每隔几小时",
-        "daily" to "每天",
-        "weekdays" to "工作日",
-        "weekly" to "每周",
+private val periodKeys = listOf("minutes", "hourly", "daily", "weekdays", "weekly")
+
+private fun periodLabel(key: String): String =
+    when (key) {
+        "minutes" -> "每隔几分钟".loc
+        "hourly" -> "每隔几小时".loc
+        "daily" -> "每天".loc
+        "weekdays" -> "工作日".loc
+        "weekly" -> "每周".loc
+        else -> key
+    }
+
+private fun weekdayLabel(indexZeroBased: Int): String =
+    when (indexZeroBased) {
+        0 -> "周一".loc
+        1 -> "周二".loc
+        2 -> "周三".loc
+        3 -> "周四".loc
+        4 -> "周五".loc
+        5 -> "周六".loc
+        6 -> "周日".loc
+        else -> ""
+    }
+
+private val controlKeys =
+    setOf(
+        "pauseSchedule",
+        "resumeSchedule",
+        "muteSchedule",
+        "unmuteSchedule",
+        "createSchedule",
+        "schedule",
+        "editSchedule",
     )
-private val week = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-private val controls =
-    mapOf(
-        "pauseSchedule" to ("暂停任务" to "暂停不会中断已经开始的轮次。"),
-        "resumeSchedule" to ("启用任务" to "Codex 将在这条对话中自动执行，可能使用工具、修改文件并消耗用量。"),
-        "muteSchedule" to ("仅失败时通知" to "只修改此任务的通知偏好。"),
-        "unmuteSchedule" to ("恢复默认通知" to "只修改此任务的通知偏好。"),
-        "createSchedule" to ("保存为暂停" to "保存后不会自动执行，可在任务列表中单独启用。"),
-        "schedule" to ("提交草稿" to "电脑上的对话会收到一份暂停状态的任务草稿，需在电脑确认。"),
-        "editSchedule" to ("保存更改" to "执行状态保持不变。已启用的任务会按新设置自动运行，可能消耗用量。"),
-    )
+
+private fun controlText(op: String): Pair<String, String> =
+    when (op) {
+        "pauseSchedule" -> "暂停任务".loc to "暂停不会中断已经开始的轮次。".loc
+        "resumeSchedule" ->
+            "启用任务".loc to "Codex 将在这条对话中自动执行，可能使用工具、修改文件并消耗用量。".loc
+        "muteSchedule" -> "仅失败时通知".loc to "只修改此任务的通知偏好。".loc
+        "unmuteSchedule" -> "恢复默认通知".loc to "只修改此任务的通知偏好。".loc
+        "createSchedule" ->
+            "保存为暂停".loc to "保存后不会自动执行，可在任务列表中单独启用。".loc
+        "schedule" ->
+            "提交草稿".loc to "电脑上的对话会收到一份暂停状态的任务草稿，需在电脑确认。".loc
+        "editSchedule" ->
+            "保存更改".loc to "执行状态保持不变。已启用的任务会按新设置自动运行，可能消耗用量。".loc
+        else -> op to ""
+    }
 
 internal fun zoneName(offsetSeconds: Long?): String {
     if (offsetSeconds == null || offsetSeconds !in -64800..64800) return "电脑本地时间"
@@ -57,7 +89,7 @@ internal data class Timing(
 ) {
     val valid
         get() =
-            frequency in periods &&
+            frequency in periodKeys &&
                 hour in 0..23 &&
                 minute in 0..59 &&
                 weekday in 1..7 &&
@@ -73,13 +105,13 @@ internal data class Timing(
 
     val summary
         get() =
-            if (!valid) "自定义时间 · 在电脑查看"
+            if (!valid) "自定义时间 · 在电脑查看".loc
             else
                 when (frequency) {
-                    "minutes" -> "每 $interval 分钟"
-                    "hourly" -> "每 $interval 小时 · 第 $minute 分"
-                    "weekly" -> "每${week[weekday-1]} $clock"
-                    else -> "${periods[frequency]} $clock"
+                    "minutes" -> "每 %d 分钟".loc(interval)
+                    "hourly" -> "每 %d 小时 · 第 %d 分".loc(interval, minute)
+                    "weekly" -> "每%s %s".loc(weekdayLabel(weekday - 1), clock)
+                    else -> "${periodLabel(frequency)} $clock"
                 }
 
     fun fieldsFor(name: String) =
@@ -117,7 +149,7 @@ internal fun scheduleRequest(
     prompt: String,
     timing: Timing,
 ): Obj {
-    if (!a.full || thread.isBlank() || op !in controls) fail(Fault.DENIED)
+    if (!a.full || thread.isBlank() || op !in controlKeys) fail(Fault.DENIED)
     val admin = a.allows("schedules") && a.allows("scheduleAdmin")
     when (op) {
         "schedule" -> if (row != null || !info.flag("available")) fail(Fault.DENIED)
@@ -162,11 +194,37 @@ internal fun scheduleRequest(
 }
 
 @Composable
-fun Schedules(s: Session, chat: Obj?, q: String) {
+fun Schedules(
+    s: Session,
+    chat: Obj?,
+    q: String,
+    prepareSchedule: (() -> Unit)? = null,
+) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     if (!s.access.full || (chat == null && !s.access.allows("schedules"))) {
-        EmptyView("定时任务未授权", "查看任务和提示词需要单独授权，也可以在对话内拟定任务。", RI.Schedule)
+        EmptyView(
+            "定时任务未授权".loc,
+            "查看任务和提示词需要单独授权，也可以在对话内拟定任务。".loc,
+            RI.Schedule,
+        )
         return
     }
+    val resolvedPrepare: (() -> Unit)? =
+        prepareSchedule
+            ?: chat?.let { c ->
+                s.room?.takeIf { it.current && it.id == c.id }?.let { activeRoom ->
+                    {
+                        val prefix = "请先拟定本对话的定时任务，等我确认后再创建或启用。".loc
+                        if (!activeRoom.draft.startsWith(prefix)) {
+                            activeRoom.draft =
+                                if (activeRoom.draft.isBlank()) prefix
+                                else "$prefix\n${activeRoom.draft}"
+                        }
+                        activeRoom.page = ""
+                    }
+                }
+            }
+
     Fetch(s.revision to chat?.id, { s.library("scheduling", chat?.id.orEmpty()) }) { data ->
         val info = data.obj()
         val rows =
@@ -176,51 +234,174 @@ fun Schedules(s: Session, chat: Obj?, q: String) {
                     item["chat"].obj().title.contains(q, true)
             }
         var showing by remember { mutableStateOf<Pair<Obj, Obj?>?>(null) }
+        var toggleTarget by remember { mutableStateOf<Pair<Obj, Obj>?>(null) }
+        val canManage = s.access.allows("schedules") && s.access.allows("scheduleAdmin")
         val create =
-            chat != null &&
-                (info.flag("available") || info.flag("create") && s.access.allows("scheduleAdmin"))
-        if (create)
+            chat != null && (info.flag("available") || (info.flag("create") && canManage))
+
+        if (create) {
             Panel {
-                Line("拟定定时任务", icon = RI.AddAlarm, tint = paint.accent, sub = chat.title) {
-                    showing = chat to null
+                Row(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (resolvedPrepare != null) {
+                        Solid(
+                            text = "通过提示词创建".loc,
+                            modifier = Modifier.weight(1.25f),
+                            icon = RI.AutoAwesome,
+                            enabled = !s.busy,
+                            color = paint.accent,
+                            filled = false,
+                        ) {
+                            resolvedPrepare()
+                        }
+                    }
+                    Solid(
+                        text = "手动新建".loc,
+                        modifier = Modifier.weight(1f),
+                        icon = RI.Add,
+                        enabled = !s.busy,
+                        color = paint.ink,
+                        filled = false,
+                    ) {
+                        showing = chat to null
+                    }
                 }
             }
-        Foot(zoneName(info.int("offset")))
-        if (info.flag("partial")) Foot("只显示部分任务，请在电脑核对完整列表。")
+        }
+        Foot(zoneName(info.int("offset")).loc)
+        if (info.flag("partial")) Foot("只显示部分任务，请在电脑核对完整列表。".loc)
         when {
             !info.flag("read") || !s.access.allows("schedules") ->
-                EmptyView(if (create) "查看任务需单独授权" else "此时无法查看定时任务", "请在电脑网关检查定时任务权限。", RI.Lock)
-            rows.isEmpty() -> EmptyView(if (q.isBlank()) "没有定时任务" else "没有匹配结果", icon = RI.Schedule)
+                EmptyView(
+                    if (create) "查看任务需单独授权".loc else "此时无法查看定时任务".loc,
+                    "请在电脑网关检查定时任务权限。".loc,
+                    RI.Lock,
+                )
+            rows.isEmpty() ->
+                EmptyView(
+                    if (q.isBlank()) "没有定时任务".loc else "没有匹配结果".loc,
+                    icon = RI.Schedule,
+                )
             else ->
                 for (active in listOf(true, false)) {
                     val group = rows.filter { it.flag("active") == active }
-                    if (group.isNotEmpty())
-                        Heading((if (active) "计划运行" else "已暂停") + " · ${group.size}")
+                    if (group.isNotEmpty()) {
+                        Heading(
+                            "%s · %d".loc(
+                                if (active) "计划运行".loc else "已暂停".loc,
+                                group.size,
+                            )
+                        )
+                    }
                     for (row in group) {
                         val bound = row["chat"].obj()
+                        val canToggleRow = canManage && row.str("version").length == 64
                         Panel {
-                            Line(
-                                row.label,
-                                icon = if (active) RI.Schedule else RI.PauseCircle,
-                                tint = if (active) paint.green else paint.sub,
-                                sub =
-                                    Timing.from(row).summary +
-                                        " · " +
-                                        bound.title +
-                                        if (row.flag("muted")) " · 仅失败时通知" else "",
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { showing = bound to row }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                showing = bound to row
+                                Glyph(
+                                    if (active) RI.Schedule else RI.PauseCircle,
+                                    if (active) paint.green else paint.sub,
+                                    20,
+                                )
+                                Column(
+                                    Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Label(
+                                            row.label,
+                                            15,
+                                            if (active) paint.ink else paint.sub,
+                                            bold = true,
+                                            lines = 2,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (row.flag("muted")) {
+                                            Glyph(RI.NotificationsOff, paint.muted, 14)
+                                        }
+                                    }
+                                    Label(
+                                        Timing.from(row).summary + " · " + bound.title,
+                                        12,
+                                        paint.sub,
+                                        lines = 1,
+                                    )
+                                    val promptPreview = row.str("prompt").trim()
+                                    if (promptPreview.isNotEmpty()) {
+                                        Label(promptPreview, 12, paint.muted, lines = 2)
+                                    }
+                                }
+                                if (canToggleRow) {
+                                    Switch(
+                                        checked = active,
+                                        onCheckedChange = { next ->
+                                            if (next != active && !s.busy) {
+                                                toggleTarget = bound to row
+                                            }
+                                        },
+                                        enabled = !s.busy,
+                                        colors = SwitchDefaults.colors(checkedTrackColor = paint.brand),
+                                    )
+                                } else {
+                                    Glyph(RI.ChevronRight, paint.muted, 18)
+                                }
                             }
                         }
                     }
                 }
         }
+
+        toggleTarget?.let { (bound, row) ->
+            val currentlyActive = row.flag("active")
+            val op = if (currentlyActive) "pauseSchedule" else "resumeSchedule"
+            val note =
+                if (currentlyActive) "暂停不会中断已经开始的轮次。".loc
+                else "启用后会自动执行，可能修改文件并消耗用量。".loc
+            Confirm(
+                title = if (currentlyActive) "暂停此定时任务？".loc else "启用此定时任务？".loc,
+                body = "${row.label}\n${bound.title} · ${Timing.from(row).summary}\n${row.str("prompt")}\n\n$note",
+                accept = if (currentlyActive) "确认暂停".loc else "确认启用".loc,
+                cancel = { toggleTarget = null },
+            ) {
+                toggleTarget = null
+                try {
+                    val change =
+                        scheduleRequest(
+                            s.access,
+                            info,
+                            op,
+                            bound.id,
+                            row,
+                            row.label,
+                            row.str("prompt"),
+                            Timing.from(row),
+                        )
+                    s.post(change)
+                } catch (e: GatewayException) {
+                    s.notify(e.notice().loc)
+                }
+            }
+        }
+
         showing?.let { (bound, row) -> ScheduleEditor(s, info, bound, row) { showing = null } }
     }
 }
 
 @Composable
 private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: () -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     val canManage = s.access.allows("scheduleAdmin") && s.access.allows("schedules")
     val editable = canManage && row != null && row.str("version").length == 64
     var edit by remember { mutableStateOf(row == null) }
@@ -241,58 +422,68 @@ private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: (
 
     Sheet(
         if (edit) {
-            if (row == null) "拟定定时任务" else "编辑定时任务"
-        } else "定时任务详情",
+            if (row == null) "拟定定时任务".loc else "编辑定时任务".loc
+        } else "定时任务详情".loc,
         close,
     ) {
         ScrollBody {
             Panel {
                 if (!edit && row != null) {
-                    Line(row.label, if (row.flag("active")) "计划运行" else "已暂停", RI.Schedule)
-                    Line("执行频率", timing.summary)
-                    Line("通知", if (row.flag("muted")) "仅失败时" else "默认")
+                    Line(
+                        row.label,
+                        if (row.flag("active")) "计划运行".loc else "已暂停".loc,
+                        RI.Schedule,
+                    )
+                    Line("执行频率".loc, timing.summary)
+                    Line("通知".loc, if (row.flag("muted")) "仅失败时".loc else "默认".loc)
                 }
-                Line("绑定对话", chat.title)
+                Line("绑定对话".loc, chat.title)
             }
             if (!edit && row != null) {
-                Heading("提示词")
+                Heading("提示词".loc)
                 Panel {
                     SelectionContainer { Label(prompt, 15, modifier = Modifier.padding(14.dp)) }
                 }
                 if (editable)
                     Panel {
                         if (timing.valid)
-                            Line("编辑任务", icon = RI.Edit, tint = paint.accent) { edit = true }
+                            Line("编辑任务".loc, icon = RI.Edit, tint = paint.accent) { edit = true }
                         for (kind in
                             listOf(
                                 if (row.flag("active")) "pauseSchedule" else "resumeSchedule",
                                 if (row.flag("muted")) "unmuteSchedule" else "muteSchedule",
                             )) {
-                            Line(controls.getValue(kind).first, tint = paint.accent) { op = kind }
+                            Line(controlText(kind).first, tint = paint.accent) { op = kind }
                         }
                     }
             } else {
-                Heading("任务内容")
-                Input(name, { name = it }, "任务名称", Modifier.fillMaxWidth(), background = paint.card)
+                Heading("任务内容".loc)
+                Input(
+                    name,
+                    { name = it },
+                    "任务名称".loc,
+                    Modifier.fillMaxWidth(),
+                    background = paint.card,
+                )
                 Input(
                     prompt,
                     { prompt = it },
-                    "输入要重复执行的任务…",
+                    "输入要重复执行的任务…".loc,
                     Modifier.fillMaxWidth(),
                     9,
                     background = paint.card,
                 )
                 if (name.toByteArray().size > 160 || prompt.toByteArray().size > 16000)
-                    Foot("名称或提示词过长，请精简。")
-                Heading("执行频率")
+                    Foot("名称或提示词过长，请精简。".loc)
+                Heading("执行频率".loc)
                 Panel {
                     Box {
-                        Line("重复", periods[timing.frequency].orEmpty(), RI.DateRange) {
+                        Line("重复".loc, periodLabel(timing.frequency), RI.DateRange) {
                             period = true
                         }
                         DropdownMenu(period, { period = false }, containerColor = paint.card) {
-                            for ((key, label) in periods) DropdownMenuItem(
-                                text = { Label(label) },
+                            for (key in periodKeys) DropdownMenuItem(
+                                text = { Label(periodLabel(key)) },
                                 onClick = {
                                     val n = if (key == "minutes") 30 else 1
                                     timing = timing.copy(frequency = key, interval = n)
@@ -309,7 +500,7 @@ private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: (
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Label("间隔", modifier = Modifier.weight(1f))
+                            Label("间隔".loc, modifier = Modifier.weight(1f))
                             Input(
                                 interval,
                                 {
@@ -322,17 +513,20 @@ private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: (
                                 Modifier.width(95.dp),
                                 keyboard = KeyboardOptions(keyboardType = KeyboardType.Number),
                             )
-                            Label(if (minutes) "分钟" else "小时")
+                            Label(if (minutes) "分钟".loc else "小时".loc)
                         }
-                        if (!timing.valid) Foot(if (minutes) "可选 1 至 1440 分钟" else "可选 1 至 24 小时")
+                        if (!timing.valid)
+                            Foot(
+                                if (minutes) "可选 1 至 1440 分钟".loc else "可选 1 至 24 小时".loc
+                            )
                     }
                     if (timing.frequency == "weekly")
                         Row(
                             Modifier.padding(12.dp).horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            week.forEachIndexed { i, label ->
-                                Pill(label, timing.weekday == i + 1) {
+                            (0..6).forEach { i ->
+                                Pill(weekdayLabel(i), timing.weekday == i + 1) {
                                     timing = timing.copy(weekday = i + 1)
                                 }
                             }
@@ -343,35 +537,38 @@ private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: (
                                 Modifier.padding(13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Label("开始分钟", modifier = Modifier.weight(1f))
+                                Label("开始分钟".loc, modifier = Modifier.weight(1f))
                                 IconButton({
                                     timing = timing.copy(minute = (timing.minute + 59) % 60)
                                 }) {
-                                    Glyph(RI.Remove, desc = "减少一分钟")
+                                    Glyph(RI.Remove, desc = "减少一分钟".loc)
                                 }
-                                Label("${timing.minute} 分", 15, bold = true)
+                                Label("%d 分".loc(timing.minute), 15, bold = true)
                                 IconButton({
                                     timing = timing.copy(minute = (timing.minute + 1) % 60)
                                 }) {
-                                    Glyph(RI.Add, desc = "增加一分钟")
+                                    Glyph(RI.Add, desc = "增加一分钟".loc)
                                 }
                             }
-                        } else Line("执行时间", timing.clock, RI.Schedule) { time = true }
+                        } else Line("执行时间".loc, timing.clock, RI.Schedule) { time = true }
                     }
                 }
                 Foot(
-                    zoneName(info.int("offset")) + if (timing.valid) " · ${timing.summary}" else ""
+                    zoneName(info.int("offset")).loc +
+                        if (timing.valid) " · ${timing.summary}" else ""
                 )
                 if (row != null)
-                    Solid("保存更改", Modifier.fillMaxWidth(), enabled = valid) { op = "editSchedule" }
+                    Solid("保存更改".loc, Modifier.fillMaxWidth(), enabled = valid) {
+                        op = "editSchedule"
+                    }
                 else {
                     if (canManage && info.flag("create"))
-                        Solid("保存为暂停", Modifier.fillMaxWidth(), RI.PauseCircle, valid) {
+                        Solid("保存为暂停".loc, Modifier.fillMaxWidth(), RI.PauseCircle, valid) {
                             op = "createSchedule"
                         }
                     if (info.flag("available"))
                         Solid(
-                            "在电脑上预览",
+                            "在电脑上预览".loc,
                             Modifier.fillMaxWidth(),
                             RI.DesktopWindows,
                             valid,
@@ -399,9 +596,9 @@ private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: (
             }
         }
         if (op.isNotBlank()) {
-            val (label, warning) = controls.getValue(op)
+            val (label, warning) = controlText(op)
             Confirm(
-                "$label？",
+                "%s？".loc(label),
                 "$name\n${chat.title} · ${timing.summary}\n$prompt\n\n$warning",
                 label,
                 { op = "" },
@@ -422,7 +619,7 @@ private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: (
                         )
                     s.post(change) { close() }
                 } catch (e: GatewayException) {
-                    s.notify(e.notice())
+                    s.notify(e.notice().loc)
                 }
             }
         }

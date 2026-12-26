@@ -1,5 +1,6 @@
 package page.modex.app
 
+import android.widget.Toast
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -11,18 +12,34 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-private val tabs =
-    linkedMapOf(
-        "MCP" to "mcp",
-        "技能" to "skills",
-        "插件" to "plugins",
-        "定时" to "scheduling",
-        "任务" to "terminals",
-    )
-private val searchHints = listOf("MCP 服务或工具名称", "技能名称或描述", "插件名称或描述", "定时任务或提示词", "命令或会话标题")
+private val tabKeys = listOf("mcp", "skills", "plugins", "scheduling", "terminals")
+
+private fun tabLabel(key: String): String =
+    when (key) {
+        "mcp" -> "MCP"
+        "skills" -> "技能".loc
+        "plugins" -> "插件".loc
+        "scheduling" -> "定时".loc
+        "terminals" -> "任务".loc
+        else -> key
+    }
+
+private fun tabSearchHint(key: String): String =
+    when (key) {
+        "mcp" -> "搜索 MCP 服务或工具名称".loc
+        "skills" -> "搜索技能名称或描述".loc
+        "plugins" -> "搜索插件名称或描述".loc
+        "scheduling" -> "搜索定时任务或提示词".loc
+        "terminals" -> "搜索命令或会话标题".loc
+        else -> "搜索".loc
+    }
 
 @Composable
 fun SkillsPicker(room: Room, close: () -> Unit) = LibrarySheet(room.s, room.row, close, room)
@@ -31,52 +48,153 @@ fun SkillsPicker(room: Room, close: () -> Unit) = LibrarySheet(room.s, room.row,
 // McpSkillsSheet. Capabilities are supplied by the paired gateway.
 @Composable
 fun LibrarySheet(s: Session, chat: Obj?, close: () -> Unit, room: Room? = null) {
-    var page by remember { mutableStateOf(if (room == null) "MCP" else "技能") }
-    var market by remember(page) { mutableStateOf(false) }
-    val kind = if (market) "market" else tabs.getValue(page)
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tabKey by remember { mutableStateOf(if (room == null) "mcp" else "skills") }
+    var market by remember(tabKey) { mutableStateOf(false) }
+    val kind = if (market) "market" else tabKey
     var serial by remember { mutableIntStateOf(0) }
-    var q by remember(page) { mutableStateOf("") }
+    var q by remember(tabKey) { mutableStateOf("") }
+    var reloadingMcp by remember { mutableStateOf(false) }
+    var mcpReloadNotice by remember(tabKey) { mutableStateOf<Pair<String, Boolean>?>(null) }
     val focus = LocalFocusManager.current
     val thread = chat?.id.orEmpty()
+
+    val canReloadMcp = kind == "mcp" && s.access.full && s.access.allows("mcpAdmin")
+
+    fun triggerReloadMcp() {
+        if (!canReloadMcp || reloadingMcp) return
+        scope.launch {
+            reloadingMcp = true
+            mcpReloadNotice = null
+            try {
+                s.postDirect(action("reloadMCP"))
+                mcpReloadNotice = "已重载 MCP 服务".loc to true
+                Toast.makeText(context, "已重载 MCP 服务".loc, Toast.LENGTH_SHORT).show()
+                serial++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GatewayException) {
+                val msg =
+                    when (e.fault) {
+                        Fault.DENIED -> "请在电脑端 Modex 网关确认已开启「启停个人 MCP 服务」权限。".loc
+                        Fault.REJECTED ->
+                            "当前桌面网关暂不支持远程重载 MCP 服务，请更新网关或在电脑端刷新。".loc
+                        else -> e.notice().loc
+                    }
+                mcpReloadNotice = msg to false
+            } catch (e: Exception) {
+                mcpReloadNotice = e.notice().loc to false
+            } finally {
+                reloadingMcp = false
+            }
+        }
+    }
+
+    val activeTargetRoom = room ?: chat?.let { c -> s.room?.takeIf { it.current && it.id == c.id } }
+    val prepareScheduleAction: (() -> Unit)? =
+        activeTargetRoom?.let { targetRoom ->
+            {
+                val prefix = "请先拟定本对话的定时任务，等我确认后再创建或启用。".loc
+                if (!targetRoom.draft.startsWith(prefix)) {
+                    targetRoom.draft =
+                        if (targetRoom.draft.isBlank()) prefix else "$prefix\n${targetRoom.draft}"
+                }
+                close()
+            }
+        }
+
     Sheet(
-        "工具与任务看板",
+        "工具与任务看板".loc,
         close,
-        trailing = { IconButton({ serial++ }) { Glyph(RI.Refresh, desc = "刷新看板") } },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (canReloadMcp) {
+                    IconButton(
+                        onClick = { triggerReloadMcp() },
+                        enabled = !reloadingMcp,
+                    ) {
+                        if (reloadingMcp) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Glyph(RI.Sync, paint.accent, desc = "重载 MCP 服务".loc)
+                        }
+                    }
+                }
+                IconButton({ serial++ }) { Glyph(RI.Refresh, desc = "刷新看板".loc) }
+            }
+        },
     ) {
         if (!s.access.full) {
-            EmptyView("此设备没有看板权限", icon = RI.Lock)
+            EmptyView("此设备没有看板权限".loc, icon = RI.Lock)
             return@Sheet
         }
-        Segment(tabs.keys.toList(), page, Modifier.padding(horizontal = 16.dp, vertical = 7.dp)) {
+        val labels = tabKeys.map(::tabLabel)
+        val currentLabel = tabLabel(tabKey)
+        Segment(labels, currentLabel, Modifier.padding(horizontal = 16.dp, vertical = 7.dp)) { picked ->
             focus.clearFocus()
-            page = it
+            val idx = labels.indexOf(picked)
+            if (idx in tabKeys.indices) tabKey = tabKeys[idx]
         }
-        if (page == "插件" && s.access.allows("pluginLifecycle")) {
+        if (tabKey == "plugins" && s.access.allows("pluginLifecycle")) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Pill("已安装", !market) { market = false }
-                Pill("插件市场", market) { market = true }
+                Pill("已安装".loc, !market) { market = false }
+                Pill("插件市场".loc, market) { market = true }
+            }
+        }
+        if (kind == "mcp") {
+            mcpReloadNotice?.let { (msg, ok) ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Glyph(
+                        if (ok) RI.CheckCircle else RI.Warning,
+                        if (ok) paint.green else paint.orange,
+                        15,
+                    )
+                    Label(msg, 12, if (ok) paint.sub else paint.orange)
+                }
             }
         }
         val term = q.trim()
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            key(kind, serial) {
-                if (kind == "scheduling") ScrollBody { Schedules(s, chat, term) }
-                else
-                    Fetch(
-                        s.revision,
-                        {
-                            s.library(
-                                kind,
-                                if (kind in setOf("mcp", "skills", "terminals")) thread else "",
-                            )
+            when (kind) {
+                "scheduling" ->
+                    key(serial) {
+                        ScrollBody {
+                            Schedules(s, chat, term, prepareSchedule = prepareScheduleAction)
+                        }
+                    }
+                "terminals" ->
+                    AutoRefreshTerminalsTab(
+                        s = s,
+                        chat = chat,
+                        q = term,
+                        serial = serial,
+                        onOpen = { target ->
+                            close()
+                            s.open(target)
                         },
-                    ) { data ->
-                        if (kind == "terminals")
-                            ScrollBody { TerminalGroups(s, data.obj(), chat?.id, term) }
-                        else ResourceList(s, thread, kind, data.rows(), term, room)
+                    )
+                else ->
+                    key(kind, serial) {
+                        Fetch(
+                            s.revision,
+                            {
+                                s.library(
+                                    kind,
+                                    if (kind in setOf("mcp", "skills")) thread else "",
+                                )
+                            },
+                        ) { data ->
+                            ResourceList(s, thread, kind, data.rows(), term, room)
+                        }
                     }
             }
         }
@@ -85,18 +203,76 @@ fun LibrarySheet(s: Session, chat: Obj?, close: () -> Unit, room: Room? = null) 
                 Modifier.fillMaxWidth().padding(horizontal = 15.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Label("已选 ${room.skills.size} / 8", 14, paint.sub, modifier = Modifier.weight(1f))
-                Pill("返回输入框", true) { close() }
+                Label(
+                    "已选 %d / 8".loc(room.skills.size),
+                    14,
+                    paint.sub,
+                    modifier = Modifier.weight(1f),
+                )
+                Pill("返回输入框".loc, true) { close() }
             }
         }
         Input(
             q,
             { q = it },
-            "搜索" + searchHints[tabs.keys.indexOf(page)],
+            tabSearchHint(tabKey),
             Modifier.padding(horizontal = 16.dp, vertical = 9.dp).fillMaxWidth(),
             search = true,
             background = paint.card,
         )
+    }
+}
+
+@Composable
+private fun AutoRefreshTerminalsTab(
+    s: Session,
+    chat: Obj?,
+    q: String,
+    serial: Int,
+    onOpen: (Obj) -> Unit,
+) {
+    var report by remember { mutableStateOf<Obj?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(s.device.id, chat?.id, s.revision, serial, refreshTick) {
+        suspend fun fetchOnce(preserve: Boolean) {
+            if (!preserve) error = null
+            try {
+                report = s.library("terminals", chat?.id.orEmpty()).obj()
+                error = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!preserve || report == null) {
+                    error = e.notice().loc
+                }
+            }
+        }
+
+        fetchOnce(preserve = report != null)
+        // Silent 6-second auto-refresh matching Modex iOS LibraryScreen Tasks tab.
+        while (true) {
+            delay(6_000L)
+            fetchOnce(preserve = true)
+        }
+    }
+
+    when {
+        error != null && report == null ->
+            EmptyView("暂时无法加载".loc, error.orEmpty(), RI.CloudOff) { refreshTick++ }
+        report == null -> Busy()
+        else ->
+            ScrollBody {
+                TerminalGroups(
+                    s = s,
+                    report = requireNotNull(report),
+                    current = chat?.id,
+                    q = q,
+                    onOpen = onOpen,
+                    onRefresh = { refreshTick++ },
+                )
+            }
     }
 }
 
@@ -116,23 +292,23 @@ internal fun Obj.resourceMatches(term: String): Boolean {
 
 private fun Obj.serverState() =
     when (str("state")) {
-        "connected" -> "已连接"
-        "starting" -> "连接中"
-        "notStarted" -> "未启动"
-        "authenticationRequired" -> "需要登录"
-        "failed" -> "连接失败"
-        "cancelled" -> "已取消"
-        "disabled" -> "已停用"
-        else -> if (str("configured") == "false") "配置已停用" else "未报告状态"
+        "connected" -> "已连接".loc
+        "starting" -> "连接中".loc
+        "notStarted" -> "未启动".loc
+        "authenticationRequired" -> "需要登录".loc
+        "failed" -> "连接失败".loc
+        "cancelled" -> "已取消".loc
+        "disabled" -> "已停用".loc
+        else -> if (str("configured") == "false") "配置已停用".loc else "未报告状态".loc
     }
 
 private fun Obj.origin() =
     when (str("skillScope")) {
-        "user" -> "个人"
-        "system" -> "内置"
-        "repo" -> "项目"
-        "admin" -> "组织"
-        "plugin" -> "插件"
+        "user" -> "个人".loc
+        "system" -> "内置".loc
+        "repo" -> "项目".loc
+        "admin" -> "组织".loc
+        "plugin" -> "插件".loc
         else -> ""
     }
 
@@ -156,10 +332,10 @@ private fun ResourceList(
         }
     val noun =
         when (kind) {
-            "skills" -> "技能"
-            "mcp" -> "MCP 服务"
-            "market" -> "可安装插件"
-            else -> "已安装插件"
+            "skills" -> "技能".loc
+            "mcp" -> "MCP 服务".loc
+            "market" -> "可安装插件".loc
+            else -> "已安装插件".loc
         }
     val tint =
         when (kind) {
@@ -175,24 +351,40 @@ private fun ResourceList(
         if (kind == "skills" && term.isEmpty())
             item {
                 Panel {
-                    Line("记忆", icon = RI.Psychology, tint = paint.accent, sub = "查看索引与使用偏好") {
+                    Line(
+                        "记忆".loc,
+                        icon = RI.Psychology,
+                        tint = paint.accent,
+                        sub = "查看索引与使用偏好".loc,
+                    ) {
                         memory = true
                     }
                 }
             }
         item { Heading("$noun · ${visible.size}") }
         if (visible.isEmpty())
-            item { EmptyView(if (term.isBlank()) "暂无$noun" else "未找到匹配项", icon = icon) }
+            item {
+                EmptyView(
+                    if (term.isBlank()) "暂无%s".loc(noun) else "未找到匹配项".loc,
+                    icon = icon,
+                )
+            }
         items(visible) { row ->
             val server = row["server"].obj()
             val plugin = row["plugin"].obj()
             val status =
                 when {
                     kind == "mcp" && server.isNotEmpty() -> server.serverState()
-                    kind == "market" && !plugin.flag("installed") -> "可安装"
-                    row.flag("enabled") -> "已启用"
-                    else -> "已停用"
+                    kind == "market" && !plugin.flag("installed") -> "可安装".loc
+                    row.flag("enabled") -> "已启用".loc
+                    else -> "已停用".loc
                 }
+            val isPositiveStatus =
+                (kind == "mcp" && server.str("state") == "connected") ||
+                    (kind != "mcp" && !(kind == "market" && !plugin.flag("installed")) && row.flag("enabled"))
+            val isWarnStatus =
+                kind == "mcp" &&
+                    server.str("state") in setOf("failed", "authenticationRequired")
             val details =
                 when (kind) {
                     "skills" -> row.origin()
@@ -218,15 +410,13 @@ private fun ResourceList(
                             Glyph(icon, tint, 17)
                         }
                         Label(row.label, 15, bold = true, modifier = Modifier.weight(1f), lines = 2)
-                        if (picked) Glyph(RI.CheckCircle, paint.accent, 20, "已选择")
+                        if (picked) Glyph(RI.CheckCircle, paint.accent, 20, "已选择".loc)
                         Pill(
                             status,
                             color =
-                                when (status) {
-                                    "已连接",
-                                    "已启用" -> paint.green
-                                    "连接失败",
-                                    "需要登录" -> paint.orange
+                                when {
+                                    isPositiveStatus -> paint.green
+                                    isWarnStatus -> paint.orange
                                     else -> paint.sub
                                 },
                         )
@@ -259,27 +449,58 @@ internal data class ResourceOp(val key: String, val label: String, val warning: 
 internal fun resourceActions(a: Access, kind: String, row: Obj): List<ResourceOp> = buildList {
     if (!a.full || row.id.isBlank() || row.str("version").isBlank()) return@buildList
     fun toggle(suffix: String, on: Boolean, body: String) {
-        add(ResourceOp((if (on) "disable" else "enable") + suffix, if (on) "停用" else "启用", body))
+        add(
+            ResourceOp(
+                (if (on) "disable" else "enable") + suffix,
+                if (on) "停用".loc else "启用".loc,
+                body,
+            )
+        )
     }
     when (kind) {
         "mcp" -> {
             val configured = row["server"].obj().str("configured").toBooleanStrictOrNull()
             if (a.allows("mcpAdmin") && configured != null)
-                toggle("MCP", configured, "这会修改主机上的 MCP 配置。运行中的服务可能要重新连接才会生效。")
+                toggle(
+                    "MCP",
+                    configured,
+                    "这会修改主机上的 MCP 配置。运行中的服务可能要重新连接才会生效。".loc,
+                )
         }
         "skills" ->
             if (a.allows("skillAdmin"))
-                toggle("Skill", row.flag("enabled"), "这会改变主机上的技能设置，可能影响其他会话。")
+                toggle(
+                    "Skill",
+                    row.flag("enabled"),
+                    "这会改变主机上的技能设置，可能影响其他会话。".loc,
+                )
         "plugins",
         "market" -> {
             val info = row["plugin"].obj()
             val installed = info.flag("installed")
             if (installed && a.allows("pluginAdmin") && info.flag("toggle"))
-                toggle("Plugin", row.flag("enabled"), "插件可提供工具、技能或自动运行的操作。更改会影响主机上的其他会话。")
+                toggle(
+                    "Plugin",
+                    row.flag("enabled"),
+                    "插件可提供工具、技能或自动运行的操作。更改会影响主机上的其他会话。".loc,
+                )
             if (a.allows("pluginLifecycle") && info.flag("package")) {
                 if (installed)
-                    add(ResourceOp("uninstallPlugin", "卸载", "主机上的其他会话也将失去这个插件。请确认相关任务已结束。"))
-                else add(ResourceOp("installPlugin", "安装", "插件可能在主机上执行代码、访问文件或连接外部服务。请确认来源可信。"))
+                    add(
+                        ResourceOp(
+                            "uninstallPlugin",
+                            "卸载".loc,
+                            "主机上的其他会话也将失去这个插件。请确认相关任务已结束。".loc,
+                        )
+                    )
+                else
+                    add(
+                        ResourceOp(
+                            "installPlugin",
+                            "安装".loc,
+                            "插件可能在主机上执行代码、访问文件或连接外部服务。请确认来源可信。".loc,
+                        )
+                    )
             }
         }
     }
@@ -323,30 +544,30 @@ private fun ResourceDetail(
                             Label(item.str("detail"), 15, modifier = Modifier.padding(14.dp))
                         }
                     if (kind == "skills") {
-                        Line("范围", item.origin().ifBlank { "未报告" }, RI.AutoAwesome)
-                        Line("状态", if (item.flag("enabled")) "已启用" else "已停用")
+                        Line("范围".loc, item.origin().ifBlank { "未报告".loc }, RI.AutoAwesome)
+                        Line("状态".loc, if (item.flag("enabled")) "已启用".loc else "已停用".loc)
                     }
                     if (kind == "mcp") {
-                        Line("连接", server.serverState(), RI.Hub)
+                        Line("连接".loc, server.serverState(), RI.Hub)
                         server.str("configured").toBooleanStrictOrNull()?.let {
-                            Line("配置", if (it) "开启" else "关闭")
+                            Line("配置".loc, if (it) "开启".loc else "关闭".loc)
                         }
-                        if (server.str("release").isNotBlank()) Line("版本", server.str("release"))
+                        if (server.str("release").isNotBlank()) Line("版本".loc, server.str("release"))
                     }
                     if (plugin.isNotEmpty()) {
                         Line(
-                            "状态",
-                            if (!plugin.flag("installed")) "未安装"
-                            else if (item.flag("enabled")) "已启用" else "已停用",
+                            "状态".loc,
+                            if (!plugin.flag("installed")) "未安装".loc
+                            else if (item.flag("enabled")) "已启用".loc else "已停用".loc,
                         )
                         for ((key, label) in
                             listOf(
-                                "market" to "来源",
-                                "release" to "版本",
-                                "available" to "可用版本",
-                                "developer" to "开发者",
-                                "category" to "分类",
-                                "restriction" to "限制",
+                                "market" to "来源".loc,
+                                "release" to "版本".loc,
+                                "available" to "可用版本".loc,
+                                "developer" to "开发者".loc,
+                                "category" to "分类".loc,
+                                "restriction" to "限制".loc,
                             )) if (plugin.str(key).isNotBlank()) Line(label, plugin.str(key))
                     }
                 }
@@ -355,7 +576,7 @@ private fun ResourceDetail(
                 item {
                     val picked = room.skills.any { it.id == item.id }
                     Solid(
-                        if (picked) "从输入框移除" else "添加到输入框",
+                        if (picked) "从输入框移除".loc else "添加到输入框".loc,
                         Modifier.fillMaxWidth(),
                         RI.AutoAwesome,
                         room.ready && (picked || room.skills.size < 8),
@@ -384,7 +605,8 @@ private fun ResourceDetail(
                     }
                 }
             if (kind == "mcp") {
-                if ("tools" !in server) item { Foot("电脑未返回工具明细。请在网关核对 MCP 详情权限。") }
+                if ("tools" !in server)
+                    item { Foot("电脑未返回工具明细。请在网关核对 MCP 详情权限。".loc) }
                 else {
                     val tools =
                         server["tools"].rows().filter {
@@ -392,11 +614,11 @@ private fun ResourceDetail(
                                 it.str("description").contains(filter, true)
                         }
                     item {
-                        Heading("工具 · ${tools.size}")
+                        Heading("%s · %d".loc("工具".loc, tools.size))
                         Input(
                             filter,
                             { filter = it },
-                            "搜索此服务的工具",
+                            "搜索此服务的工具".loc,
                             Modifier.fillMaxWidth(),
                             search = true,
                             background = paint.card,
@@ -408,7 +630,7 @@ private fun ResourceDetail(
         }
         op?.let { choice ->
             Confirm(
-                "${choice.label}「${item.label}」？",
+                "%s「%s」？".loc(choice.label, item.label),
                 choice.warning,
                 choice.label,
                 { op = null },
@@ -426,7 +648,7 @@ private fun ResourceDetail(
                     ) { receipt ->
                         if (choice.key == "disableSkill" && room != null)
                             room.skills = room.skills.filterNot { it.id == item.id }
-                        if (receipt.flag("needsLogin")) s.notify("请在电脑完成插件的账号授权。")
+                        if (receipt.flag("needsLogin")) s.notify("请在电脑完成插件的账号授权。".loc)
                         close()
                     }
                 }
@@ -461,37 +683,54 @@ private fun MCPTool(tool: Obj) {
                 DividerLine(12)
                 Line(
                     parameter.label,
-                    parameter.str("type") + if (parameter.flag("required")) " · 必填" else "",
+                    parameter.str("type") +
+                        if (parameter.flag("required")) " · %s".loc("必填".loc) else "",
                 )
             }
-            if (tool.flag("limited")) Foot("参数说明不完整，请在电脑核对。")
+            if (tool.flag("limited")) Foot("参数说明不完整，请在电脑核对。".loc)
         }
     }
 }
 
-private val memoryNames = mapOf("feature" to "记忆功能", "use" to "使用已有记忆", "generate" to "生成新记忆")
+private val memoryKeys = listOf("feature", "use", "generate")
 
-private fun Obj.preference(key: String) =
+private fun memoryName(key: String): String =
+    when (key) {
+        "feature" -> "记忆功能".loc
+        "use" -> "使用已有记忆".loc
+        "generate" -> "生成新记忆".loc
+        else -> key
+    }
+
+private fun Obj.preferenceKey(key: String) =
     when (str(key)) {
-        "true" -> "开启"
-        "false" -> "关闭"
-        else -> "继承"
+        "true" -> "on"
+        "false" -> "off"
+        else -> "inherit"
+    }
+
+private fun preferenceLabel(prefKey: String) =
+    when (prefKey) {
+        "on" -> "开启".loc
+        "off" -> "关闭".loc
+        else -> "继承".loc
     }
 
 @Composable
 fun MemorySheet(s: Session, close: () -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     var serial by remember { mutableIntStateOf(0) }
     Sheet(
-        "记忆",
+        "全局记忆".loc,
         close,
-        trailing = { IconButton({ serial++ }) { Glyph(RI.Refresh, desc = "刷新记忆状态") } },
+        trailing = { IconButton({ serial++ }) { Glyph(RI.Refresh, desc = "刷新记忆状态".loc) } },
     ) {
         ScrollBody {
             Fetch(serial to s.revision, { s.library("memory") }) { data ->
                 val row = data.rows().firstOrNull { it.id == "memory" }
                 val memory = row?.get("memory").obj()
                 if (row == null || memory.isEmpty()) {
-                    EmptyView("电脑未提供记忆状态", icon = RI.Psychology)
+                    EmptyView("电脑未提供记忆状态".loc, icon = RI.Psychology)
                     return@Fetch
                 }
                 val actual = memory["effective"].obj()
@@ -503,27 +742,31 @@ fun MemorySheet(s: Session, close: () -> Unit) {
                 var choice by remember { mutableStateOf<Pair<String, String>?>(null) }
                 Panel {
                     Line(
-                        "索引状态",
+                        "索引状态".loc,
                         when (memory.str("ready")) {
-                            "true" -> "已就绪"
-                            "false" -> "准备中"
-                            else -> "未知"
+                            "true" -> "已就绪".loc
+                            "false" -> "准备中".loc
+                            else -> "未知".loc
                         },
                         RI.Psychology,
                     )
-                    memory.int("count")?.let { Line("记忆条目", it.toString()) }
+                    memory.int("count")?.let { Line("记忆条目".loc, it.toString()) }
                 }
-                Heading("主机偏好")
-                memoryNames.forEach { (key, name) ->
+                Heading("主机偏好".loc)
+                memoryKeys.forEach { key ->
+                    val name = memoryName(key)
+                    val currentPref = user.preferenceKey(key)
                     Panel {
                         Line(
                             name,
-                            user.preference(key),
+                            preferenceLabel(currentPref),
                             sub =
                                 actual
                                     .str(key)
                                     .toBooleanStrictOrNull()
-                                    ?.let { "当前生效 · " + if (it) "开启" else "关闭" }
+                                    ?.let {
+                                        "当前生效 · %s".loc(if (it) "开启".loc else "关闭".loc)
+                                    }
                                     .orEmpty(),
                         )
                         if (admin)
@@ -531,27 +774,30 @@ fun MemorySheet(s: Session, close: () -> Unit) {
                                 Modifier.padding(start = 14.dp, bottom = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                listOf("继承", "开启", "关闭").forEach { label ->
-                                    Pill(label, user.preference(key) == label) {
-                                        if (user.preference(key) != label) choice = key to label
+                                listOf("inherit", "on", "off").forEach { optionKey ->
+                                    Pill(preferenceLabel(optionKey), currentPref == optionKey) {
+                                        if (currentPref != optionKey) choice = key to optionKey
                                     }
                                 }
                             }
                     }
                 }
-                Foot(if (admin) "修改会影响主机上的 Codex，关闭记忆不会删除已保存的内容。" else "当前设备仅可查看主机的记忆设置。")
-                choice?.let { (key, label) ->
+                Foot(
+                    if (admin) "修改会影响主机上的 Codex，关闭记忆不会删除已保存的内容。".loc
+                    else "当前设备仅可查看主机的记忆设置。".loc
+                )
+                choice?.let { (key, optionKey) ->
                     Confirm(
-                        "更改「${memoryNames[key]}」？",
-                        "电脑偏好将变为「$label」。该设置可能影响其他对话。",
-                        "确认更改",
+                        "更改「%s」？".loc(memoryName(key)),
+                        "电脑偏好将变为「%s」。该设置可能影响其他对话。".loc(preferenceLabel(optionKey)),
+                        "确认更改".loc,
                         { choice = null },
                     ) {
                         choice = null
                         val change =
-                            when (label) {
-                                "开启" -> "enableMemory"
-                                "关闭" -> "disableMemory"
+                            when (optionKey) {
+                                "on" -> "enableMemory"
+                                "off" -> "disableMemory"
                                 else -> "inheritMemory"
                             }
                         if (admin)
