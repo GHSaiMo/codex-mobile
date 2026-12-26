@@ -199,14 +199,20 @@ func (g *gateway) pair(code, name string) (string, string, error) {
 }
 func (g *gateway) revoke(id string) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	var keep []device
 	for _, p := range g.peers {
 		if p.ID != id {
 			keep = append(keep, p)
 		}
 	}
-	return g.persist(keep)
+	err := g.persist(keep)
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	g.stopRealtimeForDevice(id, "device_revoked")
+	g.deletePushDevice(id)
+	return nil
 }
 func (g *gateway) authorize(r *http.Request) string {
 	h := r.Header.Get("Authorization")
@@ -373,13 +379,13 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 	case "POST /v1/push/register", "DELETE /v1/push/register":
 		g.handlePushRegister(w, r, id)
 	case "GET /v1/push/settings", "PUT /v1/push/settings", "POST /v1/push/settings":
-		g.handlePushSettings(w, r)
+		g.handlePushSettings(w, r, id)
 	case "POST /v1/push/test":
-		g.handlePushTest(w, r)
+		g.handlePushTest(w, r, id)
 	case "GET /v1/voice/settings", "PUT /v1/voice/settings", "POST /v1/voice/settings":
-		g.handleVoiceSettings(w, r)
+		g.handleVoiceSettings(w, r, id)
 	case "POST /v1/audio/dictate":
-		g.handleAudioDictate(w, r)
+		g.handleAudioDictate(w, r, id)
 	case "GET /v1/realtime/voices":
 		g.handleRealtimeVoices(w, r, id)
 	case "PUT /v1/realtime/voice", "POST /v1/realtime/voice":
@@ -399,13 +405,10 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(500)
 			return
 		}
-		if g.push != nil {
-			_ = g.push.devices.Delete(id)
-		}
 		w.WriteHeader(204)
 	default:
 		if r.URL.Path == "/v1/push/channels" || strings.HasPrefix(r.URL.Path, "/v1/push/channels/") {
-			g.handlePushChannels(w, r)
+			g.handlePushChannels(w, r, id)
 			return
 		}
 		http.NotFound(w, r)

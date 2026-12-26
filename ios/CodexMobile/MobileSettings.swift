@@ -177,13 +177,17 @@ struct MobileSettings: View {
       .navigationBarTitleDisplayMode(.inline)
     }
     .preferredColorScheme(theme.scheme)
-    .task(id: device.id) {
+    .task(id: "\(device.id)|\(snapshot?.full == true)") {
       refreshTransportState()
       localCacheBytes = await ModexSessionCache.shared.totalDiskUsageBytes()
       async let authTask: Void = notificationManager.refreshAuthorizationStatus()
-      async let pushSettingsTask: Void = notificationManager.fetchPushSettings(for: device)
-      async let channelsTask: Void = pushChannelsStore.refreshIfNeeded(for: device)
-      _ = await (authTask, pushSettingsTask, channelsTask)
+      if snapshot?.full == true {
+        async let pushSettingsTask: Void = notificationManager.fetchPushSettings(for: device)
+        async let channelsTask: Void = pushChannelsStore.refreshIfNeeded(for: device)
+        _ = await (authTask, pushSettingsTask, channelsTask)
+      } else {
+        await authTask
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
       Task { await notificationManager.refreshAuthorizationStatus() }

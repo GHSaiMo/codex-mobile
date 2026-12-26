@@ -1148,11 +1148,14 @@ func writePushStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, errInvalidPushChannel):
 		writePushJSONError(w, http.StatusBadRequest, err.Error())
 	default:
-		writePushJSONError(w, http.StatusInternalServerError, err.Error())
+		writePushJSONError(w, http.StatusInternalServerError, "failed to save push channels")
 	}
 }
 
-func (g *gateway) handlePushChannels(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) handlePushChannels(w http.ResponseWriter, r *http.Request, deviceID string) {
+	if _, ok := g.authorizeActiveGrant(w, r, deviceID, true); !ok {
+		return
+	}
 	pm := g.pushMgr()
 	wd := pm.dispatcher
 
@@ -1277,9 +1280,12 @@ func (g *gateway) handlePushChannels(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (g *gateway) handlePushTest(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) handlePushTest(w http.ResponseWriter, r *http.Request, deviceID string) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := g.authorizeActiveGrant(w, r, deviceID, true); !ok {
 		return
 	}
 	rc := http.NewResponseController(w)

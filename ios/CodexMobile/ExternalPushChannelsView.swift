@@ -790,7 +790,7 @@ final class ModexExternalPushChannelsStore {
       hasLoadedOnce = true
       loadedDeviceID = device.id
       lastError = nil
-    } catch LinkFailure.rejected {
+    } catch LinkFailure.rejected, LinkFailure.denied {
       isSupported = false
       channels = []
       hasLoadedOnce = true

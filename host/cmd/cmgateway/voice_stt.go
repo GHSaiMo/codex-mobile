@@ -394,6 +394,8 @@ func (m *voiceSTTManager) snapshotResponse() voiceSTTSettingsResponse {
 	}
 }
 
+var errVoiceSTTSave = errors.New("failed to save voice settings")
+
 func (m *voiceSTTManager) Update(patch voiceSTTSettingsPatch) (voiceSTTSettingsResponse, error) {
 	m.mu.Lock()
 	next := m.cfg
@@ -441,7 +443,7 @@ func (m *voiceSTTManager) Update(patch voiceSTTSettingsPatch) (voiceSTTSettingsR
 	if err := m.saveLocked(); err != nil {
 		m.cfg = prev
 		m.mu.Unlock()
-		return voiceSTTSettingsResponse{}, err
+		return voiceSTTSettingsResponse{}, fmt.Errorf("%w: %v", errVoiceSTTSave, err)
 	}
 	m.mu.Unlock()
 	return m.snapshotResponse(), nil
@@ -696,12 +698,18 @@ func (m *voiceSTTManager) testConnection(ctx context.Context) (ok bool, msg stri
 
 // --- HTTP Handlers: GET/PUT /v1/voice/settings & POST /v1/audio/dictate ---
 
-func (g *gateway) handleVoiceSettings(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) handleVoiceSettings(w http.ResponseWriter, r *http.Request, deviceID string) {
 	vm := g.voiceMgr()
 	switch r.Method {
 	case http.MethodGet:
+		if _, ok := g.authorizeActiveGrant(w, r, deviceID, false); !ok {
+			return
+		}
 		jsonOut(w, vm.snapshotResponse())
 	case http.MethodPut, http.MethodPost:
+		if _, ok := g.authorizeActiveGrant(w, r, deviceID, true); !ok {
+			return
+		}
 		rc := http.NewResponseController(w)
 		_ = rc.SetWriteDeadline(time.Now().Add(25 * time.Second))
 		var patch voiceSTTSettingsPatch
@@ -711,6 +719,10 @@ func (g *gateway) handleVoiceSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		resp, err := vm.Update(patch)
 		if err != nil {
+			if errors.Is(err, errVoiceSTTSave) {
+				writePushJSONError(w, http.StatusInternalServerError, "failed to save voice settings")
+				return
+			}
 			writePushJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -726,9 +738,12 @@ func (g *gateway) handleVoiceSettings(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (g *gateway) handleAudioDictate(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) handleAudioDictate(w http.ResponseWriter, r *http.Request, deviceID string) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := g.authorizeActiveGrant(w, r, deviceID, false); !ok {
 		return
 	}
 	rc := http.NewResponseController(w)

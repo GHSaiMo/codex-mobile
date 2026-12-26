@@ -463,7 +463,7 @@ func (g *gateway) switchAccountWithRPC(c *rpc, device string, grant access, a ac
 	if err != nil {
 		return r, err
 	}
-	if active {
+	if active || g.hasActiveRealtime() {
 		return r, errChanged
 	}
 	if err := g.checkOwner(c, device, grant); err != nil {

@@ -77,6 +77,84 @@ func (g *gateway) realtimeMgr() *realtimeManager {
 	return g.realtime
 }
 
+func (g *gateway) hasActiveRealtime() bool {
+	g.realtimeMu.Lock()
+	rm := g.realtime
+	g.realtimeMu.Unlock()
+	if rm == nil {
+		return false
+	}
+	rm.mu.Lock()
+	active := rm.active != nil
+	rm.mu.Unlock()
+	return active
+}
+
+func (g *gateway) stopRealtimeForThread(threadID, reason string) {
+	if threadID == "" {
+		return
+	}
+	g.realtimeMu.Lock()
+	rm := g.realtime
+	g.realtimeMu.Unlock()
+	if rm == nil {
+		return
+	}
+	rm.mu.Lock()
+	var target *realtimeSession
+	if rm.active != nil && rm.active.threadID == threadID {
+		target = rm.active
+	}
+	rm.mu.Unlock()
+	if target != nil {
+		target.close(reason, true)
+	}
+}
+
+func (g *gateway) stopRealtimeForDevice(deviceID, reason string) {
+	if deviceID == "" {
+		return
+	}
+	g.realtimeMu.Lock()
+	rm := g.realtime
+	g.realtimeMu.Unlock()
+	if rm == nil {
+		return
+	}
+	rm.mu.Lock()
+	var target *realtimeSession
+	if rm.active != nil && rm.active.deviceID == deviceID {
+		target = rm.active
+	}
+	rm.mu.Unlock()
+	if target != nil {
+		target.close(reason, true)
+	}
+}
+
+func (g *gateway) stopRealtimeIfGrantRevoked(deviceID string, updated access) {
+	if deviceID == "" {
+		return
+	}
+	g.realtimeMu.Lock()
+	rm := g.realtime
+	g.realtimeMu.Unlock()
+	if rm == nil {
+		return
+	}
+	rm.mu.Lock()
+	var target *realtimeSession
+	if rm.active != nil && rm.active.deviceID == deviceID {
+		if updated.Scope == "" || updated.Account != rm.active.grant.Account || !updated.permits(rm.active.threadID) || updated != rm.active.grant {
+			target = rm.active
+		}
+	}
+	rm.mu.Unlock()
+	if target != nil {
+		target.close("grant_changed", true)
+	}
+}
+
 func (m *realtimeManager) unattachTTL() time.Duration {
 	if m != nil && m.unattachedTimeout > 0 {
 		return m.unattachedTimeout
@@ -155,11 +233,20 @@ func (s *realtimeSession) close(reason string, sendStop bool) {
 			cancel()
 		}
 
-		// Best-effort final closed event before signalling done.
+		// Best-effort final closed event before signalling done; evict one stale frame if saturated.
 		if reason != "" {
+			closedEvt := wire{"kind": "closed", "reason": reason}
 			select {
-			case s.events <- wire{"kind": "closed", "reason": reason}:
+			case s.events <- closedEvt:
 			default:
+				select {
+				case <-s.events:
+				default:
+				}
+				select {
+				case s.events <- closedEvt:
+				default:
+				}
 			}
 		}
 		close(s.done)

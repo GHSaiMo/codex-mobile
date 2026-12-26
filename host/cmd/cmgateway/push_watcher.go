@@ -26,6 +26,34 @@ const (
 type watchedThreadState struct {
 	State string // "running" | "approval" | "question" | "idle" | "error"
 	Title string
+	Epoch uint64
+}
+
+func isWatchedActiveState(state string) bool {
+	return state == "running" || state == "approval" || state == "question"
+}
+
+func canonicalPushDedupKey(eventType, threadID string, epoch uint64) string {
+	if epoch == 0 {
+		epoch = 1
+	}
+	return fmt.Sprintf("%s:%s:ep%d", eventType, threadID, epoch)
+}
+
+func (g *gateway) deletePushDevice(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	g.pushMu.Lock()
+	pm := g.push
+	g.pushMu.Unlock()
+	if pm != nil {
+		_ = pm.devices.Delete(deviceID)
+		return
+	}
+	if _, err := os.Stat(filepath.Join(stateDir(g.dir), "push_devices.json")); err == nil {
+		_ = newPushDeviceStore(g.dir).Delete(deviceID)
+	}
 }
 
 type deferredPushApproval struct {
@@ -547,11 +575,11 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 			if strings.TrimSpace(title) == "" {
 				title = strings.SplitN(strings.TrimSpace(t.Preview), "\n", 2)[0]
 			}
-			pm.threads[t.ID] = watchedThreadState{State: st, Title: cleanPushThreadTitle(title)}
+			pm.threads[t.ID] = watchedThreadState{State: st, Title: cleanPushThreadTitle(title), Epoch: 1}
 			if st == "approval" || st == "question" || st == "error" {
-				pm.dedup.Mark(fmt.Sprintf("%s:%s:%d", st, t.ID, t.UpdatedAt))
+				pm.dedup.Mark(canonicalPushDedupKey(st, t.ID, 1))
 			}
-			if st == "running" || st == "approval" || st == "question" {
+			if isWatchedActiveState(st) {
 				anyActive = true
 			}
 		}
@@ -579,16 +607,24 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 		if cleanTitle == pushUntitledThreadMsg && prev.Title != "" {
 			cleanTitle = prev.Title
 		}
-		pm.threads[t.ID] = watchedThreadState{State: nextState, Title: cleanTitle}
-
-		if nextState == "running" || nextState == "approval" || nextState == "question" {
-			anyActive = true
-		}
 
 		prevState := prev.State
 		if !existed {
 			prevState = "idle"
 		}
+		epoch := prev.Epoch
+		if epoch == 0 {
+			epoch = 1
+		}
+		if prevState != nextState && nextState == "running" {
+			epoch++
+		}
+		pm.threads[t.ID] = watchedThreadState{State: nextState, Title: cleanTitle, Epoch: epoch}
+
+		if isWatchedActiveState(nextState) {
+			anyActive = true
+		}
+
 		if prevState == nextState {
 			continue
 		}
@@ -603,22 +639,22 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 
 		switch nextState {
 		case "approval":
-			dk := fmt.Sprintf("approval:%s:%d", t.ID, t.UpdatedAt)
+			dk := canonicalPushDedupKey("approval", t.ID, epoch)
 			toDispatch = append(toDispatch, transition{
 				eventType: "approval",
 				dedupKey:  dk,
 				payload:   pm.buildEventPayload("approval", t.ID, cleanTitle, "", ""),
 			})
 		case "question":
-			dk := fmt.Sprintf("question:%s:%d", t.ID, t.UpdatedAt)
+			dk := canonicalPushDedupKey("question", t.ID, epoch)
 			toDispatch = append(toDispatch, transition{
 				eventType: "question",
 				dedupKey:  dk,
 				payload:   pm.buildEventPayload("question", t.ID, cleanTitle, "", ""),
 			})
 		case "idle":
-			if prevState == "running" || prevState == "approval" || prevState == "question" {
-				dk := fmt.Sprintf("completed:%s:%d", t.ID, t.UpdatedAt)
+			if isWatchedActiveState(prevState) {
+				dk := canonicalPushDedupKey("completed", t.ID, epoch)
 				toDispatch = append(toDispatch, transition{
 					eventType: "completed",
 					dedupKey:  dk,
@@ -626,8 +662,8 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 				})
 			}
 		case "error":
-			if prevState == "running" || prevState == "approval" || prevState == "question" {
-				dk := fmt.Sprintf("error:%s:%d", t.ID, t.UpdatedAt)
+			if isWatchedActiveState(prevState) {
+				dk := canonicalPushDedupKey("error", t.ID, epoch)
 				toDispatch = append(toDispatch, transition{
 					eventType: "error",
 					dedupKey:  dk,
@@ -687,41 +723,45 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 	}
 	_ = json.Unmarshal(rawParams, &p)
 
-	pm.stateMu.Lock()
-	seeded := pm.seeded
-	prev := pm.threads[p.ThreadID]
-	pm.stateMu.Unlock()
-	if !seeded {
-		return true
-	}
-
 	switch method {
 	case "thread/status/changed":
 		if p.ThreadID != "" && p.Status.Type != "" {
 			nextState := classifyWatchedState(p.Status.Type, p.Status.ActiveFlags)
 			pm.stateMu.Lock()
-			prev = pm.threads[p.ThreadID]
-			pm.threads[p.ThreadID] = watchedThreadState{State: nextState, Title: prev.Title}
+			if !pm.seeded {
+				pm.stateMu.Unlock()
+				return true
+			}
+			prev := pm.threads[p.ThreadID]
+			epoch := prev.Epoch
+			if epoch == 0 {
+				epoch = 1
+			}
+			if prev.State != nextState && nextState == "running" {
+				epoch++
+			}
+			pm.threads[p.ThreadID] = watchedThreadState{State: nextState, Title: prev.Title, Epoch: epoch}
 			pm.stateMu.Unlock()
+
 			if prev.State == "approval" && nextState != "approval" {
 				pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
 			}
 			if prev.State != nextState {
 				switch nextState {
 				case "approval":
-					dk := fmt.Sprintf("approval:%s:%d", p.ThreadID, pm.now().Unix()/10)
+					dk := canonicalPushDedupKey("approval", p.ThreadID, epoch)
 					pm.dispatchEvent(ctx, "approval", dk, pm.buildEventPayload("approval", p.ThreadID, prev.Title, "", ""))
 				case "question":
-					dk := fmt.Sprintf("question:%s:%d", p.ThreadID, pm.now().Unix()/10)
+					dk := canonicalPushDedupKey("question", p.ThreadID, epoch)
 					pm.dispatchEvent(ctx, "question", dk, pm.buildEventPayload("question", p.ThreadID, prev.Title, "", ""))
 				case "idle":
-					if prev.State == "running" || prev.State == "approval" || prev.State == "question" {
-						dk := fmt.Sprintf("completed:%s:%d", p.ThreadID, pm.now().Unix()/10)
+					if isWatchedActiveState(prev.State) {
+						dk := canonicalPushDedupKey("completed", p.ThreadID, epoch)
 						pm.dispatchEvent(ctx, "completed", dk, pm.buildEventPayload("completed", p.ThreadID, prev.Title, "", ""))
 					}
 				case "error":
-					if prev.State == "running" || prev.State == "approval" || prev.State == "question" {
-						dk := fmt.Sprintf("error:%s:%d", p.ThreadID, pm.now().Unix()/10)
+					if isWatchedActiveState(prev.State) {
+						dk := canonicalPushDedupKey("error", p.ThreadID, epoch)
 						pm.dispatchEvent(ctx, "error", dk, pm.buildEventPayload("error", p.ThreadID, prev.Title, "", ""))
 					}
 				}
@@ -734,17 +774,27 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 			return false
 		}
 		pm.stateMu.Lock()
-		pm.threads[p.ThreadID] = watchedThreadState{State: "approval", Title: prev.Title}
+		if !pm.seeded {
+			pm.stateMu.Unlock()
+			return true
+		}
+		prev := pm.threads[p.ThreadID]
+		if prev.State == "approval" {
+			pm.stateMu.Unlock()
+			return false
+		}
+		epoch := prev.Epoch
+		if epoch == 0 {
+			epoch = 1
+		}
+		pm.threads[p.ThreadID] = watchedThreadState{State: "approval", Title: prev.Title, Epoch: epoch}
 		pm.stateMu.Unlock()
+
 		detail := p.Command
 		if detail == "" {
 			detail = p.Reason
 		}
-		reqPart := strings.TrimSpace(string(id))
-		if reqPart == "" {
-			reqPart = p.TurnID
-		}
-		dk := fmt.Sprintf("approval:%s:%s", p.ThreadID, reqPart)
+		dk := canonicalPushDedupKey("approval", p.ThreadID, epoch)
 		pm.dispatchEvent(ctx, "approval", dk, pm.buildEventPayload("approval", p.ThreadID, prev.Title, detail, ""))
 		return false
 
@@ -753,22 +803,44 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 			return false
 		}
 		pm.stateMu.Lock()
-		pm.threads[p.ThreadID] = watchedThreadState{State: "question", Title: prev.Title}
+		if !pm.seeded {
+			pm.stateMu.Unlock()
+			return true
+		}
+		prev := pm.threads[p.ThreadID]
+		if prev.State == "question" {
+			pm.stateMu.Unlock()
+			return false
+		}
+		epoch := prev.Epoch
+		if epoch == 0 {
+			epoch = 1
+		}
+		pm.threads[p.ThreadID] = watchedThreadState{State: "question", Title: prev.Title, Epoch: epoch}
 		pm.stateMu.Unlock()
+
 		detail := ""
 		if len(p.Questions) > 0 {
 			detail = p.Questions[0].Question
 		}
-		reqPart := strings.TrimSpace(string(id))
-		if reqPart == "" {
-			reqPart = p.TurnID
-		}
-		dk := fmt.Sprintf("question:%s:%s", p.ThreadID, reqPart)
+		dk := canonicalPushDedupKey("question", p.ThreadID, epoch)
 		pm.dispatchEvent(ctx, "question", dk, pm.buildEventPayload("question", p.ThreadID, prev.Title, detail, ""))
 		return false
 
 	case resolved:
 		if p.ThreadID != "" {
+			pm.stateMu.Lock()
+			if pm.seeded {
+				prev := pm.threads[p.ThreadID]
+				if prev.State == "approval" || prev.State == "question" {
+					epoch := prev.Epoch
+					if epoch == 0 {
+						epoch = 1
+					}
+					pm.threads[p.ThreadID] = watchedThreadState{State: "running", Title: prev.Title, Epoch: epoch + 1}
+				}
+			}
+			pm.stateMu.Unlock()
 			pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
 			return true
 		}
@@ -778,35 +850,70 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 		if p.ThreadID == "" {
 			return false
 		}
-		turnKey := p.Turn.ID
-		if turnKey == "" {
-			turnKey = p.TurnID
+		pm.stateMu.Lock()
+		if !pm.seeded {
+			pm.stateMu.Unlock()
+			return true
 		}
-		if prev.State == "approval" {
-			pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
+		prev := pm.threads[p.ThreadID]
+		epoch := prev.Epoch
+		if epoch == 0 {
+			epoch = 1
 		}
+		wasApproval := prev.State == "approval"
+		wasActive := isWatchedActiveState(prev.State)
 		switch p.Turn.Status {
 		case "completed":
-			pm.stateMu.Lock()
-			pm.threads[p.ThreadID] = watchedThreadState{State: "idle", Title: prev.Title}
+			pm.threads[p.ThreadID] = watchedThreadState{State: "idle", Title: prev.Title, Epoch: epoch}
 			pm.stateMu.Unlock()
-			dk := fmt.Sprintf("completed:%s:%s", p.ThreadID, turnKey)
-			pm.dispatchEvent(ctx, "completed", dk, pm.buildEventPayload("completed", p.ThreadID, prev.Title, "", ""))
+			if wasApproval {
+				pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
+			}
+			if wasActive {
+				dk := canonicalPushDedupKey("completed", p.ThreadID, epoch)
+				pm.dispatchEvent(ctx, "completed", dk, pm.buildEventPayload("completed", p.ThreadID, prev.Title, "", ""))
+			}
 		case "failed":
-			pm.stateMu.Lock()
-			pm.threads[p.ThreadID] = watchedThreadState{State: "error", Title: prev.Title}
+			pm.threads[p.ThreadID] = watchedThreadState{State: "error", Title: prev.Title, Epoch: epoch}
 			pm.stateMu.Unlock()
-			dk := fmt.Sprintf("error:%s:%s", p.ThreadID, turnKey)
-			pm.dispatchEvent(ctx, "error", dk, pm.buildEventPayload("error", p.ThreadID, prev.Title, p.Message, ""))
+			if wasApproval {
+				pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
+			}
+			if wasActive {
+				dk := canonicalPushDedupKey("error", p.ThreadID, epoch)
+				pm.dispatchEvent(ctx, "error", dk, pm.buildEventPayload("error", p.ThreadID, prev.Title, p.Message, ""))
+			}
+		default:
+			pm.stateMu.Unlock()
+			if wasApproval {
+				pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
+			}
 		}
 		return true
 
 	case "error":
 		if p.ThreadID != "" && !p.WillRetry {
 			pm.stateMu.Lock()
-			pm.threads[p.ThreadID] = watchedThreadState{State: "error", Title: prev.Title}
+			if !pm.seeded {
+				pm.stateMu.Unlock()
+				return true
+			}
+			prev := pm.threads[p.ThreadID]
+			if prev.State == "error" {
+				pm.stateMu.Unlock()
+				return true
+			}
+			wasApproval := prev.State == "approval"
+			epoch := prev.Epoch
+			if epoch == 0 {
+				epoch = 1
+			}
+			pm.threads[p.ThreadID] = watchedThreadState{State: "error", Title: prev.Title, Epoch: epoch}
 			pm.stateMu.Unlock()
-			dk := fmt.Sprintf("error:%s:%s", p.ThreadID, p.TurnID)
+			if wasApproval {
+				pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
+			}
+			dk := canonicalPushDedupKey("error", p.ThreadID, epoch)
 			pm.dispatchEvent(ctx, "error", dk, pm.buildEventPayload("error", p.ThreadID, prev.Title, p.Message, ""))
 			return true
 		}
@@ -836,8 +943,19 @@ type muxedWSConn struct {
 	pendMu   sync.Mutex
 	pending  map[string]chan wsRPCReply
 	notices  chan wsRPCNotice
+	closing  chan struct{}
 	done     chan struct{}
 	closeOne sync.Once
+}
+
+func isCriticalLifecycleNotice(method string) bool {
+	switch method {
+	case "account/updated", "thread/archived", "thread/deleted",
+		"thread/realtime/closed", "thread/realtime/error":
+		return true
+	default:
+		return false
+	}
 }
 
 func newMuxedWSConn(c *rpc, noticeBuf int) *muxedWSConn {
@@ -851,10 +969,52 @@ func newMuxedWSConn(c *rpc, noticeBuf int) *muxedWSConn {
 		nextID:  c.n,
 		pending: make(map[string]chan wsRPCReply),
 		notices: make(chan wsRPCNotice, noticeBuf),
+		closing: make(chan struct{}),
 		done:    make(chan struct{}),
 	}
 	go m.readLoop()
 	return m
+}
+
+func (m *muxedWSConn) enqueueNotice(notice wsRPCNotice) bool {
+	if !isCriticalLifecycleNotice(notice.method) {
+		select {
+		case m.notices <- notice:
+		case <-m.closing:
+			return false
+		default:
+			// Never stall the reader loop if non-critical audio/delta frames saturate the buffer.
+		}
+		return true
+	}
+	for {
+		select {
+		case m.notices <- notice:
+			return true
+		case <-m.closing:
+			return false
+		default:
+			select {
+			case dropped := <-m.notices:
+				if isCriticalLifecycleNotice(dropped.method) {
+					select {
+					case m.notices <- dropped:
+					case <-m.closing:
+						return false
+					}
+					select {
+					case m.notices <- notice:
+						return true
+					case <-m.closing:
+						return false
+					}
+				}
+			case <-m.closing:
+				return false
+			default:
+			}
+		}
+	}
 }
 
 func (m *muxedWSConn) readLoop() {
@@ -876,12 +1036,8 @@ func (m *muxedWSConn) readLoop() {
 		}
 		if env.Method != "" {
 			notice := wsRPCNotice{id: env.ID, method: env.Method, params: env.Params}
-			select {
-			case m.notices <- notice:
-			case <-m.done:
+			if !m.enqueueNotice(notice) {
 				return
-			default:
-				// Never stall the reader loop if notices consumer lags momentarily.
 			}
 			continue
 		}
@@ -984,6 +1140,7 @@ func (m *muxedWSConn) call(ctx context.Context, method string, params, out any) 
 
 func (m *muxedWSConn) Close() {
 	m.closeOne.Do(func() {
+		close(m.closing)
 		_ = m.ws.Close()
 	})
 }

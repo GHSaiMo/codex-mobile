@@ -561,6 +561,7 @@ func (g *gateway) organizeChatWithRPC(c *rpc, device string, grant access, a act
 	}
 	defer g.invalidate()
 	if a.Kind == "archive" || a.Kind == "delete" {
+		g.stopRealtimeForThread(a.Thread, "thread_"+a.Kind)
 		g.forgetThread(a.Thread)
 	}
 	r.Thread = a.Thread

@@ -1305,3 +1305,508 @@ func TestRealtimeVoicesStartEventsAudioTextStopAndCleanup(t *testing.T) {
 		t.Fatalf("account/updated did not tear down realtime session (active=%v stops=%d)", stillActive != nil, mock.stopCount.Load())
 	}
 }
+
+// =========================================================================
+// 7. Regression Tests: AuthZ Enforcement, Realtime Cleanup, Push Dedup
+// =========================================================================
+
+func TestPushAndVoiceAuthZEnforcementAndErrorSanitization(t *testing.T) {
+	doReqWithGrant := func(g *gateway, method, path, tok, grantVer, contentType string, body []byte) *httptest.ResponseRecorder {
+		var rdr io.Reader
+		if body != nil {
+			rdr = bytes.NewReader(body)
+		}
+		req := httptest.NewRequest(method, "https://127.0.0.1:47357"+path, rdr)
+		req.RemoteAddr = "127.0.0.1:51234"
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if grantVer != "" {
+			req.Header.Set("X-Modex-Grant", grantVer)
+		}
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		rec := httptest.NewRecorder()
+		g.mobile(rec, req)
+		return rec
+	}
+
+	g, fullTok, fullDevID, _ := newTestPairedGateway(t, "*")
+	// Pair additional devices: overview-only (Scope == ""), single-thread (Scope == "t1"), and account-paused.
+	pairExtra := func(name, scope string) (string, string) {
+		g.issue()
+		tok, id, err := g.pair(g.offer.Code, name)
+		if err != nil {
+			t.Fatalf("pair %s: %v", name, err)
+		}
+		if scope != "" {
+			if err := g.grantAccess(id, access{Scope: scope}); err != nil {
+				t.Fatalf("grant %s: %v", name, err)
+			}
+		}
+		return tok, id
+	}
+	overviewTok, _ := pairExtra("Overview Phone", "")
+	singleTok, _ := pairExtra("Single Thread Phone", "t1")
+	pausedTok, pausedID := pairExtra("Paused Account Phone", "*")
+	g.mu.Lock()
+	for i := range g.peers {
+		if g.peers[i].ID == pausedID {
+			g.peers[i].Access.Account = "other-account-hash"
+		}
+	}
+	g.mu.Unlock()
+
+	// Seed STT with a keyless local URL via the full-scope device so /v1/audio/dictate is ready.
+	rec := doLANMobileReq(g, http.MethodPut, "/v1/voice/settings", fullTok, "application/json",
+		[]byte(`{"baseUrl":"http://127.0.0.1:8000/v1","model":"whisper-1"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("full-scope PUT /v1/voice/settings expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Host-wide endpoints MUST return 403 for overview-only, single-thread, and account-paused devices.
+	hostWideCases := []struct {
+		method string
+		path   string
+		body   []byte
+	}{
+		{http.MethodGet, "/v1/push/settings", nil},
+		{http.MethodPut, "/v1/push/settings", []byte(`{"enabled":false}`)},
+		{http.MethodGet, "/v1/push/channels", nil},
+		{http.MethodPost, "/v1/push/channels", []byte(`{"type":"webhook","name":"Evil","url":"https://example.com/hook"}`)},
+		{http.MethodPut, "/v1/push/channels/ch_1", []byte(`{"enabled":false}`)},
+		{http.MethodDelete, "/v1/push/channels/ch_1", nil},
+		{http.MethodPost, "/v1/push/channels/test", []byte(`{"type":"webhook","name":"Evil","url":"https://example.com/hook"}`)},
+		{http.MethodPost, "/v1/push/test", []byte(`{}`)},
+		{http.MethodPut, "/v1/voice/settings", []byte(`{"baseUrl":"http://127.0.0.1:9999/v1","testConnection":true}`)},
+	}
+	for _, dev := range []struct {
+		name string
+		tok  string
+	}{
+		{"overview-only", overviewTok},
+		{"single-thread", singleTok},
+		{"account-paused", pausedTok},
+	} {
+		for _, tc := range hostWideCases {
+			r := doLANMobileReq(g, tc.method, tc.path, dev.tok, "application/json", tc.body)
+			if r.Code != http.StatusForbidden {
+				t.Fatalf("%s %s %s: expected 403, got %d (%s)", dev.name, tc.method, tc.path, r.Code, r.Body.String())
+			}
+		}
+	}
+
+	// GET /v1/voice/settings and POST /v1/audio/dictate require non-empty scope matching active account:
+	// overview-only & account-paused -> 403; single-thread & full-scope -> 200.
+	for _, dev := range []struct {
+		name string
+		tok  string
+		want int
+	}{
+		{"overview-only", overviewTok, http.StatusForbidden},
+		{"account-paused", pausedTok, http.StatusForbidden},
+		{"single-thread", singleTok, http.StatusOK},
+		{"full-scope", fullTok, http.StatusOK},
+	} {
+		rGet := doLANMobileReq(g, http.MethodGet, "/v1/voice/settings", dev.tok, "", nil)
+		if rGet.Code != dev.want {
+			t.Fatalf("%s GET /v1/voice/settings: expected %d, got %d", dev.name, dev.want, rGet.Code)
+		}
+		// Silent 16kHz PCM payload returns 200 without contacting upstream once authorized.
+		silent := make([]byte, 3200)
+		rDict := doLANMobileReq(g, http.MethodPost, "/v1/audio/dictate", dev.tok, "audio/pcm;rate=16000", silent)
+		if rDict.Code != dev.want {
+			t.Fatalf("%s POST /v1/audio/dictate: expected %d, got %d (%s)", dev.name, dev.want, rDict.Code, rDict.Body.String())
+		}
+	}
+
+	// Stale X-Modex-Grant -> 409 across push & voice endpoints.
+	if r := doReqWithGrant(g, http.MethodGet, "/v1/push/settings", fullTok, "stale-version", "", nil); r.Code != http.StatusConflict {
+		t.Fatalf("stale X-Modex-Grant on /v1/push/settings: expected 409, got %d", r.Code)
+	}
+	if r := doReqWithGrant(g, http.MethodGet, "/v1/voice/settings", fullTok, "stale-version", "", nil); r.Code != http.StatusConflict {
+		t.Fatalf("stale X-Modex-Grant on /v1/voice/settings: expected 409, got %d", r.Code)
+	}
+
+	// Desktop unavailable -> 503.
+	g.mu.Lock()
+	savedCached := g.cached
+	g.cached = Overview{Connected: false, desktop: false, account: ""}
+	g.updated = time.Now()
+	g.mu.Unlock()
+	if r := doLANMobileReq(g, http.MethodGet, "/v1/push/settings", fullTok, "", nil); r.Code != http.StatusServiceUnavailable {
+		t.Fatalf("desktop unavailable /v1/push/settings: expected 503, got %d", r.Code)
+	}
+	g.mu.Lock()
+	g.cached = savedCached
+	g.updated = time.Now()
+	g.mu.Unlock()
+
+	// Voice settings save error must return 500 with sanitized message (no host filesystem path).
+	vm := g.voiceMgr()
+	vm.mu.Lock()
+	vm.filePath = filepath.Join(g.dir, "nonexistent-parent-dir", "voice_stt.json")
+	vm.mu.Unlock()
+	rSaveErr := doLANMobileReq(g, http.MethodPut, "/v1/voice/settings", fullTok, "application/json",
+		[]byte(`{"model":"whisper-2"}`))
+	if rSaveErr.Code != http.StatusInternalServerError {
+		t.Fatalf("voice save error expected 500, got %d: %s", rSaveErr.Code, rSaveErr.Body.String())
+	}
+	if strings.Contains(rSaveErr.Body.String(), g.dir) || !strings.Contains(rSaveErr.Body.String(), "failed to save voice settings") {
+		t.Fatalf("voice save error leaked path or wrong message: %s", rSaveErr.Body.String())
+	}
+	_ = fullDevID
+}
+
+func TestRealtimeCleanupSaturationSwitchArchiveRevokeAndDowngrade(t *testing.T) {
+	// 1. muxedWSConn critical lifecycle notice delivery under queue saturation.
+	t.Run("muxedWSConn preserves critical notices when saturated", func(t *testing.T) {
+		m := &muxedWSConn{
+			notices: make(chan wsRPCNotice, 4),
+			closing: make(chan struct{}),
+			done:    make(chan struct{}),
+		}
+		for i := 0; i < 4; i++ {
+			m.enqueueNotice(wsRPCNotice{method: "thread/realtime/outputAudio/delta"})
+		}
+		if !m.enqueueNotice(wsRPCNotice{method: "account/updated"}) {
+			t.Fatal("expected critical notice account/updated to enqueue")
+		}
+		if !m.enqueueNotice(wsRPCNotice{method: "thread/archived"}) {
+			t.Fatal("expected critical notice thread/archived to enqueue")
+		}
+		var got []string
+		for len(m.notices) > 0 {
+			got = append(got, (<-m.notices).method)
+		}
+		hasAcct, hasArch := false, false
+		for _, method := range got {
+			if method == "account/updated" {
+				hasAcct = true
+			}
+			if method == "thread/archived" {
+				hasArch = true
+			}
+		}
+		if !hasAcct || !hasArch {
+			t.Fatalf("critical lifecycle notices were dropped under saturation: got %v", got)
+		}
+	})
+
+	startSession := func(t *testing.T, g *gateway, tok string, mock *mockRealtimeServer, thread string) {
+		t.Helper()
+		rm := g.realtimeMgr()
+		rm.unattachedTimeout = 10 * time.Second
+		rm.idleTimeout = 10 * time.Second
+		rm.dialRPC = mock.dialRPC
+		rec := doLANMobileReq(g, http.MethodPost, "/v1/realtime/start", tok, "application/json",
+			[]byte(`{"thread":"`+thread+`"}`))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("start realtime status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if !g.hasActiveRealtime() {
+			t.Fatal("expected hasActiveRealtime() == true")
+		}
+	}
+
+	// 2. switchAccountWithRPC blocks with errChanged (409) while realtime session is active even on idle threads.
+	t.Run("switchAccount blocked while realtime active", func(t *testing.T) {
+		g, tok, devID, _ := newTestPairedGateway(t, "*")
+		if err := g.grantAccess(devID, access{Scope: "*", AccountSwitch: true}); err != nil {
+			t.Fatalf("grantAccess: %v", err)
+		}
+		mock := newMockRealtimeServer(t)
+		startSession(t, g, tok, mock, "t1")
+		defer g.stopRealtimeForDevice(devID, "test_cleanup")
+
+		handle := g.cockpit.registerSwitchHandle(g.access(devID).Account, switchTarget{engine: "native", sessionID: "s1", accountID: "a2"})
+		c, err := mock.dialRPC(g.access(devID), "")
+		if err != nil {
+			t.Fatalf("dial mock rpc: %v", err)
+		}
+		defer c.ws.Close()
+		_, err = g.switchAccountWithRPC(c, devID, g.access(devID), action{Kind: "switchAccount", Entry: handle})
+		if err != errChanged {
+			t.Fatalf("expected errChanged (409) while realtime active, got %v", err)
+		}
+	})
+
+	// 3. organizeChatWithRPC archive/delete stops active realtime session for that thread.
+	t.Run("archive and delete stop realtime for thread", func(t *testing.T) {
+		for _, kind := range []string{"archive", "delete"} {
+			g, tok, devID, _ := newTestPairedGateway(t, "*")
+			mock := newMockRealtimeServer(t)
+			startSession(t, g, tok, mock, "t1")
+
+			// Use a mock RPC server that also responds to account/read and thread/archive|delete.
+			c, err := mock.dialRPC(g.access(devID), "")
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer c.ws.Close()
+			stopsBefore := mock.stopCount.Load()
+			// Directly test organizeChatWithRPC checkOwner path via matching account in mock?
+			// Simpler: dial a tiny RPC responder returning matching account for checkOwner.
+			c.ws.Close()
+			acctMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				up := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+				ws, err := up.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer ws.Close()
+				for {
+					var req struct {
+						ID     json.RawMessage `json:"id"`
+						Method string          `json:"method"`
+					}
+					if ws.ReadJSON(&req) != nil {
+						return
+					}
+					switch req.Method {
+					case "account/read":
+						_ = ws.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{
+							"account": map[string]any{"type": "chatgpt", "email": "u@example.com"},
+						}})
+					case "thread/list":
+						_ = ws.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{
+							"data": []map[string]any{{"id": "t1", "status": map[string]any{"type": "idle"}}},
+						}})
+					default:
+						_ = ws.WriteJSON(map[string]any{"id": req.ID, "result": map[string]any{}})
+					}
+				}
+			}))
+			defer acctMock.Close()
+			acctKey := desktopAccount{Type: "chatgpt", Email: "u@example.com"}.key()
+			g.mu.Lock()
+			g.cached.account = acctKey
+			for i := range g.peers {
+				if g.peers[i].ID == devID {
+					g.peers[i].Access.Account = acctKey
+				}
+			}
+			g.mu.Unlock()
+			ws2, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(acctMock.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("dial acctMock: %v", err)
+			}
+			defer ws2.Close()
+			_, err = g.organizeChatWithRPC(&rpc{ws: ws2, pid: 1}, devID, g.access(devID), action{Kind: kind, Thread: "t1"})
+			if err != nil {
+				t.Fatalf("organizeChatWithRPC(%s): %v", kind, err)
+			}
+			if g.hasActiveRealtime() {
+				t.Fatalf("expected realtime session stopped after %s", kind)
+			}
+			if mock.stopCount.Load() <= stopsBefore {
+				t.Fatalf("expected thread/realtime/stop RPC after %s", kind)
+			}
+		}
+	})
+
+	// 4. revoke(id) stops active realtime session AND cleans up push_devices.json.
+	t.Run("revoke stops realtime and deletes push device", func(t *testing.T) {
+		g, tok, devID, _ := newTestPairedGateway(t, "*")
+		mock := newMockRealtimeServer(t)
+		regRec := doLANMobileReq(g, http.MethodPost, "/v1/push/register", tok, "application/json",
+			[]byte(`{"platform":"ios","provider":"local","notifications_enabled":true}`))
+		if regRec.Code != http.StatusOK {
+			t.Fatalf("push register status=%d", regRec.Code)
+		}
+		if _, ok := g.pushMgr().devices.Get(devID); !ok {
+			t.Fatal("expected registered push device before revoke")
+		}
+		startSession(t, g, tok, mock, "t1")
+		stopsBefore := mock.stopCount.Load()
+
+		if err := g.revoke(devID); err != nil {
+			t.Fatalf("revoke: %v", err)
+		}
+		if g.hasActiveRealtime() {
+			t.Fatal("expected realtime session stopped on revoke")
+		}
+		if mock.stopCount.Load() <= stopsBefore {
+			t.Fatal("expected thread/realtime/stop RPC on revoke")
+		}
+		if _, ok := g.pushMgr().devices.Get(devID); ok {
+			t.Fatal("expected push device deleted on revoke")
+		}
+	})
+
+	// 5. grantAccess downgrade stops active realtime session.
+	t.Run("grantAccess downgrade stops realtime", func(t *testing.T) {
+		g, tok, devID, _ := newTestPairedGateway(t, "*")
+		mock := newMockRealtimeServer(t)
+		startSession(t, g, tok, mock, "t1")
+		stopsBefore := mock.stopCount.Load()
+
+		if err := g.grantAccess(devID, access{Scope: ""}); err != nil {
+			t.Fatalf("grantAccess downgrade: %v", err)
+		}
+		if g.hasActiveRealtime() {
+			t.Fatal("expected realtime session stopped on grant downgrade")
+		}
+		if mock.stopCount.Load() <= stopsBefore {
+			t.Fatal("expected thread/realtime/stop RPC on grant downgrade")
+		}
+	})
+}
+
+func TestPushWatcherNoDuplicatesAcrossArrivalOrders(t *testing.T) {
+	newSeededPM := func(t *testing.T) (*pushManager, func() []pushPayload) {
+		t.Helper()
+		g, _, _, _ := newTestPairedGateway(t, "*")
+		pm := g.pushMgr()
+		var (
+			mu         sync.Mutex
+			dispatched []pushPayload
+		)
+		pm.onDispatch = func(p pushPayload) {
+			mu.Lock()
+			dispatched = append(dispatched, p)
+			mu.Unlock()
+		}
+		take := func() []pushPayload {
+			mu.Lock()
+			defer mu.Unlock()
+			out := append([]pushPayload(nil), dispatched...)
+			dispatched = nil
+			return out
+		}
+		var running threadSummary
+		running.ID = "t1"
+		running.Name = "Demo"
+		running.UpdatedAt = 100
+		running.Status.Type = "active"
+		pm.reconcileThreads(context.Background(), "acct-A", []threadSummary{running})
+		_ = take()
+		return pm, take
+	}
+
+	ctx := context.Background()
+
+	// Order A: thread/status/changed(idle) -> turn/completed(completed) -> reconcileThreads(idle) => exactly 1 completed.
+	t.Run("status_changed then turn_completed", func(t *testing.T) {
+		pm, take := newSeededPM(t)
+		pm.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"t1","status":{"type":"idle"}}`))
+		pm.handleWatcherNotification(ctx, "turn/completed", nil,
+			json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-1","status":"completed"}}`))
+		var idle threadSummary
+		idle.ID, idle.Name, idle.UpdatedAt, idle.Status.Type = "t1", "Demo", 101, "idle"
+		pm.reconcileThreads(ctx, "acct-A", []threadSummary{idle})
+
+		evts := take()
+		if len(evts) != 1 || evts[0].Category != pushCategoryCompleted {
+			t.Fatalf("expected exactly 1 completed alert, got %d: %#v", len(evts), evts)
+		}
+	})
+
+	// Order B: turn/completed(completed) -> thread/status/changed(idle) -> reconcileThreads(idle) => exactly 1 completed.
+	t.Run("turn_completed then status_changed", func(t *testing.T) {
+		pm, take := newSeededPM(t)
+		pm.handleWatcherNotification(ctx, "turn/completed", nil,
+			json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-1","status":"completed"}}`))
+		pm.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"t1","status":{"type":"idle"}}`))
+		var idle threadSummary
+		idle.ID, idle.Name, idle.UpdatedAt, idle.Status.Type = "t1", "Demo", 101, "idle"
+		pm.reconcileThreads(ctx, "acct-A", []threadSummary{idle})
+
+		evts := take()
+		if len(evts) != 1 || evts[0].Category != pushCategoryCompleted {
+			t.Fatalf("expected exactly 1 completed alert, got %d: %#v", len(evts), evts)
+		}
+	})
+
+	// Order C: thread/status/changed(waitingOnApproval) -> commandReview -> reconcileThreads => exactly 1 approval.
+	t.Run("status_changed then commandReview", func(t *testing.T) {
+		pm, take := newSeededPM(t)
+		pm.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"t1","status":{"type":"active","activeFlags":["waitingOnApproval"]}}`))
+		pm.handleWatcherNotification(ctx, commandReview, json.RawMessage(`42`),
+			json.RawMessage(`{"threadId":"t1","turnId":"turn-1","command":"git status"}`))
+		var waiting threadSummary
+		waiting.ID, waiting.Name, waiting.UpdatedAt = "t1", "Demo", 101
+		waiting.Status.Type = "active"
+		waiting.Status.ActiveFlags = []string{"waitingOnApproval"}
+		pm.reconcileThreads(ctx, "acct-A", []threadSummary{waiting})
+
+		evts := take()
+		if len(evts) != 1 || evts[0].Category != pushCategoryApproval {
+			t.Fatalf("expected exactly 1 approval alert, got %d: %#v", len(evts), evts)
+		}
+
+		// After approval resolves back to running, a genuine second approval MUST fire.
+		pm.handleWatcherNotification(ctx, resolved, nil, json.RawMessage(`{"threadId":"t1"}`))
+		_ = take() // dismiss_approval
+		pm.handleWatcherNotification(ctx, commandReview, json.RawMessage(`43`),
+			json.RawMessage(`{"threadId":"t1","turnId":"turn-1","command":"npm test"}`))
+		evts2 := take()
+		if len(evts2) != 1 || evts2[0].Category != pushCategoryApproval {
+			t.Fatalf("expected genuine second approval after resolve, got %d: %#v", len(evts2), evts2)
+		}
+	})
+
+	// Order D: commandReview -> thread/status/changed(waitingOnApproval) => exactly 1 approval.
+	t.Run("commandReview then status_changed", func(t *testing.T) {
+		pm, take := newSeededPM(t)
+		pm.handleWatcherNotification(ctx, commandReview, json.RawMessage(`42`),
+			json.RawMessage(`{"threadId":"t1","turnId":"turn-1","command":"git status"}`))
+		pm.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"t1","status":{"type":"active","activeFlags":["waitingOnApproval"]}}`))
+
+		evts := take()
+		if len(evts) != 1 || evts[0].Category != pushCategoryApproval {
+			t.Fatalf("expected exactly 1 approval alert, got %d: %#v", len(evts), evts)
+		}
+	})
+
+	// Order E: questionReview + thread/status/changed(waitingOnUserInput) both orders => exactly 1 question.
+	t.Run("questionReview and status_changed both orders", func(t *testing.T) {
+		pm1, take1 := newSeededPM(t)
+		pm1.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"t1","status":{"type":"active","activeFlags":["waitingOnUserInput"]}}`))
+		pm1.handleWatcherNotification(ctx, questionReview, json.RawMessage(`7`),
+			json.RawMessage(`{"threadId":"t1","questions":[{"question":"Continue?"}]}`))
+		if evts := take1(); len(evts) != 1 || evts[0].Category != pushCategoryQuestion {
+			t.Fatalf("status->question: expected 1 question alert, got %d: %#v", len(evts), evts)
+		}
+
+		pm2, take2 := newSeededPM(t)
+		pm2.handleWatcherNotification(ctx, questionReview, json.RawMessage(`7`),
+			json.RawMessage(`{"threadId":"t1","questions":[{"question":"Continue?"}]}`))
+		pm2.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"t1","status":{"type":"active","activeFlags":["waitingOnUserInput"]}}`))
+		if evts := take2(); len(evts) != 1 || evts[0].Category != pushCategoryQuestion {
+			t.Fatalf("question->status: expected 1 question alert, got %d: %#v", len(evts), evts)
+		}
+	})
+
+	// Order F: error + turn/completed(failed) + thread/status/changed(systemError) both orders => exactly 1 error.
+	t.Run("error events both orders", func(t *testing.T) {
+		pm1, take1 := newSeededPM(t)
+		pm1.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"t1","status":{"type":"systemError"}}`))
+		pm1.handleWatcherNotification(ctx, "turn/completed", nil,
+			json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-1","status":"failed"},"message":"boom"}`))
+		pm1.handleWatcherNotification(ctx, "error", nil,
+			json.RawMessage(`{"threadId":"t1","turnId":"turn-1","willRetry":false,"message":"boom"}`))
+		if evts := take1(); len(evts) != 1 || evts[0].Category != pushCategoryError {
+			t.Fatalf("status->failed->error: expected 1 error alert, got %d: %#v", len(evts), evts)
+		}
+
+		pm2, take2 := newSeededPM(t)
+		pm2.handleWatcherNotification(ctx, "error", nil,
+			json.RawMessage(`{"threadId":"t1","turnId":"turn-1","willRetry":false,"message":"boom"}`))
+		pm2.handleWatcherNotification(ctx, "turn/completed", nil,
+			json.RawMessage(`{"threadId":"t1","turn":{"id":"turn-1","status":"failed"},"message":"boom"}`))
+		pm2.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"t1","status":{"type":"systemError"}}`))
+		if evts := take2(); len(evts) != 1 || evts[0].Category != pushCategoryError {
+			t.Fatalf("error->failed->status: expected 1 error alert, got %d: %#v", len(evts), evts)
+		}
+	})
+}

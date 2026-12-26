@@ -471,7 +471,11 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     if !seededDevices.contains(deviceID) {
       seededDevices.insert(deviceID)
       trackedStatesByDevice[deviceID] = nextStates
-      bootstrapGatewaySyncIfNeeded(deviceID: deviceID, grantVersion: update.snapshot.grantVersion)
+      bootstrapGatewaySyncIfNeeded(
+        deviceID: deviceID,
+        grantVersion: update.snapshot.grantVersion,
+        isFullScope: update.snapshot.full
+      )
       return
     }
 
@@ -670,7 +674,9 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     "modex.\(event.rawValue).\(deviceID).\(threadID)"
   }
 
-  private func bootstrapGatewaySyncIfNeeded(deviceID: String, grantVersion: String?) {
+  private func bootstrapGatewaySyncIfNeeded(
+    deviceID: String, grantVersion: String?, isFullScope: Bool
+  ) {
     guard var device = (try? Keychain.read())?.devices.first(where: { $0.id == deviceID }) else {
       return
     }
@@ -678,6 +684,7 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     let targetDevice = device
     Task {
       await registerPushDevice(for: targetDevice, force: false)
+      guard isFullScope else { return }
       if !syncedSettingsDevices.contains(deviceID) {
         await fetchPushSettings(for: targetDevice)
       }
@@ -747,7 +754,7 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
       lastSettingsDeviceID = device.id
       syncedSettingsDevices.insert(device.id)
       persistCachedSettings(decoded)
-    } catch LinkFailure.rejected {
+    } catch LinkFailure.rejected, LinkFailure.denied {
       settingsSupported = false
       settingsSyncError = nil
       lastSettingsDeviceID = device.id

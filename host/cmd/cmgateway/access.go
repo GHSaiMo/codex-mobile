@@ -132,10 +132,13 @@ func (g *gateway) grantAccess(id string, a access) error {
 		a.Account = ov.account
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	var updated access
+	var err error
 	next := append([]device(nil), g.peers...)
+	found := false
 	for i, p := range next {
 		if p.ID == id {
+			found = true
 			if a.Account != "" {
 				a.Binding = p.Access.Binding
 				if p.Access.Account != a.Account {
@@ -143,10 +146,49 @@ func (g *gateway) grantAccess(id string, a access) error {
 				}
 			}
 			next[i].Access = a
-			return g.persist(next)
+			updated = a
+			err = g.persist(next)
+			break
 		}
 	}
-	return errors.New("unknown device")
+	g.mu.Unlock()
+	if !found {
+		return errors.New("unknown device")
+	}
+	if err != nil {
+		return err
+	}
+	g.stopRealtimeIfGrantRevoked(id, updated)
+	return nil
+}
+
+// authorizeActiveGrant verifies X-Modex-Grant (409 on mismatch), active desktop
+// presence (503 when unavailable), non-empty device scope matching the current
+// desktop account, and full-scope ("*") authorization when requireFull is true.
+func (g *gateway) authorizeActiveGrant(w http.ResponseWriter, r *http.Request, deviceID string, requireFull bool) (access, bool) {
+	a := g.access(deviceID)
+	if version := r.Header.Get("X-Modex-Grant"); version != "" && version != a.version() {
+		fail(w, errChanged)
+		return access{}, false
+	}
+	if a.Scope == "" || a.Account == "" {
+		fail(w, errDenied)
+		return access{}, false
+	}
+	if requireFull && a.Scope != "*" {
+		fail(w, errDenied)
+		return access{}, false
+	}
+	ov := g.overview()
+	if !ov.desktop || ov.account == "" {
+		fail(w, errDesktopUnavailable)
+		return access{}, false
+	}
+	if ov.account != a.Account {
+		fail(w, errDenied)
+		return access{}, false
+	}
+	return a, true
 }
 
 // Atomically re-bind ONLY the requesting device's grant after an authorized

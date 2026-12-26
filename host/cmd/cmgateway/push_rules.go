@@ -923,7 +923,10 @@ func (g *gateway) handlePushRegister(w http.ResponseWriter, r *http.Request, dev
 	}
 }
 
-func (g *gateway) handlePushSettings(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) handlePushSettings(w http.ResponseWriter, r *http.Request, deviceID string) {
+	if _, ok := g.authorizeActiveGrant(w, r, deviceID, true); !ok {
+		return
+	}
 	pm := g.pushMgr()
 	injectCaps := func(s pushSettings) pushSettings {
 		snap := pm.presence.Snapshot()
