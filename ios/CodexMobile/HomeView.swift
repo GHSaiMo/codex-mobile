@@ -977,6 +977,83 @@ struct HomeView: View {
       }
   }
 
+  private func homeErrorBanner(_ error: String) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.orange)
+      Text(error)
+        .font(.system(size: 12.5))
+        .foregroundStyle(.primary)
+        .lineLimit(2)
+      Spacer(minLength: 4)
+      Button("刷新") {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        NotificationCenter.default.post(name: .modexRequestReconnect, object: nil)
+        Task { await reload() }
+      }
+      .font(.system(size: 12, weight: .semibold))
+      .foregroundStyle(.indigo)
+      .buttonStyle(.borderless)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 9)
+    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .stroke(Color.orange.opacity(0.28), lineWidth: 0.75)
+    )
+  }
+
+  @ViewBuilder
+  private func runningTasksBanner(_ snapshot: Snapshot) -> some View {
+    let activeChats = snapshot.chats.filter(\.active).count
+    let activeTerms = snapshot.activeTerminals ?? 0
+    if activeChats > 0 || activeTerms > 0 {
+      let runningLabel: String = {
+        if activeChats > 0 && activeTerms > 0 {
+          return String(localized: "\(activeChats) 个对话 · \(activeTerms) 个后台命令运行中")
+        } else if activeChats > 0 {
+          return (snapshot.cursor ?? "").isEmpty
+            ? String(localized: "\(activeChats) 个对话运行中")
+            : String(localized: "最近有 \(activeChats) 个对话运行中")
+        } else {
+          return String(localized: "\(activeTerms) 个后台命令运行中")
+        }
+      }()
+      Button {
+        focused = false
+        showRunning = true
+      } label: {
+        HStack(spacing: 8) {
+          ProgressView()
+            .controlSize(.mini)
+            .tint(.green)
+          Text(runningLabel)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+          Spacer(minLength: 4)
+          HStack(spacing: 3) {
+            Text("查看")
+              .font(.system(size: 11.5, weight: .semibold))
+            Image(systemName: "chevron.right")
+              .font(.system(size: 9.5, weight: .bold))
+          }
+          .foregroundStyle(Color.indigo)
+          .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+        .overlay(Capsule().stroke(Color.indigo.opacity(0.28), lineWidth: 0.8))
+      }
+      .buttonStyle(.plain)
+      .accessibilityIdentifier("home.running")
+    }
+  }
+
   private func listHeader(
     _ loaded: [Snapshot.Chat], _ matches: [Snapshot.Chat], _ groups: [ConversationGroup],
     _ partial: Bool, _ reader: ScrollViewProxy
@@ -1005,80 +1082,14 @@ struct HomeView: View {
           }.buttonStyle(.plain)
         }
         if let error {
-          HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(.orange)
-            Text(error)
-              .font(.system(size: 12.5))
-              .foregroundStyle(.primary)
-              .lineLimit(2)
-            Spacer(minLength: 4)
-            Button("刷新") {
-              UIImpactFeedbackGenerator(style: .light).impactOccurred()
-              NotificationCenter.default.post(name: .modexRequestReconnect, object: nil)
-              Task { await reload() }
-            }
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.indigo)
-            .buttonStyle(.borderless)
-          }
-          .padding(.horizontal, 12)
-          .padding(.vertical, 9)
-          .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-          .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-              .stroke(Color.orange.opacity(0.28), lineWidth: 0.75)
-          )
+          homeErrorBanner(error)
         }
         if snapshot.projectsPartial == true {
           Text("项目列表未完整载入。仍可打开已有对话，下拉刷新可重试。")
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        let activeChats = snapshot.chats.filter(\.active).count
-        let activeTerms = snapshot.activeTerminals ?? 0
-        if activeChats > 0 || activeTerms > 0 {
-          let runningLabel: String = {
-            if activeChats > 0 && activeTerms > 0 {
-              return String(localized: "\(activeChats) 个对话 · \(activeTerms) 个后台命令运行中")
-            } else if activeChats > 0 {
-              return (snapshot.cursor ?? "").isEmpty
-                ? String(localized: "\(activeChats) 个对话运行中")
-                : String(localized: "最近有 \(activeChats) 个对话运行中")
-            } else {
-              return String(localized: "\(activeTerms) 个后台命令运行中")
-            }
-          }()
-          Button {
-            focused = false
-            showRunning = true
-          } label: {
-            HStack(spacing: 8) {
-              ProgressView()
-                .controlSize(.mini)
-                .tint(.green)
-              Text(runningLabel)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-              Spacer(minLength: 4)
-              HStack(spacing: 3) {
-                Text("查看")
-                  .font(.system(size: 11.5, weight: .semibold))
-                Image(systemName: "chevron.right")
-                  .font(.system(size: 9.5, weight: .bold))
-              }
-              .foregroundStyle(Color.indigo)
-              .fixedSize()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-            .overlay(Capsule().stroke(Color.indigo.opacity(0.28), lineWidth: 0.8))
-          }.buttonStyle(.plain).accessibilityIdentifier("home.running")
-        }
+        runningTasksBanner(snapshot)
         if statusBar && !snapshot.chats.isEmpty {
           ConversationFilterBar(
             chats: matches, selection: $filter, full: snapshot.full,

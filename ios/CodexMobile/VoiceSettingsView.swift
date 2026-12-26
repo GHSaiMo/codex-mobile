@@ -227,11 +227,17 @@ private struct ModexRealtimeVoicesResponse: Decodable {
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     supported = try c.decodeIfPresent(Bool.self, forKey: .supported) ?? true
-    let decodedVoice =
-      try c.decodeIfPresent(String.self, forKey: .voice)
-      ?? c.decodeIfPresent(String.self, forKey: .currentVoice)
-      ?? c.decodeIfPresent(String.self, forKey: .activeVoice)
-      ?? c.decodeIfPresent(String.self, forKey: .currentVoiceSnake) ?? ""
+    var rawVoice = try c.decodeIfPresent(String.self, forKey: .voice)
+    if rawVoice == nil {
+      rawVoice = try c.decodeIfPresent(String.self, forKey: .currentVoice)
+    }
+    if rawVoice == nil {
+      rawVoice = try c.decodeIfPresent(String.self, forKey: .activeVoice)
+    }
+    if rawVoice == nil {
+      rawVoice = try c.decodeIfPresent(String.self, forKey: .currentVoiceSnake)
+    }
+    let decodedVoice = rawVoice ?? ""
     voice = decodedVoice
 
     var parsed: [ModexRealtimeVoiceOption] = []

@@ -105,88 +105,146 @@ struct QueueCard: View {
 
   private var listHeightLimit: CGFloat { keyboardVisible ? 96 : 180 }
 
+  private func queueItemRow(index: Int, item: QueueItem, expected: String) -> some View {
+    let isBeingEdited = chat.editingQueueItem?.id == item.id
+    let indexColor: Color = index == 0 ? .indigo : .secondary
+    let indexBg: Color = index == 0 ? Color.indigo.opacity(0.14) : Color(uiColor: .tertiarySystemFill)
+    let rowBg: Color = isBeingEdited ? Color.indigo.opacity(0.10) : Color(uiColor: .tertiarySystemFill)
+    let strokeColor: Color = isBeingEdited ? Color.indigo.opacity(0.35) : .clear
+    let summaryText = item.text.split(whereSeparator: \.isNewline).joined(separator: " ")
+
+    return HStack(alignment: .center, spacing: 9) {
+      Text("\(index + 1)")
+        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+        .foregroundColor(indexColor)
+        .frame(width: 18, height: 18)
+        .background(Circle().fill(indexBg))
+      Button {
+        preview = item
+      } label: {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(summaryText)
+            .font(.system(size: 13.5))
+            .lineSpacing(2)
+            .foregroundColor(.primary)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+          HStack(spacing: 6) {
+            if index == 0 {
+              Text("下一条")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(.indigo)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Color.indigo.opacity(0.12), in: Capsule())
+            }
+            if isBeingEdited {
+              Text("编辑中")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(.orange)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Color.orange.opacity(0.14), in: Capsule())
+            }
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .accessibilityHint("轻点预览消息并调整顺序")
+      .accessibilityIdentifier("queue.preview.\(index)")
+      if !chat.live && index != 0 {
+        Button {
+          Task { await chat.changeQueue("startQueued", expected: expected, entry: item) }
+        } label: {
+          Image(systemName: "arrow.right.circle.fill").foregroundStyle(Color.indigo)
+        }
+        .accessibilityLabel("立即发送第 \(index + 1) 条")
+      }
+      if item.editable {
+        Button("编辑", systemImage: "pencil.circle.fill") {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          chat.beginEditingQueueItem(item, expectedTurn: expected)
+        }
+        .foregroundStyle(isBeingEdited ? Color.indigo : Color.secondary)
+      }
+      Button("移除", systemImage: "trash.circle.fill", role: .destructive) {
+        removing = item
+      }
+      .foregroundStyle(Color.red.opacity(0.85))
+    }
+    .font(.system(size: 20))
+    .labelStyle(.iconOnly)
+    .buttonStyle(.plain)
+    .padding(9)
+    .background(rowBg, in: RoundedRectangle(cornerRadius: 10))
+    .overlay(RoundedRectangle(cornerRadius: 10).stroke(strokeColor, lineWidth: 0.8))
+  }
+
+  private func queueFooterHeader(expected: String) -> some View {
+    let countLabel = String(queue.items.count) + (queue.more ? "+" : "")
+    return HStack {
+      Button {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy(duration: 0.22, extraBounce: 0)) { expanded.toggle() }
+      } label: {
+        HStack(spacing: 5) {
+          Image(systemName: "list.bullet.rectangle")
+            .foregroundStyle(.indigo)
+          Text("待发队列").fontWeight(.semibold)
+          Text(countLabel).monospacedDigit()
+            .font(.caption.weight(.bold))
+            .foregroundStyle(.indigo)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(Color.indigo.opacity(0.12), in: Capsule())
+          Image(systemName: expanded ? "chevron.down" : "chevron.up")
+            .font(.caption2.bold())
+            .foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .foregroundStyle(.primary)
+      Spacer()
+      if !chat.live, let first = queue.items.first {
+        Button {
+          Task { await chat.changeQueue("startQueued", expected: expected, entry: first) }
+        } label: {
+          Text("立即发送")
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.indigo, in: Capsule())
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("queue.start")
+      }
+    }
+    .font(.subheadline)
+  }
+
   var body: some View {
     let expected = chat.current
+    let estimatedHeight = contentHeight > 0 ? contentHeight : CGFloat(max(1, queue.items.count)) * 58
+    let scrollHeight = min(listHeightLimit, estimatedHeight)
     VStack(alignment: .leading, spacing: 8) {
       if expanded {
         ScrollView {
           VStack(spacing: 8) {
             ForEach(Array(queue.items.enumerated()), id: \.element.id) { index, item in
-              let isBeingEdited = chat.editingQueueItem?.id == item.id
-              HStack(alignment: .center, spacing: 9) {
-                Text("\(index+1)").font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                  .foregroundColor(index == 0 ? .indigo : .secondary)
-                  .frame(width: 18, height: 18)
-                  .background(
-                    Circle().fill(
-                      index == 0
-                        ? Color.indigo.opacity(0.14) : Color(uiColor: .tertiarySystemFill)))
-                Button {
-                  preview = item
-                } label: {
-                  VStack(alignment: .leading, spacing: 3) {
-                    Text(item.text.split(whereSeparator: \.isNewline).joined(separator: " ")).font(
-                      .system(size: 13.5)
-                    ).lineSpacing(2).foregroundColor(
-                      .primary
-                    ).lineLimit(2).multilineTextAlignment(.leading)
-                    HStack(spacing: 6) {
-                      if index == 0 {
-                        Text("下一条").font(.system(size: 10, weight: .semibold)).foregroundColor(
-                          .indigo
-                        )
-                        .padding(.horizontal, 5).padding(.vertical, 1).background(
-                          Color.indigo.opacity(0.12), in: Capsule())
-                      }
-                      if isBeingEdited {
-                        Text("编辑中").font(.system(size: 10, weight: .semibold)).foregroundColor(
-                          .orange
-                        )
-                        .padding(.horizontal, 5).padding(.vertical, 1).background(
-                          Color.orange.opacity(0.14), in: Capsule())
-                      }
-                    }
-                  }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.accessibilityHint("轻点预览消息并调整顺序").accessibilityIdentifier("queue.preview.\(index)")
-                if !chat.live && index != 0 {
-                  Button {
-                    Task { await chat.changeQueue("startQueued", expected: expected, entry: item) }
-                  } label: {
-                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(Color.indigo)
-                  }.accessibilityLabel("立即发送第 \(index+1) 条")
-                }
-                if item.editable {
-                  Button("编辑", systemImage: "pencil.circle.fill") {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    chat.beginEditingQueueItem(item, expectedTurn: expected)
-                  }.foregroundStyle(isBeingEdited ? Color.indigo : .secondary)
-                }
-                Button("移除", systemImage: "trash.circle.fill", role: .destructive) {
-                  removing = item
-                }.foregroundStyle(Color.red.opacity(0.85))
-              }.font(.system(size: 20)).labelStyle(.iconOnly).buttonStyle(.plain)
-                .padding(9)
-                .background(
-                  isBeingEdited
-                    ? Color.indigo.opacity(0.10) : Color(uiColor: .tertiarySystemFill),
-                  in: RoundedRectangle(cornerRadius: 10)
-                )
-                .overlay(
-                  RoundedRectangle(cornerRadius: 10).stroke(
-                    isBeingEdited ? Color.indigo.opacity(0.35) : .clear, lineWidth: 0.8)
-                )
+              queueItemRow(index: index, item: item, expected: expected)
             }
-          }.onGeometryChange(for: CGFloat.self) {
+          }
+          .onGeometryChange(for: CGFloat.self) {
             $0.size.height.rounded(.up)
           } action: { h in
             if h > 1 && abs(h - contentHeight) > 1 { contentHeight = h }
           }
-        }.frame(
-          height: min(
-            listHeightLimit,
-            contentHeight > 0 ? contentHeight : CGFloat(max(1, queue.items.count)) * 58)
-        ).layoutPriority(1)
-          .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(height: scrollHeight)
+        .layoutPriority(1)
+        .scrollBounceBehavior(.basedOnSize)
 
         if !chat.live && queue.items.count > 1 {
           Text("发送后，其余消息可能按顺序自动运行。").font(.caption).foregroundStyle(.secondary)
@@ -195,69 +253,39 @@ struct QueueCard: View {
       }
 
       // Stationary bottom header so expand/collapse grows upward without moving the tap target
-      HStack {
-        Button {
-          UIImpactFeedbackGenerator(style: .light).impactOccurred()
-          withAnimation(.snappy(duration: 0.22, extraBounce: 0)) { expanded.toggle() }
-        } label: {
-          HStack(spacing: 5) {
-            Image(systemName: "list.bullet.rectangle")
-              .foregroundStyle(.indigo)
-            Text("待发队列").fontWeight(.semibold)
-            Text(String(queue.items.count) + (queue.more ? "+" : "")).monospacedDigit()
-              .font(.caption.weight(.bold))
-              .foregroundStyle(.indigo)
-              .padding(.horizontal, 7).padding(.vertical, 2).background(
-                Color.indigo.opacity(0.12), in: Capsule())
-            Image(systemName: expanded ? "chevron.down" : "chevron.up")
-              .font(.caption2.bold())
-              .foregroundStyle(.secondary)
-          }
-          .contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(.primary)
-        Spacer()
-        if !chat.live, let first = queue.items.first {
-          Button {
-            Task { await chat.changeQueue("startQueued", expected: expected, entry: first) }
-          } label: {
-            Text("立即发送").font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(
-              .vertical, 5
-            ).background(Color.indigo, in: Capsule()).foregroundStyle(.white)
-          }
-          .buttonStyle(.plain)
-          .accessibilityIdentifier("queue.start")
-        }
-      }.font(.subheadline)
-    }.padding(.horizontal, 14).padding(.vertical, 10)
-      .background(
-        Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16)
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
-      )
-      .padding(.horizontal, 12)
-      .disabled(chat.busy || !chat.streaming)
-      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) {
-        _ in
-        keyboardVisible = true
+      queueFooterHeader(expected: expected)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 10)
+    .background(
+      Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
+    )
+    .padding(.horizontal, 12)
+    .disabled(chat.busy || !chat.streaming)
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) {
+      _ in
+      keyboardVisible = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
+      _ in
+      keyboardVisible = false
+    }
+    .sheet(item: $preview) { item in
+      QueuePreview(chat: chat, queue: queue, item: item, expected: expected)
+    }
+    .confirmationDialog(
+      "从电脑和手机的队列中移除这条消息？",
+      isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+      titleVisibility: .visible, presenting: removing
+    ) { item in
+      Button("移除消息", role: .destructive) {
+        Task { await chat.changeQueue("deleteQueued", expected: expected, entry: item) }
       }
-      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
-        _ in
-        keyboardVisible = false
-      }
-      .sheet(item: $preview) { item in
-        QueuePreview(chat: chat, queue: queue, item: item, expected: expected)
-      }
-      .confirmationDialog(
-        "从电脑和手机的队列中移除这条消息？",
-        isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-        titleVisibility: .visible, presenting: removing
-      ) { item in
-        Button("移除消息", role: .destructive) {
-          Task { await chat.changeQueue("deleteQueued", expected: expected, entry: item) }
-        }
-        Button("取消", role: .cancel) {}
-      }
+      Button("取消", role: .cancel) {}
+    }
   }
 }
 

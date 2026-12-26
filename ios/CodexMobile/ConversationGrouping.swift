@@ -101,46 +101,53 @@ struct ConversationFilterBar: View {
   let full: Bool
   let more: Bool
 
+  private var visibleFilters: [ConversationFilter] {
+    ConversationFilter.allCases.filter { full || [.all, .running, .idle].contains($0) }
+  }
+
+  private func filterChip(_ filter: ConversationFilter) -> some View {
+    let selected = selection == filter
+    let count = chats.lazy.filter(filter.includes).count
+    let fgColor: Color = selected ? .white : Color.primary.opacity(0.78)
+    let bgColor: Color = selected ? .indigo : Color(uiColor: .secondarySystemBackground)
+    let borderColor: Color = selected ? Color.white.opacity(0.16) : Color.primary.opacity(0.06)
+    let countText = more && filter == .all ? "\(count)+" : "\(count)"
+    return Button {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
+        selection = selected ? .all : filter
+      }
+    } label: {
+      HStack(spacing: 4.5) {
+        if filter != .idle && filter != .all && count > 0 {
+          Circle().fill(selected ? Color.white : filter.tint).frame(width: 5.5, height: 5.5)
+        }
+        Text(filter.displayName).font(.system(size: 12, weight: selected ? .semibold : .medium))
+        if count > 0 || filter == .all {
+          Text(countText)
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .opacity(selected ? 0.92 : 0.58)
+        }
+      }
+      .lineLimit(1)
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5.5)
+      .foregroundStyle(fgColor)
+      .background(Capsule().fill(bgColor))
+      .overlay(Capsule().stroke(borderColor, lineWidth: 0.7))
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityValue("已加载 \(count) 条")
+    .accessibilityIdentifier("home.status." + filter.rawValue)
+  }
+
   var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 6) {
-        ForEach(
-          ConversationFilter.allCases.filter { full || [.all, .running, .idle].contains($0) }
-        ) {
-          filter in
-          let selected = selection == filter
-          let count = chats.lazy.filter(filter.includes).count
-          let fgColor: Color = selected ? .white : Color.primary.opacity(0.78)
-          let bgColor: Color = selected ? .indigo : Color(uiColor: .secondarySystemBackground)
-          let borderColor: Color = selected ? Color.white.opacity(0.16) : Color.primary.opacity(0.06)
-          Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
-              selection = selected ? .all : filter
-            }
-          } label: {
-            HStack(spacing: 4.5) {
-              if filter != .idle && filter != .all && count > 0 {
-                Circle().fill(selected ? Color.white : filter.tint).frame(width: 5.5, height: 5.5)
-              }
-              Text(filter.displayName).font(.system(size: 12, weight: selected ? .semibold : .medium))
-              if count > 0 || filter == .all {
-                Text(more && filter == .all ? "\(count)+" : "\(count)")
-                  .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                  .opacity(selected ? 0.92 : 0.58)
-              }
-            }
-            .lineLimit(1)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5.5)
-            .foregroundStyle(fgColor)
-            .background(Capsule().fill(bgColor))
-            .overlay(Capsule().stroke(borderColor, lineWidth: 0.7))
-            .contentShape(Capsule())
-          }.buttonStyle(.plain)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityValue("已加载 \(count) 条")
-            .accessibilityIdentifier("home.status." + filter.rawValue)
+        ForEach(visibleFilters) { filter in
+          filterChip(filter)
         }
       }
     }

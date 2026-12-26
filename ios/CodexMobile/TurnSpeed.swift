@@ -51,45 +51,18 @@ struct TurnSpeedMenu: View {
   }
   var body: some View {
     let selected = chat.nextSpeed?.tier
+    let dialogTitle = String(localized: "下一轮使用\(pending?.tier.title ?? "")模式？")
+    let accessLabel = selected.map { String(localized: "下一轮速度，\($0.title)") } ?? inheritLabel
     Menu {
-      Section("仅下一轮") {
-        Button {
-          chat.nextSpeed = nil
-        } label: {
-          Label(inheritLabel, systemImage: selected == nil ? "checkmark" : "desktopcomputer")
-        }.accessibilityIdentifier("speed.inherit")
-        ForEach([SpeedTier.standard] + row.speeds) { tier in
-          Button {
-            let option = TurnSpeed(model: row.id, tier: tier)
-            if tier == .standard { choose(option) } else { pending = option }
-          } label: {
-            Label(tier.title, systemImage: selected == tier ? "checkmark" : tier.icon)
-          }.accessibilityIdentifier("speed." + tier.id)
-        }
-      }
+      menuContent(selected: selected)
     } label: {
-      Label(
-        selected?.title ?? inherited?.title ?? String(localized: "速度"),
-        systemImage: selected?.icon ?? "speedometer"
-      )
-      .font(.system(size: 13, weight: .medium))
-      .foregroundStyle(selected == nil ? Color.primary : .indigo)
-      .padding(.horizontal, 11).frame(height: 32)
-      .background(
-        selected == nil ? Color(uiColor: .secondarySystemBackground) : Color.indigo.opacity(0.11),
-        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
-          selected == nil ? Color.secondary.opacity(0.24) : Color.indigo.opacity(0.32), lineWidth: 0.9))
+      menuLabel(selected: selected)
     }
     .disabled(!active)
     .accessibilityIdentifier("chat.speed")
-    .accessibilityLabel(
-      selected.map { String(localized: "下一轮速度，\($0.title)") } ?? inheritLabel
-    )
+    .accessibilityLabel(accessLabel)
     .confirmationDialog(
-      "下一轮使用\(pending?.tier.title ?? "")模式？",
+      dialogTitle,
       isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
       titleVisibility: .visible, presenting: pending
     ) { choice in
@@ -99,6 +72,45 @@ struct TurnSpeedMenu: View {
     } message: { _ in
       Text("加速可能消耗更多套餐额度或点数。发送后自动恢复桌面的速度设置。")
     }
+  }
+
+  @ViewBuilder
+  private func menuContent(selected: SpeedTier?) -> some View {
+    let tiers: [SpeedTier] = [SpeedTier.standard] + row.speeds
+    Section("仅下一轮") {
+      Button {
+        chat.nextSpeed = nil
+      } label: {
+        Label(inheritLabel, systemImage: selected == nil ? "checkmark" : "desktopcomputer")
+      }.accessibilityIdentifier("speed.inherit")
+      ForEach(tiers) { tier in
+        Button {
+          let option = TurnSpeed(model: row.id, tier: tier)
+          if tier == .standard { choose(option) } else { pending = option }
+        } label: {
+          Label(tier.title, systemImage: selected == tier ? "checkmark" : tier.icon)
+        }.accessibilityIdentifier("speed." + tier.id)
+      }
+    }
+  }
+
+  private func menuLabel(selected: SpeedTier?) -> some View {
+    let title: String = selected?.title ?? inherited?.title ?? String(localized: "速度")
+    let icon: String = selected?.icon ?? "speedometer"
+    let fgColor: Color = selected == nil ? Color.primary : Color.indigo
+    let bgColor: Color =
+      selected == nil ? Color(uiColor: .secondarySystemBackground) : Color.indigo.opacity(0.11)
+    let strokeColor: Color =
+      selected == nil ? Color.secondary.opacity(0.24) : Color.indigo.opacity(0.32)
+    return Label(title, systemImage: icon)
+      .font(.system(size: 13, weight: .medium))
+      .foregroundStyle(fgColor)
+      .padding(.horizontal, 11).frame(height: 32)
+      .background(bgColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .stroke(strokeColor, lineWidth: 0.9)
+      )
   }
   private func choose(_ choice: TurnSpeed) {
     guard active, row.id == choice.model,

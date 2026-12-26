@@ -128,9 +128,7 @@ struct HostTitle: View {
     isMultiHost && summaryCache.hasPendingActionOnInactiveHost(in: hosts)
   }
 
-  var body: some View {
-    let isCollapsed = collapse.isCollapsed
-    let multiHost = isMultiHost
+  private func titleRow(multiHost: Bool) -> some View {
     HStack(spacing: 4) {
       Text(title)
         .font(.system(size: multiHost ? 16.5 : 17, weight: .semibold))
@@ -158,56 +156,65 @@ struct HostTitle: View {
     .padding(.vertical, 8)
     .frame(minWidth: 108, maxWidth: 196, minHeight: 36)
     .contentShape(Rectangle())
-    .opacity(isCollapsed ? ((multiHost && pressed) ? 0.55 : 1) : 0)
-    .offset(y: isCollapsed ? 0 : 4)
-    .animation(.easeOut(duration: 0.16), value: isCollapsed)
-    .animation(.easeOut(duration: 0.10), value: pressed)
-    .animation(.snappy(duration: 0.22), value: hasPendingAction)
-    .onGeometryChange(for: CGRect.self) {
-      $0.frame(in: .global)
-    } action: {
-      frame = $0
-    }
-    .onAppear {
-      HostNavBarActionBridge.shared.bind(hosts: hosts, state: state, actions: actions)
-    }
-    .onChange(of: hosts) { _, nextHosts in
-      HostNavBarActionBridge.shared.bind(hosts: nextHosts, state: state, actions: actions)
-      if nextHosts.devices.count <= 1 && (pressed || collapse.isPressed) {
-        pressed = false
-        collapse.isPressed = false
+  }
+
+  var body: some View {
+    let isCollapsed = collapse.isCollapsed
+    let multiHost = isMultiHost
+    let resolvedOpacity: Double = isCollapsed ? ((multiHost && pressed) ? 0.55 : 1) : 0
+    let resolvedOffset: CGFloat = isCollapsed ? 0 : 4
+    let taskKey: String? = scenePhase == .active ? "\(hosts.activeID ?? "")|\(hosts.devices.count)" : nil
+    titleRow(multiHost: multiHost)
+      .opacity(resolvedOpacity)
+      .offset(y: resolvedOffset)
+      .animation(.easeOut(duration: 0.16), value: isCollapsed)
+      .animation(.easeOut(duration: 0.10), value: pressed)
+      .animation(.snappy(duration: 0.22), value: hasPendingAction)
+      .onGeometryChange(for: CGRect.self) {
+        $0.frame(in: .global)
+      } action: {
+        frame = $0
       }
-    }
-    .task(id: scenePhase == .active ? "\(hosts.activeID ?? "")|\(hosts.devices.count)" : nil) {
-      guard scenePhase == .active, hosts.devices.count > 1 else { return }
-      while !Task.isCancelled {
-        await summaryCache.refreshInactive(hosts: hosts)
-        do { try await Task.sleep(for: .seconds(45)) } catch { break }
+      .onAppear {
+        HostNavBarActionBridge.shared.bind(hosts: hosts, state: state, actions: actions)
       }
-    }
-    .overlay {
-      HostTitleGestures(
-        isEnabled: isCollapsed,
-        onPressChanged: { isDown in
-          let effective = isDown && multiHost
-          if pressed != effective { pressed = effective }
-          if collapse.isPressed != effective { collapse.isPressed = effective }
-        },
-        canTap: { multiHost },
-        onTap: { anchor, size in
-          guard multiHost else { return }
-          state.openInteractive(anchorRect: anchor, containerSize: size)
-        },
-        canBeginLongPress: { !state.isPresented },
-        onLongPressBegan: { anchor, size in
-          state.containerSize = size
-          state.open(anchorRect: anchor)
-        },
-        onLongPressChanged: { state.updateDrag(at: $0, profileCount: hosts.devices.count) },
-        onLongPressEnded: {
-          state.endDrag(
-            profiles: hosts.devices, onSelectProfile: actions.select, onAddGateway: actions.add)
-        },
+      .onChange(of: hosts) { _, nextHosts in
+        HostNavBarActionBridge.shared.bind(hosts: nextHosts, state: state, actions: actions)
+        if nextHosts.devices.count <= 1 && (pressed || collapse.isPressed) {
+          pressed = false
+          collapse.isPressed = false
+        }
+      }
+      .task(id: taskKey) {
+        guard scenePhase == .active, hosts.devices.count > 1 else { return }
+        while !Task.isCancelled {
+          await summaryCache.refreshInactive(hosts: hosts)
+          do { try await Task.sleep(for: .seconds(45)) } catch { break }
+        }
+      }
+      .overlay {
+        HostTitleGestures(
+          isEnabled: isCollapsed,
+          onPressChanged: { isDown in
+            let effective = isDown && multiHost
+            if pressed != effective { pressed = effective }
+            if collapse.isPressed != effective { collapse.isPressed = effective }
+          },
+          canTap: { multiHost },
+          onTap: { anchor, size in
+            guard multiHost else { return }
+            state.openInteractive(anchorRect: anchor, containerSize: size)
+          },
+          canBeginLongPress: { !state.isPresented },
+          onLongPressBegan: { anchor, size in
+            state.containerSize = size
+            state.open(anchorRect: anchor)
+          },
+          onLongPressChanged: { state.updateDrag(at: $0, profileCount: hosts.devices.count) },
+          onLongPressEnded: {
+            state.endDrag(
+              profiles: hosts.devices, onSelectProfile: actions.select, onAddGateway: actions.add)
+          },
         onLongPressCancelled: { state.dismiss() },
         canHorizontalSwipe: { multiHost && !state.isPresented },
         onHorizontalSwipe: { step in
