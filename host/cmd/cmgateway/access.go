@@ -52,6 +52,14 @@ func (a access) permitsWorkspace(thread, kind string) bool {
 	return thread != "" && a.permits(thread) && (kind == "document" || (a.Files && a.Workspace))
 }
 
+func (a access) allowsCommandDetails() bool {
+	return a.Account != "" && a.Scope != "" && (a.Scope == "*" || a.TerminalCommands)
+}
+
+func (a access) allowsRichTools() bool {
+	return a.Account != "" && a.Scope == "*"
+}
+
 func (g *gateway) access(id string) access {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -150,6 +158,7 @@ func (c *rpc) identity() desktopAccount {
 func (c *rpc) accountKey() string {
 	return c.identity().key()
 }
+
 const recentThreadTTL = 30 * time.Second
 
 type recentThread struct {
@@ -216,6 +225,33 @@ func (c *rpc) checkVisible(id string) error {
 	return nil
 }
 
+func (c *rpc) checkArchivedVisible(id string) error {
+	if id == "" {
+		return errDenied
+	}
+	var result struct{ Data []struct{ ID string } }
+	if c.call("thread/list", map[string]any{"limit": 1, "includedThreadIds": []string{id}, "currentAccountOnly": true, "archived": true}, &result) != nil {
+		return errDesktopUnavailable
+	}
+	if len(result.Data) != 1 || result.Data[0].ID != id {
+		return errDenied
+	}
+	return nil
+}
+
+func (g *gateway) checkArchivedThreadVisible(c *rpc, a access, id string) error {
+	if a.Scope != "*" || a.Account == "" || id == "" {
+		return errDenied
+	}
+	if err := c.checkArchivedVisible(id); err != nil {
+		return err
+	}
+	if c.accountKey() != a.Account {
+		return errDenied
+	}
+	return nil
+}
+
 // Bridges the brief indexing lag right after thread/start or thread/fork before
 // thread/list includes the newly created conversation, while preserving strict
 // account and non-archived checks via thread/read + account/read.
@@ -274,6 +310,23 @@ func (g *gateway) connected(a access, thread string) (*rpc, error) {
 			c.ws.Close()
 			return nil, err
 		}
+	}
+	return c, nil
+}
+
+// Read-only connection helper strictly for GET /v1/history?thread=<id>&archived=1.
+// Never used for mutations or live subscriptions.
+func (g *gateway) connectedArchived(a access, thread string) (*rpc, error) {
+	if a.Scope != "*" || thread == "" || !a.permits(thread) {
+		return nil, errDenied
+	}
+	c, err := g.connected(a, "")
+	if err != nil {
+		return nil, err
+	}
+	if err := g.checkArchivedThreadVisible(c, a, thread); err != nil {
+		c.ws.Close()
+		return nil, err
 	}
 	return c, nil
 }

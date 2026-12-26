@@ -15,7 +15,7 @@ type pendingText struct {
 }
 
 func (p *pendingText) observe(turn string, item entry, delta bool) {
-	if turn == "" || item.ID == "" || (item.Role != "assistant" && item.Role != "plan") {
+	if turn == "" || item.ID == "" || (item.Role != "assistant" && item.Role != "plan" && item.Role != "reasoning") {
 		return
 	}
 	// Bound the transient replay separately from normal incremental delivery.

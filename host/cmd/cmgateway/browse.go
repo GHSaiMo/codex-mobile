@@ -9,6 +9,7 @@ import (
 
 type threadSummary struct {
 	ID, Name, ProjectID, Preview, Cwd string
+	CreatedAt                         int64
 	UpdatedAt                         int64
 	Model                             string
 	Status                            struct {
@@ -30,7 +31,7 @@ func (t threadSummary) card(projects []projectRecord) Chat {
 	if runes := []rune(title); len(runes) > 54 {
 		title = string(runes[:54]) + "…"
 	}
-	return Chat{ID: t.ID, Title: title, Project: projectID(t.ProjectID, t.Cwd, projects), Active: t.Status.Type == "active", Updated: t.UpdatedAt, Model: t.Model}
+	return Chat{ID: t.ID, Title: title, Project: projectID(t.ProjectID, t.Cwd, projects), Active: t.Status.Type == "active", Created: t.CreatedAt, Updated: t.UpdatedAt, Model: t.Model}
 }
 
 // Read receipts mirror Codex Desktop via thread/list readStates and
@@ -78,6 +79,8 @@ func visibleCards(chats []Chat, a access) []Chat {
 			ch.Unread = false
 			ch.State = ""
 			ch.Fork = false
+			ch.QueuedCount = 0
+			ch.RunningCommand = false
 		}
 		if !a.permitsWorkspace(ch.ID, "search") {
 			ch.Branch = ""
@@ -85,6 +88,38 @@ func visibleCards(chats []Chat, a access) []Chat {
 		out[i] = ch
 	}
 	return out
+}
+
+func countPendingAttention(chats []Chat) int {
+	n := 0
+	for _, ch := range chats {
+		if ch.State == "approval" || ch.State == "question" {
+			n++
+		}
+	}
+	return n
+}
+
+func validSortKey(raw string) (string, error) {
+	switch raw {
+	case "", "updated_at":
+		return "updated_at", nil
+	case "created_at":
+		return "created_at", nil
+	default:
+		return "", errInput
+	}
+}
+
+func (c *rpc) archivedCount() *int {
+	var page struct {
+		Data []struct{ ID string }
+	}
+	if c.call("thread/list", wire{"currentAccountOnly": true, "archived": true, "limit": 50}, &page) != nil {
+		return nil
+	}
+	n := len(page.Data)
+	return &n
 }
 
 type threadPage struct {
@@ -95,12 +130,20 @@ type threadPage struct {
 // Searches are restricted to full access. Never return the search snippet,
 // local paths or details of a different signed-in account.
 func (c *rpc) browse(term, cursor string, archived bool, projects []projectRecord) (threadPage, error) {
+	return c.browseSorted(term, cursor, archived, "", projects)
+}
+
+func (c *rpc) browseSorted(term, cursor string, archived bool, sortKey string, projects []projectRecord) (threadPage, error) {
 	result := threadPage{Chats: []Chat{}}
 	term = strings.TrimSpace(term)
 	if len(term) > 512 || len(cursor) > 4096 {
 		return result, errInput
 	}
-	params := wire{"currentAccountOnly": true, "archived": archived, "limit": 40, "sortKey": "updated_at", "sortDirection": "desc"}
+	key, err := validSortKey(sortKey)
+	if err != nil {
+		return result, err
+	}
+	params := wire{"currentAccountOnly": true, "archived": archived, "limit": 40, "sortKey": key, "sortDirection": "desc"}
 	if cursor != "" {
 		params["cursor"] = cursor
 	}
@@ -114,7 +157,9 @@ func (c *rpc) browse(term, cursor string, archived bool, projects []projectRecor
 			return result, err
 		}
 		for _, item := range page.Data {
-			result.Chats = append(result.Chats, item.Thread.listCard(projects, readReceipt{}))
+			card := item.Thread.listCard(projects, readReceipt{})
+			card.IsArchived = archived
+			result.Chats = append(result.Chats, card)
 		}
 		result.Cursor = page.NextCursor
 	} else {
@@ -127,7 +172,9 @@ func (c *rpc) browse(term, cursor string, archived bool, projects []projectRecor
 			return result, err
 		}
 		for _, item := range page.Data {
-			result.Chats = append(result.Chats, item.listCard(projects, page.ReadStates[item.ID]))
+			card := item.listCard(projects, page.ReadStates[item.ID])
+			card.IsArchived = archived
+			result.Chats = append(result.Chats, card)
 		}
 		result.Cursor = page.NextCursor
 	}

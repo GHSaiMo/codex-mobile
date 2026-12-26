@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -337,14 +338,26 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.TerminalCommands = a.TerminalCommands
 			ov.TerminalStop = a.TerminalCommands && a.TerminalStop
 		}
+		if ov.Platform == "" {
+			ov.Platform = runtime.GOOS
+		}
+		if ov.GatewayVersion == "" {
+			ov.GatewayVersion = gatewayVersion
+		}
 		if ov.Scope != "*" {
 			ov.Cursor = ""
+			ov.ArchivedCount = nil
 		}
 		if ov.Scope == "" {
 			ov.Chats = visibleCards(ov.Chats, access{})
+			ov.ActiveTerminals = 0
 		} else {
 			ov.Chats = visibleCards(ov.Chats, a)
+			if ov.Scope != "*" {
+				ov.ActiveTerminals = ov.threadTerminals[ov.Scope]
+			}
 		}
+		ov.PendingAttention = countPendingAttention(ov.Chats)
 		jsonOut(w, ov)
 		g.stamp(id, r)
 	case "GET /v1/outline", "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":

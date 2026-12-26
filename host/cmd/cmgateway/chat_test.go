@@ -275,9 +275,17 @@ func TestPublicNotifications(t *testing.T) {
 	if n.event("b") != nil || n.event("a")["kind"] != "delta" {
 		t.Fatal("delta scope")
 	}
-	n.Method = "item/reasoning/textDelta"
+	for _, method := range []string{"item/reasoning/textDelta", "item/reasoning/summaryTextDelta"} {
+		n.Method = method
+		evt := n.event("a")
+		item, ok := evt["item"].(entry)
+		if evt == nil || evt["kind"] != "delta" || !ok || item.Role != "reasoning" || item.Text != "partial" {
+			t.Fatalf("%s: unexpected event %+v", method, evt)
+		}
+	}
+	n.Method = "item/commandExecution/outputDelta"
 	if n.event("a") != nil {
-		t.Fatal("reasoning leaked")
+		t.Fatal("command output delta leaked without grant")
 	}
 	n.Method = "item/completed"
 	for _, raw := range []string{

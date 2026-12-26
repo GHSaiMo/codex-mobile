@@ -8,6 +8,7 @@ type modeChange struct {
 }
 type threadSettings struct {
 	isFork            bool
+	forkedFromID      string
 	ModelProvider     string
 	ServiceTier       string
 	Model             string
@@ -62,6 +63,7 @@ func (c *rpc) resumeSettings(tid string) (threadSettings, error) {
 		return threadSettings{}, errChanged
 	}
 	res.isFork = res.Thread.ForkedFromID != ""
+	res.forkedFromID = res.Thread.ForkedFromID
 	return res.threadSettings, nil
 }
 func (a action) modeParams(s threadSettings) (wire, error) {

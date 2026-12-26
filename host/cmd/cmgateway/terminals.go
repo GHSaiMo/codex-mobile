@@ -178,3 +178,85 @@ func (c *rpc) taskBoard(a access, current string) (taskBoard, error) {
 	}
 	return board, nil
 }
+
+func (c *rpc) queueCount(thread string) (int, error) {
+	var raw struct {
+		Data []struct{ ID string }
+	}
+	if err := c.call("thread/queue/list", wire{"threadId": thread, "limit": 100}, &raw); err != nil {
+		return 0, err
+	}
+	return len(raw.Data), nil
+}
+
+// Lightweight overview enrichment: inspect only loaded, visible threads under a
+// tight time and count budget so overview polling stays fast and never resumes
+// idle conversations.
+func (c *rpc) enrichOverview(chats []Chat) (int, map[string]int) {
+	var loaded struct {
+		Data []string
+	}
+	if c.call("thread/loaded/list", wire{"limit": 50}, &loaded) != nil || len(loaded.Data) == 0 {
+		return 0, nil
+	}
+	chatIdx := make(map[string]int, len(chats))
+	for i, ch := range chats {
+		chatIdx[ch.ID] = i
+	}
+	var targets []string
+	var extra []string
+	seen := make(map[string]bool, len(loaded.Data))
+	for _, id := range loaded.Data {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if _, ok := chatIdx[id]; ok {
+			targets = append(targets, id)
+		} else {
+			extra = append(extra, id)
+		}
+	}
+	if len(extra) > 0 && len(targets) < 16 {
+		if len(extra) > 50 {
+			extra = extra[:50]
+		}
+		var visible struct {
+			Data []struct{ ID string }
+		}
+		if c.call("thread/list", wire{"limit": len(extra), "currentAccountOnly": true, "archived": false, "includedThreadIds": extra}, &visible) == nil {
+			for _, item := range visible.Data {
+				if item.ID != "" {
+					targets = append(targets, item.ID)
+				}
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return 0, nil
+	}
+	if len(targets) > 16 {
+		targets = targets[:16]
+	}
+	perThread := make(map[string]int)
+	total := 0
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for _, id := range targets {
+		if time.Now().After(deadline) {
+			break
+		}
+		if page, err := c.terminals(id); err == nil && len(page.Data) > 0 {
+			perThread[id] = len(page.Data)
+			total += len(page.Data)
+			if idx, ok := chatIdx[id]; ok {
+				chats[idx].RunningCommand = true
+			}
+		}
+		if idx, ok := chatIdx[id]; ok {
+			if n, err := c.queueCount(id); err == nil && n > 0 {
+				chats[idx].QueuedCount = n
+			}
+		}
+	}
+	return total, perThread
+}

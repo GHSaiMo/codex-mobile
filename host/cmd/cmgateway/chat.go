@@ -1,51 +1,368 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+const (
+	maxToolDetailBytes = 512
+	maxToolOutputBytes = 4096
+	maxReasoningBytes  = 32768
+)
+
+var genericHomePathRe = regexp.MustCompile(`(^|[\s"'=:(\[,;])(?:/Users/[^/\s"'=:()\[\],;]+|/home/[^/\s"'=:()\[\],;]+|[A-Za-z]:[/\\]Users[/\\][^/\\\s"'=:()\[\],;]+)`)
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
+func redactHomePrefix(s string) string {
+	if s == "" {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
+		clean := filepath.Clean(home)
+		candidates := []string{clean}
+		if real := canonicalIfPresent(clean); real != "" && real != clean && len(real) > 1 {
+			candidates = append(candidates, real)
+		}
+		if slash := filepath.ToSlash(clean); slash != clean {
+			candidates = append(candidates, slash)
+		}
+		sort.Slice(candidates, func(i, j int) bool { return len(candidates[i]) > len(candidates[j]) })
+		for _, prefix := range candidates {
+			if strings.Contains(s, prefix) {
+				s = strings.ReplaceAll(s, prefix, "~")
+			}
+		}
+	}
+	return genericHomePathRe.ReplaceAllString(s, "${1}~")
+}
+
+func stripUnsafeControl(s string, allowNewline bool) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return strings.Map(func(r rune) rune {
+		if r == '\t' {
+			return r
+		}
+		if r == '\n' {
+			if allowNewline {
+				return r
+			}
+			return ' '
+		}
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func cleanToolDetail(s string, maxBytes int) string {
+	s = strings.TrimSpace(stripUnsafeControl(redactHomePrefix(s), false))
+	return truncateUTF8(s, maxBytes)
+}
+
+func cleanToolOutput(s string, maxBytes int) string {
+	s = strings.TrimRight(stripUnsafeControl(redactHomePrefix(s), true), " \t\n")
+	return truncateUTF8(s, maxBytes)
+}
+
+func cleanThreadTitle(s string) string {
+	s = strings.TrimSpace(stripUnsafeControl(s, false))
+	if runes := []rune(s); len(runes) > 200 {
+		return string(runes[:200]) + "…"
+	}
+	return s
+}
+
+func looksLikePathOrSecret(s string) bool {
+	if strings.ContainsAny(s, "/\\~") {
+		return true
+	}
+	lower := strings.ToLower(s)
+	for _, kw := range []string{"secret", "token", "password", "passwd", "api_key", "apikey", "bearer", "cookie", "credential", "private_key"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSensitiveKey(k string) bool {
+	lower := strings.ToLower(k)
+	for _, kw := range []string{"secret", "token", "password", "passwd", "apikey", "api_key", "authorization", "auth_header", "cookie", "credential", "private_key", "privatekey", "access_key", "session_key"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeJSONValue(v any, depth int) any {
+	if depth > 6 {
+		return "…"
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if isSensitiveKey(k) {
+				out[k] = "[REDACTED]"
+			} else {
+				out[k] = sanitizeJSONValue(val, depth+1)
+			}
+		}
+		return out
+	case []any:
+		limit := len(x)
+		if limit > 20 {
+			limit = 20
+		}
+		out := make([]any, limit)
+		for i := 0; i < limit; i++ {
+			out[i] = sanitizeJSONValue(x[i], depth+1)
+		}
+		return out
+	case string:
+		trimmed := strings.TrimSpace(x)
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(trimmed, "sk-") || strings.HasPrefix(trimmed, "ghp_") || strings.HasPrefix(trimmed, "gho_") {
+			return "[REDACTED]"
+		}
+		return cleanToolDetail(x, 256)
+	default:
+		return v
+	}
+}
+
+func formatMCPArgs(raw json.RawMessage, maxBytes int) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("{}")) {
+		return ""
+	}
+	var parsed any
+	if json.Unmarshal(trimmed, &parsed) != nil {
+		return ""
+	}
+	safe := sanitizeJSONValue(parsed, 0)
+	encoded, err := json.Marshal(safe)
+	if err != nil || len(encoded) == 0 || string(encoded) == "{}" || string(encoded) == "null" {
+		return ""
+	}
+	return truncateUTF8(string(encoded), maxBytes)
+}
+
+func formatMCPOutput(resRaw json.RawMessage, errMsg string, maxBytes int) string {
+	if msg := strings.TrimSpace(errMsg); msg != "" {
+		return cleanToolOutput("错误: "+msg, maxBytes)
+	}
+	trimmed := bytes.TrimSpace(resRaw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var res struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		StructuredContent json.RawMessage `json:"structuredContent"`
+	}
+	if json.Unmarshal(trimmed, &res) == nil {
+		var parts []string
+		for _, item := range res.Content {
+			if (item.Type == "" || item.Type == "text") && strings.TrimSpace(item.Text) != "" {
+				parts = append(parts, item.Text)
+			}
+		}
+		if len(parts) > 0 {
+			return cleanToolOutput(strings.Join(parts, "\n"), maxBytes)
+		}
+		if structured := formatMCPArgs(res.StructuredContent, maxBytes); structured != "" {
+			return structured
+		}
+	}
+	return ""
+}
+
+func safeWebURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	s := u.Host + u.Path
+	return cleanToolDetail(s, 256)
+}
 
 type wire map[string]any
 type entry struct {
-	ask      []asyncQuestion
-	answered []questionAnswer
-	Changes  bool       `json:"changes,omitempty"`
-	Images   []imageRef `json:"images,omitempty"`
-	ID       string     `json:"id"`
-	Role     string     `json:"role"`
-	Text     string     `json:"text"`
-	Status   string     `json:"status,omitempty"`
+	ask            []asyncQuestion
+	answered       []questionAnswer
+	Changes        bool       `json:"changes,omitempty"`
+	Images         []imageRef `json:"images,omitempty"`
+	ID             string     `json:"id"`
+	Role           string     `json:"role"`
+	Text           string     `json:"text"`
+	Status         string     `json:"status,omitempty"`
+	ToolKind       string     `json:"toolKind,omitempty"`
+	ToolDetail     string     `json:"toolDetail,omitempty"`
+	ToolOutput     string     `json:"toolOutput,omitempty"`
+	ToolExitCode   *int       `json:"toolExitCode,omitempty"`
+	ToolDurationMs *int64     `json:"toolDurationMs,omitempty"`
+	ToolQuery      string     `json:"toolQuery,omitempty"`
 }
 type turn struct {
 	ID        string  `json:"id"`
 	Status    string  `json:"status"`
 	StartedAt int64   `json:"startedAt"`
+	ErrorKind string  `json:"errorKind,omitempty"`
 	Items     []entry `json:"items"`
 }
 type history struct {
 	Turns  []turn `json:"turns"`
 	Cursor string `json:"cursor"`
 }
+type rawTurnError struct {
+	Message        string          `json:"message"`
+	CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
+}
 type rawTurn struct {
 	ID, Status string
 	StartedAt  int64
 	Items      []json.RawMessage
-	Error      *struct{ Message string }
+	Error      *rawTurnError
+}
+
+func classifyTurnError(err *rawTurnError) string {
+	if err == nil {
+		return ""
+	}
+	if raw := bytes.TrimSpace(err.CodexErrorInfo); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		var code string
+		if json.Unmarshal(raw, &code) == nil && code != "" {
+			switch code {
+			case "contextWindowExceeded":
+				return "context_overflow"
+			case "rateLimitExceeded", "usageLimitExceeded", "serverOverloaded", "policyCapacityUnavailable",
+				"sessionBudgetExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded",
+				"organizationSpendLimitExceeded", "gatewaySpendLimitExceeded":
+				return "rate_limit"
+			case "unauthorized":
+				return "auth_required"
+			}
+		} else {
+			var obj map[string]struct {
+				HTTPStatusCode *int `json:"httpStatusCode"`
+			}
+			if json.Unmarshal(raw, &obj) == nil {
+				for key, detail := range obj {
+					if detail.HTTPStatusCode != nil {
+						switch *detail.HTTPStatusCode {
+						case 401, 403:
+							return "auth_required"
+						case 429:
+							return "rate_limit"
+						}
+					}
+					switch key {
+					case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected":
+						return "network"
+					}
+				}
+			}
+		}
+	}
+	msg := strings.ToLower(err.Message)
+	switch {
+	case strings.Contains(msg, "context_length_exceeded") || strings.Contains(msg, "context length") ||
+		strings.Contains(msg, "context window") || strings.Contains(msg, "maximum context") ||
+		strings.Contains(msg, "too many tokens") || strings.Contains(msg, "token limit") ||
+		strings.Contains(msg, "prompt is too long") || strings.Contains(msg, "input is too long") ||
+		strings.Contains(msg, "exceeds the context") || strings.Contains(msg, "context overflow"):
+		return "context_overflow"
+	case strings.Contains(msg, "rate_limit") || strings.Contains(msg, "rate limit") ||
+		strings.Contains(msg, "429") || strings.Contains(msg, "too many requests") ||
+		strings.Contains(msg, "quota exceeded") || strings.Contains(msg, "usage limit") ||
+		strings.Contains(msg, "insufficient_quota") || strings.Contains(msg, "overloaded"):
+		return "rate_limit"
+	case strings.Contains(msg, "unauthorized") || strings.Contains(msg, "authentication") ||
+		strings.Contains(msg, "401") || strings.Contains(msg, "invalid api key") ||
+		strings.Contains(msg, "invalid_api_key") || strings.Contains(msg, "expired token") ||
+		strings.Contains(msg, "login required") || strings.Contains(msg, "sign in") ||
+		strings.Contains(msg, "auth required") || strings.Contains(msg, "re-authenticate") ||
+		strings.Contains(msg, "forbidden"):
+		return "auth_required"
+	case strings.Contains(msg, "connection refused") || strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "network") || strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "timed out") || strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "no such host") || strings.Contains(msg, "unreachable") ||
+		strings.Contains(msg, "stream disconnected") || strings.Contains(msg, "dial tcp") ||
+		strings.Contains(msg, "eof") || strings.Contains(msg, "tls") || strings.Contains(msg, "ssl") ||
+		strings.Contains(msg, "502") || strings.Contains(msg, "503") || strings.Contains(msg, "504"):
+		return "network"
+	default:
+		return "unknown"
+	}
 }
 
 func display(raw json.RawMessage, turnID string) (entry, bool) {
+	return displayFor(raw, turnID, access{})
+}
+
+func displayFor(raw json.RawMessage, turnID string, a access) (entry, bool) {
 	var it struct {
 		Delivery                                                 string
 		Questions                                                []asyncQuestion
 		ID, Type, Text, Status, Tool, Server, Name, Query, Phase string
-		Path, SavedPath, FileID, Result                          string
+		Path, SavedPath, FileID                                  string
+		Result                                                   json.RawMessage
+		Error                                                    *struct{ Message string }
+		Arguments                                                json.RawMessage
+		Command, AggregatedOutput, Prompt, Model, Kind           string
+		AgentPath                                                string
+		ExitCode                                                 *int
+		DurationMs                                               *int64
+		Summary                                                  []string
 		Content                                                  json.RawMessage
 		Changes                                                  []json.RawMessage
-		CommandActions                                           []struct{ Type string }
+		CommandActions                                           []struct {
+			Type, Path, Query string
+		}
+		Action *struct {
+			Type    string   `json:"type"`
+			Query   string   `json:"query"`
+			Queries []string `json:"queries"`
+			URL     string   `json:"url"`
+			Pattern string   `json:"pattern"`
+		}
+		AgentsStates map[string]struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
 	}
 	if json.Unmarshal(raw, &it) != nil || it.ID == "" {
 		return entry{}, false
@@ -116,11 +433,48 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 			}
 			e.Text = strings.Join(lines, "\n")
 		}
+	case "reasoning":
+		var parts []string
+		for _, s := range it.Summary {
+			if cleaned := strings.TrimSpace(s); cleaned != "" {
+				parts = append(parts, cleaned)
+			}
+		}
+		if len(parts) == 0 && len(it.Content) > 0 {
+			var content []string
+			if json.Unmarshal(it.Content, &content) == nil {
+				for _, s := range content {
+					if cleaned := strings.TrimSpace(s); cleaned != "" {
+						parts = append(parts, cleaned)
+					}
+				}
+			}
+		}
+		if len(parts) == 0 {
+			return entry{}, false
+		}
+		e.Role = "reasoning"
+		e.Text = cleanToolOutput(strings.Join(parts, "\n\n"), maxReasoningBytes)
 	case "plan":
 		e.Role = "plan"
 		e.Text = it.Text
 	case "commandExecution":
 		e.Text = commandActionLabel(it.CommandActions)
+		e.ToolKind = "command"
+		e.ToolExitCode = it.ExitCode
+		e.ToolDurationMs = it.DurationMs
+		if a.allowsCommandDetails() {
+			e.ToolDetail = cleanToolDetail(it.Command, maxToolDetailBytes)
+			e.ToolOutput = cleanToolOutput(it.AggregatedOutput, maxToolOutputBytes)
+			for _, act := range it.CommandActions {
+				if e.ToolQuery == "" && act.Type == "search" && act.Query != "" {
+					e.ToolQuery = cleanToolDetail(act.Query, maxToolDetailBytes)
+				}
+				if e.ToolDetail == "" && act.Path != "" {
+					e.ToolDetail = cleanToolDetail(act.Path, maxToolDetailBytes)
+				}
+			}
+		}
 	case "imageView":
 		e.Text = "查看图像"
 		if it.Path != "" {
@@ -131,7 +485,9 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		}
 	case "imageGeneration":
 		e.Text = "生成图像"
-		if it.FileID != "" || it.Result != "" {
+		var resultStr string
+		_ = json.Unmarshal(it.Result, &resultStr)
+		if it.FileID != "" || resultStr != "" {
 			ref := imageRef{TurnID: turnID, ItemID: it.ID, Index: 0}
 			if ref.valid() {
 				e.Images = []imageRef{ref}
@@ -146,6 +502,25 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		e.Text = "等待"
 	case "webSearch":
 		e.Text = "搜索网页"
+		e.ToolKind = "webSearch"
+		if a.allowsRichTools() {
+			q := it.Query
+			if q == "" && it.Action != nil {
+				q = it.Action.Query
+				if q == "" && len(it.Action.Queries) > 0 {
+					q = it.Action.Queries[0]
+				}
+			}
+			e.ToolQuery = cleanToolDetail(q, maxToolDetailBytes)
+			if it.Action != nil {
+				switch it.Action.Type {
+				case "openPage":
+					e.ToolDetail = safeWebURL(it.Action.URL)
+				case "findInPage":
+					e.ToolDetail = cleanToolDetail(it.Action.Pattern, 256)
+				}
+			}
+		}
 	case "fileChange":
 		e.Changes = len(it.Changes) > 0
 		e.Text = fmt.Sprintf("%d 个文件改动", len(it.Changes))
@@ -161,20 +536,81 @@ func display(raw json.RawMessage, turnID string) (entry, bool) {
 		}
 	case "mcpToolCall":
 		e.Text = it.Server + " · " + it.Tool
+		e.ToolKind = "mcp"
+		e.ToolDurationMs = it.DurationMs
+		if a.allowsRichTools() {
+			e.ToolDetail = formatMCPArgs(it.Arguments, maxToolDetailBytes)
+			errMsg := ""
+			if it.Error != nil {
+				errMsg = it.Error.Message
+			}
+			e.ToolOutput = formatMCPOutput(it.Result, errMsg, maxToolOutputBytes)
+		}
 	case "dynamicToolCall":
 		e.Text = it.Tool
+		e.ToolKind = "dynamicTool"
+		e.ToolDurationMs = it.DurationMs
 	case "contextCompaction":
 		e.Role = "compaction"
 		e.Text = "压缩上下文"
-	case "collabAgentToolCall", "subAgentActivity":
+	case "collabAgentToolCall":
 		e.Text = "子代理任务"
+		e.ToolKind = "subAgent"
+		if a.allowsRichTools() {
+			var detailParts []string
+			if it.Tool != "" {
+				detailParts = append(detailParts, cleanToolDetail(it.Tool, 64))
+			}
+			if it.Model != "" {
+				detailParts = append(detailParts, cleanToolDetail(it.Model, 64))
+			}
+			if it.Prompt != "" {
+				detailParts = append(detailParts, cleanToolDetail(it.Prompt, 360))
+			}
+			e.ToolDetail = truncateUTF8(strings.Join(detailParts, " · "), maxToolDetailBytes)
+			if len(it.AgentsStates) > 0 {
+				keys := make([]string, 0, len(it.AgentsStates))
+				for k := range it.AgentsStates {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				var lines []string
+				for _, k := range keys {
+					st := it.AgentsStates[k]
+					line := st.Status
+					if msg := cleanToolDetail(st.Message, 200); msg != "" {
+						line += ": " + msg
+					}
+					if line != "" {
+						lines = append(lines, line)
+					}
+				}
+				e.ToolOutput = cleanToolOutput(strings.Join(lines, "\n"), maxToolOutputBytes)
+			}
+		}
+	case "subAgentActivity":
+		e.Text = "子代理任务"
+		e.ToolKind = "subAgent"
+		if a.allowsRichTools() {
+			var detailParts []string
+			if it.Kind != "" {
+				detailParts = append(detailParts, cleanToolDetail(it.Kind, 64))
+			}
+			if it.AgentPath != "" {
+				detailParts = append(detailParts, cleanToolDetail(it.AgentPath, 256))
+			}
+			if it.Model != "" {
+				detailParts = append(detailParts, cleanToolDetail(it.Model, 64))
+			}
+			e.ToolDetail = truncateUTF8(strings.Join(detailParts, " · "), maxToolDetailBytes)
+		}
 	default:
 		return entry{}, false
 	}
 	return e, e.Text != "" || len(e.Images) > 0
 }
 
-func commandActionLabel(actions []struct{ Type string }) string {
+func commandActionLabel(actions []struct{ Type, Path, Query string }) string {
 	if len(actions) == 0 {
 		return "运行命令"
 	}
@@ -196,18 +632,27 @@ func commandActionLabel(actions []struct{ Type string }) string {
 	}
 }
 func (t rawTurn) view() turn {
+	return t.viewFor(access{})
+}
+
+func (t rawTurn) viewFor(a access) turn {
 	v := turn{ID: t.ID, Status: t.Status, StartedAt: t.StartedAt, Items: []entry{}}
 	for _, it := range t.Items {
-		if e, ok := display(it, t.ID); ok {
+		if e, ok := displayFor(it, t.ID, a); ok {
 			v.Items = append(v.Items, e)
 		}
 	}
 	if t.Error != nil {
+		v.ErrorKind = classifyTurnError(t.Error)
 		v.Items = append(v.Items, entry{ID: t.ID + "-error", Role: "error", Text: "本轮执行失败，请在电脑上查看详情。"})
 	}
 	return v
 }
 func (c *rpc) history(id, cursor string) (history, error) {
+	return c.historyFor(id, cursor, access{})
+}
+
+func (c *rpc) historyFor(id, cursor string, a access) (history, error) {
 	if len(cursor) > 4096 {
 		return history{}, errInput
 	}
@@ -224,7 +669,7 @@ func (c *rpc) history(id, cursor string) (history, error) {
 	}
 	h := history{Turns: []turn{}, Cursor: page.NextCursor}
 	for i := len(page.Data) - 1; i >= 0; i-- {
-		h.Turns = append(h.Turns, page.Data[i].view())
+		h.Turns = append(h.Turns, page.Data[i].viewFor(a))
 	}
 	return h, nil
 }
@@ -284,13 +729,19 @@ func (a action) validate() error {
 		}
 		return nil
 	}
+	if a.Kind == "reloadMCP" {
+		if a.Entry != "" || a.Version != "" || a.Turn != "" || a.Text != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
+			return errInput
+		}
+		return nil
+	}
 	if a.skillChange() || a.mcpChange() {
 		if len(a.Entry) != 64 || len(a.Version) != 64 || a.Turn != "" || a.Text != "" || a.Model != "" || a.Project != "" || a.Effort != "" || a.Reply != nil || a.Goal != nil || a.Schedule != nil || len(a.Images) != 0 || len(a.Skills) != 0 {
 			return errInput
 		}
 		return nil
 	}
-	if a.Kind == "fork" {
+	if a.Kind == "fork" || a.Kind == "revert" {
 		if a.Thread == "" || a.Turn == "" || a.Model != "" || a.Project != "" || a.Text != "" || a.Effort != "" || a.Entry != "" || a.Version != "" || a.Reply != nil || a.Schedule != nil || a.Goal != nil || len(a.Skills) > 0 || len(a.Images) > 0 {
 			return errInput
 		}
@@ -309,7 +760,7 @@ func (a action) validate() error {
 		return nil
 	}
 	if len(a.Images) > 0 {
-		if len(a.Images) > 3 || (a.Kind != "start" && a.Kind != "steer" && a.Kind != "standalone" && a.Kind != "create") {
+		if len(a.Images) > 6 || (a.Kind != "start" && a.Kind != "steer" && a.Kind != "standalone" && a.Kind != "create" && a.Kind != "enqueue") {
 			return errInput
 		}
 		for _, data := range a.Images {
@@ -426,7 +877,7 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if req.pluginChange() && !req.pluginAllowed(a) {
 		return reply, errDenied
 	}
-	if req.mcpChange() && (a.Scope != "*" || !a.MCPAdmin) {
+	if (req.mcpChange() || req.Kind == "reloadMCP") && (a.Scope != "*" || !a.MCPAdmin) {
 		return reply, errDenied
 	}
 	if req.memoryChange() && (a.Scope != "*" || !a.MemoryAdmin) {
@@ -444,7 +895,7 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if req.skillChange() && (a.Scope != "*" || !a.SkillAdmin) {
 		return reply, errDenied
 	}
-	if req.Kind == "fork" && a.Scope != "*" {
+	if (req.Kind == "fork" || req.Kind == "revert") && a.Scope != "*" {
 		return reply, errDenied
 	}
 	if req.Kind == "goal" && !a.Goals {
@@ -475,6 +926,12 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	}
 	if req.Kind == "fork" {
 		return g.fork(c, device, a, req)
+	}
+	if req.Kind == "revert" {
+		return g.revert(c, device, a, req)
+	}
+	if req.Kind == "reloadMCP" {
+		return g.reloadMCP(c, device, a, req)
 	}
 	if req.Kind == "stopTerminal" {
 		return g.stopTerminal(c, device, a, req)
@@ -684,7 +1141,24 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		fail(w, errInput)
 		return
 	}
-	c, err := g.connected(a, id)
+	if r.URL.Path == "/v1/threads" {
+		if _, err := validSortKey(query.Get("sort")); err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	archivedHistory := r.URL.Path == "/v1/history" && query.Get("archived") == "1"
+	if archivedHistory && a.Scope != "*" {
+		fail(w, errDenied)
+		return
+	}
+	var c *rpc
+	var err error
+	if archivedHistory {
+		c, err = g.connectedArchived(a, id)
+	} else {
+		c, err = g.connected(a, id)
+	}
 	if err != nil {
 		fail(w, err)
 		return
@@ -713,12 +1187,21 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			value, err = c.pluginRows(a, kind == "market")
 		} else if kind == "mcp" {
 			value, _, err = c.mcpBoard(id, a)
-		} else if r.URL.Query().Get("kind") == "skills" {
+		} else if kind == "skills" {
 			value, err = c.skillList(id, a.SkillAdmin)
-		} else if r.URL.Query().Get("kind") == "scheduling" {
+		} else if kind == "scheduling" {
 			value, err = g.scheduleList(c, a, id)
+		} else if kind == "hooks" {
+			var roots []string
+			ov := g.overview()
+			if ov.pid == c.pid && ov.account == a.Account {
+				roots = projectRoots(ov.roots)
+			} else if projects, _, pErr := overviewProjects(c.call); pErr == nil {
+				roots = projectRoots(projects)
+			}
+			value, err = c.hooksList(roots)
 		} else {
-			value, err = c.library(r.URL.Query().Get("kind"))
+			value, err = c.library(kind)
 		}
 	} else if r.URL.Path == "/v1/outline" {
 		value, err = c.outline(id, r.URL.Query().Get("cursor"))
@@ -728,8 +1211,12 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			fail(w, errDenied)
 			return
 		}
+		archived := query.Get("archived") == "1"
 		var page threadPage
-		page, err = c.browse(query.Get("search"), query.Get("cursor"), query.Get("archived") == "1", ov.roots)
+		page, err = c.browseSorted(query.Get("search"), query.Get("cursor"), archived, query.Get("sort"), ov.roots)
+		if err == nil && !archived && len(page.Chats) > 0 {
+			c.enrichOverview(page.Chats)
+		}
 		page.Chats = visibleCards(page.Chats, a)
 		value = page
 	} else if r.URL.Path == "/v1/changes" {
@@ -751,7 +1238,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	} else if r.URL.Path == "/v1/details" {
 		value, err = c.details(id, a)
 	} else {
-		value, err = c.history(id, r.URL.Query().Get("cursor"))
+		value, err = c.historyFor(id, r.URL.Query().Get("cursor"), a)
 	}
 	if err != nil {
 		fail(w, err)
@@ -759,6 +1246,10 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	if err := g.checkOwner(c, device, a); err != nil {
 		fail(w, err)
+		return
+	}
+	if archivedHistory && g.checkArchivedThreadVisible(c, a, id) != nil {
+		fail(w, errDenied)
 		return
 	}
 	// A paged traversal or local scan can span an account or thread change.

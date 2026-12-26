@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,17 +24,23 @@ type Overview struct {
 	TerminalCommands bool      `json:"terminalCommands"`
 	TerminalStop     bool      `json:"terminalStop"`
 	Host             string    `json:"host"`
+	Platform         string    `json:"platform,omitempty"`
+	GatewayVersion   string    `json:"gatewayVersion,omitempty"`
 	Connected        bool      `json:"connected"`
 	Projects         []Project `json:"projects"`
 	ProjectsPartial  bool      `json:"projectsPartial,omitempty"`
 	AccountChanged   bool      `json:"accountChanged,omitempty"`
 	GrantVersion     string    `json:"grantVersion,omitempty"`
 	Chats            []Chat    `json:"chats"`
+	ArchivedCount    *int      `json:"archivedCount,omitempty"`
+	ActiveTerminals  int       `json:"activeTerminals,omitempty"`
+	PendingAttention int       `json:"pendingAttention,omitempty"`
 	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
 	pid             int
 	endpoint        string
 	desktop         bool
 	account         string
+	threadTerminals map[string]int
 	SkillAdmin      bool   `json:"skillAdmin"`
 	MCPAdmin        bool   `json:"mcpAdmin"`
 	MCPDetails      bool   `json:"mcpDetails"`
@@ -60,16 +67,20 @@ type Project struct {
 	Unavailable bool   `json:"unavailable,omitempty"`
 }
 type Chat struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Project string `json:"project"`
-	Active  bool   `json:"active"`
-	Updated int64  `json:"updated"`
-	Model   string `json:"model"`
-	State   string `json:"state,omitempty"`
-	Unread  bool   `json:"unread,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Fork    bool   `json:"fork,omitempty"`
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	Project        string `json:"project"`
+	Active         bool   `json:"active"`
+	Created        int64  `json:"created,omitempty"`
+	Updated        int64  `json:"updated"`
+	Model          string `json:"model"`
+	State          string `json:"state,omitempty"`
+	Unread         bool   `json:"unread,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	Fork           bool   `json:"fork,omitempty"`
+	QueuedCount    int    `json:"queuedCount,omitempty"`
+	RunningCommand bool   `json:"runningCommand,omitempty"`
+	IsArchived     bool   `json:"isArchived,omitempty"`
 }
 type rpc struct {
 	observe func(notification)
@@ -217,7 +228,7 @@ func (g *gateway) overview() Overview {
 			return g.cached
 		}
 	}
-	result := Overview{Host: g.hostname, Projects: []Project{}, Chats: []Chat{}}
+	result := Overview{Host: g.hostname, Platform: runtime.GOOS, GatewayVersion: gatewayVersion, Projects: []Project{}, Chats: []Chat{}}
 	defer func() { g.cached = result; g.updated = time.Now() }()
 	paths, _ := filepath.Glob(filepath.Join(g.dir, "run", "run-*", "rpc.sock"))
 	sort.SliceStable(paths, func(i, j int) bool {
@@ -244,6 +255,8 @@ func (g *gateway) overview() Overview {
 		if err != nil {
 			continue
 		}
+		archivedCount := c.archivedCount()
+		activeTerminals, perThread := c.enrichOverview(threads.Chats)
 		if account != c.accountKey() || c.accountStale {
 			continue
 		}
@@ -252,6 +265,10 @@ func (g *gateway) overview() Overview {
 		result.Cursor = threads.Cursor
 		result.account = account
 		result.Connected = true
+		result.ArchivedCount = archivedCount
+		result.ActiveTerminals = activeTerminals
+		result.threadTerminals = perThread
+		result.PendingAttention = countPendingAttention(threads.Chats)
 		result.pid, result.endpoint, result.desktop = c.pid, path, path != control && desktopPeer(c.pid, g.dir)
 		for _, p := range projects {
 			project := p.Project

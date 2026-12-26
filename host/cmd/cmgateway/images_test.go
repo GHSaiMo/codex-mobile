@@ -30,20 +30,26 @@ func TestPhotoValidation(t *testing.T) {
 	for _, draft := range []action{
 		{Kind: "standalone", Images: a.Images, RequestID: random(16)},
 		{Kind: "create", Project: "app", Images: a.Images, RequestID: random(16)},
+		{Kind: "enqueue", Thread: "a", Turn: "live", Images: a.Images, RequestID: random(16)},
+		{Kind: "enqueue", Thread: "a", Turn: "live", Text: "follow-up", Images: [][]byte{img, img, img, img, img, img}, RequestID: random(16)},
+		{Kind: "start", Thread: "a", Images: [][]byte{img, img, img, img, img, img}, RequestID: random(16)},
 	} {
 		if err := draft.validate(); err != nil {
-			t.Fatal("photo-only first turn", err)
+			t.Fatalf("valid photo upload %s rejected: %v", draft.Kind, err)
 		}
 	}
 	inputs, e := a.input(nil)
 	if e != nil || len(inputs) != 1 || inputs[0]["type"] != "image" || inputs[0]["url"] != "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(img) {
 		t.Fatal("photo was not encoded")
 	}
-	for _, bad := range [][][]byte{{[]byte("file:///tmp/photo")}, {[]byte("https://example.invalid")}, {img, img, img, img}, {bytes.Repeat(img, 3000)}} {
+	for _, bad := range [][][]byte{{[]byte("file:///tmp/photo")}, {[]byte("https://example.invalid")}, {img, img, img, img, img, img, img}, {bytes.Repeat(img, 3000)}} {
 		a.Images = bad
 		if a.validate() == nil {
 			t.Fatal("invalid upload")
 		}
+	}
+	if err := (action{Kind: "enqueue", Thread: "a", Turn: "live", Images: [][]byte{img, img, img, img, img, img, img}, RequestID: random(16)}).validate(); err != errInput {
+		t.Fatalf("enqueue accepted 7 images: %v", err)
 	}
 	a.Kind = "interrupt"
 	a.Turn = "t"

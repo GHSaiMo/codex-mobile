@@ -47,3 +47,32 @@ func (g *gateway) fork(c *rpc, device string, grant access, a action) (response,
 	g.rememberThread(id, grant.Account)
 	return response{Thread: id, Turn: a.Turn}, nil
 }
+
+// Revert persisted conversation history to the prefix before a selected turn.
+// Requires full access and an idle/non-active, non-archived thread.
+func (g *gateway) revert(c *rpc, device string, grant access, a action) (response, error) {
+	var none response
+	if grant.Scope != "*" || !grant.permits(a.Thread) {
+		return none, errDenied
+	}
+	var page struct {
+		Data []threadSummary
+	}
+	if err := c.call("thread/list", wire{"limit": 1, "includedThreadIds": []string{a.Thread}, "currentAccountOnly": true, "archived": false}, &page); err != nil {
+		return none, err
+	}
+	if len(page.Data) != 1 || page.Data[0].ID != a.Thread {
+		return none, errDenied
+	}
+	if page.Data[0].Status.Type == "active" {
+		return none, errChanged
+	}
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return none, err
+	}
+	defer g.invalidate()
+	if err := c.call("thread/revert", wire{"threadId": a.Thread, "beforeTurnId": a.Turn}, nil); err != nil {
+		return none, err
+	}
+	return response{Thread: a.Thread, Turn: a.Turn}, nil
+}

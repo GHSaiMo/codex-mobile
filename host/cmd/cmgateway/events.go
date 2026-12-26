@@ -11,12 +11,12 @@ type notification struct {
 	Method string
 	Params struct {
 		reviewFields
-		ThreadSettings                  threadSettings
-		Plan                            []planStep
-		ThreadID, TurnID, ItemID, Delta string
-		Turn                            rawTurn
-		Item                            json.RawMessage
-		TokenUsage                      struct {
+		ThreadSettings                              threadSettings
+		Plan                                        []planStep
+		ThreadID, TurnID, ItemID, Delta, ThreadName string
+		Turn                                        rawTurn
+		Item                                        json.RawMessage
+		TokenUsage                                  struct {
 			Last               struct{ TotalTokens, InputTokens, CachedInputTokens, OutputTokens, ReasoningOutputTokens int64 }
 			Total              struct{ TotalTokens int64 }
 			ModelContextWindow int64
@@ -43,6 +43,10 @@ func (n *notification) UnmarshalJSON(raw []byte) error {
 }
 
 func (n notification) event(thread string) wire {
+	return n.eventFor(thread, access{})
+}
+
+func (n notification) eventFor(thread string, a access) wire {
 	p := n.Params
 	if p.ThreadID != thread || thread == "" {
 		return nil
@@ -50,13 +54,13 @@ func (n notification) event(thread string) wire {
 	switch n.Method {
 	case "turn/started", "turn/completed":
 		if p.Turn.ID != "" {
-			return wire{"kind": "turn", "turn": p.Turn.view()}
+			return wire{"kind": "turn", "turn": p.Turn.viewFor(a)}
 		}
 	case "item/started", "item/completed":
 		if p.TurnID == "" {
 			return nil
 		}
-		item, ok := display(p.Item, p.TurnID)
+		item, ok := displayFor(p.Item, p.TurnID, a)
 		if n.Method == "item/started" && (item.Role == "assistant" || item.Role == "plan") {
 			// A provider can recycle an item ID after steering. An empty
 			// start is an explicit boundary, not a zero-length delta.
@@ -77,6 +81,24 @@ func (n notification) event(thread string) wire {
 			role = "plan"
 		}
 		return wire{"kind": "delta", "turnId": p.TurnID, "item": entry{ID: p.ItemID, Role: role, Text: p.Delta}}
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		if p.TurnID == "" || p.ItemID == "" || p.Delta == "" {
+			return nil
+		}
+		chunk := redactHomePrefix(stripUnsafeControl(p.Delta, true))
+		if chunk == "" {
+			return nil
+		}
+		return wire{"kind": "delta", "turnId": p.TurnID, "item": entry{ID: p.ItemID, Role: "reasoning", Text: chunk}}
+	case "item/commandExecution/outputDelta":
+		if !a.allowsCommandDetails() || p.TurnID == "" || p.ItemID == "" || p.Delta == "" {
+			return nil
+		}
+		chunk := truncateUTF8(redactHomePrefix(stripUnsafeControl(p.Delta, true)), maxToolOutputBytes)
+		if chunk == "" {
+			return nil
+		}
+		return wire{"kind": "delta", "turnId": p.TurnID, "item": entry{ID: p.ItemID, Role: "activity", ToolKind: "command", ToolOutput: chunk}}
 	case "thread/settings/updated":
 		return wire{"kind": "settings", "settings": p.ThreadSettings.visible()}
 	case "turn/plan/updated":
@@ -92,10 +114,48 @@ func (n notification) event(thread string) wire {
 		return wire{"kind": "queue"}
 	case "thread/goal/cleared", "thread/goal/updated":
 		return wire{"kind": "goal"}
-	case "thread/status/changed", "thread/name/updated":
+	case "thread/status/changed":
 		return wire{"kind": "changed"}
+	case "thread/name/updated":
+		evt := wire{"kind": "changed"}
+		if title := cleanThreadTitle(p.ThreadName); title != "" {
+			evt["title"] = title
+		}
+		return evt
 	}
 	return nil
+}
+
+// Bound cumulative streamed command output per item so noisy commands cannot
+// flood a mobile SSE/NDJSON stream.
+type outputLimiter struct {
+	sent map[string]int
+}
+
+func (l *outputLimiter) trim(e wire) (wire, bool) {
+	item, ok := e["item"].(entry)
+	if !ok || item.ToolKind != "command" || item.ToolOutput == "" {
+		return e, true
+	}
+	if l.sent == nil {
+		l.sent = make(map[string]int)
+	}
+	used, exists := l.sent[item.ID]
+	if !exists && len(l.sent) >= 256 {
+		return nil, false
+	}
+	remaining := maxToolOutputBytes - used
+	if remaining <= 0 {
+		return nil, false
+	}
+	if len(item.ToolOutput) > remaining {
+		item.ToolOutput = truncateUTF8(item.ToolOutput, remaining)
+		l.sent[item.ID] = maxToolOutputBytes
+	} else {
+		l.sent[item.ID] = used + len(item.ToolOutput)
+	}
+	e["item"] = item
+	return e, item.ToolOutput != ""
 }
 
 // One device stream owns one App Server subscription. Fetch history after
@@ -109,18 +169,18 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			stale = true
 		}
 		if n.Method == "thread/tokenUsage/updated" || n.Method == "turn/plan/updated" || n.Method == "thread/settings/updated" {
-			if e := n.event(tid); e != nil {
+			if e := n.eventFor(tid, a); e != nil {
 				early = append(early, e)
 			}
 		}
 		switch n.Method {
-		case "item/started", "item/completed", "item/agentMessage/delta", "item/plan/delta":
-			e := n.event(tid)
+		case "item/started", "item/completed", "item/agentMessage/delta", "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+			e := n.eventFor(tid, a)
 			if item, ok := e["item"].(entry); ok {
 				if (n.Method == "item/started" && item.Changes) || len(item.ask) > 0 || len(item.answered) > 0 {
 					early = append(early, e)
 				}
-				if len(item.ask) == 0 && (item.Role == "assistant" || item.Role == "plan") {
+				if len(item.ask) == 0 && (item.Role == "assistant" || item.Role == "plan" || item.Role == "reasoning") {
 					partial.observe(n.Params.TurnID, item, e["kind"] == "delta")
 				}
 			}
@@ -139,7 +199,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		fail(w, err)
 		return
 	}
-	initial, err := c.history(tid, "")
+	initial, err := c.historyFor(tid, "", a)
 	if err != nil {
 		fail(w, err)
 		return
@@ -164,7 +224,23 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
 		return json.NewEncoder(w).Encode(event) == nil && controller.Flush() == nil
 	}
-	if !send(wire{"kind": "snapshot", "history": initial, "canReadChanges": a.Changes, "canSearchFiles": a.Files, "canReadWorkspace": a.Workspace && a.Files, "canReadDocuments": a.permitsWorkspace(tid, "document"), "canCompact": a.Compact, "settings": settings.visible(), "canSwitchMode": supports, "canFork": a.Scope == "*", "isFork": settings.isFork}) {
+	snap := wire{
+		"kind":             "snapshot",
+		"history":          initial,
+		"canReadChanges":   a.Changes,
+		"canSearchFiles":   a.Files,
+		"canReadWorkspace": a.Workspace && a.Files,
+		"canReadDocuments": a.permitsWorkspace(tid, "document"),
+		"canCompact":       a.Compact,
+		"settings":         settings.visible(),
+		"canSwitchMode":    supports,
+		"canFork":          a.Scope == "*",
+		"isFork":           settings.isFork,
+	}
+	if settings.forkedFromID != "" && a.Scope == "*" {
+		snap["forkParentId"] = settings.forkedFromID
+	}
+	if !send(snap) {
 		return
 	}
 	var latest turn
@@ -198,6 +274,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	updates := make(chan wire, 32)
 	go func() {
 		defer close(updates)
+		var outLimit outputLimiter
 		for {
 			var n notification
 			if c.ws.ReadJSON(&n) != nil {
@@ -215,7 +292,14 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			}
 			e := n.reviewEvent(tid, a, c.pid)
 			if e == nil {
-				e = n.event(tid)
+				e = n.eventFor(tid, a)
+				if e != nil && n.Method == "item/commandExecution/outputDelta" {
+					var keep bool
+					e, keep = outLimit.trim(e)
+					if !keep {
+						e = nil
+					}
+				}
 			}
 			if e != nil {
 				select {
