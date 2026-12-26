@@ -293,6 +293,128 @@ func TestHandlerRPCReplayAndStreamSSE(t *testing.T) {
 	}
 }
 
+func TestHandlerRealtimeStreamSSEAndRPCBlock(t *testing.T) {
+	gwID, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := clientID.ECDH(gwID.PublicKeyB64())
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt, _ := RandomBytes(16)
+	devID := "dev_rt_01"
+	devKey := DeriveDeviceKey(shared, salt, devID)
+	validTok := "tok_123456789012345678901234567890123456789"
+
+	var gotPath, gotSession string
+	h := &Handler{
+		Identity:     gwID,
+		StrictReplay: true,
+		LookupKey: func(id string) ([]byte, bool) {
+			if id == devID {
+				return devKey, true
+			}
+			return nil, false
+		},
+		ValidateToken: func(raw string) (string, bool) {
+			return devID, raw == validTok
+		},
+		InnerHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotSession = r.URL.Query().Get("session")
+			if r.URL.Path == "/v1/realtime/events" && gotSession == "rt_sess_42" {
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = io.WriteString(w, `{"kind":"started","version":"v2"}`+"\n")
+				_, _ = io.WriteString(w, `{"kind":"outputAudio","audio":{"data":"AAAA","sampleRate":24000,"numChannels":1}}`+"\n")
+				return
+			}
+			http.NotFound(w, r)
+		}),
+	}
+
+	// 1. /v1/realtime/events must be blocked inside /v1/e2ee/rpc
+	badMeta := InnerHTTPReqMeta{
+		Method:  "GET",
+		Path:    "/v1/realtime/events?session=rt_sess_42",
+		Headers: map[string]string{"Authorization": "Bearer " + validTok},
+		TSMs:    time.Now().UnixMilli(),
+		ReqID:   "rt-rpc-block-1",
+	}
+	badPlain, _ := EncodeBinaryHTTPRequest(badMeta, nil, false)
+	badEnc, _ := Encrypt(devKey, badPlain, FrameAAD(devID, "c2s"))
+	badReq := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", bytes.NewReader(badEnc))
+	badReq.Header.Set(HeaderDeviceID, devID)
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 blocking /v1/realtime/events in RPC, got %d body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	// 2. /v1/e2ee/stream with Session routes to /v1/realtime/events?session=...
+	openBody, _ := json.Marshal(StreamOpenRequest{
+		Session: "rt_sess_42",
+		Grant:   "gv1",
+		Auth:    "Bearer " + validTok,
+		TSMs:    time.Now().UnixMilli(),
+		ReqID:   "rt-stream-open-1",
+	})
+	openEnc, _ := Encrypt(devKey, openBody, FrameAAD(devID, "stream-open"))
+	stReq := httptest.NewRequest(http.MethodPost, "/v1/e2ee/stream", bytes.NewReader(openEnc))
+	stReq = stReq.WithContext(WithRelayTransport(stReq.Context()))
+	stReq.Header.Set(HeaderDeviceID, devID)
+	stReq.Header.Set(HeaderAcceptEnc, "flate")
+	stRec := httptest.NewRecorder()
+	h.ServeHTTP(stRec, stReq)
+	if stRec.Code != http.StatusOK || gotPath != "/v1/realtime/events" || gotSession != "rt_sess_42" {
+		t.Fatalf("realtime stream failed: code=%d path=%q session=%q body=%s", stRec.Code, gotPath, gotSession, stRec.Body.String())
+	}
+
+	scanner := bufio.NewScanner(stRec.Body)
+	var events []string
+	var seq uint64
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		rawFrame, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(line, "data: "))
+		if err != nil {
+			t.Fatalf("decode b64: %v", err)
+		}
+		plain, err := Decrypt(devKey, rawFrame, FrameSeqAAD(devID, "stream-s2c", seq))
+		if err != nil {
+			t.Fatalf("decrypt seq=%d: %v", seq, err)
+		}
+		events = append(events, string(plain[1:]))
+		seq++
+	}
+	if len(events) != 2 || !strings.Contains(events[0], `"started"`) || !strings.Contains(events[1], `"outputAudio"`) {
+		t.Fatalf("unexpected realtime SSE events: %#v", events)
+	}
+
+	// 3. Mismatched path for session must fail cleanly with 400
+	mismatchBody, _ := json.Marshal(StreamOpenRequest{
+		Session: "rt_sess_42",
+		Path:    "/v1/events",
+		Auth:    "Bearer " + validTok,
+		TSMs:    time.Now().UnixMilli(),
+		ReqID:   "rt-stream-mismatch-1",
+	})
+	mismatchEnc, _ := Encrypt(devKey, mismatchBody, FrameAAD(devID, "stream-open"))
+	mReq := httptest.NewRequest(http.MethodPost, "/v1/e2ee/stream", bytes.NewReader(mismatchEnc))
+	mReq.Header.Set(HeaderDeviceID, devID)
+	mRec := httptest.NewRecorder()
+	h.ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on mismatched stream path, got %d", mRec.Code)
+	}
+}
+
 func TestReplayGuard_BlocksExactTwoWindowBoundaryReplay(t *testing.T) {
 	const window = 5 * time.Minute
 	t0 := time.Unix(1700000000, 250_000)
@@ -320,13 +442,13 @@ func TestReplayGuard_BlocksExactTwoWindowBoundaryReplay(t *testing.T) {
 }
 
 type failingFlushResponseWriter struct {
-	header      http.Header
-	statusCode  int
-	buf         bytes.Buffer
-	flushErr    error
-	failWriteN  int
-	writeCalls  int
-	flushCalls  int
+	header     http.Header
+	statusCode int
+	buf        bytes.Buffer
+	flushErr   error
+	failWriteN int
+	writeCalls int
+	flushCalls int
 }
 
 func newFailingFlushResponseWriter(flushErr error, failWriteN int) *failingFlushResponseWriter {

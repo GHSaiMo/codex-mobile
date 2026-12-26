@@ -144,11 +144,13 @@ type InnerHTTPMeta struct {
 
 // StreamOpenRequest is the decrypted plaintext of POST /v1/e2ee/stream.
 type StreamOpenRequest struct {
-	Thread string `json:"thread"`
-	Grant  string `json:"grant,omitempty"`
-	Auth   string `json:"auth"`
-	TSMs   int64  `json:"ts"`
-	ReqID  string `json:"id"`
+	Thread  string `json:"thread,omitempty"`
+	Session string `json:"session,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Grant   string `json:"grant,omitempty"`
+	Auth    string `json:"auth"`
+	TSMs    int64  `json:"ts"`
+	ReqID   string `json:"id"`
 }
 
 // EncryptedPairEnvelope is the outer JSON envelope for POST /v1/e2ee/pair.
@@ -346,8 +348,8 @@ func validateInnerPath(rawPath string) (*url.URL, bool) {
 		return nil, false
 	}
 	cleaned := strings.ToLower(path.Clean(parsed.Path))
-	// Forbid recursive E2EE re-entry and plaintext pairing/upgrade endpoints inside RPC.
-	if cleaned == "/v1/e2ee" || strings.HasPrefix(cleaned, "/v1/e2ee/") || cleaned == "/v1/pair" || cleaned == "/v1/events" {
+	// Forbid recursive E2EE re-entry and plaintext pairing/upgrade or streaming endpoints inside RPC.
+	if cleaned == "/v1/e2ee" || strings.HasPrefix(cleaned, "/v1/e2ee/") || cleaned == "/v1/pair" || cleaned == "/v1/events" || cleaned == "/v1/realtime/events" {
 		return nil, false
 	}
 	return parsed, true
@@ -759,7 +761,30 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var openReq StreamOpenRequest
-	if err := json.Unmarshal(plain, &openReq); err != nil || strings.TrimSpace(openReq.Thread) == "" {
+	if err := json.Unmarshal(plain, &openReq); err != nil {
+		writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
+		return
+	}
+	reqPath := strings.TrimSpace(openReq.Path)
+	threadID := strings.TrimSpace(openReq.Thread)
+	sessionID := strings.TrimSpace(openReq.Session)
+	var innerURL string
+	switch {
+	case sessionID != "":
+		if reqPath != "" && reqPath != "/v1/realtime/events" {
+			writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
+			return
+		}
+		q := url.Values{"session": {sessionID}}
+		innerURL = "https://localhost/v1/realtime/events?" + q.Encode()
+	case threadID != "":
+		if reqPath != "" && reqPath != "/v1/events" {
+			writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
+			return
+		}
+		q := url.Values{"thread": {threadID}}
+		innerURL = "https://localhost/v1/events?" + q.Encode()
+	default:
 		writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
 		return
 	}
@@ -779,9 +804,8 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	q := url.Values{"thread": {openReq.Thread}}
 	innerCtx := WithE2EEDecrypted(r.Context(), deviceID)
-	innerReq, err := http.NewRequestWithContext(innerCtx, http.MethodGet, "https://localhost/v1/events?"+q.Encode(), nil)
+	innerReq, err := http.NewRequestWithContext(innerCtx, http.MethodGet, innerURL, nil)
 	if err != nil {
 		writeE2EEError(w, http.StatusBadRequest, "build_inner_request_failed")
 		return

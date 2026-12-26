@@ -213,6 +213,11 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	if tcpAddr, ok := local.Addr().(*net.TCPAddr); ok {
+		g.mu.Lock()
+		g.localPort = tcpAddr.Port
+		g.mu.Unlock()
+	}
 	if err := save(urlFile, []byte("http://"+local.Addr().String()+"/"+g.admin)); err != nil {
 		log.Fatal(err)
 	}
@@ -223,6 +228,7 @@ func main() {
 		}
 	}
 	go g.watchDesktop(context.Background())
+	go g.watchNotifications(context.Background())
 	go g.startRelay(context.Background())
 	go func() { log.Fatal(server(http.HandlerFunc(g.control)).Serve(local)) }()
 	tlsLAN := tls.NewListener(localNets{Listener: lan, g: g}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}})

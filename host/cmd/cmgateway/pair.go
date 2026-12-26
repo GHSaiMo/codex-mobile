@@ -63,6 +63,13 @@ type gateway struct {
 	relayURLOverride          string
 	recentMu                  sync.Mutex
 	recentThreads             map[string]recentThread
+	localPort                 int
+	pushMu                    sync.Mutex
+	push                      *pushManager
+	voiceMu                   sync.Mutex
+	voice                     *voiceSTTManager
+	realtimeMu                sync.Mutex
+	realtime                  *realtimeManager
 }
 
 func random(size int) string {
@@ -362,13 +369,44 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		g.stamp(id, r)
 	case "GET /v1/outline", "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
 		g.conversations(w, r, id)
+	case "POST /v1/push/register", "DELETE /v1/push/register":
+		g.handlePushRegister(w, r, id)
+	case "GET /v1/push/settings", "PUT /v1/push/settings", "POST /v1/push/settings":
+		g.handlePushSettings(w, r)
+	case "POST /v1/push/test":
+		g.handlePushTest(w, r)
+	case "GET /v1/voice/settings", "PUT /v1/voice/settings", "POST /v1/voice/settings":
+		g.handleVoiceSettings(w, r)
+	case "POST /v1/audio/dictate":
+		g.handleAudioDictate(w, r)
+	case "GET /v1/realtime/voices":
+		g.handleRealtimeVoices(w, r, id)
+	case "PUT /v1/realtime/voice", "POST /v1/realtime/voice":
+		g.handleRealtimeVoiceUpdate(w, r, id)
+	case "POST /v1/realtime/start":
+		g.handleRealtimeStart(w, r, id)
+	case "GET /v1/realtime/events":
+		g.handleRealtimeEvents(w, r, id)
+	case "POST /v1/realtime/audio":
+		g.handleRealtimeAudio(w, r, id)
+	case "POST /v1/realtime/text":
+		g.handleRealtimeText(w, r, id)
+	case "POST /v1/realtime/stop":
+		g.handleRealtimeStop(w, r, id)
 	case "DELETE /v1/device":
 		if err := g.revoke(id); err != nil {
 			w.WriteHeader(500)
 			return
 		}
+		if g.push != nil {
+			_ = g.push.devices.Delete(id)
+		}
 		w.WriteHeader(204)
 	default:
+		if r.URL.Path == "/v1/push/channels" || strings.HasPrefix(r.URL.Path, "/v1/push/channels/") {
+			g.handlePushChannels(w, r)
+			return
+		}
 		http.NotFound(w, r)
 	}
 }
