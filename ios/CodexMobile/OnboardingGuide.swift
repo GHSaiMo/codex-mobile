@@ -25,9 +25,10 @@ private enum SetupPlatform: String, CaseIterable {
 
 private struct SetupButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.scaleEffect(configuration.isPressed ? 0.98 : 1)
-      .opacity(configuration.isPressed ? 0.88 : 1)
-      .animation(.easeOut(duration: 0.13), value: configuration.isPressed)
+    configuration.label
+      .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
+      .opacity(configuration.isPressed ? 0.92 : 1.0)
+      .animation(.spring(response: 0.22, dampingFraction: 0.8), value: configuration.isPressed)
   }
 }
 
@@ -35,6 +36,7 @@ struct OnboardingGuide: View {
   let pairing: Bool
   let message: String?
   let accept: (String) -> Void
+  var onDemoTapped: (() -> Void)? = nil
   @Environment(\.colorScheme) private var scheme
   @State private var manual = false
   @State private var scanWhenReady = false
@@ -61,28 +63,47 @@ struct OnboardingGuide: View {
   private var surface: Color { Color(uiColor: .secondarySystemBackground).opacity(dark ? 1 : 0.88) }
 
   var body: some View {
-    GeometryReader { frame in
-      ScrollView(showsIndicators: false) {
-        VStack(spacing: 0) {
-          Spacer(minLength: 10)
-          header
-          Spacer(minLength: 20)
-          installCard
-          Spacer(minLength: 20)
-          pairActions
-        }
-        .padding(.horizontal, 20).frame(maxWidth: 460)
-        .frame(maxWidth: .infinity, minHeight: frame.size.height)
-      }
-      .background {
+    ZStack {
+      Color(uiColor: .systemBackground)
+        .ignoresSafeArea()
+
+      GeometryReader { geo in
         RadialGradient(
           colors: [
-            .indigo.opacity(dark ? 0.16 : 0.065), .cyan.opacity(dark ? 0.055 : 0.02), .clear,
+            Color.indigo.opacity(dark ? 0.16 : 0.065),
+            Color.cyan.opacity(dark ? 0.055 : 0.02),
+            Color.clear,
           ],
-          center: UnitPoint(x: 0.5, y: 0.10), startRadius: 8,
-          endRadius: min(frame.size.width, 460) * 0.85
+          center: UnitPoint(x: 0.5, y: 0.10),
+          startRadius: 8,
+          endRadius: min(geo.size.width, 460) * 0.85
         )
-        .background(Color(uiColor: .systemBackground)).ignoresSafeArea()
+        .ignoresSafeArea()
+      }
+      .allowsHitTesting(false)
+
+      GeometryReader { frame in
+        ScrollView(.vertical, showsIndicators: false) {
+          VStack(spacing: 0) {
+            Spacer(minLength: 16)
+
+            VStack(spacing: 0) {
+              header
+              Spacer().frame(height: 22)
+              installCard
+                .padding(.horizontal, 20)
+              Spacer().frame(height: 22)
+              pairActions
+                .padding(.horizontal, 20)
+            }
+
+            Spacer(minLength: 16)
+          }
+          .padding(.bottom, 24)
+          .frame(maxWidth: 460)
+          .frame(maxWidth: .infinity)
+          .frame(minHeight: frame.size.height)
+        }
       }
     }
     .toolbar(.hidden, for: .navigationBar)
@@ -108,11 +129,11 @@ struct OnboardingGuide: View {
 
   private var logoBadge: some View {
     ZStack {
-      RoundedRectangle(cornerRadius: 19, style: .continuous)
+      RoundedRectangle(cornerRadius: 18, style: .continuous)
         .fill(dark ? Color(white: 0.11) : Color.white)
-        .frame(width: 68, height: 68)
+        .frame(width: 62, height: 62)
         .overlay(
-          RoundedRectangle(cornerRadius: 19, style: .continuous)
+          RoundedRectangle(cornerRadius: 18, style: .continuous)
             .strokeBorder(
               LinearGradient(
                 colors: dark
@@ -125,49 +146,100 @@ struct OnboardingGuide: View {
             )
         )
         .shadow(
-          color: dark ? Color.indigo.opacity(0.24) : .black.opacity(0.09),
+          color: dark ? Color.indigo.opacity(0.24) : Color.black.opacity(0.09),
           radius: 14,
+          x: 0,
           y: 6
         )
-      Image("AppLogo")
+
+      Image("AppLogoTransparent")
         .resizable()
-        .scaledToFit()
-        .frame(width: 56, height: 56)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .aspectRatio(contentMode: .fit)
+        .frame(width: 44, height: 44)
     }
     .accessibilityHidden(true)
   }
 
   private var header: some View {
-    VStack(spacing: 11) {
+    VStack(spacing: 10) {
       logoBadge
-      VStack(spacing: 5) {
-        Text("Modex").font(.system(size: 27, weight: .bold)).tracking(-0.4)
+      VStack(spacing: 4) {
+        Text("Modex")
+          .font(.system(size: 26, weight: .bold))
+          .tracking(-0.4)
+          .foregroundStyle(.primary)
+          .multilineTextAlignment(.center)
         Text("Codex 电脑端开源移动伴侣")
-          .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary)
+          .font(.system(size: 14, weight: .medium))
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .padding(.horizontal, 16)
       }
-      HStack(spacing: 7) {
-        Image(systemName: "desktopcomputer").foregroundStyle(accent)
-        Text("电脑端网关")
-        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(.teal)
-        Image(systemName: "iphone").foregroundStyle(accent)
-        Text("手机远程操控")
-      }
-      .font(.system(size: 11.5, weight: .medium))
-      .padding(.horizontal, 12).padding(.vertical, 5.5).background(surface, in: Capsule())
-      .overlay(Capsule().stroke(.primary.opacity(0.08), lineWidth: 0.8))
+      architecturePill
     }
   }
 
+  private var architecturePill: some View {
+    HStack(spacing: 8) {
+      HStack(spacing: 4.5) {
+        Image(systemName: "desktopcomputer")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(accent)
+        Text("电脑端网关")
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(.primary.opacity(0.84))
+          .lineLimit(1)
+      }
+
+      HStack(spacing: 3) {
+        Circle()
+          .fill(Color.secondary.opacity(0.35))
+          .frame(width: 2.5, height: 2.5)
+        Image(systemName: "lock.fill")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(.teal)
+        Circle()
+          .fill(Color.secondary.opacity(0.35))
+          .frame(width: 2.5, height: 2.5)
+      }
+
+      HStack(spacing: 4.5) {
+        Image(systemName: "iphone")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(accent)
+        Text("手机远程操控")
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(.primary.opacity(0.84))
+          .lineLimit(1)
+      }
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 5.5)
+    .background(surface, in: Capsule())
+    .overlay(
+      Capsule()
+        .stroke(Color.primary.opacity(dark ? 0.10 : 0.07), lineWidth: 0.8)
+    )
+  }
+
   private var installCard: some View {
-    VStack(spacing: 11) {
+    VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 6) {
-        Image(systemName: "sparkles").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(
-          accent)
-        Text("发给电脑 AI 一键安装网关").font(.system(size: 14, weight: .semibold))
-          .lineLimit(1).minimumScaleFactor(0.82)
-        Text("推荐").font(.system(size: 10, weight: .semibold)).foregroundStyle(accent)
-          .fixedSize().padding(.horizontal, 6).padding(.vertical, 2)
+        Image(systemName: "sparkles")
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(accent)
+        Text("发给电脑 AI 一键安装网关")
+          .font(.system(size: 14, weight: .semibold))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+          .minimumScaleFactor(0.82)
+        Text("推荐")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(accent)
+          .lineLimit(1)
+          .fixedSize()
+          .padding(.horizontal, 6)
+          .padding(.vertical, 2)
           .background(brand.opacity(dark ? 0.22 : 0.10), in: Capsule())
         Spacer(minLength: 4)
         Button {
@@ -175,72 +247,183 @@ struct OnboardingGuide: View {
           manual = true
         } label: {
           HStack(spacing: 2.5) {
-            Text("手动命令").font(.system(size: 12, weight: .medium)).fixedSize()
-            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
-          }.foregroundStyle(.secondary).padding(.vertical, 3).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("setup.manual")
+            Text("手动命令")
+              .font(.system(size: 12, weight: .medium))
+              .lineLimit(1)
+              .fixedSize()
+            Image(systemName: "chevron.right")
+              .font(.system(size: 9.5, weight: .semibold))
+              .flipsForRightToLeftLayoutDirection(true)
+          }
+          .foregroundStyle(.secondary)
+          .padding(.vertical, 2)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("setup.manual")
       }
       commandCard(prompt, isPrompt: true)
       Text("支持 macOS 和 Windows 11 x64（预览） · 无需安装 Go")
-        .multilineTextAlignment(.center).font(.system(size: 11.5)).foregroundStyle(.secondary)
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary.opacity(0.85))
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.top, -1)
     }
-    .padding(14).background(surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.primary.opacity(0.06)))
+    .padding(14)
+    .background(surface, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 17, style: .continuous)
+        .stroke(Color.primary.opacity(dark ? 0.10 : 0.07), lineWidth: 0.9)
+    )
   }
 
   private var pairActions: some View {
-    VStack(spacing: 11) {
+    VStack(spacing: 0) {
       if let message {
-        Label(message, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(
-          .orange
-        )
-        .fixedSize(horizontal: false, vertical: true)
+        Label(message, systemImage: "exclamationmark.circle")
+          .font(.footnote)
+          .foregroundStyle(.orange)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.bottom, 8)
       }
-      HStack(spacing: 5) {
-        Image(systemName: "checkmark.shield.fill").foregroundStyle(.teal)
-        Text("同一局域网扫码直连 · 在电脑上授权对话").foregroundStyle(.secondary)
-      }.font(.system(size: 12)).multilineTextAlignment(.center)
-      scanButton("扫描电脑端配对二维码", action: scan).accessibilityLabel("扫码配对")
-      HStack(spacing: 6) {
+      HStack(spacing: 5.5) {
+        Image(systemName: "checkmark.shield.fill")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(.teal)
+        Text("同一局域网扫码直连 · 在电脑上授权对话")
+          .font(.system(size: 12))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .minimumScaleFactor(0.82)
+      }
+      .padding(.bottom, 9)
+
+      VStack(spacing: 10) {
+        scanButton("扫描电脑端配对二维码", action: scan).accessibilityLabel("扫码配对")
+
+        // Secondary CTA: Offline Demo (Guideline 2.1 compliant, above the fold; reserved for App Store review)
+        if let onDemoTapped {
+          Button(action: onDemoTapped) {
+            HStack(spacing: 8) {
+              Image(systemName: "play.circle.fill")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(accent)
+              Text("体验离线演示")
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+              Text("无需电脑")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                  brand.opacity(dark ? 0.20 : 0.10),
+                  in: Capsule()
+                )
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background(
+              surface,
+              in: RoundedRectangle(cornerRadius: 14.5, style: .continuous)
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 14.5, style: .continuous)
+                .stroke(Color.primary.opacity(dark ? 0.12 : 0.08), lineWidth: 1)
+            )
+          }
+          .buttonStyle(SetupButtonStyle())
+          .disabled(pairing)
+          .accessibilityIdentifier("demoModeButton")
+        }
+      }
+
+      HStack(spacing: 0) {
         Button {
           showLink = true
         } label: {
-          Label("粘贴配对链接或手动输入", systemImage: "link")
-            .padding(.vertical, 9).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(pairing).accessibilityIdentifier("setup.link")
-        Text("·")
-        Link(destination: guide) {
-          HStack(spacing: 3) {
-            Text("GitHub 指南")
-            Image(systemName: "arrow.up.right")
-          }.padding(.vertical, 9)
+          HStack(spacing: 5) {
+            Image(systemName: "link")
+              .font(.system(size: 12, weight: .medium))
+            Text("粘贴配对链接或手动输入")
+              .font(.system(size: 13, weight: .medium))
+              .lineLimit(1)
+              .minimumScaleFactor(0.82)
+          }
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .contentShape(Rectangle())
         }
-      }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-        .lineLimit(1).minimumScaleFactor(0.8)
-    }.padding(.bottom, 14)
+        .buttonStyle(.plain)
+        .disabled(pairing)
+        .accessibilityIdentifier("setup.link")
+
+        Text("·")
+          .font(.system(size: 13, weight: .bold))
+          .foregroundStyle(.secondary.opacity(0.45))
+
+        Link(destination: guide) {
+          HStack(spacing: 4) {
+            Text("GitHub 指南")
+              .font(.system(size: 13, weight: .medium))
+              .lineLimit(1)
+              .fixedSize()
+            Image(systemName: "arrow.up.right")
+              .font(.system(size: 10.5, weight: .semibold))
+              .flipsForRightToLeftLayoutDirection(true)
+          }
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 7)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(.top, 9)
+    }
   }
 
   private func scanButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       HStack(spacing: 8) {
-        if pairing { ProgressView().tint(.white) } else { Image(systemName: "qrcode.viewfinder") }
+        if pairing {
+          ProgressView().tint(.white)
+        } else {
+          Image(systemName: "qrcode.viewfinder")
+            .font(.system(size: 17, weight: .semibold))
+        }
         Text(pairing ? "正在配对…" : title)
-      }.font(.system(size: 16, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
-        .frame(maxWidth: .infinity).frame(height: 52).foregroundStyle(.white)
-        .background(brand, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 15, style: .continuous)
-            .strokeBorder(
-              LinearGradient(
-                colors: [Color.white.opacity(0.22), Color.white.opacity(0.02)],
-                startPoint: .top,
-                endPoint: .bottom
-              ),
-              lineWidth: 0.75
-            )
-        )
-        .shadow(color: brand.opacity(dark ? 0.26 : 0.18), radius: 10, y: 4)
-    }.buttonStyle(SetupButtonStyle()).disabled(pairing)
+          .font(.system(size: 16, weight: .semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+      }
+      .padding(.horizontal, 12)
+      .frame(maxWidth: .infinity)
+      .frame(height: 51)
+      .foregroundStyle(.white)
+      .background(brand, in: RoundedRectangle(cornerRadius: 14.5, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 14.5, style: .continuous)
+          .strokeBorder(
+            LinearGradient(
+              colors: [Color.white.opacity(0.22), Color.white.opacity(0.02)],
+              startPoint: .top,
+              endPoint: .bottom
+            ),
+            lineWidth: 0.75
+          )
+      )
+      .shadow(color: brand.opacity(dark ? 0.26 : 0.18), radius: 10, x: 0, y: 4)
+    }
+    .buttonStyle(SetupButtonStyle())
+    .disabled(pairing)
   }
 
   private func copy(_ text: String) {
@@ -255,41 +438,73 @@ struct OnboardingGuide: View {
       Button {
         copy(text)
       } label: {
-        Text(verbatim: text).font(.system(size: 12.5, design: isPrompt ? .default : .monospaced))
-          .lineSpacing(3.5).multilineTextAlignment(.leading).fixedSize(
-            horizontal: false, vertical: true
-          )
-          .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(
-            .vertical, 10
-          )
+        Text(verbatim: text)
+          .font(.system(size: 12.5, weight: .regular, design: isPrompt ? .default : .monospaced))
+          .foregroundStyle(.primary.opacity(0.90))
+          .lineSpacing(3.0)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 10)
           .background(
-            Color(uiColor: dark ? .tertiarySystemBackground : .white),
-            in: RoundedRectangle(cornerRadius: 11)
+            dark
+              ? Color(uiColor: .tertiarySystemBackground).opacity(0.95)
+              : Color.white,
+            in: RoundedRectangle(cornerRadius: 11, style: .continuous)
           )
           .overlay(
-            RoundedRectangle(cornerRadius: 11).stroke(
-              done ? Color.green.opacity(0.45) : brand.opacity(dark ? 0.24 : 0.14), lineWidth: 0.9))
-      }.buttonStyle(.plain)
+            RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(
+              done ? Color.green.opacity(0.45) : brand.opacity(dark ? 0.24 : 0.14),
+              lineWidth: 0.9
+            )
+          )
+      }
+      .buttonStyle(.plain)
       HStack(spacing: 9) {
         Button {
           copy(text)
         } label: {
-          Label(
-            done ? "已复制" : isPrompt ? "一键复制" : "复制命令",
-            systemImage: done ? "checkmark" : "doc.on.doc"
-          )
+          HStack(spacing: 5) {
+            Image(systemName: done ? "checkmark" : "doc.on.doc")
+              .font(.system(size: 12, weight: .semibold))
+            Text(done ? "已复制" : isPrompt ? "一键复制" : "复制命令")
+              .font(.system(size: 13, weight: .semibold))
+              .lineLimit(1)
+              .minimumScaleFactor(0.85)
+          }
+          .padding(.horizontal, 8)
+          .frame(maxWidth: .infinity)
+          .frame(height: 37)
           .foregroundStyle(done ? Color.green : accent)
-          .frame(maxWidth: .infinity, minHeight: 37)
           .background(
-            (done ? .green : brand).opacity(dark ? 0.18 : 0.10),
-            in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain).accessibilityIdentifier("setup.copy")
+            (done ? Color.green : brand).opacity(dark ? 0.18 : 0.10),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+          )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("setup.copy")
         ShareLink(item: text) {
-          Label("发送到电脑", systemImage: "square.and.arrow.up").foregroundStyle(.primary)
-            .frame(maxWidth: .infinity, minHeight: 37)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-        }.buttonStyle(.plain).accessibilityIdentifier("setup.share")
-      }.font(.system(size: 13, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+          HStack(spacing: 5) {
+            Image(systemName: "square.and.arrow.up")
+              .font(.system(size: 12, weight: .semibold))
+            Text("发送到电脑")
+              .font(.system(size: 13, weight: .semibold))
+              .lineLimit(1)
+              .minimumScaleFactor(0.85)
+          }
+          .padding(.horizontal, 8)
+          .frame(maxWidth: .infinity)
+          .frame(height: 37)
+          .foregroundStyle(.primary.opacity(0.88))
+          .background(
+            Color(uiColor: .tertiarySystemFill).opacity(dark ? 0.85 : 0.70),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+          )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("setup.share")
+      }
     }
   }
 
