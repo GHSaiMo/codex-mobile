@@ -254,7 +254,7 @@ class Room(val s: Session, val row: Obj) {
                 savedDraftBeforeQueueEdit = ""
             }
         } catch (e: GatewayException) {
-            s.notify(e.notice())
+            s.notify(e.notice().loc)
         }
     }
 
@@ -404,7 +404,7 @@ class Room(val s: Session, val row: Obj) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (current) error = e.notice()
+            if (current) error = e.notice().loc
         }
     }
 
@@ -561,7 +561,7 @@ class Room(val s: Session, val row: Obj) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            s.notify(e.notice())
+            s.notify(e.notice().loc)
         } finally {
             paging = false
         }
@@ -611,7 +611,7 @@ class Room(val s: Session, val row: Obj) {
         try {
             timeline.validate(kind, expected)
         } catch (e: GatewayException) {
-            s.notify(e.notice())
+            s.notify(e.notice().loc)
             return false
         }
         return true

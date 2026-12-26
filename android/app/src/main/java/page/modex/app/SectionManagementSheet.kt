@@ -54,7 +54,7 @@ fun SectionManagementSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                s.notify(e.notice())
+                s.notify(e.notice().loc)
             } finally {
                 busy = false
             }

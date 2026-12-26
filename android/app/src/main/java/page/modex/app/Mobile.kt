@@ -177,7 +177,7 @@ data class Choice(val model: String, val effort: String = "") {
 
 fun effortName(value: String) =
     when (value.lowercase()) {
-        "" -> "默认"
+        "" -> "默认".loc
         "xhigh" -> "XHigh"
         "persistent" -> "Persistent"
         else -> value.replaceFirstChar { it.uppercase() }
@@ -285,7 +285,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         pendingCopy = null
         if (uri == null) return
         if (pending == null || !pending.session.active) {
-            alert = "原会话授权已变化，文件未写入。请重新检查后再保存。"
+            alert = "原会话授权已变化，文件未写入。请重新检查后再保存。".loc
             return
         }
         viewModelScope.launch {
@@ -296,11 +296,11 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                         it.write(pending.bytes)
                     }
                 }
-                android.widget.Toast.makeText(app, "已保存", android.widget.Toast.LENGTH_SHORT).show()
+                android.widget.Toast.makeText(app, "已保存".loc, android.widget.Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                alert = "文件未能写入，请检查所选位置和剩余空间。"
+                alert = "文件未能写入，请检查所选位置和剩余空间。".loc
             }
         }
     }
@@ -360,7 +360,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 ready = true
                 reset()
             } catch (e: Exception) {
-                issue = e.notice()
+                issue = e.notice().loc
             } finally {
                 loading = false
             }
@@ -421,8 +421,8 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 val previous = session
                 issue =
                     when {
-                        rawNext.access.changed -> "电脑上的账号已变更，请在网关重新授权。"
-                        !rawNext.connected -> "网关在线，正在等待电脑端 Codex。"
+                        rawNext.access.changed -> "电脑上的账号已变更，请在网关重新授权。".loc
+                        !rawNext.connected -> "网关在线，正在等待电脑端 Codex。".loc
                         else -> null
                     }
                 val canReuseInPlace =
@@ -471,7 +471,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                         session = null
                         revoked = e is GatewayException && e.fault == Fault.REVOKED
                     }
-                    issue = e.notice()
+                    issue = e.notice().loc
                 }
             } finally {
                 loading = false
@@ -499,7 +499,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                alert = e.notice()
+                alert = e.notice().loc
             } finally {
                 pairing = false
             }
@@ -651,7 +651,7 @@ class Session(
 
     fun leaveRoom() {
         if (busy || room?.importing == true) {
-            notify("正在处理，请稍后返回。")
+            notify("正在处理，请稍后返回。".loc)
             return
         }
         val leavingId = room?.id?.takeIf { it.isNotBlank() && room?.local != true }
@@ -662,7 +662,7 @@ class Session(
     fun open(row: Obj) {
         if (room?.importing == true) return
         if (!active || busy || !access.permits(row.id)) {
-            if (!busy) notify(Fault.DENIED.note)
+            if (!busy) notify(Fault.DENIED.note.loc)
             return
         }
         if (!row.flag("local") && !row.isArchived && row.flag("unread")) {
@@ -675,7 +675,7 @@ class Session(
     fun openArchived(chat: Obj) {
         if (room?.importing == true) return
         if (!active || busy || !access.permits(chat.id)) {
-            if (!busy) notify(Fault.DENIED.note)
+            if (!busy) notify(Fault.DENIED.note.loc)
             return
         }
         val archivedRow = if (chat.isArchived) chat else Obj(chat + fields("isArchived" to true))
@@ -686,7 +686,7 @@ class Session(
     fun draft(project: String) {
         if (!access.full || !active || busy || room?.importing == true) return
         modal = ""
-        chat = fields("id" to "", "project" to project, "title" to "新建会话", "local" to true)
+        chat = fields("id" to "", "project" to project, "title" to "新建会话".loc, "local" to true)
     }
 
     fun switchDraftProject(projectId: String) {
@@ -699,7 +699,7 @@ class Session(
         val prevMode = prev.mode
         drafts.forget(prev.row)
         val nextRow =
-            fields("id" to "", "project" to projectId, "title" to "新建会话", "local" to true)
+            fields("id" to "", "project" to projectId, "title" to "新建会话".loc, "local" to true)
         val nextRoom = Room(this, nextRow)
         room = nextRoom
         nextRoom.restore(unsent)
@@ -924,7 +924,7 @@ class Session(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        quotaProblem = e.notice()
+                        quotaProblem = e.notice().loc
                     }
                 }
         }
@@ -940,11 +940,11 @@ class Session(
                                 .rows()
                                 .filter { it.id.isNotBlank() }
                                 .distinctBy { it.id }
-                        modelProblem = if (models.isEmpty()) "电脑未报告可用模型" else null
+                        modelProblem = if (models.isEmpty()) "电脑未报告可用模型".loc else null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        modelProblem = e.notice()
+                        modelProblem = e.notice().loc
                     }
                 }
         }
@@ -953,7 +953,7 @@ class Session(
     fun post(change: Obj, finished: (Obj) -> Unit = {}) {
         if (!active || busy || mobile.pairing || !mobile.foreground) return
         if (access.scope.isBlank() || !access.permits(change.str("thread"))) {
-            notify(Fault.DENIED.note)
+            notify(Fault.DENIED.note.loc)
             return
         }
         busy = true
@@ -972,7 +972,7 @@ class Session(
                 throw e
             } catch (e: Exception) {
                 if (active) {
-                    notify(e.notice())
+                    notify(e.notice().loc)
                     if (e is GatewayException && e.fault == Fault.REVOKED)
                         mobile.invalidate(this@Session, e.fault)
                     else {

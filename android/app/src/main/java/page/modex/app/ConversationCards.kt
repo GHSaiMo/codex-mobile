@@ -1113,7 +1113,7 @@ fun ConversationCard(
                                     throw e
                                 } catch (e: Exception) {
                                     s.revertOptimisticRename(row.id, prevTitle)
-                                    s.notify(e.notice())
+                                    s.notify(e.notice().loc)
                                 }
                             }
                         }

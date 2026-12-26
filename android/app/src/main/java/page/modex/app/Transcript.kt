@@ -219,7 +219,7 @@ fun TurnContent(
             Panel(color = paint.soft) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     val done = steps.count { it.str("status") == "completed" }
-                    Label("执行计划  $done/${steps.size}".loc, 14, bold = true)
+                    Label("执行计划  %1\$d/%2\$d".loc(done, steps.size), 14, bold = true)
                     Track(done.toFloat() / steps.size, paint.accent, Modifier.fillMaxWidth())
                     steps.forEach {
                         val state = it.str("status")

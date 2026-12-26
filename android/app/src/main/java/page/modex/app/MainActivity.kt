@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
                     else -> isSystemInDarkTheme()
                 }
             val fontScale = mobile.prefs.fontScaleMultiplier
-            val activeLanguage by L10n.currentLangFlow.collectAsState()
+            val activeLanguage by L10n.resolvedLangFlow.collectAsState()
             DisposableEffect(dark) {
                 val style = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
                 enableEdgeToEdge(style, style)
@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun MobileRoot(m: Mobile) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     val s = m.session
     when {
         !m.ready ->
@@ -153,6 +154,7 @@ private fun MobileRoot(m: Mobile) {
 
 @Composable
 private fun ConnectionPage(m: Mobile) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     var show by remember { mutableStateOf(false) }
     val hostName = m.active?.label ?: "Modex"
     Column(
@@ -194,6 +196,7 @@ private fun ConnectionPage(m: Mobile) {
 
 @Composable
 fun HostsSheet(m: Mobile, close: () -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     var edit by remember { mutableStateOf<Device?>(null) }
     var remove by remember { mutableStateOf<Device?>(null) }
     var add by remember { mutableStateOf("") }

@@ -195,7 +195,7 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                                         ?: "当前电脑端 Codex 或网关暂不支持实验性实时语音。".loc
                                 Fault.CHANGED -> "已有进行中的实时语音会话，请稍后重试。".loc
                                 Fault.OFFLINE -> "无法连接电脑网关，请检查网络后重试。".loc
-                                else -> e.notice()
+                                else -> e.notice().loc
                             }
                         failAndEnd(gen, msg)
                         return@launch
@@ -445,7 +445,7 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                     throw ce
                 } catch (e: Exception) {
                     if (callGeneration == gen && isInCall) {
-                        failAndEnd(gen, "实时语音流已断开：%s".loc(e.notice()))
+                        failAndEnd(gen, "实时语音流已断开：%s".loc(e.notice().loc))
                     }
                 }
             }

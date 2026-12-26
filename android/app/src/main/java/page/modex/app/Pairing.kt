@@ -54,8 +54,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val PROMPT =
-    "请阅读 https://modex.page/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。"
+private fun installPrompt(): String =
+    "请阅读 https://modex.page/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。".loc
 const val GUIDE = "https://github.com/GHSaiMo/codex-mobile/blob/main/README_ZH.md"
 
 fun Context.copyText(text: String) {
@@ -66,7 +66,7 @@ fun Context.copyText(text: String) {
         }
     getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
     if (android.os.Build.VERSION.SDK_INT < 33)
-        Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "已复制".loc, Toast.LENGTH_SHORT).show()
 }
 
 fun Context.shareText(text: String) {
@@ -75,7 +75,7 @@ fun Context.shareText(text: String) {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
         }
-    startActivity(Intent.createChooser(sharing, "分享"))
+    startActivity(Intent.createChooser(sharing, "分享".loc))
 }
 
 fun Context.openSite(site: String) {
@@ -85,7 +85,7 @@ fun Context.openSite(site: String) {
             Intent(Intent.ACTION_VIEW, site.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
         )
     } catch (_: Exception) {
-        Toast.makeText(this, "找不到浏览器", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "找不到浏览器".loc, Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -105,6 +105,7 @@ fun Logo(size: Int = 66) {
 // Layout and setup flow adapted from Multigravity's OnboardingGuideView.
 @Composable
 fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     var page by remember { mutableStateOf(start) }
     val context = LocalContext.current
     val c = paint
@@ -143,7 +144,7 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                     Logo()
                     Spacer(Modifier.height(11.dp))
                     Label("Modex", 28, bold = true)
-                    Label("Codex 电脑端开源移动伴侣", 14, c.sub)
+                    Label("Codex 电脑端开源移动伴侣".loc, 14, c.sub)
                     Spacer(Modifier.height(10.dp))
                     Row(
                         Modifier.clip(CircleShape)
@@ -154,10 +155,10 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Glyph(RI.DesktopWindows, size = 14)
-                        Label("电脑端网关", 12, bold = true)
+                        Label("电脑端网关".loc, 12, bold = true)
                         Glyph(RI.Lock, Color(0xff0eb7b0), 11)
                         Glyph(RI.PhoneAndroid, size = 14)
-                        Label("手机远程操控", 12, bold = true)
+                        Label("手机远程操控".loc, 12, bold = true)
                     }
                 }
                 Column(
@@ -175,18 +176,18 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Glyph(RI.AutoAwesome, size = 15)
-                        Label("发给电脑 AI 一键安装网关", 14, bold = true, modifier = Modifier.weight(1f))
+                        Label("发给电脑 AI 一键安装网关".loc, 14, bold = true, modifier = Modifier.weight(1f))
                         Row(
                             Modifier.clickable { page = "setup" },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Label("手动命令", 12, c.sub)
+                            Label("手动命令".loc, 12, c.sub)
                             Glyph(RI.ChevronRight, c.sub, 15)
                         }
                     }
-                    CommandCard(PROMPT, true)
+                    CommandCard(installPrompt(), true)
                     Label(
-                        "支持 macOS 和 Windows 11 x64（预览） · 无需安装 Go",
+                        "支持 macOS 和 Windows 11 x64（预览） · 无需安装 Go".loc,
                         11,
                         c.sub,
                         modifier = Modifier.fillMaxWidth(),
@@ -203,10 +204,10 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Glyph(RI.VerifiedUser, Color(0xff0eb7b0), 14)
-                        Label("同一局域网扫码直连 · 在电脑上授权对话", 12, c.sub)
+                        Label("同一局域网扫码直连 · 在电脑上授权对话".loc, 12, c.sub)
                     }
                     Solid(
-                        if (m.pairing) "正在与电脑配对…" else "扫描电脑端配对二维码",
+                        if (m.pairing) "正在与电脑配对…".loc else "扫描电脑端配对二维码".loc,
                         Modifier.fillMaxWidth().height(52.dp),
                         RI.QrCodeScanner,
                         !m.pairing,
@@ -216,11 +217,11 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { page = "link" }, enabled = !m.pairing) {
                             Glyph(RI.Link, c.sub, 16)
-                            Label(" 粘贴配对链接或手动输入", 12, c.sub)
+                            Label(" " + "粘贴配对链接或手动输入".loc, 12, c.sub)
                         }
                         Label("·", 12, c.sub)
                         TextButton(onClick = { context.openSite(GUIDE) }) {
-                            Label("GitHub 指南 ↗", 12, c.sub)
+                            Label("GitHub 指南 ↗".loc, 12, c.sub)
                         }
                     }
                 }
@@ -228,7 +229,7 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
         }
     }
     if (page == "scan")
-        Sheet("扫码配对", complete) {
+        Sheet("扫码配对".loc, complete) {
             ScanPanel(m, { page = "link" }) {
                 page = ""
                 join(it)
@@ -236,7 +237,7 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
         }
     if (page == "link" || page == "setup") {
         val manual = page == "setup"
-        Sheet(if (manual) "手动安装网关" else "链接配对", complete) {
+        Sheet(if (manual) "手动安装网关".loc else "链接配对".loc, complete) {
             var windows by remember { mutableStateOf(false) }
             var text by remember { mutableStateOf("") }
             val cmd =
@@ -248,26 +249,26 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                     windows = it == "Windows"
                 }
                 if (manual) {
-                    Heading("在电脑上从源码安装")
-                    Foot("请先安装 Git 和 Go 并打开官方 Codex。在空目录中运行以下命令。")
+                    Heading("在电脑上从源码安装".loc)
+                    Foot("请先安装 Git 和 Go 并打开官方 Codex。在空目录中运行以下命令。".loc)
                     CommandCard(
                         "git clone https://github.com/GHSaiMo/codex-mobile.git" +
                             if (windows)
                                 """; if (${'\u0024'}LASTEXITCODE -eq 0) { & ".\codex-mobile\host\install-windows.ps1" }"""
                             else " && cd codex-mobile && ./host/install-macos.sh && $cmd"
                     )
-                    Heading("已安装网关")
+                    Heading("已安装网关".loc)
                     CommandCard(cmd)
-                    Solid("电脑已出码？立即扫码配对", Modifier.fillMaxWidth(), RI.QrCodeScanner) {
+                    Solid("电脑已出码？立即扫码配对".loc, Modifier.fillMaxWidth(), RI.QrCodeScanner) {
                         page = "scan"
                     }
                 } else {
-                    Heading("在电脑的" + if (windows) " PowerShell 中运行" else "终端中运行")
+                    Heading(if (windows) "在电脑的 PowerShell 中运行".loc else "在电脑的终端中运行".loc)
                     CommandCard("$cmd link")
-                    Foot("配对链接五分钟内有效，只能使用一次。请勿转发。")
+                    Foot("配对链接五分钟内有效，只能使用一次。请勿转发。".loc)
                     val target =
                         remember(text) { runCatching { Invitation.parse(text).host }.getOrNull() }
-                    Heading("输入配对链接")
+                    Heading("输入配对链接".loc)
                     Panel {
                         Box(Modifier.padding(15.dp)) {
                             if (text.isEmpty()) Label("codexmobile://pair?…", 15, c.muted)
@@ -289,13 +290,19 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                         }
                     }
                     if (target != null) {
+                        val addrSep = if (L10n.isChinese || L10n.isJapanese) "、" else ", "
                         Foot(
-                            if (target.addresses.isEmpty()) "E2EE 中继 ${target.relayHost.orEmpty()}"
-                            else "电脑地址 ${target.addresses.joinToString("、")} · 端口 ${target.port}"
+                            if (target.addresses.isEmpty())
+                                "E2EE 中继 %s".loc(target.relayHost.orEmpty())
+                            else
+                                "电脑地址 %1\$s · 端口 %2\$d".loc(
+                                    target.addresses.joinToString(addrSep),
+                                    target.port,
+                                )
                         )
                     } else if (text.isNotEmpty()) {
                         Label(
-                            "请只粘贴一条完整的 Modex 配对链接。",
+                            "请只粘贴一条完整的 Modex 配对链接。".loc,
                             13,
                             paint.orange,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -303,7 +310,7 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Solid(
-                            "粘贴",
+                            "粘贴".loc,
                             Modifier.weight(1f),
                             RI.ContentPaste,
                             !m.pairing,
@@ -316,10 +323,10 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                                 else null
                             if (raw != null && runCatching { Invitation.parse(raw) }.isSuccess)
                                 text = raw
-                            else m.alert = Fault.LINK.note
+                            else m.alert = Fault.LINK.note.loc
                         }
                         Solid(
-                            if (m.pairing) "正在配对…" else "配对这台电脑",
+                            if (m.pairing) "正在配对…".loc else "配对这台电脑".loc,
                             Modifier.weight(1.5f),
                             RI.Link,
                             target != null && !m.pairing,
@@ -328,7 +335,7 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                             join(text)
                         }
                     }
-                    TextButton(onClick = { page = "scan" }) { Text("改用扫码配对") }
+                    TextButton(onClick = { page = "scan" }) { Text("改用扫码配对".loc) }
                 }
             }
         }
@@ -350,10 +357,10 @@ private fun CommandCard(content: String, prompt: Boolean = false) {
         mono = !prompt,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Solid("一键复制", Modifier.weight(1f), RI.ContentCopy, filled = false) {
+        Solid("一键复制".loc, Modifier.weight(1f), RI.ContentCopy, filled = false) {
             context.copyText(content)
         }
-        Solid("发送到电脑", Modifier.weight(1f), RI.IosShare, color = paint.ink, filled = false) {
+        Solid("发送到电脑".loc, Modifier.weight(1f), RI.IosShare, color = paint.ink, filled = false) {
             context.shareText(content)
         }
     }
@@ -443,7 +450,7 @@ private fun ScanPanel(m: Mobile, link: () -> Unit, found: (String) -> Unit) {
                         throw e
                     } catch (_: Exception) {
                         decoded = false
-                        m.alert = "请选一张只含一个完整配对二维码的图片。"
+                        m.alert = "请选一张只含一个完整配对二维码的图片。".loc
                     }
                 }
             }
@@ -454,7 +461,7 @@ private fun ScanPanel(m: Mobile, link: () -> Unit, found: (String) -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Label("对准电脑上 Modex 网关的配对二维码", 15, paint.sub, center = true)
+        Label("对准电脑上 Modex 网关的配对二维码".loc, 15, paint.sub, center = true)
         if (available)
             Box(
                 Modifier.widthIn(max = 400.dp)
@@ -493,7 +500,7 @@ private fun ScanPanel(m: Mobile, link: () -> Unit, found: (String) -> Unit) {
                             .border(2.dp, Color.White.copy(.85f), RoundedCornerShape(18.dp))
                     )
                 } else if (!granted) {
-                    Solid(if (settings) "在系统设置中允许相机" else "允许使用相机", icon = RI.CameraAlt) {
+                    Solid(if (settings) "在系统设置中允许相机".loc else "允许使用相机".loc, icon = RI.CameraAlt) {
                         if (!settings) camera.launch(Manifest.permission.CAMERA)
                         else
                             try {
@@ -505,14 +512,14 @@ private fun ScanPanel(m: Mobile, link: () -> Unit, found: (String) -> Unit) {
                                     )
                                 )
                             } catch (_: android.content.ActivityNotFoundException) {
-                                m.alert = "请从系统设置允许相机访问，或使用相册配对。"
+                                m.alert = "请从系统设置允许相机访问，或使用相册配对。".loc
                             }
                     }
                 } else Busy()
             }
-        Solid("从相册选择二维码", Modifier.fillMaxWidth(), RI.PhotoLibrary, !decoded) {
+        Solid("从相册选择二维码".loc, Modifier.fillMaxWidth(), RI.PhotoLibrary, !decoded) {
             album.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
         }
-        TextButton(onClick = link) { Text("粘贴配对链接或手动输入") }
+        TextButton(onClick = link) { Text("粘贴配对链接或手动输入".loc) }
     }
 }

@@ -558,7 +558,7 @@ class ModexAudioDictationManager(private val context: Context) {
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {
-                        errorMessage = e.notice()
+                        errorMessage = e.notice().loc
                         DictationFlushResult(
                             text = assembler.initialRawText,
                             recognizedNewSpeech = false,

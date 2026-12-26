@@ -409,7 +409,7 @@ private fun renderUsage(
         }
     }
     if (series.days.isNotEmpty())
-        text("%s   ${series.days.firstKey()}  —  ${series.end}".loc("记录".loc), 60, 1280, 27)
+        text("${"记录".loc}   ${series.days.firstKey()}  —  ${series.end}", 60, 1280, 27)
     text("modex.page", 852, 1280, 28, true)
     return image
 }

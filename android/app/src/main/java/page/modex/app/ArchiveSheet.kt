@@ -63,6 +63,7 @@ fun ArchiveSheet(
     s: Session,
     close: () -> Unit,
 ) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -112,7 +113,7 @@ fun ArchiveSheet(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         } finally {
             loading = false
         }
@@ -148,7 +149,7 @@ fun ArchiveSheet(
                 throw e
             } catch (e: Exception) {
                 rows = snapshotBefore
-                error = e.notice()
+                error = e.notice().loc
             } finally {
                 busy = false
             }
@@ -171,7 +172,7 @@ fun ArchiveSheet(
                 throw e
             } catch (e: Exception) {
                 rows = snapshotBefore
-                error = e.notice()
+                error = e.notice().loc
             } finally {
                 busy = false
             }

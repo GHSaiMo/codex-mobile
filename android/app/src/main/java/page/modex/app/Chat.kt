@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun ChatPage(s: Session, row: Obj) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     val room = s.room ?: return
     val t = room.timeline
     val ctx = LocalContext.current

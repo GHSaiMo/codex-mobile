@@ -86,7 +86,7 @@ private data class QueueOp(
                 }
             }
         } catch (e: GatewayException) {
-            room.s.notify(e.notice())
+            room.s.notify(e.notice().loc)
         }
     }
 }

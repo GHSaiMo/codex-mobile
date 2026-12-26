@@ -223,7 +223,7 @@ private class Browser(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         } finally {
             loading = false
         }
@@ -232,6 +232,7 @@ private class Browser(
 
 @Composable
 fun MainPages(s: Session) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     val row = s.chat
     val state = remember { HomeState() }
     val metrics = androidx.compose.ui.platform.LocalConfiguration.current
@@ -747,7 +748,7 @@ private fun HomePage(
                 optimistic.sections =
                     if (prevSec != null) optimistic.sections + (row.id to prevSec)
                     else optimistic.sections - row.id
-                s.notify(e.notice())
+                s.notify(e.notice().loc)
             }
         }
     }
@@ -780,7 +781,7 @@ private fun HomePage(
                 optimistic.sections =
                     if (prevSec != null) optimistic.sections + (row.id to prevSec)
                     else optimistic.sections - row.id
-                s.notify(e.notice())
+                s.notify(e.notice().loc)
             }
         }
     }
@@ -799,7 +800,7 @@ private fun HomePage(
             } catch (e: Exception) {
                 s.revertOptimisticRename(row.id, originalTitle)
                 browser.patchRow(row.id) { Obj(it + fields("title" to originalTitle)) }
-                s.notify(e.notice())
+                s.notify(e.notice().loc)
             }
         }
     }
@@ -1861,7 +1862,7 @@ private fun HomePage(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        s.notify(e.notice())
+                        s.notify(e.notice().loc)
                     }
                 }
             }
@@ -1888,7 +1889,7 @@ private fun HomePage(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        s.notify(e.notice())
+                        s.notify(e.notice().loc)
                     }
                 }
             }

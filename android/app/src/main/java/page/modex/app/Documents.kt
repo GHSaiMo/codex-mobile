@@ -850,7 +850,7 @@ fun DocumentSheet(room: Room, target: Document, hit: Obj? = null, dismiss: () ->
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         }
     }
     val file = loaded

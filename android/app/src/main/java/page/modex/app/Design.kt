@@ -520,7 +520,7 @@ fun Input(
             )
         }
         if (search && value.isNotEmpty())
-            Glyph(RI.Cancel, paint.muted, 20, "清空", Modifier.clickable { onChange("") })
+            Glyph(RI.Cancel, paint.muted, 20, "清空".loc, Modifier.clickable { onChange("") })
         trailing?.invoke()
     }
 }
@@ -625,7 +625,7 @@ fun Confirm(
                 Label(accept, 15, if (danger) paint.red else paint.accent, true)
             }
         },
-        dismissButton = { TextButton(onClick = cancel) { Label("取消", 15, paint.sub) } },
+        dismissButton = { TextButton(onClick = cancel) { Label("取消".loc, 15, paint.sub) } },
     )
 }
 
@@ -651,10 +651,10 @@ fun EditDialog(
                 onClick = { onSave(v.trim()) },
                 enabled = v.isNotBlank() && v.trim() != old,
             ) {
-                Text("保存")
+                Text("保存".loc)
             }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消".loc) } },
     )
 }
 
@@ -673,7 +673,7 @@ fun EmptyView(
         Glyph(icon, paint.muted, 35)
         Label(text, 16, paint.sub, true, center = true)
         if (detail.isNotEmpty()) Label(detail, 13, paint.sub, center = true)
-        if (retry != null) TextButton(onClick = retry) { Text("重新加载") }
+        if (retry != null) TextButton(onClick = retry) { Text("重新加载".loc) }
     }
 }
 
@@ -694,11 +694,11 @@ fun Fetch(key: Any?, load: suspend () -> Value, content: @Composable (Value) -> 
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         }
     }
     when {
-        error != null -> EmptyView("暂时无法加载", error.orEmpty(), RI.CloudOff) { serial++ }
+        error != null -> EmptyView("暂时无法加载".loc, error.orEmpty(), RI.CloudOff) { serial++ }
         result == null -> Busy()
         else -> content(requireNotNull(result))
     }

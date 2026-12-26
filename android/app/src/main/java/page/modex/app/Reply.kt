@@ -32,7 +32,7 @@ internal fun String.plainInline() =
     inline.replace(this) { token ->
         val g = token.groupValues
         when {
-            g[2].isNotBlank() -> g[1].ifBlank { "链接" }
+            g[2].isNotBlank() -> g[1].ifBlank { "链接".loc }
             else -> g.drop(3).firstOrNull { it.isNotEmpty() } ?: token.value
         }
     }
@@ -52,7 +52,7 @@ internal fun Block.plainContent(): String =
             (listOf(headers) + rows).joinToString("\n") { row ->
                 row.joinToString("\t") { it.plainInline() }
             }
-        is Block.Image -> "[${alt.ifBlank { "图片" }}]"
+        is Block.Image -> "[${alt.ifBlank { "图片".loc }}]"
         is Block.Blockquote -> content.plainInline()
         is Block.Alert -> type.title + " · " + content.plainInline()
         is Block.Details -> summary.plainInline() + "\n" + content.plainInline()

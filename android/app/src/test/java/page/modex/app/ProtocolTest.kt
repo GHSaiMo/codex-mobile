@@ -357,7 +357,9 @@ class ProtocolTest {
             assertEquals("设置", "设置".loc)
             assertTrue(L10n.loadedLangsForTest().isEmpty())
 
-            // Empty/missing pack falls back gracefully to source Chinese
+            // Empty override pack falls back gracefully to source Chinese
+            java.io.File(tempDir, "en.json").writeText("{}")
+            L10n.clearPackCache()
             L10n.setLanguage(L10n.AppLang.EN)
             assertEquals("设置", "设置".loc)
             assertEquals("第 3 轮", "第 %d 轮".loc(3))

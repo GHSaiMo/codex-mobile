@@ -224,7 +224,7 @@ private fun ChangeIndex(room: Room) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         } finally {
             busy = false
         }

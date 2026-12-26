@@ -80,6 +80,15 @@ internal fun zoneName(offsetSeconds: Long?): String {
     )
 }
 
+internal fun localizedZoneName(offsetSeconds: Long?): String {
+    if (offsetSeconds == null || offsetSeconds !in -64800..64800) return "电脑本地时间".loc
+    return "电脑时间 UTC%1\$s%2\$02d:%3\$02d".loc(
+        if (offsetSeconds < 0) "−" else "+",
+        abs(offsetSeconds) / 3600,
+        abs(offsetSeconds) / 60 % 60,
+    )
+}
+
 internal data class Timing(
     val frequency: String = "weekdays",
     val hour: Int = 9,
@@ -271,7 +280,7 @@ fun Schedules(
                 }
             }
         }
-        Foot(zoneName(info.int("offset")).loc)
+        Foot(localizedZoneName(info.int("offset")))
         if (info.flag("partial")) Foot("只显示部分任务，请在电脑核对完整列表。".loc)
         when {
             !info.flag("read") || !s.access.allows("schedules") ->
@@ -554,7 +563,7 @@ private fun ScheduleEditor(s: Session, info: Obj, chat: Obj, row: Obj?, close: (
                     }
                 }
                 Foot(
-                    zoneName(info.int("offset")).loc +
+                    localizedZoneName(info.int("offset")) +
                         if (timing.valid) " · ${timing.summary}" else ""
                 )
                 if (row != null)

@@ -30,7 +30,7 @@ const val PINNED_SECTION_ID = "01984de2-8f74-7c91-a3b2-5c5e937cf318"
 val Obj.id
     get() = str("id")
 val Obj.title
-    get() = str("title").ifBlank { "未命名会话" }
+    get() = str("title").ifBlank { "未命名会话".loc }
 val Obj.label
     get() = str("name").ifBlank { id }
 val Obj.created: Long?
@@ -406,7 +406,7 @@ class Snapshot(val raw: Obj) {
     val cursor = raw.str("cursor")
 
     fun projectName(id: String) =
-        if (id.isEmpty()) "独立会话" else projects.firstOrNull { it.id == id }?.label ?: "其他项目"
+        if (id.isEmpty()) "独立会话".loc else projects.firstOrNull { it.id == id }?.label ?: "其他项目".loc
 
     init {
         if ("connected" !in raw || "chats" !in raw || "projects" !in raw) fail(Fault.INVALID)

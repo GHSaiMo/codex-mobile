@@ -898,6 +898,7 @@ internal fun resetCreditOutcomeMessage(outcome: String?): Pair<String, Boolean> 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuotaSheet(s: Session, close: () -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     val prefs = s.prefs
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -956,7 +957,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                             s.quotaProblem = null
                         }.onFailure {
                             if (it is CancellationException) throw it
-                            s.quotaProblem = it.notice()
+                            s.quotaProblem = it.notice().loc
                         }
                     }
                     val sessionsJob = async {
@@ -979,7 +980,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    error = e.notice()
+                                    error = e.notice().loc
                                     Empty
                                 }
                         }
@@ -992,7 +993,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         } finally {
             loading = false
         }
@@ -1055,7 +1056,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                resetClaimError = e.notice()
+                resetClaimError = e.notice().loc
             } finally {
                 claimingReset = false
             }
@@ -1111,10 +1112,10 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                             }
                     s.mobile.refresh(true)
                 } else {
-                    actionError = "切换账号失败".loc to e.notice()
+                    actionError = "切换账号失败".loc to e.notice().loc
                 }
             } catch (e: Exception) {
-                actionError = "切换账号失败".loc to e.notice()
+                actionError = "切换账号失败".loc to e.notice().loc
             } finally {
                 switchingHandle = null
             }
