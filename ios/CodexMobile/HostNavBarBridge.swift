@@ -280,21 +280,25 @@ private extension UINavigationBar {
 
 final class HostNavBarHookView: UIView {
   weak var coordinator: HostNavBarBridge.Coordinator?
-  private weak var observedNavBar: UINavigationBar?
+  private(set) weak var observedNavBar: UINavigationBar?
   private var boundsObservation: NSKeyValueObservation?
   var lastReportedCollapsed: Bool? = nil
   private var isConfigureScheduled = false
+  private var isScrollAttachScheduled = false
   private let collapseCoalescer = ModexNextFrameCoalescer(minInterval: 0.08)
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
       configure()
+      scheduleScrollAttachIfNeeded()
     } else {
       collapseCoalescer.cancel()
       boundsObservation?.invalidate()
       boundsObservation = nil
       observedNavBar = nil
+      isScrollAttachScheduled = false
+      coordinator?.detachScrollView()
     }
   }
 
@@ -302,11 +306,90 @@ final class HostNavBarHookView: UIView {
     super.didMoveToSuperview()
     if superview != nil {
       configure()
+      if window != nil {
+        scheduleScrollAttachIfNeeded()
+      }
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if window != nil && coordinator?.needsScrollAttach == true {
+      scheduleScrollAttachIfNeeded()
     }
   }
 
   deinit {
     boundsObservation?.invalidate()
+  }
+
+  func scheduleScrollAttachIfNeeded() {
+    guard window != nil, coordinator?.needsScrollAttach == true, !isScrollAttachScheduled else {
+      return
+    }
+    isScrollAttachScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.isScrollAttachScheduled = false
+      guard self.window != nil, let coordinator = self.coordinator else { return }
+      if let sv = self.resolveListScrollView() {
+        coordinator.attachScrollView(sv)
+      }
+    }
+  }
+
+  private func resolveListScrollView() -> UIScrollView? {
+    var cursor = superview
+    while let current = cursor {
+      if let sv = current as? UIScrollView, sv.isScrollEnabled, sv.bounds.height > 120 {
+        return sv
+      }
+      cursor = current.superview
+    }
+    guard let rootView = modex_nearestViewController?.view else { return nil }
+    if let cv = Self.findCollectionView(in: rootView) {
+      return cv
+    }
+    if let tv = Self.findTableView(in: rootView) {
+      return tv
+    }
+    return Self.findVerticalScrollView(in: rootView)
+  }
+
+  private static func findCollectionView(in view: UIView) -> UICollectionView? {
+    if let cv = view as? UICollectionView, cv.isScrollEnabled, cv.bounds.height > 120 {
+      return cv
+    }
+    for sub in view.subviews {
+      if let found = findCollectionView(in: sub) {
+        return found
+      }
+    }
+    return nil
+  }
+
+  private static func findTableView(in view: UIView) -> UITableView? {
+    if let tv = view as? UITableView, tv.isScrollEnabled, tv.bounds.height > 120 {
+      return tv
+    }
+    for sub in view.subviews {
+      if let found = findTableView(in: sub) {
+        return found
+      }
+    }
+    return nil
+  }
+
+  private static func findVerticalScrollView(in view: UIView) -> UIScrollView? {
+    if let sv = view as? UIScrollView, sv.isScrollEnabled, sv.bounds.height > 120 {
+      return sv
+    }
+    for sub in view.subviews {
+      if let found = findVerticalScrollView(in: sub) {
+        return found
+      }
+    }
+    return nil
   }
 
   func syncExternalCollapseState(_ externalCollapsed: Bool) {
@@ -322,6 +405,8 @@ final class HostNavBarHookView: UIView {
     collapseCoalescer.cancel()
     boundsObservation?.invalidate()
     boundsObservation = nil
+    isScrollAttachScheduled = false
+    coordinator?.detachScrollView()
     if let navBar = observedNavBar, let coordinator {
       for recognizer in navBar.gestureRecognizers ?? [] where recognizer.delegate === coordinator {
         if recognizer is ModexNavBarTapGestureRecognizer
@@ -418,12 +503,22 @@ final class HostNavBarHookView: UIView {
         self.observedNavBar = navBar
         self.boundsObservation = navBar.observe(\.bounds, options: [.initial, .new]) {
           [weak self, weak nav] bar, _ in
-          Task { @MainActor [weak self, weak nav, weak bar] in
-            guard let self, let nav, let bar else { return }
-            self.scheduleCollapseEvaluation(nav: nav, navBar: bar)
+          if Thread.isMainThread {
+            MainActor.assumeIsolated {
+              guard let self, let nav else { return }
+              self.coordinator?.emitPullRefreshMetricsIfAttached()
+              self.scheduleCollapseEvaluation(nav: nav, navBar: bar)
+            }
+          } else {
+            Task { @MainActor [weak self, weak nav, weak bar] in
+              guard let self, let nav, let bar else { return }
+              self.coordinator?.emitPullRefreshMetricsIfAttached()
+              self.scheduleCollapseEvaluation(nav: nav, navBar: bar)
+            }
           }
         }
       } else {
+        self.coordinator?.emitPullRefreshMetricsIfAttached()
         self.scheduleCollapseEvaluation(nav: nav, navBar: navBar)
       }
     }
@@ -469,12 +564,14 @@ final class HostNavBarHookView: UIView {
   }
 }
 
-/// Bridges `UINavigationBar.bounds` collapse transitions into `ModexNavTitleCollapseState`
-/// and attaches expanded large-title tap, long-press-drag, and horizontal-swipe gestures.
+/// Bridges `UINavigationBar.bounds` collapse transitions into `ModexNavTitleCollapseState`,
+/// attaches expanded large-title tap, long-press-drag, and horizontal-swipe gestures, and
+/// binds `ModexRefreshControl` to the home `List`'s underlying `UIScrollView`.
 struct HostNavBarBridge: UIViewRepresentable {
   let expectedLargeTitle: String
   let collapseState: ModexNavTitleCollapseState
   let actionBridge: HostNavBarActionBridge
+  var onPullRefresh: (() async -> Void)? = nil
 
   func makeCoordinator() -> Coordinator {
     Coordinator(
@@ -484,7 +581,8 @@ struct HostNavBarBridge: UIViewRepresentable {
         if collapseState.isCollapsed != collapsed {
           collapseState.isCollapsed = collapsed
         }
-      }
+      },
+      onPullRefresh: onPullRefresh
     )
   }
 
@@ -504,9 +602,12 @@ struct HostNavBarBridge: UIViewRepresentable {
         collapseState.isCollapsed = collapsed
       }
     }
+    context.coordinator.updatePullRefreshHandler(onPullRefresh)
     uiView.coordinator = context.coordinator
     uiView.configure()
     uiView.syncExternalCollapseState(collapseState.isCollapsed)
+    uiView.scheduleScrollAttachIfNeeded()
+    context.coordinator.ensureRefreshControlInstalledIfAttached()
   }
 
   static func dismantleUIView(_ uiView: HostNavBarHookView, coordinator: Coordinator) {
@@ -525,14 +626,245 @@ struct HostNavBarBridge: UIViewRepresentable {
     private var suppressNextTap = false
     private var hasTriggeredHorizontalSwitch = false
 
+    private var onPullRefresh: (() async -> Void)?
+    private var refreshControl: ModexRefreshControl?
+    private weak var scrollView: UIScrollView?
+    private var contentOffsetObs: NSKeyValueObservation?
+    private var contentSizeObs: NSKeyValueObservation?
+    private var scrollBoundsObs: NSKeyValueObservation?
+    private var restingTopInset: CGFloat = 0
+    private var isRefreshInstallScheduled = false
+    private var isTransitionCompletionScheduled = false
+    private let refreshReconcileCoalescer = ModexNextFrameCoalescer()
+
     init(
       expectedLargeTitle: String,
       actionBridge: HostNavBarActionBridge,
-      onTitleCollapsedChanged: @escaping (Bool) -> Void
+      onTitleCollapsedChanged: @escaping (Bool) -> Void,
+      onPullRefresh: (() async -> Void)? = nil
     ) {
       self.expectedLargeTitle = expectedLargeTitle
       self.actionBridge = actionBridge
       self.onTitleCollapsedChanged = onTitleCollapsedChanged
+      self.onPullRefresh = onPullRefresh
+    }
+
+    var needsScrollAttach: Bool {
+      scrollView == nil || scrollView?.window == nil
+    }
+
+    func updatePullRefreshHandler(_ handler: (() async -> Void)?) {
+      onPullRefresh = handler
+      refreshControl?.onRefresh = handler
+    }
+
+    func ensureRefreshControlInstalledIfAttached() {
+      guard let sv = scrollView, sv.window != nil else { return }
+      if let nav = sv.modex_nearestViewController?.navigationController ?? navigationController,
+        let tc = nav.transitionCoordinator
+      {
+        schedulePostTransitionReconcile(for: tc)
+        return
+      }
+      installRefreshControlIfNeeded(on: sv)
+    }
+
+    private func scheduleRefreshControlSync() {
+      guard !isRefreshInstallScheduled else { return }
+      isRefreshInstallScheduled = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.isRefreshInstallScheduled = false
+        self.ensureRefreshControlInstalledIfAttached()
+      }
+    }
+
+    private func schedulePostTransitionReconcile(for tc: UIViewControllerTransitionCoordinator) {
+      guard !isTransitionCompletionScheduled else { return }
+      isTransitionCompletionScheduled = true
+      tc.animate(alongsideTransition: nil) { [weak self] _ in
+        guard let self else { return }
+        self.isTransitionCompletionScheduled = false
+        self.refreshReconcileCoalescer.schedule { [weak self] in
+          guard let self, let sv = self.scrollView, sv.window != nil else { return }
+          if let nav = sv.modex_nearestViewController?.navigationController
+            ?? self.navigationController,
+            let nextTC = nav.transitionCoordinator
+          {
+            self.schedulePostTransitionReconcile(for: nextTC)
+            return
+          }
+          self.installRefreshControlIfNeeded(on: sv)
+          self.emitPullRefreshMetrics(from: sv)
+        }
+      }
+    }
+
+    private func installRefreshControlIfNeeded(on sv: UIScrollView) {
+      guard let handler = onPullRefresh else {
+        if let rc = refreshControl {
+          rc.detachOverlay()
+          if sv.refreshControl === rc {
+            sv.refreshControl = nil
+          }
+          refreshControl = nil
+        }
+        return
+      }
+      let rc: ModexRefreshControl
+      if let existing = refreshControl {
+        rc = existing
+      } else {
+        rc = ModexRefreshControl()
+        refreshControl = rc
+      }
+      rc.onRefresh = handler
+      if sv.refreshControl !== rc {
+        sv.refreshControl = rc
+      }
+      rc.attachOverlay(to: sv)
+    }
+
+    func attachScrollView(_ sv: UIScrollView) {
+      if scrollView === sv {
+        ensureRefreshControlInstalledIfAttached()
+        emitPullRefreshMetrics(from: sv)
+        return
+      }
+      detachScrollView()
+      scrollView = sv
+      ensureRefreshControlInstalledIfAttached()
+      contentOffsetObs = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated {
+          self?.emitPullRefreshMetrics(from: scrollView)
+        }
+      }
+      contentSizeObs = sv.observe(\.contentSize, options: [.new]) { [weak self] scrollView, _ in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated {
+          self?.emitPullRefreshMetrics(from: scrollView)
+        }
+      }
+      scrollBoundsObs = sv.observe(\.bounds, options: [.new]) { [weak self] scrollView, _ in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated {
+          self?.emitPullRefreshMetrics(from: scrollView)
+        }
+      }
+      hookView?.configure()
+      emitPullRefreshMetrics(from: sv)
+    }
+
+    func detachScrollView() {
+      refreshReconcileCoalescer.cancel()
+      isRefreshInstallScheduled = false
+      isTransitionCompletionScheduled = false
+      if let rc = refreshControl {
+        rc.detachOverlay()
+        if scrollView?.refreshControl === rc {
+          scrollView?.refreshControl = nil
+        }
+        refreshControl = nil
+      }
+      contentOffsetObs?.invalidate()
+      contentSizeObs?.invalidate()
+      scrollBoundsObs?.invalidate()
+      contentOffsetObs = nil
+      contentSizeObs = nil
+      scrollBoundsObs = nil
+      scrollView = nil
+      restingTopInset = 0
+    }
+
+    func emitPullRefreshMetricsIfAttached() {
+      guard let sv = scrollView, sv.window != nil else { return }
+      emitPullRefreshMetrics(from: sv)
+    }
+
+    private func emitPullRefreshMetrics(from sv: UIScrollView) {
+      let visibleH = sv.bounds.height
+      guard visibleH > 1 else { return }
+      // Never mutate refreshControl, host-container subviews, or overlayCanvas.frame synchronously
+      // inside KVO while UINavigationController is executing a push/pop transition (`layoutIfNeeded`).
+      if let nav = sv.modex_nearestViewController?.navigationController ?? navigationController,
+        let tc = nav.transitionCoordinator
+      {
+        schedulePostTransitionReconcile(for: tc)
+        return
+      }
+      let needsRefreshSync: Bool = {
+        if onPullRefresh == nil {
+          return refreshControl != nil
+        }
+        guard let rc = refreshControl else { return true }
+        return sv.refreshControl !== rc || rc.needsOverlayAttachment(in: sv)
+      }()
+      if needsRefreshSync {
+        scheduleRefreshControlSync()
+      }
+      guard let rc = refreshControl else { return }
+
+      let minY = -sv.adjustedContentInset.top
+      let rawY = sv.contentOffset.y
+
+      let nav = sv.modex_nearestViewController?.navigationController ?? navigationController
+      let isSearchActive = nav?.topViewController?.navigationItem.searchController?.isActive == true
+      let isNotRootTop =
+        (nav != nil) && (nav!.viewControllers.count > 1)
+        && (nav!.topViewController !== sv.modex_nearestViewController)
+      let suppressDisplay = isSearchActive || isNotRootTop
+
+      if !rc.isHoldingRefresh && !rc.isRecentlyEnded {
+        restingTopInset = sv.adjustedContentInset.top
+      }
+
+      let rawPull = max(0, minY - rawY)
+      let baseTopInset = restingTopInset > 0 ? restingTopInset : sv.adjustedContentInset.top
+      let signedScrollPull = rc.isHoldingRefresh ? (-baseTopInset - rawY) : (minY - rawY)
+
+      let (slotFrame, signedSlotGap): (CGRect, CGFloat) = {
+        guard let host = sv.superview else { return (.zero, 0) }
+        let navBar = hookView?.observedNavBar ?? nav?.navigationBar
+        let slotTop: CGFloat
+        var signedLargeTitleGap: CGFloat? = nil
+        if let navBar, navBar.window != nil, navBar.bounds.height > 1 {
+          let contentRowMaxY = navBar.modex_topContentRowMaxY()
+          slotTop = max(0, navBar.convert(CGPoint(x: 0, y: contentRowMaxY), to: host).y)
+          if let ltFrame = navBar.modex_visibleLargeTitleContainerFrame(minY: contentRowMaxY) {
+            let ltTopInHost = navBar.convert(ltFrame, to: host).minY
+            signedLargeTitleGap = ltTopInHost - slotTop
+          }
+        } else {
+          slotTop = sv.safeAreaInsets.top
+        }
+
+        // Signed vertical gap from the top toolbar row (`slotTop`) to the list's real visual top:
+        // positive when pulled down / holding refresh space, 0 at resting top, negative as the list
+        // scrolls upward past the nav bar so the Modex logo tracks the list Y-axis 1:1 and hides cleanly.
+        let contentGap = (sv.frame.minY - rawY) - slotTop
+        let resolvedSignedGap = ModexPullRefreshGeometry.resolveSignedSlotGap(
+          signedScrollPull: signedScrollPull,
+          signedLargeTitleGap: signedLargeTitleGap,
+          contentGap: contentGap
+        )
+
+        let visibleSlotH = max(0, resolvedSignedGap)
+        return (
+          CGRect(x: sv.frame.minX, y: slotTop, width: sv.bounds.width, height: visibleSlotH),
+          resolvedSignedGap
+        )
+      }()
+
+      let effectivePull = max(0, signedSlotGap)
+      rc.updateScrollState(
+        pullDistance: effectivePull,
+        rawPullDistance: rawPull,
+        signedSlotGap: signedSlotGap,
+        slotFrame: slotFrame,
+        isDragging: sv.isDragging,
+        suppressDisplay: suppressDisplay
+      )
     }
 
     private func isRootHomeVisible() -> Bool {

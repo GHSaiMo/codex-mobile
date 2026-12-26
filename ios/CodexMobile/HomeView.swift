@@ -475,7 +475,6 @@ struct HomeView: View {
         returningHighlightTask?.cancel()
         returningHighlightTask = nil
       }
-      .refreshable { await reload() }
       .safeAreaInset(edge: .bottom) {
         if snapshot?.accountChanged != true {
           let hasActiveFilter =
@@ -663,7 +662,8 @@ struct HomeView: View {
         HostNavBarBridge(
           expectedLargeTitle: resolvedHomeLargeTitle,
           collapseState: navTitleCollapse,
-          actionBridge: HostNavBarActionBridge.shared
+          actionBridge: HostNavBarActionBridge.shared,
+          onPullRefresh: { await reload() }
         )
       )
     }
