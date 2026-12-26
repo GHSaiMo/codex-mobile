@@ -142,6 +142,7 @@ struct Quotas: Decodable {
     }
   }
   let primary, secondary: Limit?
+  let email: String?
   let plan: String?
   let resets, updated: Int?
   let resetCredits: [ResetCredit]?
@@ -184,13 +185,319 @@ struct Quotas: Decodable {
   }
   var planLabel: String? {
     guard let plan, !plan.isEmpty else { return nil }
-    switch plan {
-    case "api": return "API"
-    case "prolite": return "Pro Lite"
-    case "promax": return "Pro Max"
+    switch plan.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "api", "api_key", "apikey", "official_api": return "API"
+    case "pro", "pro_200", "pro-200", "pro_20x", "pro-20x", "codex_pro_20x", "codex-pro-20x", "chatgptpro":
+      return "PRO 200"
+    case "prolite", "pro_lite", "pro-lite", "pro_100", "pro-100", "pro_5x", "pro-5x", "codex_pro_5x", "codex-pro-5x", "chatgptprolite":
+      return "PRO 100"
+    case "promax", "pro_max", "pro-max", "pro_500", "pro-500", "chatgptpromax":
+      return "PRO 500"
+    case "plus": return "PLUS"
+    case "free": return "FREE"
+    case "team": return "TEAM"
+    case "business": return "BUSINESS"
+    case "enterprise": return "ENTERPRISE"
+    case "go": return "GO"
+    case "edu": return "EDU"
+    case "edu_plus": return "EDU PLUS"
+    case "edu_pro": return "EDU PRO"
     case "hc_consumption": return "HC"
-    default: return plan.replacingOccurrences(of: "_", with: " ").capitalized
+    default: return plan.replacingOccurrences(of: "_", with: " ").uppercased()
     }
+  }
+}
+
+/// Four-point star sparkle shape matching Cockpit Tools' `codex-pro-500::after` ornament.
+private struct FourPointSparkleShape: Shape {
+  func path(in rect: CGRect) -> Path {
+    let w = rect.width
+    let h = rect.height
+    var p = Path()
+    p.move(to: CGPoint(x: w * 0.50, y: 0))
+    p.addLine(to: CGPoint(x: w * 0.62, y: h * 0.38))
+    p.addLine(to: CGPoint(x: w, y: h * 0.50))
+    p.addLine(to: CGPoint(x: w * 0.62, y: h * 0.62))
+    p.addLine(to: CGPoint(x: w * 0.50, y: h))
+    p.addLine(to: CGPoint(x: w * 0.38, y: h * 0.62))
+    p.addLine(to: CGPoint(x: 0, y: h * 0.50))
+    p.addLine(to: CGPoint(x: w * 0.38, y: h * 0.38))
+    p.closeSubpath()
+    return p
+  }
+}
+
+/// Cockpit Tools-aligned Codex subscription pill badge (`PRO 200`, `PRO 100`, `PRO 500`, `PLUS`,
+/// `TEAM`, `BUSINESS`, `ENTERPRISE`, `API`, `FREE`, etc.).
+struct CodexPlanBadgeView: View {
+  let plan: String?
+  let label: String
+  @Environment(\.colorScheme) private var colorScheme
+
+  private enum Variant {
+    case pro200
+    case pro100
+    case pro500
+    case plus
+    case api
+    case team
+    case business
+    case enterprise
+    case go
+    case edu
+    case free
+  }
+
+  private var variant: Variant {
+    let normalized = (plan ?? label)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+      .replacingOccurrences(of: "_", with: "-")
+      .replacingOccurrences(of: " ", with: "-")
+    switch normalized {
+    case "prolite", "pro-lite", "pro-100", "pro-5x", "codex-pro-5x", "chatgptprolite":
+      return .pro100
+    case "promax", "pro-max", "pro-500", "chatgptpromax":
+      return .pro500
+    case "pro", "pro-200", "pro-20x", "codex-pro-20x", "chatgptpro":
+      return .pro200
+    case "plus":
+      return .plus
+    case "api", "api-key", "apikey", "official-api":
+      return .api
+    case "team", "teams":
+      return .team
+    case "business":
+      return .business
+    case "enterprise":
+      return .enterprise
+    case "go":
+      return .go
+    case "edu", "edu-plus", "edu-pro":
+      return .edu
+    default:
+      return .free
+    }
+  }
+
+  private var isDark: Bool { colorScheme == .dark }
+
+  private var textColor: Color {
+    switch variant {
+    case .pro200:
+      return Color(red: 90 / 255, green: 55 / 255, blue: 0 / 255)
+    case .pro100:
+      return Color(red: 36 / 255, green: 50 / 255, blue: 71 / 255)
+    case .pro500:
+      return Color(red: 248 / 255, green: 230 / 255, blue: 191 / 255)
+    case .plus:
+      return Color(red: 6 / 255, green: 78 / 255, blue: 59 / 255)
+    case .api:
+      return Color(red: 232 / 255, green: 247 / 255, blue: 255 / 255)
+    case .team:
+      return isDark
+        ? Color(red: 199 / 255, green: 210 / 255, blue: 254 / 255)
+        : Color(red: 67 / 255, green: 56 / 255, blue: 202 / 255)
+    case .business:
+      return isDark
+        ? Color(red: 147 / 255, green: 197 / 255, blue: 253 / 255)
+        : Color(red: 29 / 255, green: 78 / 255, blue: 216 / 255)
+    case .enterprise:
+      return isDark
+        ? Color(red: 252 / 255, green: 211 / 255, blue: 77 / 255)
+        : Color(red: 180 / 255, green: 83 / 255, blue: 9 / 255)
+    case .go:
+      return isDark
+        ? Color(red: 125 / 255, green: 211 / 255, blue: 252 / 255)
+        : Color(red: 3 / 255, green: 105 / 255, blue: 161 / 255)
+    case .edu:
+      return isDark
+        ? Color(red: 94 / 255, green: 234 / 255, blue: 212 / 255)
+        : Color(red: 15 / 255, green: 118 / 255, blue: 110 / 255)
+    case .free:
+      return isDark
+        ? Color(red: 203 / 255, green: 213 / 255, blue: 225 / 255)
+        : Color(red: 71 / 255, green: 85 / 255, blue: 105 / 255)
+    }
+  }
+
+  private var borderColor: Color {
+    switch variant {
+    case .pro200:
+      return isDark
+        ? Color(red: 217 / 255, green: 171 / 255, blue: 78 / 255).opacity(0.48)
+        : Color(red: 180 / 255, green: 116 / 255, blue: 11 / 255).opacity(0.36)
+    case .pro100:
+      return isDark
+        ? Color(red: 180 / 255, green: 200 / 255, blue: 224 / 255).opacity(0.42)
+        : Color(red: 100 / 255, green: 116 / 255, blue: 139 / 255).opacity(0.36)
+    case .pro500:
+      return Color(red: 199 / 255, green: 173 / 255, blue: 119 / 255).opacity(0.68)
+    case .plus:
+      return isDark
+        ? Color(red: 45 / 255, green: 212 / 255, blue: 191 / 255).opacity(0.44)
+        : Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255).opacity(0.40)
+    case .api:
+      return Color(red: 125 / 255, green: 178 / 255, blue: 201 / 255).opacity(0.72)
+    case .team:
+      return Color(red: 99 / 255, green: 102 / 255, blue: 241 / 255).opacity(isDark ? 0.40 : 0.34)
+    case .business:
+      return Color(red: 59 / 255, green: 130 / 255, blue: 246 / 255).opacity(isDark ? 0.38 : 0.30)
+    case .enterprise:
+      return Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255).opacity(isDark ? 0.40 : 0.36)
+    case .go:
+      return Color(red: 14 / 255, green: 165 / 255, blue: 233 / 255).opacity(isDark ? 0.38 : 0.32)
+    case .edu:
+      return Color(red: 20 / 255, green: 184 / 255, blue: 166 / 255).opacity(isDark ? 0.38 : 0.32)
+    case .free:
+      return Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255).opacity(isDark ? 0.34 : 0.38)
+    }
+  }
+
+  private var shadowColor: Color {
+    switch variant {
+    case .pro200:
+      return Color(red: 180 / 255, green: 116 / 255, blue: 11 / 255).opacity(isDark ? 0.22 : 0.14)
+    case .pro100:
+      return Color(red: 71 / 255, green: 85 / 255, blue: 105 / 255).opacity(isDark ? 0.22 : 0.14)
+    case .pro500:
+      return Color(red: 45 / 255, green: 42 / 255, blue: 82 / 255).opacity(0.24)
+    case .plus:
+      return Color(red: 5 / 255, green: 150 / 255, blue: 105 / 255).opacity(isDark ? 0.20 : 0.14)
+    case .api:
+      return Color(red: 30 / 255, green: 66 / 255, blue: 91 / 255).opacity(0.22)
+    default:
+      return .clear
+    }
+  }
+
+  private var isMetallic: Bool {
+    switch variant {
+    case .pro200, .pro100, .pro500, .plus, .api: return true
+    default: return false
+    }
+  }
+
+  @ViewBuilder
+  private var backgroundFill: some View {
+    switch variant {
+    case .pro200:
+      LinearGradient(
+        stops: [
+          .init(color: Color(red: 255 / 255, green: 244 / 255, blue: 212 / 255), location: 0.0),
+          .init(color: Color(red: 239 / 255, green: 211 / 255, blue: 148 / 255), location: 0.42),
+          .init(color: Color(red: 212 / 255, green: 170 / 255, blue: 84 / 255), location: 1.0),
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+      )
+    case .pro100:
+      LinearGradient(
+        stops: [
+          .init(color: Color(red: 248 / 255, green: 250 / 255, blue: 252 / 255), location: 0.0),
+          .init(color: Color(red: 219 / 255, green: 234 / 255, blue: 254 / 255), location: 0.45),
+          .init(color: Color(red: 168 / 255, green: 183 / 255, blue: 202 / 255), location: 1.0),
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+      )
+    case .pro500:
+      LinearGradient(
+        colors: [
+          Color(red: 69 / 255, green: 67 / 255, blue: 114 / 255),
+          Color(red: 91 / 255, green: 84 / 255, blue: 134 / 255),
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+      )
+    case .plus:
+      LinearGradient(
+        stops: [
+          .init(color: Color(red: 236 / 255, green: 253 / 255, blue: 245 / 255), location: 0.0),
+          .init(color: Color(red: 167 / 255, green: 243 / 255, blue: 208 / 255), location: 0.52),
+          .init(color: Color(red: 94 / 255, green: 234 / 255, blue: 212 / 255), location: 1.0),
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+      )
+    case .api:
+      LinearGradient(
+        stops: [
+          .init(color: Color(red: 19 / 255, green: 35 / 255, blue: 52 / 255), location: 0.0),
+          .init(color: Color(red: 49 / 255, green: 75 / 255, blue: 97 / 255), location: 0.48),
+          .init(color: Color(red: 20 / 255, green: 37 / 255, blue: 54 / 255), location: 1.0),
+        ],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+      )
+    case .team:
+      Color(red: 99 / 255, green: 102 / 255, blue: 241 / 255).opacity(isDark ? 0.18 : 0.14)
+    case .business:
+      Color(red: 59 / 255, green: 130 / 255, blue: 246 / 255).opacity(isDark ? 0.20 : 0.14)
+    case .enterprise:
+      Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255).opacity(isDark ? 0.20 : 0.18)
+    case .go:
+      Color(red: 14 / 255, green: 165 / 255, blue: 233 / 255).opacity(isDark ? 0.18 : 0.14)
+    case .edu:
+      Color(red: 20 / 255, green: 184 / 255, blue: 166 / 255).opacity(isDark ? 0.18 : 0.14)
+    case .free:
+      Color(red: 148 / 255, green: 163 / 255, blue: 184 / 255).opacity(isDark ? 0.18 : 0.20)
+    }
+  }
+
+  var body: some View {
+    Text(label.uppercased())
+      .font(.system(size: 10, weight: isMetallic ? .heavy : .bold))
+      .tracking(0.45)
+      .foregroundStyle(textColor)
+      .lineLimit(1)
+      .padding(.leading, 8)
+      .padding(.trailing, variant == .pro500 ? 10.5 : 8)
+      .padding(.vertical, 3.5)
+      .background {
+        backgroundFill.clipShape(Capsule())
+      }
+      .overlay {
+        if isMetallic {
+          Capsule()
+            .stroke(
+              LinearGradient(
+                colors: [
+                  Color.white.opacity(variant == .pro500 ? 0.22 : 0.50),
+                  Color.clear,
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+              ),
+              lineWidth: 0.75
+            )
+            .padding(0.5)
+        }
+      }
+      .overlay(alignment: .topTrailing) {
+        if variant == .pro500 {
+          FourPointSparkleShape()
+            .fill(
+              LinearGradient(
+                colors: [
+                  Color.white,
+                  Color(red: 255 / 255, green: 242 / 255, blue: 208 / 255),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+              )
+            )
+            .frame(width: 5.5, height: 5.5)
+            .opacity(0.90)
+            .offset(x: -3, y: 2)
+        }
+      }
+      .overlay(
+        Capsule()
+          .stroke(borderColor, lineWidth: 0.8)
+      )
+      .shadow(color: shadowColor, radius: 2.5, x: 0, y: 1)
+      .fixedSize()
   }
 }
 

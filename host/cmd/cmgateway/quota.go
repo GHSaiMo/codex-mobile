@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Quota data never includes tokens, email, account IDs, credit IDs or the
+// Quota data never includes tokens, account IDs, credit IDs or the
 // unfiltered limit names / descriptions supplied by the provider.
 type resetCreditInfo struct {
 	Index     int    `json:"index"`
@@ -17,6 +17,7 @@ type resetCreditInfo struct {
 }
 
 type quotaSummary struct {
+	Email           string            `json:"email,omitempty"`
 	Plan            string            `json:"plan,omitempty"`
 	Primary         *window           `json:"primary"`
 	Secondary       *window           `json:"secondary"`
@@ -166,6 +167,14 @@ func planName(value string) string {
 	switch v := strings.ToLower(strings.TrimSpace(value)); v {
 	case "free", "go", "plus", "pro", "prolite", "promax", "business", "team", "enterprise", "edu", "edu_plus", "edu_pro", "sci", "sci_plus", "hc_consumption", "finserv", "law":
 		return v
+	case "api", "api_key", "apikey", "official_api":
+		return "api"
+	case "pro_100", "pro-100", "pro_lite", "pro-lite", "pro_5x", "pro-5x", "codex_pro_5x", "codex-pro-5x", "chatgptprolite":
+		return "prolite"
+	case "pro_200", "pro-200", "pro_20x", "pro-20x", "codex_pro_20x", "codex-pro-20x", "chatgptpro":
+		return "pro"
+	case "pro_500", "pro-500", "pro_max", "pro-max", "chatgptpromax":
+		return "promax"
 	case "self_serve_business_prolite", "self_serve_business_usage_based":
 		return "business"
 	case "ent26", "enterprise_cbp_automation", "enterprise_cbp_usage_based":
@@ -202,10 +211,18 @@ func (c *rpc) currentQuota() (quotaSummary, error) {
 		return quotaSummary{}, err
 	}
 	s := out.summary()
-	if s.Plan == "" {
-		var result struct{ Account struct{ PlanType string } }
-		if c.call("account/read", wire{"refreshToken": false}, &result) == nil {
+	var result struct {
+		Account struct {
+			Email    string `json:"email"`
+			PlanType string `json:"planType"`
+		} `json:"account"`
+	}
+	if c.call("account/read", wire{"refreshToken": false}, &result) == nil {
+		if s.Plan == "" {
 			s.Plan = planName(result.Account.PlanType)
+		}
+		if email := cleanEmail(result.Account.Email); email != "" {
+			s.Email = email
 		}
 	}
 	return s, nil

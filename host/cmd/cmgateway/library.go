@@ -236,7 +236,7 @@ type accountSessionsReport struct {
 }
 
 // Saved Codex desktop sessions for silent native switching. Never exposes raw
-// sessionId, accountId, userId, activeSessionId, or unmasked emails to mobile.
+// sessionId, accountId, userId, activeSessionId, or deactivated/SSO workspaces.
 func (g *gateway) savedSessions(c *rpc, a access) (accountSessionsReport, error) {
 	if a.Scope != "*" || a.Account == "" || (!a.AccountSwitch && !a.CockpitQuotas) {
 		return accountSessionsReport{}, errDenied
@@ -277,7 +277,7 @@ func (g *gateway) savedSessions(c *rpc, a access) (accountSessionsReport, error)
 		if !raw.SupportsChatgptAccountSwitching && !s.IsActive {
 			continue
 		}
-		label := maskEmail(s.Email)
+		label := cleanEmail(s.Email)
 		for _, ws := range s.Workspaces {
 			if ws.AccountID == "" || ws.IsDeactivated || ws.IsFedrampCompliantWorkspace {
 				continue

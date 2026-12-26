@@ -159,6 +159,7 @@ internal data class DemoAccountState(
                 }
             } else emptyList()
         return fields(
+            "email" to email,
             "plan" to plan,
             "status" to "available",
             "updated" to nowSec,

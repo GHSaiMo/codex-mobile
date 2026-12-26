@@ -19,12 +19,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.*
 import java.text.NumberFormat
@@ -290,14 +293,243 @@ internal fun hasQuotaToSpare(row: Obj): Boolean {
     return windows.all { (it.remaining() ?: 0) >= 20 }
 }
 
-private fun Obj.tier(): String =
-    when (val plan = str("plan")) {
-        "api" -> "API"
-        "prolite" -> "Pro Lite"
-        "promax" -> "Pro Max"
-        "hc_consumption" -> "HC"
-        else -> plan.replace("_", " ").replaceFirstChar { it.uppercase() }
+internal fun maskAccountEmail(email: String): String {
+    val at = email.indexOf('@')
+    if (at <= 0 || at >= email.lastIndex) return email
+    val local = email.substring(0, at)
+    val domain = email.substring(at + 1)
+    fun maskPart(s: String): String {
+        if (s.isEmpty()) return ""
+        if (s.length == 1) return "${s[0]}*"
+        if (s.length == 2) return "${s[0]}*${s[1]}"
+        val stars = "*".repeat((s.length - 2).coerceAtMost(6))
+        return "${s.first()}$stars${s.last()}"
     }
+    val dot = domain.lastIndexOf('.')
+    return if (dot > 0) {
+        val host = domain.substring(0, dot)
+        val tld = domain.substring(dot)
+        "${maskPart(local)}@${maskPart(host)}$tld"
+    } else {
+        "${maskPart(local)}@${maskPart(domain)}"
+    }
+}
+
+internal fun codexPlanDisplayLabel(rawPlan: String?): String {
+    val plan = rawPlan?.trim().orEmpty()
+    if (plan.isEmpty()) return ""
+    return when (plan.lowercase(Locale.ROOT)) {
+        "api", "api_key", "apikey", "official_api" -> "API"
+        "pro", "pro_200", "pro-200", "pro_20x", "pro-20x", "codex_pro_20x", "codex-pro-20x", "chatgptpro" -> "PRO 200"
+        "prolite", "pro_lite", "pro-lite", "pro_100", "pro-100", "pro_5x", "pro-5x", "codex_pro_5x", "codex-pro-5x", "chatgptprolite" -> "PRO 100"
+        "promax", "pro_max", "pro-max", "pro_500", "pro-500", "chatgptpromax" -> "PRO 500"
+        "plus" -> "PLUS"
+        "free" -> "FREE"
+        "team" -> "TEAM"
+        "business" -> "BUSINESS"
+        "enterprise" -> "ENTERPRISE"
+        "go" -> "GO"
+        "edu" -> "EDU"
+        "edu_plus" -> "EDU PLUS"
+        "edu_pro" -> "EDU PRO"
+        "hc_consumption" -> "HC"
+        else -> plan.replace("_", " ").uppercase(Locale.ROOT)
+    }
+}
+
+internal enum class CodexPlanBadgeVariant {
+    PRO_200,
+    PRO_100,
+    PRO_500,
+    PLUS,
+    API,
+    TEAM,
+    BUSINESS,
+    ENTERPRISE,
+    GO,
+    EDU,
+    FREE;
+
+    companion object {
+        fun resolve(rawPlan: String?, fallbackLabel: String = ""): CodexPlanBadgeVariant {
+            val normalized =
+                (rawPlan?.takeIf { it.isNotBlank() } ?: fallbackLabel)
+                    .trim()
+                    .lowercase(Locale.ROOT)
+                    .replace('_', '-')
+                    .replace(' ', '-')
+            return when (normalized) {
+                "prolite", "pro-lite", "pro-100", "pro-5x", "codex-pro-5x", "chatgptprolite" -> PRO_100
+                "promax", "pro-max", "pro-500", "chatgptpromax" -> PRO_500
+                "pro", "pro-200", "pro-20x", "codex-pro-20x", "chatgptpro" -> PRO_200
+                "plus" -> PLUS
+                "api", "api-key", "apikey", "official-api" -> API
+                "team", "teams" -> TEAM
+                "business" -> BUSINESS
+                "enterprise" -> ENTERPRISE
+                "go" -> GO
+                "edu", "edu-plus", "edu-pro" -> EDU
+                else -> FREE
+            }
+        }
+    }
+}
+
+internal data class CodexPlanBadgeTokens(
+    val gradientStops: List<Color>,
+    val textColor: Color,
+    val borderColor: Color,
+    val isMetallic: Boolean,
+    val showSparkle: Boolean = false,
+)
+
+internal fun codexPlanBadgeTokens(variant: CodexPlanBadgeVariant, dark: Boolean): CodexPlanBadgeTokens =
+    when (variant) {
+        CodexPlanBadgeVariant.PRO_200 ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFFFFF4D4), Color(0xFFEFD394), Color(0xFFD4AA54)),
+                textColor = Color(0xFF5A3700),
+                borderColor =
+                    if (dark) Color(0xFFD9AB4E).copy(alpha = 0.48f)
+                    else Color(0xFFB4740B).copy(alpha = 0.36f),
+                isMetallic = true,
+            )
+        CodexPlanBadgeVariant.PRO_100 ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFFF8FAFC), Color(0xFFDBEAFE), Color(0xFFA8B7CA)),
+                textColor = Color(0xFF243247),
+                borderColor =
+                    if (dark) Color(0xFFB4C8E0).copy(alpha = 0.42f)
+                    else Color(0xFF64748B).copy(alpha = 0.36f),
+                isMetallic = true,
+            )
+        CodexPlanBadgeVariant.PRO_500 ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFF454372), Color(0xFF5B5486)),
+                textColor = Color(0xFFF8E6BF),
+                borderColor = Color(0xFFC7AD77).copy(alpha = 0.68f),
+                isMetallic = true,
+                showSparkle = true,
+            )
+        CodexPlanBadgeVariant.PLUS ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFFECFDF5), Color(0xFFA7F3D0), Color(0xFF5EEAD4)),
+                textColor = Color(0xFF064E3B),
+                borderColor =
+                    if (dark) Color(0xFF2DD4BF).copy(alpha = 0.44f)
+                    else Color(0xFF10B981).copy(alpha = 0.40f),
+                isMetallic = true,
+            )
+        CodexPlanBadgeVariant.API ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFF132334), Color(0xFF314B61), Color(0xFF142536)),
+                textColor = Color(0xFFE8F7FF),
+                borderColor = Color(0xFF7DB2C9).copy(alpha = 0.72f),
+                isMetallic = true,
+            )
+        CodexPlanBadgeVariant.TEAM ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFF6366F1).copy(alpha = if (dark) 0.18f else 0.14f)),
+                textColor = if (dark) Color(0xFFC7D2FE) else Color(0xFF4338CA),
+                borderColor = Color(0xFF6366F1).copy(alpha = if (dark) 0.40f else 0.34f),
+                isMetallic = false,
+            )
+        CodexPlanBadgeVariant.BUSINESS ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFF3B82F6).copy(alpha = if (dark) 0.20f else 0.14f)),
+                textColor = if (dark) Color(0xFF93C5FD) else Color(0xFF1D4ED8),
+                borderColor = Color(0xFF3B82F6).copy(alpha = if (dark) 0.38f else 0.30f),
+                isMetallic = false,
+            )
+        CodexPlanBadgeVariant.ENTERPRISE ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFFF59E0B).copy(alpha = if (dark) 0.20f else 0.18f)),
+                textColor = if (dark) Color(0xFFFCD34D) else Color(0xFFB45309),
+                borderColor = Color(0xFFF59E0B).copy(alpha = if (dark) 0.40f else 0.36f),
+                isMetallic = false,
+            )
+        CodexPlanBadgeVariant.GO ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFF0EA5E9).copy(alpha = if (dark) 0.18f else 0.14f)),
+                textColor = if (dark) Color(0xFF7DD3FC) else Color(0xFF0369A1),
+                borderColor = Color(0xFF0EA5E9).copy(alpha = if (dark) 0.38f else 0.32f),
+                isMetallic = false,
+            )
+        CodexPlanBadgeVariant.EDU ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFF14B8A6).copy(alpha = if (dark) 0.18f else 0.14f)),
+                textColor = if (dark) Color(0xFF5EEAD4) else Color(0xFF0F766E),
+                borderColor = Color(0xFF14B8A6).copy(alpha = if (dark) 0.38f else 0.32f),
+                isMetallic = false,
+            )
+        CodexPlanBadgeVariant.FREE ->
+            CodexPlanBadgeTokens(
+                gradientStops = listOf(Color(0xFF94A3B8).copy(alpha = if (dark) 0.18f else 0.20f)),
+                textColor = if (dark) Color(0xFFCBD5E1) else Color(0xFF475569),
+                borderColor = Color(0xFF94A3B8).copy(alpha = if (dark) 0.34f else 0.38f),
+                isMetallic = false,
+            )
+    }
+
+@Composable
+private fun CodexPlanBadge(plan: String?, label: String) {
+    val variant = CodexPlanBadgeVariant.resolve(plan, label)
+    val tokens = codexPlanBadgeTokens(variant, paint.dark)
+    val bgModifier =
+        if (tokens.gradientStops.size > 1) {
+            Modifier.background(Brush.linearGradient(tokens.gradientStops), CircleShape)
+        } else {
+            Modifier.background(tokens.gradientStops.first(), CircleShape)
+        }
+    Box(
+        modifier =
+            Modifier.clip(CircleShape)
+                .then(bgModifier)
+                .border(0.8.dp, tokens.borderColor, CircleShape)
+    ) {
+        Text(
+            text = label.uppercase(Locale.ROOT),
+            color = tokens.textColor,
+            fontSize = 10.sp,
+            fontWeight = if (tokens.isMetallic) FontWeight.ExtraBold else FontWeight.Bold,
+            letterSpacing = 0.45.sp,
+            maxLines = 1,
+            softWrap = false,
+            modifier =
+                Modifier.padding(
+                    start = 8.dp,
+                    end = if (tokens.showSparkle) 10.5.dp else 8.dp,
+                    top = 3.dp,
+                    bottom = 3.dp,
+                ),
+        )
+        if (tokens.showSparkle) {
+            Canvas(
+                Modifier.align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 3.dp)
+                    .size(5.5.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                val sparkle =
+                    Path().apply {
+                        moveTo(w * 0.50f, 0f)
+                        lineTo(w * 0.62f, h * 0.38f)
+                        lineTo(w, h * 0.50f)
+                        lineTo(w * 0.62f, h * 0.62f)
+                        lineTo(w * 0.50f, h)
+                        lineTo(w * 0.38f, h * 0.62f)
+                        lineTo(0f, h * 0.50f)
+                        lineTo(w * 0.38f, h * 0.38f)
+                        close()
+                    }
+                drawPath(sparkle, Color(0xFFFFF2D0).copy(alpha = 0.88f))
+            }
+        }
+    }
+}
+
+private fun Obj.tier(): String = codexPlanDisplayLabel(str("plan"))
 
 internal fun Obj.remaining(): Int? =
     int("usedPercent")?.takeIf { it in 0L..100L }?.let { 100 - it.toInt() }
@@ -697,58 +929,91 @@ private fun QuotaAccount(
             .padding(13.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Label(name, 15, paint.ink, bold = true, lines = 1, modifier = Modifier.weight(1f, fill = false))
-            if (tier.isNotBlank()) {
-                val tint =
-                    when (tier) {
-                        "API" -> paint.teal
-                        "Free" -> paint.sub
-                        "Pro",
-                        "Pro Max",
-                        "Pro Lite" -> paint.blue
-                        "Team",
-                        "Business",
-                        "Enterprise" -> paint.orange
-                        else -> paint.accent
+        val showSilentTag = !current && isNativeSilentSwitch && canSwitch
+        val showSwitchBtn = !current && canSwitch && onTapSwitch != null
+        val measurer = rememberTextMeasurer()
+        val emailStyle = LocalTextStyle.current.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val density = LocalDensity.current
+            val measuredEmailPx = measurer.measure(name, emailStyle, softWrap = false).size.width
+            val badgeReserveDp =
+                (if (tier.isNotBlank()) (tier.length * 7 + 22) else 0) +
+                    (if (showSilentTag) 46 else 0) +
+                    (if (showSwitchBtn) 58 else 0) +
+                    20
+            val fitsSingleLine =
+                with(density) { measuredEmailPx + badgeReserveDp.dp.toPx() <= constraints.maxWidth }
+
+            if (fitsSingleLine) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Label(name, 14, paint.ink, bold = true, lines = 1)
+                    if (tier.isNotBlank()) {
+                        CodexPlanBadge(plan = row.str("plan"), label = tier)
                     }
-                Label(
-                    tier.uppercase(Locale.ROOT),
-                    10,
-                    tint,
-                    bold = true,
-                    modifier =
-                        Modifier.clip(RoundedCornerShape(5.dp))
-                            .background(tint.copy(alpha = 0.12f))
-                            .border(0.5.dp, tint.copy(alpha = 0.30f), RoundedCornerShape(5.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    lines = 1,
-                )
-            }
-            if (!current && isNativeSilentSwitch && canSwitch) {
-                Label(
-                    "静默".loc,
-                    10,
-                    paint.teal,
-                    bold = true,
-                    lines = 1,
-                    modifier =
-                        Modifier.clip(CircleShape)
-                            .background(paint.teal.copy(alpha = 0.13f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-            Spacer(Modifier.weight(0.1f))
-            if (!current && canSwitch && onTapSwitch != null) {
-                SwitchPillButton(
-                    isSwitching = isSwitching,
-                    disabled = switchDisabled,
-                    tint = if (isNativeSilentSwitch) paint.teal else paint.blue,
-                    onClick = onTapSwitch,
-                )
+                    if (showSilentTag) {
+                        Label(
+                            "静默".loc,
+                            10,
+                            paint.teal,
+                            bold = true,
+                            lines = 1,
+                            modifier =
+                                Modifier.clip(CircleShape)
+                                    .background(paint.teal.copy(alpha = 0.13f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (showSwitchBtn) {
+                        SwitchPillButton(
+                            isSwitching = isSwitching,
+                            disabled = switchDisabled,
+                            tint = if (isNativeSilentSwitch) paint.teal else paint.blue,
+                            onClick = onTapSwitch!!,
+                        )
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Label(name, 14, paint.ink, bold = true, lines = 2)
+                    if (tier.isNotBlank() || showSilentTag || showSwitchBtn) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            if (tier.isNotBlank()) {
+                                CodexPlanBadge(plan = row.str("plan"), label = tier)
+                            }
+                            if (showSilentTag) {
+                                Label(
+                                    "静默".loc,
+                                    10,
+                                    paint.teal,
+                                    bold = true,
+                                    lines = 1,
+                                    modifier =
+                                        Modifier.clip(CircleShape)
+                                            .background(paint.teal.copy(alpha = 0.13f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (showSwitchBtn) {
+                                SwitchPillButton(
+                                    isSwitching = isSwitching,
+                                    disabled = switchDisabled,
+                                    tint = if (isNativeSilentSwitch) paint.teal else paint.blue,
+                                    onClick = onTapSwitch!!,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -863,12 +1128,14 @@ private fun QuotaAccount(
                 when {
                     current && row.str("plan") == "api" ->
                         "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。".loc
+                    !current && row.str("plan") == "api" ->
+                        "API Key 账号，不适用订阅配额窗口。".loc
                     status == "failed" -> "读取失败".loc
                     status == "unavailable" -> "暂无缓存".loc
                     else -> "暂无周期配额数据".loc
                 },
                 13,
-                if (status in listOf("failed", "unavailable")) paint.orange else paint.sub,
+                if (status in listOf("failed", "unavailable") && row.str("plan") != "api") paint.orange else paint.sub,
             )
         }
         if (old || (!current && updated.isNotEmpty())) {
@@ -938,7 +1205,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
     var guideExpanded by remember { mutableStateOf(false) }
     var windowMenuOpen by remember { mutableStateOf(false) }
 
-    val hide = prefs.bool("hideAccount")
+    val maskEmails = prefs.bool("maskAccountEmail")
     val showPace = prefs.paceCursor
     val windowPref = QuotaWindowPreference.fromKey(prefs.quotaWindow)
     val showingHistory = allowHistory && tab == "Token 历史"
@@ -1140,27 +1407,32 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
             deduplicated.cockpitBackups.any { !it.effectiveHandle.isNullOrBlank() }
     val hasOtherAccounts =
         deduplicated.standaloneNative.isNotEmpty() || deduplicated.cockpitBackups.isNotEmpty()
+    fun formatEmail(raw: String): String = if (maskEmails) maskAccountEmail(raw) else raw
+
     val hasAnyLabels =
-        (allowBackups &&
-            (backups.str("currentLabel").isNotBlank() ||
-                backups["backups"].rows().any { it.str("label").isNotBlank() })) ||
+        s.limits.str("email").isNotBlank() ||
+            (allowBackups &&
+                (backups.str("currentLabel").isNotBlank() ||
+                    backups["backups"].rows().any { it.str("label").isNotBlank() })) ||
             (canReadSessions && nativeSessions.any { !it.label.isNullOrBlank() })
 
-    val resolvedCurrentName =
-        if (!hide) {
-            val cockpitCur = if (allowBackups) backups.str("currentLabel") else ""
+    val resolvedCurrentName = run {
+        val rawEmail =
             when {
-                cockpitCur.isNotBlank() -> cockpitCur
-                !currentNative?.label.isNullOrBlank() -> {
-                    val ws = currentNative?.workspace
-                    if (!ws.isNullOrBlank()) "${currentNative.label} · $ws"
-                    else currentNative!!.label!!
-                }
-                else -> "Codex · ${s.host}"
+                s.limits.str("email").isNotBlank() -> s.limits.str("email")
+                allowBackups && backups.str("currentLabel").isNotBlank() ->
+                    backups.str("currentLabel")
+                !currentNative?.label.isNullOrBlank() -> currentNative!!.label!!
+                else -> ""
             }
+        if (rawEmail.isNotBlank()) {
+            val shown = formatEmail(rawEmail)
+            val ws = currentNative?.workspace
+            if (!ws.isNullOrBlank()) "$shown · $ws" else shown
         } else {
             "Codex · ${s.host}"
         }
+    }
 
     Sheet(
         "账户与配额".loc,
@@ -1174,12 +1446,12 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                 }
             } else if (hasAnyLabels) {
                 RoundButton(
-                    if (hide) RI.VisibilityOff else RI.Visibility,
-                    if (hide) "显示脱敏账号".loc else "隐藏账号".loc,
-                    paint.accent,
+                    if (maskEmails) RI.VisibilityOff else RI.Visibility,
+                    if (maskEmails) "显示完整邮箱".loc else "隐藏邮箱".loc,
+                    if (maskEmails) paint.accent else paint.sub,
                     39,
                 ) {
-                    prefs.set("hideAccount", !hide)
+                    prefs.set("maskAccountEmail", !maskEmails)
                 }
             }
         },
@@ -1376,7 +1648,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                             }
                             deduplicated.standaloneNative.forEach { sess ->
                                 val displayName =
-                                    if (!hide && !sess.label.isNullOrBlank()) sess.label
+                                    if (!sess.label.isNullOrBlank()) formatEmail(sess.label)
                                     else "已登录账号 %d".loc(sess.number)
                                 val handle = sess.switchHandle
                                 Row(
@@ -1417,7 +1689,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                                                 14,
                                                 paint.ink,
                                                 bold = true,
-                                                lines = 1,
+                                                lines = 2,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
                                             sess.displayKindLabel?.let { kindTag ->
@@ -1522,9 +1794,10 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                                 )
                             backups.str("status") == "available" -> {
                                 deduplicated.cockpitBackups.forEach { entry ->
-                                    val prefix = entry.label.takeUnless { hide || it.isNullOrBlank() }
                                     val titleText =
-                                        prefix?.let { "$it · ${entry.number}" }
+                                        entry.label
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?.let { formatEmail(it) }
                                             ?: "备用账号 %d".loc(entry.number)
                                     val handle = entry.effectiveHandle
                                     val canSwitchThis = canSwitchAccount && !handle.isNullOrBlank()
@@ -1546,8 +1819,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                                                     pendingSwitch =
                                                         PendingAccountSwitch(
                                                             id = "cockpit-${entry.number}",
-                                                            displayName =
-                                                                prefix ?: "备用账号 %d".loc(entry.number),
+                                                            displayName = titleText,
                                                             workspace = null,
                                                             switchHandle = handle,
                                                             isNativeSilent = entry.isNativeSilent,

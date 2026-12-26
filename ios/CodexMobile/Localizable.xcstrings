@@ -2661,6 +2661,34 @@
         }
       }
     },
+    "API Key 账号，不适用订阅配额窗口。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Key account; subscription quota windows do not apply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API キーアカウントのため、サブスクリプションクォータ枠は適用されません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Key 账号，不适用订阅配额窗口。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API Key 帳號，不適用訂閱配額視窗。"
+          }
+        }
+      }
+    },
     "APNs 远程推送与外部渠道已就绪": {
       "localizations": {
         "en": {
@@ -13613,18 +13641,6 @@
     "同一局域网扫码直连 · 配对即可完整使用": {
       "extractionState": "manual",
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同一局域网扫码直连 · 配对即可完整使用"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同一區網掃碼直連 · 配對即可完整使用"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -13635,6 +13651,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "LAN で QR スキャン直結・ペアリング後すぐ全機能利用可能"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一局域网扫码直连 · 配对即可完整使用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一區網掃碼直連 · 配對即可完整使用"
           }
         }
       }
@@ -19325,18 +19353,6 @@
     },
     "展开更早的过程记录": {
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展开更早的过程记录"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展開較早的過程記錄"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -19347,6 +19363,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "以前の実行履歴を表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开更早的过程记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展開較早的過程記錄"
           }
         }
       }
@@ -23610,18 +23638,6 @@
     "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。": {
       "extractionState": "manual",
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "目前以 API 模式連線，不適用 ChatGPT 訂閱配額視窗。"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -23632,6 +23648,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "API モードで接続中のため、ChatGPT サブスクリプションのクォータ枠は対象外です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前以 API 模式連線，不適用 ChatGPT 訂閱配額視窗。"
           }
         }
       }
@@ -31196,6 +31224,34 @@
         }
       }
     },
+    "显示完整邮箱": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Full Email"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完全なメールアドレスを表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示完整邮箱"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "顯示完整電子郵件"
+          }
+        }
+      }
+    },
     "显示当前主机名": {
       "localizations": {
         "en": {
@@ -31814,18 +31870,6 @@
     },
     "暂无输出内容": {
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无输出内容"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暫無輸出內容"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -31836,6 +31880,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "出力はありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无输出内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無輸出內容"
           }
         }
       }
@@ -36126,18 +36182,6 @@
     },
     "正在加载更早记录…": {
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在加载更早记录…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在載入較早記錄…"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -36148,6 +36192,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "以前の履歴を読み込み中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载更早记录…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在載入較早記錄…"
           }
         }
       }
@@ -36182,18 +36238,6 @@
     },
     "正在加载输出…": {
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在加载输出…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在載入輸出…"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -36204,6 +36248,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "出力を読み込み中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载输出…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在載入輸出…"
           }
         }
       }
@@ -47103,18 +47159,6 @@
     "请更新至最新版 Modex 网关以启用一键静默核销。": {
       "extractionState": "manual",
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请更新至最新版 Modex 网关以启用一键静默核销。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請更新至最新版 Modex 閘道器以啟用一鍵靜默核銷。"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -47126,24 +47170,24 @@
             "state": "translated",
             "value": "ワンタップのサイレントリセット利用を有効にするには、Modex ゲートウェイを最新版に更新してください。"
           }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以启用一键静默核销。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以啟用一鍵靜默核銷。"
+          }
         }
       }
     },
     "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。": {
       "extractionState": "manual",
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請更新至最新版 Modex 閘道器以自動啟用備用帳號配額與一鍵切換。"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -47155,24 +47199,24 @@
             "state": "translated",
             "value": "予備アカウントのクォータ表示とワンタップ切替を有効にするには、Modex ゲートウェイを最新版に更新してください。"
           }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以自動啟用備用帳號配額與一鍵切換。"
+          }
         }
       }
     },
     "请更新至最新版 Modex 网关以自动启用手机端一键切号。": {
       "extractionState": "manual",
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请更新至最新版 Modex 网关以自动启用手机端一键切号。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請更新至最新版 Modex 閘道器以自動啟用手機端一鍵切換帳號。"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
@@ -47183,6 +47227,18 @@
           "stringUnit": {
             "state": "translated",
             "value": "モバイルでのワンタップアカウント切替を利用するには、Modex ゲートウェイを最新版に更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以自动启用手机端一键切号。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以自動啟用手機端一鍵切換帳號。"
           }
         }
       }
@@ -52363,6 +52419,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "隱藏帳號"
+          }
+        }
+      }
+    },
+    "隐藏邮箱": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mask Email"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メールアドレスをマスク"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏邮箱"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遮罩電子郵件"
           }
         }
       }

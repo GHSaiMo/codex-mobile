@@ -347,4 +347,64 @@ class HomeParityTest {
         assertEquals(124f, CARD_SWIPE_RIGHT_TRAY_DP, 0.01f)
         assertEquals(10f, CARD_SWIPE_ACTION_GAP_DP, 0.01f)
     }
+
+    @Test
+    fun codexPlanBadgesAndEmailMaskingMatchCockpitSpecs() {
+        assertEquals("PRO 200", codexPlanDisplayLabel("pro"))
+        assertEquals("PRO 200", codexPlanDisplayLabel("pro_200"))
+        assertEquals("PRO 100", codexPlanDisplayLabel("prolite"))
+        assertEquals("PRO 100", codexPlanDisplayLabel("pro-5x"))
+        assertEquals("PRO 500", codexPlanDisplayLabel("promax"))
+        assertEquals("PRO 500", codexPlanDisplayLabel("pro_500"))
+        assertEquals("PLUS", codexPlanDisplayLabel("plus"))
+        assertEquals("FREE", codexPlanDisplayLabel("free"))
+        assertEquals("API", codexPlanDisplayLabel("API_KEY"))
+        assertEquals("TEAM", codexPlanDisplayLabel("team"))
+        assertEquals("BUSINESS", codexPlanDisplayLabel("business"))
+        assertEquals("ENTERPRISE", codexPlanDisplayLabel("enterprise"))
+
+        assertEquals(CodexPlanBadgeVariant.PRO_200, CodexPlanBadgeVariant.resolve("pro"))
+        assertEquals(CodexPlanBadgeVariant.PRO_100, CodexPlanBadgeVariant.resolve("prolite"))
+        assertEquals(CodexPlanBadgeVariant.PRO_500, CodexPlanBadgeVariant.resolve("promax"))
+        assertEquals(CodexPlanBadgeVariant.PLUS, CodexPlanBadgeVariant.resolve("plus"))
+        assertEquals(CodexPlanBadgeVariant.API, CodexPlanBadgeVariant.resolve("API_KEY"))
+        assertEquals(CodexPlanBadgeVariant.FREE, CodexPlanBadgeVariant.resolve("free"))
+
+        assertEquals("a******n@g***l.com", maskAccountEmail("alice.chen@gmail.com"))
+        assertEquals("a*@b*.io", maskAccountEmail("a@b.io"))
+        assertEquals("plain-label", maskAccountEmail("plain-label"))
+
+        // Verify zero magenta/bright-purple/pink hues across all badge variants in light & dark mode.
+        fun hueDegrees(color: androidx.compose.ui.graphics.Color): Double? {
+            val r = color.red.toDouble()
+            val g = color.green.toDouble()
+            val b = color.blue.toDouble()
+            val maxC = maxOf(r, g, b)
+            val minC = minOf(r, g, b)
+            val delta = maxC - minC
+            if (delta < 0.04) return null
+            val raw =
+                when (maxC) {
+                    r -> ((g - b) / delta) % 6.0
+                    g -> ((b - r) / delta) + 2.0
+                    else -> ((r - g) / delta) + 4.0
+                }
+            val deg = raw * 60.0
+            return if (deg < 0.0) deg + 360.0 else deg
+        }
+
+        for (dark in listOf(false, true)) {
+            for (variant in CodexPlanBadgeVariant.entries) {
+                val tokens = codexPlanBadgeTokens(variant, dark)
+                val colors = tokens.gradientStops + listOf(tokens.textColor, tokens.borderColor)
+                for (c in colors) {
+                    val hue = hueDegrees(c) ?: continue
+                    assertFalse(
+                        "${variant.name} (dark=$dark) hue=%.1f° violates zero-magenta redline".format(hue),
+                        hue in 255.0..350.0,
+                    )
+                }
+            }
+        }
+    }
 }

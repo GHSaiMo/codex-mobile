@@ -44,7 +44,7 @@ struct QuotaSheet: View {
   @State private var resetClaimError: String?
   @State private var statusBanner: StatusBanner?
 
-  @AppStorage("quota.hideLabels") private var hideLabels = false
+  @AppStorage("quota.maskEmail") private var maskEmails = false
   @AppStorage("home.quotaWindow") private var quotaWindow = QuotaWindowPreference.auto.rawValue
   @AppStorage("home.paceCursor") private var paceCursor = true
 
@@ -143,7 +143,36 @@ struct QuotaSheet: View {
     return (standaloneNative, resolvedCockpit)
   }
 
+  private func displayEmail(_ raw: String) -> String {
+    guard maskEmails else { return raw }
+    return Self.maskEmail(raw)
+  }
+
+  private static func maskEmail(_ email: String) -> String {
+    let parts = email.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+    guard parts.count == 2 else { return email }
+    let local = String(parts[0])
+    let domain = String(parts[1])
+
+    func maskPart(_ str: String) -> String {
+      let chars = Array(str)
+      guard !chars.isEmpty else { return "" }
+      if chars.count == 1 { return String(chars[0]) + "*" }
+      if chars.count == 2 { return String(chars[0]) + "*" + String(chars[1]) }
+      return String(chars[0]) + String(repeating: "*", count: min(chars.count - 2, 6))
+        + String(chars[chars.count - 1])
+    }
+
+    if let dotIdx = domain.lastIndex(of: ".") {
+      let domainName = String(domain[..<dotIdx])
+      let domainExt = String(domain[dotIdx...])
+      return "\(maskPart(local))@\(maskPart(domainName))\(domainExt)"
+    }
+    return "\(maskPart(local))@\(maskPart(domain))"
+  }
+
   private var namesAvailable: Bool {
+    let hasCurrentEmail = !(store.current?.email ?? "").isEmpty
     let hasCockpitLabels =
       showBackups
       && (store.cockpit?.currentLabel != nil
@@ -151,20 +180,28 @@ struct QuotaSheet: View {
     let hasSessionLabels =
       canReadSessions
       && (store.sessionsReport?.sessions.contains { $0.label != nil } == true)
-    return hasCockpitLabels || hasSessionLabels
+    return hasCurrentEmail || hasCockpitLabels || hasSessionLabels
   }
 
   private var resolvedCurrentAccountName: String {
-    if !hideLabels {
+    let rawEmail: String? = {
+      if let liveEmail = store.current?.email, !liveEmail.isEmpty {
+        return liveEmail
+      }
       if showBackups, let label = store.cockpit?.currentLabel, !label.isEmpty {
         return label
       }
       if let nativeLabel = currentNativeSession?.label, !nativeLabel.isEmpty {
-        if let ws = currentNativeSession?.workspace, !ws.isEmpty {
-          return "\(nativeLabel) · \(ws)"
-        }
         return nativeLabel
       }
+      return nil
+    }()
+    if let rawEmail {
+      let shown = displayEmail(rawEmail)
+      if let ws = currentNativeSession?.workspace, !ws.isEmpty {
+        return "\(shown) · \(ws)"
+      }
+      return shown
     }
     return "Codex · \(device.displayName)"
   }
@@ -247,12 +284,12 @@ struct QuotaSheet: View {
         if (!history || !showHistory) && namesAvailable {
           ToolbarItem(placement: .topBarLeading) {
             Button {
-              hideLabels.toggle()
+              maskEmails.toggle()
             } label: {
-              Image(systemName: hideLabels ? "eye.slash" : "eye")
-                .foregroundStyle(.indigo)
+              Image(systemName: maskEmails ? "eye.slash.fill" : "eye")
+                .foregroundStyle(maskEmails ? Color.indigo : Color.secondary)
             }
-            .accessibilityLabel(hideLabels ? "显示脱敏账号" : "隐藏账号")
+            .accessibilityLabel(maskEmails ? "显示完整邮箱" : "隐藏邮箱")
             .accessibilityIdentifier("quota.privacy")
           }
         }
@@ -554,8 +591,8 @@ struct QuotaSheet: View {
 
     ForEach(sessions) { session in
       let displayName: String = {
-        if !hideLabels, let label = session.label, !label.isEmpty {
-          return label
+        if let label = session.label, !label.isEmpty {
+          return displayEmail(label)
         }
         return String(localized: "已登录账号 \(session.number)")
       }()
@@ -579,10 +616,11 @@ struct QuotaSheet: View {
         VStack(alignment: .leading, spacing: 3) {
           HStack(spacing: 6) {
             Text(displayName)
-              .font(.subheadline.weight(.semibold))
+              .font(.system(size: 14.5, weight: .semibold))
               .foregroundStyle(.primary)
-              .lineLimit(1)
-              .truncationMode(.middle)
+              .lineLimit(2)
+              .fixedSize(horizontal: false, vertical: true)
+              .multilineTextAlignment(.leading)
             if let badge = session.displayKindLabel {
               Text(badge)
                 .font(.system(size: 10, weight: .semibold))
@@ -686,9 +724,8 @@ struct QuotaSheet: View {
         }
         ForEach(resolvedBackups) { entry in
           let item = entry.account
-          let prefix = hideLabels ? nil : item.label
-          let cardTitle =
-            prefix.map { "\($0) · \(item.number)" } ?? String(localized: "备用账号 \(item.number)")
+          let shownLabel = item.label.flatMap { $0.isEmpty ? nil : displayEmail($0) }
+          let cardTitle = shownLabel ?? String(localized: "备用账号 \(item.number)")
           let handle = entry.effectiveHandle
           let canSwitchThis = canSwitchAccount && !(handle ?? "").isEmpty
           QuotaAccountCard(
@@ -706,7 +743,7 @@ struct QuotaSheet: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 pendingSwitch = PendingAccountSwitch(
                   id: "cockpit-\(item.number)",
-                  displayName: prefix ?? String(localized: "备用账号 \(item.number)"),
+                  displayName: cardTitle,
                   workspace: nil,
                   switchHandle: handle!,
                   isNativeSilent: entry.isNativeSilent
@@ -1058,16 +1095,6 @@ private struct QuotaAccountCard: View {
   @Environment(\.dynamicTypeSize) private var textSize
   @Environment(\.colorScheme) private var colorScheme
 
-  private var badge: Color {
-    switch data.plan {
-    case "api": return .teal
-    case "pro", "promax", "prolite": return .blue
-    case "plus", "go": return .indigo
-    case "team", "business", "enterprise": return .orange
-    default: return .secondary
-    }
-  }
-
   private var statusText: String {
     switch status {
     case "failed": return String(localized: "读取失败")
@@ -1091,50 +1118,80 @@ private struct QuotaAccountCard: View {
     }
   }
 
+  @ViewBuilder private var headerBadges: some View {
+    if let tier = data.planLabel {
+      CodexPlanBadgeView(plan: data.plan, label: tier)
+    }
+    if !current && isNativeSilentSwitch && canSwitch {
+      Text("静默")
+        .font(.system(size: 9.5, weight: .bold))
+        .foregroundStyle(.teal)
+        .padding(.horizontal, 5.5)
+        .padding(.vertical, 2.5)
+        .background(Color.teal.opacity(0.13), in: Capsule())
+        .fixedSize()
+    }
+  }
+
+  @ViewBuilder private var headerSwitchAction: some View {
+    if !current && canSwitch, let onTapSwitch {
+      let pillTint: Color = isNativeSilentSwitch ? .teal : .blue
+      Button(action: onTapSwitch) {
+        if isSwitching {
+          ProgressView()
+            .controlSize(.mini)
+            .tint(.white)
+            .frame(width: 44, height: 22)
+            .background(pillTint.opacity(0.75), in: Capsule())
+        } else {
+          Text("切换")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(pillTint.opacity(switchDisabled ? 0.36 : 1.0), in: Capsule())
+        }
+      }
+      .buttonStyle(.plain)
+      .disabled(switchDisabled)
+      .fixedSize()
+    }
+  }
+
+  private var hasHeaderMeta: Bool {
+    data.planLabel != nil || (!current && canSwitch && onTapSwitch != nil)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 7) {
-        Text(name).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-        if let tier = data.planLabel {
-          Text(tier.uppercased()).font(.system(size: 10, weight: .heavy)).foregroundStyle(badge)
-            .padding(.horizontal, 6).padding(.vertical, 3)
-            .background(badge.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(badge.opacity(0.32), lineWidth: 0.5))
-            .fixedSize()
+      ViewThatFits(in: .horizontal) {
+        HStack(alignment: .center, spacing: 7) {
+          Text(name)
+            .font(.system(size: 14.5, weight: .semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+          headerBadges
+          Spacer(minLength: 4)
+          headerSwitchAction
         }
-        if !current && isNativeSilentSwitch && canSwitch {
-          Text("静默")
-            .font(.system(size: 9.5, weight: .bold))
-            .foregroundStyle(.teal)
-            .padding(.horizontal, 5.5)
-            .padding(.vertical, 2.5)
-            .background(Color.teal.opacity(0.13), in: Capsule())
-            .fixedSize()
-        }
-        Spacer(minLength: 4)
-        if !current && canSwitch, let onTapSwitch {
-          let pillTint: Color = isNativeSilentSwitch ? .teal : .blue
-          Button(action: onTapSwitch) {
-            if isSwitching {
-              ProgressView()
-                .controlSize(.mini)
-                .tint(.white)
-                .frame(width: 44, height: 22)
-                .background(pillTint.opacity(0.75), in: Capsule())
-            } else {
-              Text("切换")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(pillTint.opacity(switchDisabled ? 0.36 : 1.0), in: Capsule())
+        VStack(alignment: .leading, spacing: 6) {
+          Text(name)
+            .font(.system(size: 14.5, weight: .semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(2)
+            .minimumScaleFactor(0.85)
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.leading)
+          if hasHeaderMeta {
+            HStack(alignment: .center, spacing: 7) {
+              headerBadges
+              Spacer(minLength: 4)
+              headerSwitchAction
             }
           }
-          .buttonStyle(.plain)
-          .disabled(switchDisabled)
-          .layoutPriority(1)
         }
       }
 
@@ -1154,6 +1211,10 @@ private struct QuotaAccountCard: View {
             ? "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。"
             : "Codex 没有返回当前账号的配额窗口。"
         ).font(.footnote).foregroundStyle(.secondary)
+      } else if !current && data.firstWindow == nil && (data.additional ?? []).isEmpty && data.plan == "api" {
+        Text("API Key 账号，不适用订阅配额窗口。")
+          .font(.footnote)
+          .foregroundStyle(.secondary)
       }
 
       ForEach(data.additional ?? []) { pool in

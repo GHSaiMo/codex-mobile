@@ -237,6 +237,7 @@ extension ModexDemoGateway {
         "windowDurationMins": acc.secondaryWindowMins,
         "resetsAt": now + acc.secondaryResetOffsetSec,
       ],
+      "email": acc.label,
       "plan": acc.plan,
       "resets": acc.resetCreditsCount,
       "updated": now,

@@ -292,17 +292,17 @@ func TestSavedSessionsAndCockpitRefreshWithOpaqueHandles(t *testing.T) {
 	if err != nil || !swSessions.Supported || len(swSessions.Sessions) != 3 {
 		t.Fatalf("unexpected switch sessions: %+v err=%v", swSessions, err)
 	}
-	if !swSessions.Sessions[0].Current || swSessions.Sessions[0].SwitchHandle != "" {
-		t.Fatalf("current session row should not have switchHandle: %+v", swSessions.Sessions[0])
+	if !swSessions.Sessions[0].Current || swSessions.Sessions[0].Label != "primary@example.test" || swSessions.Sessions[0].SwitchHandle != "" {
+		t.Fatalf("current session row mismatch: %+v", swSessions.Sessions[0])
 	}
-	if swSessions.Sessions[1].Current || swSessions.Sessions[1].Workspace != "Acme Eng" || !validSwitchHandle(swSessions.Sessions[1].SwitchHandle) {
+	if swSessions.Sessions[1].Current || swSessions.Sessions[1].Label != "primary@example.test" || swSessions.Sessions[1].Workspace != "Acme Eng" || !validSwitchHandle(swSessions.Sessions[1].SwitchHandle) {
 		t.Fatalf("workspace session row mismatch: %+v", swSessions.Sessions[1])
 	}
-	if swSessions.Sessions[2].Current || !validSwitchHandle(swSessions.Sessions[2].SwitchHandle) {
+	if swSessions.Sessions[2].Current || swSessions.Sessions[2].Label != "second@domain.test" || !validSwitchHandle(swSessions.Sessions[2].SwitchHandle) {
 		t.Fatalf("second session row mismatch: %+v", swSessions.Sessions[2])
 	}
 	rawSessionsJSON, _ := json.Marshal(swSessions)
-	for _, secret := range []string{"raw-session-active", "raw-session-second", "ws-main", "ws-team-secret", "ws-second-secret", "primary@example.test", "second@domain.test", "Locked Org", "Old Org", "Gov Org"} {
+	for _, secret := range []string{"raw-session-active", "raw-session-second", "ws-main", "ws-team-secret", "ws-second-secret", "Locked Org", "Old Org", "Gov Org"} {
 		if bytes.Contains(rawSessionsJSON, []byte(secret)) {
 			t.Fatalf("sessions payload leaked sensitive value %q: %s", secret, rawSessionsJSON)
 		}
@@ -310,7 +310,7 @@ func TestSavedSessionsAndCockpitRefreshWithOpaqueHandles(t *testing.T) {
 
 	// Cockpit cached read vs live refresh rate limit + per-device handle filtering.
 	repRO, err := g.cockpitQuotasWithRefresh(t.Context(), c, grantReadOnly, false)
-	if err != nil || len(repRO.Backups) != 1 || repRO.Backups[0].SwitchHandle != "" || repRO.Backups[0].Primary.Used != 50 {
+	if err != nil || repRO.CurrentLabel != "primary@example.test" || len(repRO.Backups) != 1 || repRO.Backups[0].Label != "backup@corp.test" || repRO.Backups[0].SwitchHandle != "" || repRO.Backups[0].Primary.Used != 50 {
 		t.Fatalf("cockpit read-only mismatch: %+v err=%v", repRO, err)
 	}
 	// Cache hit for switch-enabled device STILL delivers valid opaque switchHandle!
@@ -319,7 +319,7 @@ func TestSavedSessionsAndCockpitRefreshWithOpaqueHandles(t *testing.T) {
 		t.Fatalf("cockpit switch-enabled cache hit missing handle: %+v err=%v", repSW, err)
 	}
 	rawCockpitJSON, _ := json.Marshal(repSW)
-	for _, secret := range []string{"cockpit-secret-id-2", "backup@corp.test", "primary@example.test"} {
+	for _, secret := range []string{"cockpit-secret-id-2"} {
 		if bytes.Contains(rawCockpitJSON, []byte(secret)) {
 			t.Fatalf("cockpit payload leaked %q: %s", secret, rawCockpitJSON)
 		}

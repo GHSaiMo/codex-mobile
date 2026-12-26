@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 )
 
 const (
@@ -61,19 +60,21 @@ type cockpitReport struct {
 var cockpitID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 func validCockpitID(id string) bool { return cockpitID.MatchString(id) }
-func maskEmail(email string) string {
-	name, host, ok := strings.Cut(strings.TrimSpace(email), "@")
+func cleanEmail(email string) string {
+	trimmed := strings.TrimSpace(email)
+	if len(trimmed) == 0 || len(trimmed) > 254 {
+		return ""
+	}
+	for _, r := range trimmed {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return ""
+		}
+	}
+	name, host, ok := strings.Cut(trimmed, "@")
 	if !ok || len(name) == 0 || len(host) == 0 || strings.Contains(host, "@") {
 		return ""
 	}
-	letter := func(s string) string {
-		r, n := utf8.DecodeRuneInString(s)
-		if n < len(s) && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
-			return string(r)
-		}
-		return ""
-	}
-	return letter(name) + "•••@" + letter(host) + "•••"
+	return trimmed
 }
 func (w *cockpitWindow) summary() *window {
 	if w == nil || w.RemainingPercent == nil || *w.RemainingPercent < 0 || *w.RemainingPercent > 100 {
@@ -117,7 +118,7 @@ func readCockpitWithIDs(ctx context.Context, reader cockpitReader, email string,
 	}
 	out.Status = "available"
 	email = strings.TrimSpace(email)
-	out.CurrentLabel = maskEmail(email)
+	out.CurrentLabel = cleanEmail(email)
 	var ids []string
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -136,7 +137,7 @@ func readCockpitWithIDs(ctx context.Context, reader cockpitReader, email string,
 		}
 		seen[row.ID] = true
 		ids = append(ids, row.ID)
-		out.Backups = append(out.Backups, backupAccount{Number: len(ids), Label: maskEmail(row.Email), Status: "unavailable", quotaSummary: quotaSummary{Plan: planName(row.Plan)}})
+		out.Backups = append(out.Backups, backupAccount{Number: len(ids), Label: cleanEmail(row.Email), Status: "unavailable", quotaSummary: quotaSummary{Plan: planName(row.Plan)}})
 	}
 	refresher, canRefresh := reader.(cockpitRefreshReader)
 	// Two local readers at most. No background polling.
