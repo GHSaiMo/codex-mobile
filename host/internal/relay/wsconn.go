@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -89,11 +90,14 @@ type wsNetConn struct {
 	done          chan struct{}
 	once          sync.Once
 
+	baseTime             time.Time
 	readRefreshInterval  time.Duration
 	writeRefreshInterval time.Duration
 	lastReadDeadlineNs   atomic.Int64
 	lastWriteDeadlineNs  atomic.Int64
 }
+
+const noDeadlineTimestamp = math.MinInt64
 
 func deadlineThrottleInterval(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
@@ -109,11 +113,21 @@ func deadlineThrottleInterval(timeout time.Duration) time.Duration {
 	return wsDeadlineRefreshInterval
 }
 
+func (c *wsNetConn) deadlineElapsedNs(now time.Time) int64 {
+	// Using time.Sub against a monotonic baseTime keeps throttling immune to NTP
+	// wall-clock steps when now carries a monotonic reading; checking delta >= 0
+	// below also prevents backward jumps on wall-clock-only timestamps from
+	// suppressing deadline refreshes.
+	return int64(now.Sub(c.baseTime))
+}
+
 func (c *wsNetConn) refreshReadDeadline(now time.Time) {
-	nowNs := now.UnixNano()
+	nowNs := c.deadlineElapsedNs(now)
 	prev := c.lastReadDeadlineNs.Load()
-	if c.readRefreshInterval > 0 && prev != 0 && nowNs-prev < int64(c.readRefreshInterval) {
-		return
+	if c.readRefreshInterval > 0 && prev != noDeadlineTimestamp {
+		if delta := nowNs - prev; delta >= 0 && delta < int64(c.readRefreshInterval) {
+			return
+		}
 	}
 	if c.lastReadDeadlineNs.CompareAndSwap(prev, nowNs) {
 		_ = c.ws.SetReadDeadline(now.Add(c.opts.pongWait))
@@ -121,18 +135,20 @@ func (c *wsNetConn) refreshReadDeadline(now time.Time) {
 }
 
 func (c *wsNetConn) forceReadDeadline(deadline time.Time) error {
-	c.lastReadDeadlineNs.Store(0)
+	c.lastReadDeadlineNs.Store(noDeadlineTimestamp)
 	return c.ws.SetReadDeadline(deadline)
 }
 
 func (c *wsNetConn) refreshWriteDeadlineLocked(now time.Time, timeout time.Duration, force bool) {
-	nowNs := now.UnixNano()
+	nowNs := c.deadlineElapsedNs(now)
 	prev := c.lastWriteDeadlineNs.Load()
-	if !force && c.writeRefreshInterval > 0 && prev != 0 && nowNs-prev < int64(c.writeRefreshInterval) {
-		return
+	if !force && c.writeRefreshInterval > 0 && prev != noDeadlineTimestamp {
+		if delta := nowNs - prev; delta >= 0 && delta < int64(c.writeRefreshInterval) {
+			return
+		}
 	}
 	if force {
-		c.lastWriteDeadlineNs.Store(0)
+		c.lastWriteDeadlineNs.Store(noDeadlineTimestamp)
 	} else {
 		c.lastWriteDeadlineNs.Store(nowNs)
 	}
@@ -162,15 +178,17 @@ func newWSNetConnWithOptions(ws *websocket.Conn, opts wsConnOptions) *wsNetConn 
 		opts.nowFunc = time.Now
 	}
 
+	now := time.Now()
 	c := &wsNetConn{
 		ws:                   ws,
 		opts:                 opts,
 		done:                 make(chan struct{}),
+		baseTime:             now,
 		readRefreshInterval:  deadlineThrottleInterval(opts.pongWait),
 		writeRefreshInterval: deadlineThrottleInterval(opts.writeWait),
 	}
-	now := time.Now()
-	c.lastReadDeadlineNs.Store(now.UnixNano())
+	c.lastReadDeadlineNs.Store(0)
+	c.lastWriteDeadlineNs.Store(noDeadlineTimestamp)
 	ws.SetReadLimit(wsMaxReadMessageBytes)
 	_ = ws.SetReadDeadline(now.Add(opts.pongWait))
 	ws.SetPongHandler(func(string) error {
