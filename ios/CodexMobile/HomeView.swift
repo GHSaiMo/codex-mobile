@@ -1,6 +1,8 @@
 import SwiftUI
+import UIKit
 
-// Multigravity's single-column conversation cards, floating search and quota strip.
+// Multigravity's single-column conversation cards, floating search, edge-jump control,
+// offline/skeleton states, and quota strip.
 struct HomeView: View {
   @Environment(\.scenePhase) private var scenePhase
   let device: Device
@@ -22,6 +24,44 @@ struct HomeView: View {
   @State private var project: String?
   @State private var newMenu = false
   @State private var pendingProject: Snapshot.Project?
+  @State private var retryingOffline = false
+  @State private var expandedOverflow = Set<String>()
+  @State private var highlightedGroupID: String?
+  @State private var highlightGroupTask: Task<Void, Never>?
+  @State private var recentlyOpenedID: String?
+  @State private var highlightReturningID: String?
+  @State private var returningHighlightTask: Task<Void, Never>?
+  @State private var edgeJumpState = HomeEdgeJumpState()
+
+  @AppStorage("home.groupBy") private var grouping = ConversationGrouping.none
+  @AppStorage("home.statusBar") private var statusBar = false
+  @AppStorage("home.projectTap") private var projectTap = false
+  @AppStorage("home.branch") private var branchLabels = true
+  @AppStorage("home.sortOrder") private var sortOrder = "updated"
+  @AppStorage("home.paceCursor") private var paceCursor = true
+  @AppStorage("home.quotaWindow") private var quotaWindow = QuotaWindowPreference.auto.rawValue
+  @AppStorage("home.hostTitle") private var useHostTitle = true
+  @AppStorage("home.floatingNewChat") private var floatingNewChat = false
+  @AppStorage("home.defaultNewTarget") private var defaultNewTarget = "ask"
+  @AppStorage("home.lastProjectID") private var lastProjectID = ""
+
+  @State private var filter = ConversationFilter.all
+  @State private var collapsed = Set<String>()
+  @State private var showArchive = false
+  @State private var showRunning = false
+  @State private var pendingTask: Snapshot.Chat?
+  @State private var accessHint = false
+  @StateObject private var quotas = QuotaStore()
+  @State private var limits = false
+  @FocusState private var focused: Bool
+
+  private func openChat(_ chat: Snapshot.Chat) {
+    if !chat.localDraft {
+      recentlyOpenedID = chat.id
+    }
+    open(chat)
+  }
+
   private func start(_ target: Snapshot.Project) {
     guard snapshot?.full == true else {
       accessHint = true
@@ -32,11 +72,15 @@ struct HomeView: View {
       return
     }
     focused = false
+    if !target.id.isEmpty {
+      lastProjectID = target.id
+    }
     open(
       Snapshot.Chat(
         id: UUID().uuidString, title: target.name, project: target.id, active: false, updated: nil,
         model: nil, localDraft: true))
   }
+
   private func newConversation() {
     guard snapshot?.full == true else {
       accessHint = true
@@ -50,54 +94,106 @@ struct HomeView: View {
     {
       start(p)
     } else {
-      newMenu = true
+      switch defaultNewTarget {
+      case "independent":
+        start(.independent)
+      case "lastProject":
+        if !lastProjectID.isEmpty,
+          let last = snapshot?.projects.first(where: {
+            $0.id == lastProjectID && $0.unavailable != true
+          })
+        {
+          start(last)
+        } else {
+          newMenu = true
+        }
+      default:
+        newMenu = true
+      }
     }
   }
-  @AppStorage("home.groupBy") private var grouping = ConversationGrouping.none
-  @AppStorage("home.statusBar") private var statusBar = false
-  @AppStorage("home.projectTap") private var projectTap = false
-  @AppStorage("home.branch") private var branchLabels = true
-  @State private var filter = ConversationFilter.all
-  @State private var collapsed = Set<String>()
-  @State private var showArchive = false
-  @State private var showRunning = false
-  @State private var pendingTask: Snapshot.Chat?
-  @State private var accessHint = false
-  @StateObject private var quotas = QuotaStore()
-  @State private var limits = false
-  @FocusState private var focused: Bool
+
   private var nextPage: String? {
-    guard snapshot?.full == true,
-      let cursor = browser.cursor ?? (query.term.isEmpty ? snapshot?.cursor : nil), !cursor.isEmpty
-    else { return nil }
+    guard snapshot?.full == true else { return nil }
+    let fallback = (query.term.isEmpty && sortOrder != "created") ? snapshot?.cursor : nil
+    guard let cursor = browser.cursor ?? fallback, !cursor.isEmpty else { return nil }
     return cursor
   }
+
   private var loaded: [Snapshot.Chat] {
     let term = query.term
+    let snapshotChats = snapshot?.chats ?? []
+    if sortOrder == "created" && snapshot?.full == true && !browser.pages.isEmpty {
+      let liveByID = Dictionary(uniqueKeysWithValues: snapshotChats.map { ($0.id, $0) })
+      var seen = Set<String>()
+      var items = browser.pages.compactMap { pageChat -> Snapshot.Chat? in
+        guard seen.insert(pageChat.id).inserted else { return nil }
+        return liveByID[pageChat.id] ?? pageChat
+      }
+      items.sort { lhs, rhs in
+        let lTime = lhs.created ?? lhs.updated ?? 0
+        let rTime = rhs.created ?? rhs.updated ?? 0
+        if lTime != rTime { return lTime > rTime }
+        return (lhs.updated ?? 0) > (rhs.updated ?? 0)
+      }
+      return items
+    }
+
     var seen = Set<String>()
-    var items = (snapshot?.chats ?? []).filter { chat in
+    var items = snapshotChats.filter { chat in
       term.isEmpty || chat.title.localizedCaseInsensitiveContains(term)
         || projectName(chat).localizedCaseInsensitiveContains(term)
     }
     if snapshot?.full == true { items += browser.pages }
-    return items.filter { seen.insert($0.id).inserted }
+    var unique = items.filter { seen.insert($0.id).inserted }
+    if sortOrder == "created" {
+      unique.sort { lhs, rhs in
+        let lTime = lhs.created ?? lhs.updated ?? 0
+        let rTime = rhs.created ?? rhs.updated ?? 0
+        if lTime != rTime { return lTime > rTime }
+        return (lhs.updated ?? 0) > (rhs.updated ?? 0)
+      }
+    }
+    return unique
   }
+
   private var query: ChatQuery {
     .init(
-      term: search.trimmingCharacters(in: .whitespacesAndNewlines), archived: false,
-      full: snapshot?.full == true, partialProjects: snapshot?.projectsPartial == true)
+      term: search.trimmingCharacters(in: .whitespacesAndNewlines),
+      archived: false,
+      full: snapshot?.full == true,
+      partialProjects: snapshot?.projectsPartial == true,
+      sortOrder: sortOrder
+    )
   }
+
   private func reload() async {
     await refresh()
     await browser.begin(query, device)
   }
+
   private var ungroupedName: String {
     snapshot?.projectsPartial == true ? "未确认项目" : "独立会话"
   }
+
   private func projectName(_ c: Snapshot.Chat) -> String {
     c.project.isEmpty
       ? ungroupedName : snapshot?.projects.first { $0.id == c.project }?.name ?? "未归属项目"
   }
+
+  private var activeProjectDisplayName: String? {
+    guard let project else { return nil }
+    if project.isEmpty { return ungroupedName }
+    return snapshot?.projects.first { $0.id == project }?.name ?? "项目"
+  }
+
+  private var searchPlaceholder: String {
+    if let name = activeProjectDisplayName {
+      return "在「\(name)」中搜索…"
+    }
+    return "搜索会话或工作区…"
+  }
+
   private var newLabel: String {
     guard let project,
       let name = snapshot?.projects.first(where: { $0.id == project && $0.unavailable != true })?
@@ -105,6 +201,48 @@ struct HomeView: View {
     else { return "新建会话" }
     return "在 \(name) 新建会话"
   }
+
+  private func archivedMenuLabel(_ snapshot: Snapshot?) -> String {
+    if let count = snapshot?.archivedCount {
+      return "已归档 (\(count))"
+    }
+    return "已归档"
+  }
+
+  private func archivedFooterLabel(_ snapshot: Snapshot) -> String {
+    if let count = snapshot.archivedCount {
+      return "已归档会话 (\(count))"
+    }
+    return "已归档会话"
+  }
+
+  private func pulseHighlightedGroup(_ id: String, reader: ScrollViewProxy) {
+    highlightGroupTask?.cancel()
+    highlightGroupTask = Task {
+      try? await Task.sleep(for: .milliseconds(120))
+      guard !Task.isCancelled else { return }
+      withAnimation(.snappy(duration: 0.28)) {
+        reader.scrollTo(id, anchor: .center)
+        highlightedGroupID = id
+      }
+      try? await Task.sleep(for: .milliseconds(1400))
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.35)) {
+        if highlightedGroupID == id { highlightedGroupID = nil }
+      }
+    }
+  }
+
+  private func syncSharedCaches() {
+    guard let snapshot else { return }
+    DraftWorkspaceCache.shared.update(
+      projects: snapshot.projects,
+      partial: snapshot.projectsPartial == true,
+      for: device.id
+    )
+    HostSummaryCache.shared.record(snapshot, for: device.id)
+  }
+
   var body: some View {
     let loaded = self.loaded
     let matches = loaded.filter { project == nil || project == $0.project }
@@ -117,12 +255,20 @@ struct HomeView: View {
     let sections = ConversationGroup.sections(items, by: mode, name: projectName)
     let groups = mode == .project ? projectOrder.sorted(sections, by: \.project) : sections
     let projects = projectOrder.sorted(snapshot?.projects ?? [], by: \.id)
-    let rows = ConversationRow.display(items, groups: groups, collapsed: collapsed)
-    let visibleCount = rows.count - groups.count
+    let rows = ConversationRow.display(
+      items,
+      groups: groups,
+      grouping: mode,
+      collapsed: collapsed,
+      expandedOverflow: expandedOverflow
+    )
     let visibleProjects = groups.map(\.project)
+    let allGroupIDs = groups.map(\.id)
+
     return ScrollViewReader { reader in
       List {
-        listHeader(matches, groups, partial, reader)
+        listHeader(loaded, matches, groups, partial, reader)
+          .id("top")
           .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
           .listRowSeparator(.hidden).listRowBackground(Color.clear)
         if let snapshot, snapshot.accountChanged != true {
@@ -130,23 +276,44 @@ struct HomeView: View {
             switch row {
             case .group(let group):
               ConversationGroupHeader(
-                group: group, grouping: mode, collapsed: $collapsed, order: $projectOrder,
-                visible: visibleProjects, currentFilter: $project,
+                group: group,
+                grouping: mode,
+                collapsed: $collapsed,
+                order: $projectOrder,
+                visible: visibleProjects,
+                allGroupIDs: allGroupIDs,
+                currentFilter: $project,
+                isHighlighted: highlightedGroupID == group.id,
+                onMovedFolder: { movedID in pulseHighlightedGroup(movedID, reader: reader) },
                 add: createInGroup(group, snapshot)
               )
+              .id(group.id)
               .listRowInsets(
                 EdgeInsets(
                   top: group.id == groups.first?.id ? 4 : 10, leading: 16, bottom: 2, trailing: 16)
               )
               .listRowSeparator(.hidden).listRowBackground(Color.clear)
             case .chat(let chat):
-              card(chat, snapshot)
+              card(chat, snapshot, hideProjectTag: mode == .project)
                 .listRowInsets(
                   EdgeInsets(
                     top: mode == .none ? 6 : 4, leading: 16, bottom: mode == .none ? 6 : 4,
                     trailing: 16)
                 )
                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
+            case .overflow(let group, let hiddenChats, let isExpanded):
+              ConversationOverflowRow(
+                hiddenChats: hiddenChats,
+                isExpanded: isExpanded
+              ) {
+                if expandedOverflow.contains(group.id) {
+                  expandedOverflow.remove(group.id)
+                } else {
+                  expandedOverflow.insert(group.id)
+                }
+              }
+              .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
+              .listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
           }
           listFooter(snapshot, items.isEmpty, partial)
@@ -161,20 +328,40 @@ struct HomeView: View {
       .environment(\.defaultMinListRowHeight, 0)
       .scrollContentBackground(.hidden)
       .scrollDismissesKeyboard(.immediately)
+      .background(HomeListScrollObserver(state: edgeJumpState))
       .onAppear {
         _ = ModexSwipeActionAdjuster.activateOnce
-      }
-      .onChange(of: grouping) { _, _ in collapsed = [] }
-      .onChange(of: statusBar) { _, _ in filter = .all }
-      .onChange(of: filter) { _, _ in collapsed = [] }
-      .onAppear {
         branches = BranchHints.list(device)
         projectOrder = .load(device)
+        syncSharedCaches()
         if let chats = snapshot?.chats, !chats.isEmpty {
           ModexSessionCache.shared.prewarmSessions(
             deviceID: device.id, threadIDs: Array(chats.prefix(6).map(\.id)))
         }
+        if let returningID = recentlyOpenedID {
+          recentlyOpenedID = nil
+          returningHighlightTask?.cancel()
+          highlightReturningID = returningID
+          returningHighlightTask = Task {
+            try? await Task.sleep(for: .milliseconds(2400))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.45)) {
+              if highlightReturningID == returningID {
+                highlightReturningID = nil
+              }
+            }
+          }
+        }
       }
+      .onChange(of: snapshot) { _, _ in
+        syncSharedCaches()
+      }
+      .onChange(of: grouping) { _, _ in
+        collapsed = []
+        expandedOverflow = []
+      }
+      .onChange(of: statusBar) { _, _ in filter = .all }
+      .onChange(of: filter) { _, _ in collapsed = [] }
       .onChange(of: snapshot?.chats.prefix(6).map(\.id) ?? []) { _, topIDs in
         if !topIDs.isEmpty {
           ModexSessionCache.shared.prewarmSessions(deviceID: device.id, threadIDs: topIDs)
@@ -190,11 +377,17 @@ struct HomeView: View {
       .onDisappear {
         pendingRenamePresentTask?.cancel()
         pendingRenamePresentTask = nil
+        highlightGroupTask?.cancel()
+        highlightGroupTask = nil
+        returningHighlightTask?.cancel()
+        returningHighlightTask = nil
       }
       .refreshable { await reload() }
       .safeAreaInset(edge: .bottom) {
         if snapshot?.accountChanged != true {
-          let hasActiveFilter = project != nil || grouping != .none || (statusBar && filter != .all)
+          let hasActiveFilter =
+            project != nil || grouping != .none || (statusBar && filter != .all)
+            || sortOrder == "created"
           GlassEffectContainerCompat(spacing: 10) {
             HStack(spacing: 10) {
               Menu {
@@ -203,7 +396,12 @@ struct HomeView: View {
                     Text(option.rawValue).tag(option)
                   }
                 }.pickerStyle(.menu)
+                Picker("排序方式", selection: $sortOrder) {
+                  Label("最近活跃", systemImage: "clock").tag("updated")
+                  Label("创建时间", systemImage: "calendar").tag("created")
+                }.pickerStyle(.menu)
                 Toggle("状态筛选", systemImage: "line.3.horizontal.decrease", isOn: $statusBar)
+                Toggle("项目聚合", systemImage: "hand.tap", isOn: $projectTap)
                 if snapshot?.workspace == true {
                   Toggle("分支标签", systemImage: "arrow.triangle.branch", isOn: $branchLabels)
                 }
@@ -217,7 +415,7 @@ struct HomeView: View {
                     ungroupedName,
                     systemImage: project == "" ? "checkmark" : "bubble.left.and.bubble.right"
                   ) { project = "" }
-                  Button("已归档", systemImage: "archivebox") {
+                  Button(archivedMenuLabel(snapshot), systemImage: "archivebox") {
                     focused = false
                     showArchive = true
                   }.accessibilityIdentifier("home.archive")
@@ -246,13 +444,14 @@ struct HomeView: View {
                 .frame(width: 48, height: 48)
                 .mgyGlassCapsule(interactive: true)
               }
+              .menuOrder(.fixed)
               .accessibilityLabel("项目筛选").accessibilityIdentifier("home.filter")
 
               HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                   .font(.system(size: 15, weight: .medium))
                   .foregroundStyle(.secondary)
-                TextField("搜索会话或工作区…", text: $search)
+                TextField(searchPlaceholder, text: $search)
                   .focused($focused)
                   .submitLabel(.search)
                   .autocorrectionDisabled()
@@ -276,16 +475,58 @@ struct HomeView: View {
         }
       }
       .overlay(alignment: .bottomTrailing) {
-        if visibleCount > 6 && !focused {
-          Button {
-            withAnimation { reader.scrollTo("end") }
-          } label: {
-            Image(systemName: "chevron.down.2")
-              .font(.system(size: 15, weight: .semibold))
-              .foregroundStyle(.indigo)
-              .frame(width: 42, height: 42)
-          }.mgyGlassCapsule().padding(.bottom, 68).padding(.trailing, 16).accessibilityLabel("跳到末尾")
+        VStack(alignment: .trailing, spacing: 10) {
+          HomeEdgeJumpFloatingButton(
+            state: edgeJumpState,
+            isSuppressed: focused || snapshot == nil || snapshot?.accountChanged == true,
+            onJumpToTop: {
+              withAnimation(.snappy(duration: 0.3)) { reader.scrollTo("top", anchor: .top) }
+            },
+            onJumpToBottom: {
+              withAnimation(.snappy(duration: 0.3)) { reader.scrollTo("end", anchor: .bottom) }
+            }
+          )
+
+          if floatingNewChat && !focused && snapshot != nil && snapshot?.accountChanged != true {
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              newConversation()
+            } label: {
+              Image(systemName: "plus")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .background(Color.indigo, in: Circle())
+                .overlay(
+                  Circle()
+                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+                )
+                .shadow(color: Color.indigo.opacity(0.32), radius: 10, x: 0, y: 4)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+              Button("独立会话", systemImage: "bubble.left.and.bubble.right") {
+                start(.independent)
+              }
+              if !projects.isEmpty {
+                Divider()
+                ForEach(projects.filter { $0.unavailable != true }.prefix(4)) { item in
+                  Button(item.name, systemImage: "folder") {
+                    start(item)
+                  }
+                }
+              }
+              Divider()
+              Button("选择全部工作区…", systemImage: "square.grid.2x2") {
+                newMenu = true
+              }
+            }
+            .accessibilityLabel(newLabel)
+            .accessibilityIdentifier("home.floatingNew")
+          }
         }
+        .padding(.bottom, 68)
+        .padding(.trailing, 16)
       }
     }
     .toolbar {
@@ -347,7 +588,13 @@ struct HomeView: View {
     }
     .sheet(isPresented: $showArchive) {
       if let snapshot, snapshot.full {
-        ArchiveSheet(device: device, snapshot: snapshot, refresh: reload)
+        ArchiveSheet(device: device, snapshot: snapshot, refresh: reload) { archivedChat in
+          showArchive = false
+          Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            openChat(archivedChat)
+          }
+        }
       }
     }
     .sheet(
@@ -355,7 +602,7 @@ struct HomeView: View {
       onDismiss: {
         guard let task = pendingTask else { return }
         pendingTask = nil
-        if snapshot?.permits(task) == true { open(task) } else { accessHint = true }
+        if snapshot?.permits(task) == true { openChat(task) } else { accessHint = true }
       }
     ) {
       NavigationStack {
@@ -435,8 +682,8 @@ struct HomeView: View {
   }
 
   private func listHeader(
-    _ matches: [Snapshot.Chat], _ groups: [ConversationGroup], _ partial: Bool,
-    _ reader: ScrollViewProxy
+    _ loaded: [Snapshot.Chat], _ matches: [Snapshot.Chat], _ groups: [ConversationGroup],
+    _ partial: Bool, _ reader: ScrollViewProxy
   ) -> some View {
     VStack(spacing: 12) {
       status
@@ -458,15 +705,51 @@ struct HomeView: View {
               .background(.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
           }.buttonStyle(.plain)
         }
-        if let error { Text(error).foregroundStyle(.orange).font(.footnote) }
-        if let error = browser.error { Text(error).font(.footnote).foregroundStyle(.orange) }
+        if let error {
+          HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(.orange)
+            Text(error)
+              .font(.system(size: 12.5))
+              .foregroundStyle(.primary)
+              .lineLimit(2)
+            Spacer(minLength: 4)
+            Button("刷新") {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              NotificationCenter.default.post(name: .modexRequestReconnect, object: nil)
+              Task { await reload() }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.indigo)
+            .buttonStyle(.borderless)
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 9)
+          .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .stroke(Color.orange.opacity(0.28), lineWidth: 0.75)
+          )
+        }
         if snapshot.projectsPartial == true {
           Text("项目列表未完整载入。仍可打开已有对话，下拉刷新可重试。")
             .font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        let count = snapshot.chats.filter(\.active).count
-        if count > 0 {
+        let activeChats = snapshot.chats.filter(\.active).count
+        let activeTerms = snapshot.activeTerminals ?? 0
+        if activeChats > 0 || activeTerms > 0 {
+          let runningLabel: String = {
+            if activeChats > 0 && activeTerms > 0 {
+              return "\(activeChats) 个对话 · \(activeTerms) 个后台命令运行中"
+            } else if activeChats > 0 {
+              return (snapshot.cursor ?? "").isEmpty
+                ? "\(activeChats) 个对话运行中" : "最近有 \(activeChats) 个对话运行中"
+            } else {
+              return "\(activeTerms) 个后台命令运行中"
+            }
+          }()
           Button {
             focused = false
             showRunning = true
@@ -475,7 +758,7 @@ struct HomeView: View {
               ProgressView()
                 .controlSize(.mini)
                 .tint(.green)
-              Text((snapshot.cursor ?? "").isEmpty ? "\(count) 个对话运行中" : "最近有 \(count) 个对话运行中")
+              Text(runningLabel)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -505,6 +788,52 @@ struct HomeView: View {
           let activeProjectName =
             project.isEmpty
             ? ungroupedName : snapshot.projects.first { $0.id == project }?.name ?? "项目"
+          let loadedOtherAttention = loaded.filter {
+            $0.project != project && $0.category == .attention
+          }.count
+          let loadedCurrentAttention = loaded.filter {
+            $0.project == project && $0.category == .attention
+          }.count
+          let serverOtherAttention = max(0, (snapshot.pendingAttention ?? 0) - loadedCurrentAttention)
+          let otherAttention = max(loadedOtherAttention, serverOtherAttention)
+
+          if otherAttention > 0 {
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                self.project = nil
+                self.statusBar = true
+                self.filter = .attention
+              }
+            } label: {
+              HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                  .font(.system(size: 12, weight: .semibold))
+                  .foregroundStyle(.orange)
+                Text("其他工作区有 \(otherAttention) 个待处理")
+                  .font(.system(size: 12, weight: .medium))
+                  .foregroundStyle(.primary)
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                HStack(spacing: 2) {
+                  Text("查看")
+                    .font(.system(size: 11.5, weight: .semibold))
+                  Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .bold))
+                }
+                .foregroundStyle(.orange)
+                .fixedSize()
+              }
+              .padding(.horizontal, 12)
+              .padding(.vertical, 8)
+              .background(Color.orange.opacity(0.10), in: Capsule())
+              .overlay(Capsule().stroke(Color.orange.opacity(0.32), lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("home.otherAttention")
+          }
+
           HStack(spacing: 8) {
             Menu {
               Button("全部对话", systemImage: "tray.full") {
@@ -521,6 +850,19 @@ struct HomeView: View {
               ForEach(projectOrder.sorted(snapshot.projects, by: \.id)) { p in
                 Button(p.name, systemImage: project == p.id ? "checkmark" : "folder") {
                   self.project = p.id
+                }
+              }
+              Divider()
+              Section("排序方式") {
+                Button {
+                  sortOrder = "updated"
+                } label: {
+                  Label("最近活跃", systemImage: sortOrder == "updated" ? "checkmark" : "clock")
+                }
+                Button {
+                  sortOrder = "created"
+                } label: {
+                  Label("创建时间", systemImage: sortOrder == "created" ? "checkmark" : "calendar")
                 }
               }
             } label: {
@@ -572,9 +914,21 @@ struct HomeView: View {
           groupTools(groups, reader: reader)
         }
       } else if let error {
-        Text(error).foregroundStyle(.secondary).padding()
+        HomeOfflineErrorCard(
+          hostName: device.displayName,
+          error: error,
+          retrying: retryingOffline
+        ) {
+          guard !retryingOffline else { return }
+          retryingOffline = true
+          NotificationCenter.default.post(name: .modexRequestReconnect, object: nil)
+          Task {
+            defer { retryingOffline = false }
+            await reload()
+          }
+        }
       } else {
-        ProgressView().padding()
+        HomeRefreshingSkeletonView()
       }
 
     }.buttonStyle(.borderless)
@@ -607,7 +961,7 @@ struct HomeView: View {
         } label: {
           HStack(spacing: 6) {
             Image(systemName: "archivebox")
-            Text("已归档会话")
+            Text(archivedFooterLabel(snapshot))
             Image(systemName: "chevron.right").font(.caption2)
           }.font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(.secondary).frame(maxWidth: .infinity)
@@ -618,18 +972,25 @@ struct HomeView: View {
     }.frame(maxWidth: .infinity).buttonStyle(.borderless)
   }
 
-  private func card(_ chat: Snapshot.Chat, _ snapshot: Snapshot) -> some View {
+  private func card(_ chat: Snapshot.Chat, _ snapshot: Snapshot, hideProjectTag: Bool) -> some View {
     let show = {
-      if snapshot.permits(chat) { open(chat) } else { accessHint = true }
+      if snapshot.permits(chat) { openChat(chat) } else { accessHint = true }
     }
     let isPinned = browser.isPinned(chat)
     let isUnread = chat.unread == true
     return ConversationCard(
-      item: chat, project: projectName(chat), locked: !snapshot.permits(chat),
+      item: chat,
+      project: projectName(chat),
+      hideProjectTag: hideProjectTag,
+      sortOrder: sortOrder,
+      locked: !snapshot.permits(chat),
       pinned: isPinned,
       branch: chat.fork == true || branches.contains(BranchHints.digest(chat.id)),
-      showBranch: branchLabels, open: show,
-      focusProject: projectTap && project != chat.project ? { project = chat.project } : nil
+      showBranch: branchLabels,
+      isRecentlyReturned: highlightReturningID == chat.id,
+      open: show,
+      focusProject: !hideProjectTag && projectTap && project != chat.project
+        ? { project = chat.project } : nil
     )
     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
     .accessibilityElement(children: .combine)
@@ -747,6 +1108,7 @@ struct HomeView: View {
       }
     }
   }
+
   private func createInGroup(_ group: ConversationGroup, _ snapshot: Snapshot) -> (() -> Void)? {
     guard snapshot.full, snapshot.projectsPartial != true else { return nil }
     let project =
@@ -759,6 +1121,7 @@ struct HomeView: View {
       start(project)
     }
   }
+
   private func groupTools(_ groups: [ConversationGroup], reader: ScrollViewProxy) -> some View {
     let allClosed = groups.allSatisfy { collapsed.contains($0.id) }
     return HStack {
@@ -794,7 +1157,7 @@ struct HomeView: View {
     } label: {
       TimelineView(.periodic(from: .now, by: 60)) { context in
         HStack(spacing: 6) {
-          let activeLimit = online ? quotas.current?.firstWindow : nil
+          let activeLimit = online ? quotas.current?.window(for: quotaWindow) : nil
           let boltColor: Color =
             if !online { Color.orange }
             else if quotas.current?.spendLimited == true || quotas.current?.ordinaryAllowed == false { Color.orange }
@@ -825,7 +1188,7 @@ struct HomeView: View {
               QuotaProgressBar(
                 remainingPercent: limit.remaining,
                 tint: limit.tint,
-                pace: limit.pace(at: context.date),
+                pace: paceCursor ? limit.pace(at: context.date) : nil,
                 height: 6
               )
               Text("\(limit.remaining)%")
@@ -876,24 +1239,51 @@ struct HomeView: View {
             .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
         )
       }
-    }.buttonStyle(.plain).accessibilityIdentifier(online ? "host.online" : "host.offline")
+    }
+    .buttonStyle(.plain)
+    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .contextMenu {
+      Toggle(isOn: $useHostTitle) {
+        Label("显示当前主机名", systemImage: "rectangle.topthird.inset.filled")
+      }
+      Toggle(isOn: $paceCursor) {
+        Label("配额条匀速刻度针", systemImage: "gauge.with.needle")
+      }
+    }
+    .accessibilityIdentifier(online ? "host.online" : "host.offline")
   }
 }
+
+private enum RecentlyReturnedCardStyle {
+  static func surfaceOverlay(for colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.06)
+  }
+
+  static func borderColor(for colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.13)
+  }
+}
+
 struct ConversationCard: View {
+  @Environment(\.colorScheme) private var colorScheme
   let item: Snapshot.Chat
   let project: String
+  var hideProjectTag: Bool = false
+  var sortOrder: String = "updated"
   let locked: Bool
   let pinned: Bool
   let branch: Bool
   let showBranch: Bool
+  var isRecentlyReturned: Bool = false
   let open: () -> Void
   let focusProject: (() -> Void)?
-  @State private var tagFrame = CGRect.null
+
   private var formattedModel: String? {
     guard let raw = item.model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
     else { return nil }
     return ModelChoice.formatModelName(raw)
   }
+
   var body: some View {
     TimelineView(.periodic(from: .now, by: 60)) { context in
       VStack(alignment: .leading, spacing: 8) {
@@ -924,40 +1314,79 @@ struct ConversationCard: View {
           }
         }
         HStack(spacing: 6) {
-          let tag = HStack(spacing: 4) {
-            Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
-              .font(.system(size: item.project.isEmpty ? 10.5 : 11))
-              .frame(width: 15, height: 14)
-            Text(project)
-              .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
-              .lineLimit(1)
-              .truncationMode(.tail)
-          }
-          .layoutPriority(2)
-          if focusProject != nil {
-            tag.onGeometryChange(for: CGRect.self) { proxy in
-              proxy.frame(in: .named(item.id))
-            } action: {
-              tagFrame = $0
+          if hideProjectTag {
+            if showBranch, let ref = item.branch, !ref.isEmpty {
+              branchBadge(ref)
+            } else if sortOrder == "created", let created = item.created, created > 0 {
+              HStack(spacing: 3.5) {
+                Image(systemName: "calendar")
+                  .font(.system(size: 10))
+                Text("创建 \(CompactRelativeTime.string(for: created, now: context.date))")
+                  .font(.system(size: 11.5))
+                  .monospacedDigit()
+                  .lineLimit(1)
+              }
             }
           } else {
-            tag
-          }
-          if showBranch, let ref = item.branch, !ref.isEmpty {
-            HStack(spacing: 2.5) {
-              Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: 9, weight: .semibold))
-              Text(verbatim: ref)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .lineLimit(1)
-                .truncationMode(.middle)
+            if let focusProject {
+              Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                focusProject()
+              } label: {
+                HStack(spacing: 4) {
+                  Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
+                    .font(.system(size: item.project.isEmpty ? 10.5 : 11))
+                    .frame(width: 15, height: 14)
+                  Text(project)
+                    .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 5)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.borderless)
+              .foregroundStyle(.secondary)
+              .padding(.vertical, -6)
+              .padding(.horizontal, -5)
+              .layoutPriority(2)
+              .accessibilityLabel("筛选 \(project) 的会话")
+            } else {
+              HStack(spacing: 4) {
+                Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
+                  .font(.system(size: item.project.isEmpty ? 10.5 : 11))
+                  .frame(width: 15, height: 14)
+                Text(project)
+                  .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              }
+              .layoutPriority(2)
             }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .background(Color.primary.opacity(0.06), in: Capsule())
-            .layoutPriority(0.5)
+            if showBranch, let ref = item.branch, !ref.isEmpty {
+              branchBadge(ref)
+            }
           }
+
           Spacer(minLength: 6)
+
+          if let queued = item.queuedCount, queued > 0 {
+            HStack(spacing: 3) {
+              Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                .font(.system(size: 9, weight: .semibold))
+              Text("队列 \(queued)")
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+          }
+
           HStack(spacing: 4) {
             if let model = formattedModel {
               Text(model)
@@ -966,7 +1395,9 @@ struct ConversationCard: View {
                 .truncationMode(.tail)
                 .layoutPriority(0.6)
             }
-            if let date = item.updated, date > 0 {
+            let displayTimestamp: Int? =
+              sortOrder == "created" ? (item.created ?? item.updated) : item.updated
+            if let date = displayTimestamp, date > 0 {
               if formattedModel != nil {
                 Text("·").font(.system(size: 12))
               }
@@ -982,21 +1413,40 @@ struct ConversationCard: View {
         .foregroundStyle(.secondary)
       }
       .padding(14)
-      .background(Color(uiColor: .secondarySystemBackground))
-      .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-      .coordinateSpace(name: item.id)
-      .contentShape(Rectangle())
-      .onTapGesture(coordinateSpace: .local) { location in
-        // Nested gestures expand the small tag's hit target into the title.
-        if let focusProject, !tagFrame.isNull,
-          tagFrame.insetBy(dx: -4, dy: -2).contains(location)
-        {
-          focusProject()
-        } else {
-          open()
+      .background {
+        ZStack {
+          Color(uiColor: .secondarySystemBackground)
+          if isRecentlyReturned {
+            RecentlyReturnedCardStyle.surfaceOverlay(for: colorScheme)
+          }
         }
       }
+      .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .overlay {
+        if isRecentlyReturned {
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(RecentlyReturnedCardStyle.borderColor(for: colorScheme), lineWidth: 0.75)
+            .allowsHitTesting(false)
+        }
+      }
+      .contentShape(Rectangle())
+      .onTapGesture { open() }
     }
+  }
+
+  private func branchBadge(_ ref: String) -> some View {
+    HStack(spacing: 2.5) {
+      Image(systemName: "arrow.triangle.branch")
+        .font(.system(size: 9, weight: .semibold))
+      Text(verbatim: ref)
+        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+        .lineLimit(1)
+        .truncationMode(.middle)
+    }
+    .padding(.horizontal, 5)
+    .padding(.vertical, 1.5)
+    .background(Color.primary.opacity(0.06), in: Capsule())
+    .layoutPriority(0.5)
   }
 
   /// Trailing status badge / unread halo dot strictly matching Multigravity's `standardConversationCard`.
@@ -1023,10 +1473,17 @@ struct ConversationCard: View {
         .padding(.vertical, 3)
         .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     } else if item.category == .running, let badge = item.badge {
+      let isTerminal = item.runningCommand == true
       HStack(spacing: 4) {
-        ProgressView()
-          .controlSize(.mini)
-          .tint(.green)
+        if isTerminal {
+          Image(systemName: "terminal.fill")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.green)
+        } else {
+          ProgressView()
+            .controlSize(.mini)
+            .tint(.green)
+        }
         Text(badge)
           .lineLimit(1)
       }
@@ -1050,6 +1507,382 @@ struct ConversationCard: View {
       .fixedSize()
       .layoutPriority(1)
       .accessibilityLabel("桌面未读")
+    }
+  }
+}
+
+/// Offline / initial connection failure card matching Multigravity's `ErrorDiagnosticStateView`.
+private struct HomeOfflineErrorCard: View {
+  let hostName: String
+  let error: String
+  let retrying: Bool
+  let onRetry: () -> Void
+
+  private let steps: [String] = [
+    "确认电脑已开机，且 Modex 网关与 Codex 桌面端正在运行。",
+    "确认手机与电脑在同一局域网，或已开启 Tailscale / E2EE 远程中继。",
+    "若刚切换网络或重启网关，点击下方「重试」刷新路由连接。",
+  ]
+
+  var body: some View {
+    VStack(spacing: 14) {
+      Circle()
+        .fill(Color.orange.opacity(0.14))
+        .frame(width: 56, height: 56)
+        .overlay(
+          Image(systemName: "wifi.exclamationmark")
+            .font(.system(size: 24, weight: .semibold))
+            .foregroundStyle(.orange)
+        )
+        .padding(.top, 12)
+
+      VStack(spacing: 6) {
+        Text("无法连接「\(hostName)」")
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(.primary)
+          .multilineTextAlignment(.center)
+
+        Text(error)
+          .font(.system(size: 13))
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(.horizontal, 8)
+
+      VStack(alignment: .leading, spacing: 9) {
+        Text("建议排查步骤")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(.secondary)
+
+        ForEach(Array(steps.enumerated()), id: \.offset) { idx, tip in
+          HStack(alignment: .top, spacing: 8) {
+            Text("\(idx + 1)")
+              .font(.system(size: 11, weight: .bold, design: .rounded))
+              .foregroundStyle(.indigo)
+              .frame(width: 18, height: 18)
+              .background(Color.indigo.opacity(0.12), in: Circle())
+            Text(tip)
+              .font(.system(size: 12.5))
+              .foregroundStyle(.primary.opacity(0.9))
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(14)
+      .background(
+        Color(uiColor: .secondarySystemBackground),
+        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+      )
+
+      Button {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onRetry()
+      } label: {
+        HStack(spacing: 6) {
+          if retrying {
+            ProgressView()
+              .controlSize(.small)
+              .tint(.white)
+          } else {
+            Image(systemName: "arrow.clockwise")
+              .font(.system(size: 14, weight: .semibold))
+          }
+          Text(retrying ? "正在重试…" : "重试")
+            .font(.system(size: 15, weight: .semibold))
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 44)
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(.indigo)
+      .disabled(retrying)
+      .accessibilityIdentifier("home.offlineRetry")
+    }
+    .padding(.vertical, 8)
+  }
+}
+
+/// 4-card pulsing skeleton loader shown while fetching the initial host snapshot.
+private struct HomeRefreshingSkeletonView: View {
+  @State private var pulse = false
+
+  var body: some View {
+    VStack(spacing: 10) {
+      HStack(spacing: 10) {
+        ProgressView()
+          .scaleEffect(0.9)
+        Text("正在同步会话列表…")
+          .font(.system(size: 13.5, weight: .medium))
+          .foregroundStyle(.secondary)
+      }
+      .frame(maxWidth: .infinity, alignment: .center)
+      .padding(.vertical, 6)
+
+      ForEach(0..<4, id: \.self) { idx in
+        let baseOpacity = 1.0 - Double(idx) * 0.16
+        VStack(alignment: .leading, spacing: 12) {
+          HStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .fill(Color.primary.opacity(0.08 * baseOpacity))
+              .frame(width: idx.isMultiple(of: 2) ? 164 : 132, height: 16)
+            Spacer()
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .fill(Color.primary.opacity(0.06 * baseOpacity))
+              .frame(width: 48, height: 16)
+          }
+          HStack {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+              .fill(Color.primary.opacity(0.06 * baseOpacity))
+              .frame(width: 84, height: 12)
+            Spacer()
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+              .fill(Color.primary.opacity(0.05 * baseOpacity))
+              .frame(width: 96, height: 12)
+          }
+        }
+        .padding(14)
+        .background(
+          Color(uiColor: .secondarySystemBackground).opacity(baseOpacity),
+          in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .opacity(pulse ? 0.58 : 1.0)
+      }
+    }
+    .onAppear {
+      withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
+        pulse = true
+      }
+    }
+  }
+}
+
+private struct HomeScrollMetrics: Equatable {
+  let distFromTop: CGFloat
+  let distFromBottom: CGFloat
+  let maxScroll: CGFloat
+}
+
+/// Isolated scroll-direction & edge-distance state for the floating jump button.
+/// Only observed by `HomeEdgeJumpFloatingButton`, avoiding `HomeView.body` redraws on scroll.
+@Observable
+@MainActor
+private final class HomeEdgeJumpState {
+  private(set) var jumpToTopActive: Bool = false
+  private(set) var opacity: Double = 0.0
+  @ObservationIgnored private var lastMetrics: HomeScrollMetrics?
+  @ObservationIgnored private var lastUpdateUptime: TimeInterval = 0
+
+  func update(_ newMetrics: HomeScrollMetrics) {
+    let now = ProcessInfo.processInfo.systemUptime
+    if let old = lastMetrics {
+      if now - lastUpdateUptime < 0.04 && abs(newMetrics.distFromTop - old.distFromTop) < 12 {
+        return
+      }
+      commit(oldMetrics: old, newMetrics: newMetrics)
+    } else {
+      commit(oldMetrics: newMetrics, newMetrics: newMetrics)
+    }
+    lastMetrics = newMetrics
+    lastUpdateUptime = now
+  }
+
+  private func commit(oldMetrics: HomeScrollMetrics, newMetrics: HomeScrollMetrics) {
+    let canScroll = newMetrics.maxScroll >= 140
+    var nextJumpToTop = jumpToTopActive
+    if newMetrics.distFromTop <= 24 {
+      nextJumpToTop = false
+    } else if newMetrics.distFromBottom <= 24 {
+      nextJumpToTop = true
+    } else if newMetrics.distFromTop > oldMetrics.distFromTop + 4 {
+      nextJumpToTop = false
+    } else if newMetrics.distFromTop < oldMetrics.distFromTop - 4 {
+      nextJumpToTop = true
+    }
+
+    let distanceToTarget: CGFloat =
+      nextJumpToTop ? newMetrics.distFromTop : newMetrics.distFromBottom
+    let rawOpacity: Double =
+      canScroll ? min(1.0, max(0.0, Double(distanceToTarget - 24) / 260.0)) : 0.0
+    let nextOpacity: Double =
+      rawOpacity <= 0.02
+      ? 0.0
+      : (rawOpacity >= 0.99 ? 1.0 : (rawOpacity * 50).rounded() / 50)
+
+    if jumpToTopActive != nextJumpToTop {
+      jumpToTopActive = nextJumpToTop
+    }
+    if opacity != nextOpacity {
+      opacity = nextOpacity
+    }
+  }
+}
+
+/// Bridges the enclosing `List`'s underlying `UIScrollView` to `HomeEdgeJumpState` on iOS 17–27.
+private final class ScrollObserverHostView: UIView {
+  var onWindowAttached: (() -> Void)?
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil {
+      onWindowAttached?()
+    }
+  }
+}
+
+private struct HomeListScrollObserver: UIViewRepresentable {
+  let state: HomeEdgeJumpState
+
+  func makeCoordinator() -> Coordinator {
+    Coordinator(state: state)
+  }
+
+  func makeUIView(context: Context) -> ScrollObserverHostView {
+    let view = ScrollObserverHostView(frame: .zero)
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .clear
+    let coordinator = context.coordinator
+    view.onWindowAttached = { [weak view, weak coordinator] in
+      DispatchQueue.main.async {
+        guard let view, let coordinator else { return }
+        coordinator.attachIfNeeded(from: view)
+      }
+    }
+    return view
+  }
+
+  func updateUIView(_ uiView: ScrollObserverHostView, context: Context) {
+    context.coordinator.state = state
+    DispatchQueue.main.async { [weak uiView, weak coordinator = context.coordinator] in
+      guard let uiView, let coordinator else { return }
+      coordinator.attachIfNeeded(from: uiView)
+    }
+  }
+
+  static func dismantleUIView(_ uiView: ScrollObserverHostView, coordinator: Coordinator) {
+    uiView.onWindowAttached = nil
+    coordinator.detach()
+  }
+
+  @MainActor
+  final class Coordinator {
+    var state: HomeEdgeJumpState
+    private weak var scrollView: UIScrollView?
+    private var offsetObserver: NSKeyValueObservation?
+    private var sizeObserver: NSKeyValueObservation?
+    private var boundsObserver: NSKeyValueObservation?
+
+    init(state: HomeEdgeJumpState) {
+      self.state = state
+    }
+
+    func attachIfNeeded(from view: UIView) {
+      guard let target = findScrollView(from: view) else { return }
+      if scrollView === target { return }
+      detach()
+      scrollView = target
+      offsetObserver = target.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+        Task { @MainActor [weak self, weak sv] in
+          guard let self, let sv else { return }
+          self.emit(for: sv)
+        }
+      }
+      sizeObserver = target.observe(\.contentSize, options: [.new]) { [weak self] sv, _ in
+        Task { @MainActor [weak self, weak sv] in
+          guard let self, let sv else { return }
+          self.emit(for: sv)
+        }
+      }
+      boundsObserver = target.observe(\.bounds, options: [.new]) { [weak self] sv, _ in
+        Task { @MainActor [weak self, weak sv] in
+          guard let self, let sv else { return }
+          self.emit(for: sv)
+        }
+      }
+      emit(for: target)
+    }
+
+    func detach() {
+      offsetObserver?.invalidate()
+      sizeObserver?.invalidate()
+      boundsObserver?.invalidate()
+      offsetObserver = nil
+      sizeObserver = nil
+      boundsObserver = nil
+      scrollView = nil
+    }
+
+    private func emit(for sv: UIScrollView) {
+      let inset = sv.adjustedContentInset
+      let visibleHeight = max(0, sv.bounds.height - inset.top - inset.bottom)
+      let maxScroll = max(0, sv.contentSize.height - visibleHeight)
+      let distFromTop = max(0, sv.contentOffset.y + inset.top)
+      let distFromBottom = max(0, maxScroll - distFromTop)
+      state.update(
+        HomeScrollMetrics(
+          distFromTop: distFromTop,
+          distFromBottom: distFromBottom,
+          maxScroll: maxScroll
+        )
+      )
+    }
+
+    private func findScrollView(from view: UIView) -> UIScrollView? {
+      var cursor: UIView? = view
+      while let current = cursor {
+        if let found = firstListScrollView(in: current) {
+          return found
+        }
+        cursor = current.superview
+      }
+      return nil
+    }
+
+    private func firstListScrollView(in root: UIView) -> UIScrollView? {
+      if let cv = root as? UICollectionView { return cv }
+      if let tv = root as? UITableView { return tv }
+      for child in root.subviews {
+        if let found = firstListScrollView(in: child) {
+          return found
+        }
+      }
+      return nil
+    }
+  }
+}
+
+private struct HomeEdgeJumpFloatingButton: View {
+  let state: HomeEdgeJumpState
+  let isSuppressed: Bool
+  let onJumpToTop: () -> Void
+  let onJumpToBottom: () -> Void
+
+  var body: some View {
+    let computedOpacity: Double = isSuppressed ? 0.0 : state.opacity
+    let showingTop = state.jumpToTopActive
+
+    if computedOpacity > 0.02 {
+      Button {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if showingTop {
+          onJumpToTop()
+        } else {
+          onJumpToBottom()
+        }
+      } label: {
+        Image(systemName: showingTop ? "chevron.up.2" : "chevron.down.2")
+          .font(.system(size: 14, weight: .bold))
+          .foregroundStyle(.indigo)
+          .frame(width: 42, height: 42)
+      }
+      .buttonStyle(.plain)
+      .mgyGlassCapsule(interactive: true)
+      .opacity(computedOpacity)
+      .allowsHitTesting(computedOpacity > 0.12)
+      .animation(.easeOut(duration: 0.14), value: showingTop)
+      .accessibilityLabel(showingTop ? "回到顶部" : "跳到末尾")
+      .accessibilityIdentifier(showingTop ? "home.scrollTop" : "home.scrollBottom")
     }
   }
 }

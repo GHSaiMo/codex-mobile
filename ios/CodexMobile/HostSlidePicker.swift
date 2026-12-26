@@ -227,7 +227,12 @@ struct HostSlidePicker: View {
   let hosts: PairedHosts
   let actions: HostActions
   let current: Snapshot?
+  @ObservedObject private var summaryCache = HostSummaryCache.shared
   @State private var edit = HostEdits()
+  @State private var lastActiveID: String?
+  @State private var switchBannerText: String?
+  @State private var switchBannerTask: Task<Void, Never>?
+
   var body: some View {
     ZStack {
       if state.isPresented {
@@ -262,7 +267,66 @@ struct HostSlidePicker: View {
         .accessibilityAction(.escape) { state.dismiss() }
         .zIndex(550)
       }
-    }.modifier(HostDialogs(actions: actions, edit: $edit))
+
+      if let banner = switchBannerText {
+        VStack {
+          HStack(spacing: 6) {
+            Image(systemName: "checkmark.circle.fill")
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(.indigo)
+            Text(banner)
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+          }
+          .padding(.horizontal, 14)
+          .padding(.vertical, 8)
+          .mgyGlassCapsule(interactive: false)
+          .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 4)
+          .padding(.top, 10)
+          Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .allowsHitTesting(false)
+        .transition(.move(edge: .top).combined(with: .opacity))
+        .zIndex(560)
+      }
+    }
+    .animation(.spring(response: 0.28, dampingFraction: 0.86), value: switchBannerText)
+    .onAppear {
+      lastActiveID = hosts.activeID
+      if let current, let activeID = hosts.activeID {
+        summaryCache.record(current, for: activeID)
+      }
+    }
+    .onChange(of: current) { _, next in
+      if let next, let activeID = hosts.activeID {
+        summaryCache.record(next, for: activeID)
+      }
+    }
+    .onChange(of: state.isPresented) { _, presented in
+      if presented {
+        Task { await summaryCache.refreshInactive(hosts: hosts, force: true) }
+      }
+    }
+    .onChange(of: hosts.activeID) { _, nextID in
+      defer { lastActiveID = nextID }
+      guard let prev = lastActiveID, let nextID, prev != nextID,
+        let device = hosts.devices.first(where: { $0.id == nextID })
+      else { return }
+      switchBannerTask?.cancel()
+      switchBannerText = "已切换至 \(device.displayName)"
+      switchBannerTask = Task {
+        try? await Task.sleep(for: .milliseconds(1800))
+        guard !Task.isCancelled else { return }
+        switchBannerText = nil
+      }
+    }
+    .onDisappear {
+      switchBannerTask?.cancel()
+      switchBannerTask = nil
+    }
+    .modifier(HostDialogs(actions: actions, edit: $edit))
   }
 
   @ViewBuilder
@@ -318,6 +382,11 @@ struct HostSlidePicker: View {
   private func hostRow(profile: Device, index: Int) -> some View {
     let isActive = hosts.activeID == profile.id
     let isHovered = state.hoveredRowIndex == index
+    let platform =
+      isActive
+      ? (current?.platform ?? summaryCache.summary(for: profile.id)?.platform)
+      : summaryCache.summary(for: profile.id)?.platform
+    let iconName = HostSummaryCache.platformIconName(for: platform)
 
     HStack(spacing: 6) {
       Button {
@@ -332,7 +401,7 @@ struct HostSlidePicker: View {
                 (isActive || isHovered) ? Color.indigo.opacity(0.16) : Color.primary.opacity(0.06)
               )
               .frame(width: 26, height: 26)
-            Image(systemName: "desktopcomputer")
+            Image(systemName: iconName)
               .font(.system(size: 12.5, weight: .semibold))
               .foregroundColor((isActive || isHovered) ? .indigo : .secondary)
           }

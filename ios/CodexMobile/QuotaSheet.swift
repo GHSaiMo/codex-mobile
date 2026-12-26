@@ -15,6 +15,12 @@ struct QuotaSheet: View {
   @State private var failed = false
   @State private var guideExpanded = false
   @AppStorage("quota.hideLabels") private var hideLabels = false
+  @AppStorage("home.quotaWindow") private var quotaWindow = QuotaWindowPreference.auto.rawValue
+  @AppStorage("home.paceCursor") private var paceCursor = true
+
+  private var windowPreference: QuotaWindowPreference {
+    QuotaWindowPreference(rawValue: quotaWindow) ?? .auto
+  }
 
   private var permitted: Bool { online && snapshot?.full == true }
   private var showBackups: Bool { permitted && snapshot?.cockpitQuotas == true }
@@ -94,18 +100,30 @@ struct QuotaSheet: View {
         }
         if (!history || !showHistory) && (permitted || !online) {
           ToolbarItem(placement: .topBarTrailing) {
-            if store.loading || loading {
-              ProgressView().controlSize(.small).accessibilityLabel("刷新中")
-            } else {
-              Button {
-                Task { await refresh() }
-              } label: {
+            let isBusy = store.loading || loading
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              Task { await refresh() }
+            } label: {
+              if #available(iOS 18.0, *) {
                 Image(systemName: "arrow.clockwise")
+                  .font(.system(size: 15, weight: .semibold))
                   .foregroundStyle(.indigo)
+                  .symbolEffect(.rotate.clockwise, isActive: isBusy)
+              } else {
+                Image(systemName: "arrow.clockwise")
+                  .font(.system(size: 15, weight: .semibold))
+                  .foregroundStyle(.indigo)
+                  .rotationEffect(.degrees(isBusy ? 360 : 0))
+                  .animation(
+                    isBusy ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default,
+                    value: isBusy
+                  )
               }
-              .accessibilityLabel("刷新配额")
-              .accessibilityIdentifier("quota.refresh")
             }
+            .disabled(isBusy)
+            .accessibilityLabel(isBusy ? "刷新中" : "刷新配额")
+            .accessibilityIdentifier("quota.refresh")
           }
         }
       }
@@ -151,18 +169,85 @@ struct QuotaSheet: View {
   }
 
   @ViewBuilder private var currentAccount: some View {
-    HStack {
-      Text("当前使用账号")
-      Spacer()
-      Label("使用中", systemImage: "circle.fill").font(.system(size: 10, weight: .semibold))
-        .foregroundStyle(.blue).padding(.horizontal, 8).padding(.vertical, 4)
-        .background(.blue.opacity(0.12), in: Capsule())
-    }.font(.footnote.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 4)
+    let activeTitle = Text("当前使用账号")
+      .font(.footnote.weight(.medium))
+      .foregroundStyle(.secondary)
+    let isAuto = windowPreference == .auto
+    let windowSelector = Menu {
+      Section("顶栏显示窗口") {
+        ForEach(QuotaWindowPreference.allCases) { option in
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            quotaWindow = option.rawValue
+          } label: {
+            if windowPreference == option {
+              Label(option.title, systemImage: "checkmark")
+            } else {
+              Label(option.title, systemImage: option.iconName)
+            }
+          }
+        }
+      }
+    } label: {
+      HStack(spacing: 4) {
+        Image(systemName: windowPreference.iconName)
+          .font(.system(size: 9.5, weight: .semibold))
+        Text(windowPreference.shortLabel)
+          .font(.system(size: 10.5, weight: .semibold))
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+        Image(systemName: "chevron.down")
+          .font(.system(size: 8.5, weight: .bold))
+      }
+      .foregroundStyle(isAuto ? Color.blue : Color.indigo)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3.5)
+      .background(
+        (isAuto ? Color.blue : Color.indigo).opacity(0.13),
+        in: Capsule()
+      )
+    }
+    .accessibilityLabel("顶栏显示窗口")
+    .accessibilityIdentifier("quota.windowSelector")
+
+    let inUsePill = HStack(spacing: 4) {
+      Circle().fill(Color.blue).frame(width: 6, height: 6)
+      Text("使用中")
+        .font(.system(size: 10.5, weight: .semibold))
+        .foregroundStyle(.blue)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+    .padding(.horizontal, 8)
+    .padding(.vertical, 3.5)
+    .background(.blue.opacity(0.12), in: Capsule())
+
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 6) {
+        activeTitle.fixedSize(horizontal: true, vertical: false)
+        Spacer(minLength: 4)
+        windowSelector
+        inUsePill
+      }
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 6) {
+          activeTitle
+          Spacer(minLength: 4)
+          inUsePill
+        }
+        HStack {
+          Spacer(minLength: 0)
+          windowSelector
+        }
+      }
+    }
+    .padding(.horizontal, 4)
+
     if let live = store.current {
       QuotaAccountCard(
         name: (!hideLabels && showBackups ? cockpit?.currentLabel : nil)
           ?? "Codex · \(device.displayName)",
-        data: live, current: true)
+        data: live, current: true, showPace: paceCursor)
     } else if let error = store.error {
       Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
     } else {
@@ -188,7 +273,7 @@ struct QuotaSheet: View {
           let prefix = hideLabels ? nil : item.label
           QuotaAccountCard(
             name: prefix.map { "\($0) · \(item.number)" } ?? "备用账号 \(item.number)",
-            data: item.quotas, current: false, status: item.status)
+            data: item.quotas, current: false, status: item.status, showPace: paceCursor)
         }
         if report.partial == true { note("部分账号或配额未能读取，请在电脑上检查 Cockpit Tools。") }
         if !report.backups.isEmpty {
@@ -240,6 +325,7 @@ private struct QuotaAccountCard: View {
   let data: Quotas
   let current: Bool
   var status = "available"
+  var showPace = true
   @Environment(\.dynamicTypeSize) private var textSize
   private var badge: Color {
     switch data.plan {
@@ -266,7 +352,7 @@ private struct QuotaAccountCard: View {
         columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cols), spacing: 8
       ) {
         ForEach(cells.indices, id: \.self) { index in
-          QuotaMetric(limit: cells[index], stale: status == "stale")
+          QuotaMetric(limit: cells[index], stale: status == "stale", showPace: showPace)
         }
       }
     }
@@ -333,11 +419,12 @@ private struct QuotaAccountCard: View {
 private struct QuotaMetric: View {
   let limit: Quotas.Limit
   let stale: Bool
+  var showPace = true
   var body: some View {
     TimelineView(.periodic(from: .now, by: 60)) { context in
       let expired = limit.reset.map { $0 <= context.date } ?? false
       let tint = stale || expired ? Color.secondary : limit.tint
-      let pace = (stale || expired) ? nil : limit.pace(at: context.date)
+      let pace = (stale || expired || !showPace) ? nil : limit.pace(at: context.date)
       VStack(alignment: .leading, spacing: 7) {
         HStack(spacing: 4) {
           Text("Codex · \(limit.interval)")

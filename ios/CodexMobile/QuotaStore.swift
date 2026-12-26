@@ -1,5 +1,37 @@
 import SwiftUI
 
+enum QuotaWindowPreference: String, CaseIterable, Identifiable {
+  case auto = "auto"
+  case fiveHour = "5h"
+  case weekly = "weekly"
+
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .auto: return "自动最紧"
+    case .fiveHour: return "5小时"
+    case .weekly: return "每周"
+    }
+  }
+
+  var shortLabel: String {
+    switch self {
+    case .auto: return "顶栏：自动最紧"
+    case .fiveHour: return "顶栏：5小时"
+    case .weekly: return "顶栏：每周"
+    }
+  }
+
+  var iconName: String {
+    switch self {
+    case .auto: return "sparkles"
+    case .fiveHour: return "clock"
+    case .weekly: return "calendar"
+    }
+  }
+}
+
 struct Quotas: Decodable {
   struct Pool: Decodable, Identifiable {
     let number: Int
@@ -14,7 +46,7 @@ struct Quotas: Decodable {
     }
     let usedPercent, windowDurationMins, resetsAt: Int
     var remaining: Int { min(100, max(0, 100 - usedPercent)) }
-    var tint: Color { remaining <= 10 ? .red : remaining <= 30 ? .orange : .green }
+    var tint: Color { remaining < 20 ? .red : remaining < 50 ? .orange : .green }
     var interval: String {
       let minutes = windowDurationMins
       if minutes <= 0 { return "当前周期" }
@@ -69,6 +101,24 @@ struct Quotas: Decodable {
   let additional: [Pool]?
   let partial, spendLimited, ordinaryAllowed: Bool?
   var firstWindow: Limit? { primary ?? secondary }
+  func window(for preferenceRaw: String) -> Limit? {
+    let preference = QuotaWindowPreference(rawValue: preferenceRaw) ?? .auto
+    let available = [primary, secondary].compactMap { $0 }
+    guard !available.isEmpty else { return nil }
+    switch preference {
+    case .auto:
+      return available.min { a, b in
+        if a.remaining != b.remaining { return a.remaining < b.remaining }
+        return a.windowDurationMins < b.windowDurationMins
+      }
+    case .fiveHour:
+      return available.first(where: { $0.windowDurationMins > 0 && $0.windowDurationMins < 1440 })
+        ?? primary ?? secondary
+    case .weekly:
+      return available.first(where: { $0.windowDurationMins >= 1440 })
+        ?? secondary ?? primary
+    }
+  }
   var planLabel: String? {
     guard let plan, !plan.isEmpty else { return nil }
     switch plan {

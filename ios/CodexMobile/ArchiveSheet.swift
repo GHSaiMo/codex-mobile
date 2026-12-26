@@ -1,19 +1,34 @@
-// Adapted from Multigravity's ArchivedConversationsSheet. See ../Multigravity-LICENSE.txt.
+// Adapted from Multigravity's ArchivedConversationsModalSheet. See ../Multigravity-LICENSE.txt.
 import SwiftUI
 
 struct ArchiveSheet: View {
+  @Environment(\.dismiss) private var dismiss
   let device: Device
   let snapshot: Snapshot
   let refresh: () async -> Void
+  let onOpen: (Snapshot.Chat) -> Void
   @StateObject private var browser = ChatBrowser()
   @State private var search = ""
+  @State private var pendingDelete: Snapshot.Chat?
 
   private var query: ChatQuery {
     .init(
-      term: search.trimmingCharacters(in: .whitespacesAndNewlines), archived: true,
-      full: snapshot.full, partialProjects: snapshot.projectsPartial == true)
+      term: search.trimmingCharacters(in: .whitespacesAndNewlines),
+      archived: true,
+      full: snapshot.full,
+      partialProjects: snapshot.projectsPartial == true
+    )
   }
+
   private var title: String {
+    if query.term.isEmpty, let serverTotal = snapshot.archivedCount {
+      let displayTotal = max(serverTotal, browser.pages.count)
+      if displayTotal > 0 {
+        let more = (browser.cursor ?? "").isEmpty ? "" : "+"
+        return "已归档会话 (\(displayTotal)\(more))"
+      }
+      return "已归档会话"
+    }
     guard !browser.pages.isEmpty else { return "已归档会话" }
     let more = (browser.cursor ?? "").isEmpty ? "" : "+"
     return "已归档会话 (\(browser.pages.count)\(more))"
@@ -21,67 +36,90 @@ struct ArchiveSheet: View {
 
   var body: some View {
     NavigationStack {
-      VStack(spacing: 0) {
-        HStack(spacing: 8) {
-          Image(systemName: "magnifyingglass")
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.secondary)
-          TextField("搜索归档会话", text: $search)
-            .font(.system(size: 15))
-            .autocorrectionDisabled()
-            .submitLabel(.search)
-          if !search.isEmpty {
-            Button {
-              search = ""
-            } label: {
-              Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.secondary)
-            }.buttonStyle(.plain)
+      Group {
+        if browser.loading && browser.pages.isEmpty {
+          VStack(spacing: 12) {
+            ProgressView()
+            Text("正在加载归档会话…")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
           }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        Divider().opacity(0.4)
-
-        List {
-          if let error = browser.error {
-            VStack(alignment: .leading, spacing: 8) {
-              Text(error).font(.footnote).foregroundStyle(.secondary)
-              Button("刷新列表") { Task { await browser.begin(query, device) } }
-                .disabled(browser.loading || browser.busy)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(Color(uiColor: .systemGroupedBackground))
+        } else if let error = browser.error, browser.pages.isEmpty {
+          ContentUnavailableView {
+            Label("加载归档会话失败", systemImage: "exclamationmark.triangle")
+          } description: {
+            Text(error)
+          } actions: {
+            Button("重试") {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              Task { await browser.begin(query, device) }
             }
+            .buttonStyle(.borderedProminent)
+            .disabled(browser.loading || browser.busy)
           }
-          ForEach(browser.pages) { chat in
-            row(chat)
-              .modifier(
-                ChatRowManagement(id: chat.id, browser: browser, device: device, refresh: refresh)
-              )
-              .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button {
-                  browser.presentConfirmation(.delete(chat, isArchived: true), delay: 0.12)
-                } label: {
-                  Image(uiImage: ChatSwipeBadge.trash)
+          .background(Color(uiColor: .systemGroupedBackground))
+        } else if browser.pages.isEmpty && !browser.loading {
+          ContentUnavailableView(
+            query.term.isEmpty ? "暂无归档会话" : "未找到匹配的归档会话",
+            systemImage: query.term.isEmpty ? "archivebox" : "magnifyingglass",
+            description: Text(
+              query.term.isEmpty
+                ? "归档后的会话会收纳在这里，随时可一键恢复到主列表。"
+                : "尝试更换关键词，或清空搜索查看全部已归档会话。"
+            )
+          )
+          .background(Color(uiColor: .systemGroupedBackground))
+        } else {
+          List {
+            if let error = browser.error {
+              HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                  .foregroundStyle(.orange)
+                Text(error)
+                  .font(.caption)
+                  .foregroundStyle(.secondary)
+                  .lineLimit(2)
+                Spacer(minLength: 4)
+                Button("重试") {
+                  UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                  Task { await browser.begin(query, device) }
                 }
-                .tint(.clear)
-                .accessibilityLabel("删除")
+                .font(.caption.weight(.semibold))
+                .disabled(browser.loading || browser.busy)
+              }
+            }
+
+            ForEach(browser.pages) { chat in
+              Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                var archivedChat = chat
+                archivedChat.isArchived = true
+                onOpen(archivedChat)
+              } label: {
+                row(chat)
+              }
+              .buttonStyle(.plain)
+              .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(role: .destructive) {
+                  pendingDelete = chat
+                } label: {
+                  Label("删除", systemImage: "trash")
+                }
                 .accessibilityIdentifier("archive.delete")
 
                 Button {
-                  browser.presentConfirmation(.archive(chat, isArchived: true), delay: 0.12)
+                  unarchiveImmediately(chat)
                 } label: {
-                  Image(uiImage: ChatSwipeBadge.archive(isArchived: true))
+                  Label("取消归档", systemImage: "tray.and.arrow.up")
                 }
-                .tint(.clear)
-                .accessibilityLabel("取消归档")
+                .tint(.indigo)
                 .accessibilityIdentifier("archive.unarchive")
               }
               .contextMenu {
                 Button {
-                  browser.presentConfirmation(.archive(chat, isArchived: true))
+                  unarchiveImmediately(chat)
                 } label: {
                   Label("取消归档", systemImage: "tray.and.arrow.up")
                 }
@@ -92,65 +130,134 @@ struct ArchiveSheet: View {
                   Label("复制会话 ID", systemImage: "doc.on.doc")
                 }
                 Button(role: .destructive) {
-                  browser.presentConfirmation(.delete(chat, isArchived: true))
+                  pendingDelete = chat
                 } label: {
                   Label("删除", systemImage: "trash")
                 }
               }
               .disabled(browser.busy)
+            }
+
+            if browser.loading || browser.busy || !(browser.cursor ?? "").isEmpty {
+              HStack {
+                Spacer()
+                if browser.loading || browser.busy {
+                  ProgressView()
+                    .controlSize(.small)
+                } else if let cursor = browser.cursor, !cursor.isEmpty {
+                  Button {
+                    Task { await browser.fetch(device, query, cursor: cursor) }
+                  } label: {
+                    Text("加载更多已归档会话")
+                      .font(.system(size: 12.5, weight: .medium))
+                      .foregroundStyle(.secondary)
+                  }
+                  .buttonStyle(.plain)
+                  .onAppear {
+                    Task { await browser.fetch(device, query, cursor: cursor) }
+                  }
+                }
+                Spacer()
+              }
+              .listRowSeparator(.hidden)
+              .listRowBackground(Color.clear)
+            }
           }
-          if browser.loading || browser.busy {
-            ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
-          } else if let cursor = browser.cursor, !cursor.isEmpty {
-            Button("加载更多已归档会话") {
-              Task { await browser.fetch(device, query, cursor: cursor) }
-            }.frame(maxWidth: .infinity)
-          }
+          .listStyle(.insetGrouped)
+          .refreshable { await browser.begin(query, device) }
         }
-        .overlay {
-          if browser.pages.isEmpty && !browser.loading && browser.error == nil && browser.cursor == ""
-          {
-            ContentUnavailableView(
-              query.term.isEmpty ? "暂无已归档会话" : "没有匹配的会话",
-              systemImage: query.term.isEmpty ? "archivebox" : "magnifyingglass")
-          }
-        }
-        .refreshable { await browser.begin(query, device) }
       }
-      .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+      .navigationTitle(title)
+      .navigationBarTitleDisplayMode(.inline)
+      .searchable(
+        text: $search,
+        placement: .navigationBarDrawer(displayMode: .always),
+        prompt: "搜索归档会话"
+      )
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("完成") {
+            dismiss()
+          }
+          .fontWeight(.semibold)
+          .accessibilityIdentifier("archive.done")
+        }
+      }
       .task(id: query) { await browser.begin(query, device) }
+      .confirmationDialog(
+        "确定永久删除此归档会话吗？\n此操作将永久删除会话记录且无法撤销。",
+        isPresented: Binding(
+          get: { pendingDelete != nil },
+          set: { if !$0 { pendingDelete = nil } }
+        ),
+        titleVisibility: .visible,
+        presenting: pendingDelete
+      ) { chat in
+        Button("删除", role: .destructive) {
+          pendingDelete = nil
+          Task {
+            await browser.organize("delete", chat: chat, device: device, refresh: refresh)
+          }
+        }
+        Button("取消", role: .cancel) {
+          pendingDelete = nil
+        }
+      }
     }
     .interactiveDismissDisabled(browser.busy)
     .modexPage()
+  }
+
+  private func unarchiveImmediately(_ chat: Snapshot.Chat) {
+    guard !browser.busy else { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    Task {
+      await browser.organize("unarchive", chat: chat, device: device, refresh: refresh)
+    }
   }
 
   private func row(_ chat: Snapshot.Chat) -> some View {
     let project = snapshot.projects.first { $0.id == chat.project }
     return HStack(spacing: 10) {
       VStack(alignment: .leading, spacing: 4) {
-        Text(chat.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+        Text(chat.title)
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
         HStack(spacing: 6) {
           Text(
             chat.project.isEmpty
-              ? (snapshot.projectsPartial == true ? "未确认项目" : "独立会话") : project?.name ?? "未归属项目"
+              ? (snapshot.projectsPartial == true ? "未确认项目" : "独立会话")
+              : project?.name ?? "未归属项目"
           )
-          .fontDesign(chat.project.isEmpty ? .default : .monospaced).lineLimit(1)
+          .fontDesign(chat.project.isEmpty ? .default : .monospaced)
+          .lineLimit(1)
           if let updated = chat.updated, updated > 0 {
             Text("·")
-            Text(CompactRelativeTime.string(for: updated)).monospacedDigit().lineLimit(1)
+            Text(CompactRelativeTime.string(for: updated))
+              .monospacedDigit()
+              .lineLimit(1)
           }
-        }.font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
       }
       Spacer(minLength: 8)
       Button {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        browser.presentConfirmation(.archive(chat, isArchived: true))
+        unarchiveImmediately(chat)
       } label: {
-        Text("取消归档").font(.system(size: 12, weight: .medium))
-          .foregroundStyle(.indigo)
-          .padding(.horizontal, 10).padding(.vertical, 5)
-          .background(Color.indigo.opacity(0.11), in: Capsule())
-      }.buttonStyle(.borderless).accessibilityIdentifier("archive.restore")
-    }.padding(.vertical, 3)
+        Text("取消归档")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(.primary.opacity(0.82))
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5)
+          .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+      }
+      .buttonStyle(.borderless)
+      .disabled(browser.busy)
+      .accessibilityIdentifier("archive.restore")
+    }
+    .padding(.vertical, 3)
+    .contentShape(Rectangle())
   }
 }

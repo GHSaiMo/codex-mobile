@@ -1,4 +1,5 @@
-// Based on Multigravity's ConversationListView+ListContent. See ../Multigravity-LICENSE.txt.
+// Based on Multigravity's ConversationListView+ListContent & ConversationListView+Cards.
+// See ../Multigravity-LICENSE.txt.
 import SwiftUI
 
 enum ConversationGrouping: String, CaseIterable, Identifiable {
@@ -46,7 +47,7 @@ extension Snapshot.Chat {
     case "question": return "待回答"
     case "approval": return "待审批"
     case "error": return "异常"
-    default: return active ? "运行中" : nil
+    default: return active ? (runningCommand == true ? "执行命令" : "运行中") : nil
     }
   }
 }
@@ -109,6 +110,7 @@ struct ConversationGroup: Identifiable {
   let title: String
   let chats: [Snapshot.Chat]
   var project: String { chats.first?.project ?? "" }
+  var primaryCategory: ConversationFilter { chats.first?.category ?? .idle }
 
   static func sections(
     _ chats: [Snapshot.Chat], by mode: ConversationGrouping, name: (Snapshot.Chat) -> String
@@ -134,15 +136,25 @@ struct ConversationGroup: Identifiable {
 enum ConversationRow: Identifiable {
   case group(ConversationGroup)
   case chat(Snapshot.Chat)
+  case overflow(ConversationGroup, hiddenChats: [Snapshot.Chat], isExpanded: Bool)
+
   var id: String {
     switch self {
     case .group(let group): return group.id
     case .chat(let chat): return "chat:" + chat.id
+    case .overflow(let group, _, _): return "overflow:" + group.id
     }
   }
 
+  static let defaultProjectRowLimit = 5
+
   static func display(
-    _ chats: [Snapshot.Chat], groups: [ConversationGroup], collapsed: Set<String>
+    _ chats: [Snapshot.Chat],
+    groups: [ConversationGroup],
+    grouping: ConversationGrouping = .none,
+    collapsed: Set<String>,
+    expandedOverflow: Set<String> = [],
+    maxProjectRows: Int = defaultProjectRowLimit
   ) -> [Self] {
     guard !groups.isEmpty else { return chats.map(Self.chat) }
     var rows = [Self]()
@@ -150,7 +162,20 @@ enum ConversationRow: Identifiable {
     for group in groups {
       rows.append(.group(group))
       if !collapsed.contains(group.id) {
-        rows.append(contentsOf: group.chats.map(Self.chat))
+        if grouping == .project && group.chats.count > maxProjectRows {
+          let isExpanded = expandedOverflow.contains(group.id)
+          if isExpanded {
+            rows.append(contentsOf: group.chats.map(Self.chat))
+            rows.append(.overflow(group, hiddenChats: [], isExpanded: true))
+          } else {
+            let visible = Array(group.chats.prefix(maxProjectRows))
+            let hidden = Array(group.chats.dropFirst(maxProjectRows))
+            rows.append(contentsOf: visible.map(Self.chat))
+            rows.append(.overflow(group, hiddenChats: hidden, isExpanded: false))
+          }
+        } else {
+          rows.append(contentsOf: group.chats.map(Self.chat))
+        }
       }
     }
     return rows
@@ -163,10 +188,66 @@ struct ConversationGroupHeader: View {
   @Binding var collapsed: Set<String>
   @Binding var order: ProjectOrder
   let visible: [String]
+  let allGroupIDs: [String]
   @Binding var currentFilter: String?
+  let isHighlighted: Bool
+  let onMovedFolder: ((String) -> Void)?
   let add: (() -> Void)?
+
+  init(
+    group: ConversationGroup,
+    grouping: ConversationGrouping,
+    collapsed: Binding<Set<String>>,
+    order: Binding<ProjectOrder>,
+    visible: [String],
+    allGroupIDs: [String] = [],
+    currentFilter: Binding<String?>,
+    isHighlighted: Bool = false,
+    onMovedFolder: ((String) -> Void)? = nil,
+    add: (() -> Void)?
+  ) {
+    self.group = group
+    self.grouping = grouping
+    self._collapsed = collapsed
+    self._order = order
+    self.visible = visible
+    self.allGroupIDs = allGroupIDs
+    self._currentFilter = currentFilter
+    self.isHighlighted = isHighlighted
+    self.onMovedFolder = onMovedFolder
+    self.add = add
+  }
+
   private var pinned: Bool { grouping == .project && order.contains(group.project) }
   private var closed: Bool { collapsed.contains(group.id) }
+  private var allCollapsed: Bool {
+    !allGroupIDs.isEmpty && allGroupIDs.allSatisfy { collapsed.contains($0) }
+  }
+
+  private var headerIconName: String {
+    if grouping == .state {
+      switch group.primaryCategory {
+      case .attention: return "exclamationmark.circle.fill"
+      case .running: return "bolt.circle.fill"
+      case .error: return "exclamationmark.triangle.fill"
+      case .unread: return "envelope.badge.fill"
+      case .idle, .all: return "circle.dotted"
+      }
+    }
+    return group.project.isEmpty ? "bubble.left.and.bubble.right.fill" : "folder.fill"
+  }
+
+  private var headerIconColor: Color {
+    if grouping == .state {
+      switch group.primaryCategory {
+      case .attention, .unread: return .blue
+      case .running: return .green
+      case .error: return .red
+      case .idle, .all: return .secondary
+      }
+    }
+    return pinned ? .orange : .indigo
+  }
 
   var body: some View {
     HStack(spacing: 8) {
@@ -179,12 +260,9 @@ struct ConversationGroupHeader: View {
         HStack(spacing: 6) {
           Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.secondary)
             .frame(width: 12).rotationEffect(.degrees(closed ? 0 : 90))
-          Image(
-            systemName: grouping == .state
-              ? "circle.dotted"
-              : group.project.isEmpty ? "bubble.left.and.bubble.right.fill" : "folder.fill"
-          )
-          .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.indigo)
+          Image(systemName: headerIconName)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(headerIconColor)
           if pinned {
             Image(systemName: "pin.fill").font(.system(size: 9.5, weight: .bold)).foregroundStyle(
               .orange)
@@ -194,7 +272,7 @@ struct ConversationGroupHeader: View {
             .foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 1.5)
             .background(Color(uiColor: .tertiarySystemFill), in: Capsule()).fixedSize()
           Spacer(minLength: 4)
-          if closed { summary }
+          if closed { summary(for: group.chats) }
         }.frame(minHeight: 34).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityValue(closed ? "已收起" : "已展开")
         .accessibilityIdentifier("home.group." + group.id)
@@ -210,20 +288,84 @@ struct ConversationGroupHeader: View {
         .buttonStyle(.borderless).accessibilityLabel("在 \(group.title) 新建会话")
         .accessibilityIdentifier("home.group.new." + group.project)
       }
-    }.padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 2)
-      .background(
-        closed
-          ? Color(uiColor: .secondarySystemBackground).opacity(0.88)
-          : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-      )
-      .contextMenu { if grouping == .project { menu } }
+    }
+    .padding(.leading, 10)
+    .padding(.trailing, 6)
+    .padding(.vertical, 2)
+    .background(
+      closed
+        ? Color(uiColor: .secondarySystemBackground).opacity(0.88)
+        : Color.primary.opacity(0.035),
+      in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .stroke(isHighlighted ? Color.indigo.opacity(0.65) : .clear, lineWidth: 1.4)
+    )
+    .animation(.easeOut(duration: 0.28), value: isHighlighted)
+    .contextMenu { menu }
   }
 
-  @ViewBuilder private var summary: some View {
-    let attentionCount = group.chats.filter { $0.category == .attention }.count
-    let errorCount = group.chats.filter { $0.category == .error }.count
-    let workingCount = group.chats.filter { $0.category == .running }.count
-    let unreadCount = group.chats.filter { $0.unread == true }.count
+  @ViewBuilder private func summary(for chats: [Snapshot.Chat]) -> some View {
+    ConversationGroupSummaryBadge(chats: chats)
+  }
+
+  @ViewBuilder private var menu: some View {
+    if grouping == .project {
+      if let add {
+        Button("在此工作区新建会话", systemImage: "plus.bubble", action: add)
+      }
+      Button("仅看此工作区", systemImage: "line.3.horizontal.decrease.circle") {
+        currentFilter = group.project
+      }
+      Divider()
+      Button(pinned ? "取消置顶工作区" : "置顶工作区", systemImage: pinned ? "pin.slash" : "pin") {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy(duration: 0.26)) { order.toggle(group.project) }
+      }.accessibilityIdentifier("workspace.pin")
+      ForEach([-1, 1], id: \.self) { offset in
+        if order.canMove(group.project, by: offset, in: visible) {
+          Button(offset < 0 ? "上移工作区" : "下移工作区", systemImage: offset < 0 ? "arrow.up" : "arrow.down")
+          {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.snappy(duration: 0.26)) {
+              order.move(group.project, by: offset, in: visible)
+            }
+            onMovedFolder?(group.id)
+          }.accessibilityIdentifier(offset < 0 ? "workspace.up" : "workspace.down")
+        }
+      }
+      if order.customized {
+        Button("恢复默认顺序", systemImage: "arrow.counterclockwise") {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          withAnimation(.snappy(duration: 0.26)) { order.resetOrder() }
+        }.accessibilityIdentifier("workspace.reset")
+      }
+    }
+    if allGroupIDs.count > 1 {
+      if grouping == .project { Divider() }
+      Button(
+        allCollapsed ? "展开全部分组" : "折叠全部分组",
+        systemImage: allCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical"
+      ) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+          collapsed = allCollapsed ? [] : Set(allGroupIDs)
+        }
+      }
+      .accessibilityIdentifier("workspace.toggleAll")
+    }
+  }
+}
+
+struct ConversationGroupSummaryBadge: View {
+  let chats: [Snapshot.Chat]
+
+  var body: some View {
+    let attentionCount = chats.filter { $0.category == .attention }.count
+    let errorCount = chats.filter { $0.category == .error }.count
+    let workingCount = chats.filter { $0.category == .running }.count
+    let unreadCount = chats.filter { $0.unread == true }.count
     if attentionCount > 0 {
       Text("待确认")
         .font(.system(size: 10, weight: .bold))
@@ -267,31 +409,105 @@ struct ConversationGroupHeader: View {
       .background(Color.blue.opacity(unreadCount > 1 ? 0.12 : 0), in: Capsule())
     }
   }
-  @ViewBuilder private var menu: some View {
-    if let add {
-      Button("在此工作区新建会话", systemImage: "plus.bubble", action: add)
-    }
-    Button("仅看此工作区", systemImage: "line.3.horizontal.decrease.circle") {
-      currentFilter = group.project
-    }
-    Divider()
-    Button(pinned ? "取消置顶工作区" : "置顶工作区", systemImage: pinned ? "pin.slash" : "pin") {
-      withAnimation(.snappy(duration: 0.26)) { order.toggle(group.project) }
-    }.accessibilityIdentifier("workspace.pin")
-    ForEach([-1, 1], id: \.self) { offset in
-      if order.canMove(group.project, by: offset, in: visible) {
-        Button(offset < 0 ? "上移工作区" : "下移工作区", systemImage: offset < 0 ? "arrow.up" : "arrow.down")
-        {
-          withAnimation(.snappy(duration: 0.26)) {
-            order.move(group.project, by: offset, in: visible)
+}
+
+/// Stacked 5-row overflow toggle drawer aligned with Multigravity's `workspaceOverflowRow`.
+struct ConversationOverflowRow: View {
+  @Environment(\.colorScheme) private var colorScheme
+  let hiddenChats: [Snapshot.Chat]
+  let isExpanded: Bool
+  let toggle: () -> Void
+
+  var body: some View {
+    let topLayerShape = UnevenRoundedRectangle(
+      topLeadingRadius: 0,
+      bottomLeadingRadius: 11,
+      bottomTrailingRadius: 11,
+      topTrailingRadius: 0,
+      style: .continuous
+    )
+    let secondLayerShape = UnevenRoundedRectangle(
+      topLeadingRadius: 0,
+      bottomLeadingRadius: 9,
+      bottomTrailingRadius: 9,
+      topTrailingRadius: 0,
+      style: .continuous
+    )
+    let drawerBg =
+      colorScheme == .dark
+      ? Color(uiColor: .tertiarySystemBackground).opacity(0.92)
+      : Color(uiColor: .secondarySystemBackground).opacity(0.92)
+    let stackPeekBg =
+      colorScheme == .dark
+      ? Color(uiColor: .tertiarySystemBackground).opacity(0.50)
+      : Color(uiColor: .secondarySystemBackground).opacity(0.55)
+    let hairline = Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08)
+
+    Button {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      withAnimation(.snappy(duration: 0.25, extraBounce: 0)) {
+        toggle()
+      }
+    } label: {
+      if isExpanded {
+        HStack(spacing: 6) {
+          Image(systemName: "chevron.up")
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+          Text("收起较早会话（默认显示前 5 条）")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+          Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8.5)
+        .background(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color(uiColor: .secondarySystemBackground).opacity(0.68))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(hairline, lineWidth: 0.7)
+            )
+        )
+        .contentShape(Rectangle())
+      } else {
+        VStack(spacing: 0) {
+          HStack(spacing: 7) {
+            Image(systemName: "rectangle.stack")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(.secondary)
+            Text("展开其余 \(hiddenChats.count) 个会话")
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.primary.opacity(0.76))
+              .lineLimit(1)
+            ConversationGroupSummaryBadge(chats: hiddenChats)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.down")
+              .font(.system(size: 10, weight: .semibold))
+              .foregroundStyle(.secondary.opacity(0.8))
           }
-        }.accessibilityIdentifier(offset < 0 ? "workspace.up" : "workspace.down")
+          .padding(.horizontal, 13)
+          .padding(.vertical, 8)
+          .background(drawerBg, in: topLayerShape)
+          .overlay(topLayerShape.stroke(hairline, lineWidth: 0.75))
+          .overlay(alignment: .top) {
+            Rectangle()
+              .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08))
+              .frame(height: 0.5)
+          }
+
+          if hiddenChats.count >= 2 {
+            secondLayerShape
+              .fill(stackPeekBg)
+              .overlay(secondLayerShape.stroke(hairline.opacity(0.8), lineWidth: 0.65))
+              .frame(height: 5)
+              .padding(.horizontal, 10)
+          }
+        }
+        .contentShape(Rectangle())
       }
     }
-    if order.customized {
-      Button("恢复默认顺序", systemImage: "arrow.counterclockwise") {
-        withAnimation(.snappy(duration: 0.26)) { order.resetOrder() }
-      }.accessibilityIdentifier("workspace.reset")
-    }
+    .buttonStyle(.plain)
   }
 }

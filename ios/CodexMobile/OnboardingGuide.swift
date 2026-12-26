@@ -102,15 +102,41 @@ struct OnboardingGuide: View {
     }
   }
 
+  private var logoBadge: some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: 19, style: .continuous)
+        .fill(dark ? Color(white: 0.11) : Color.white)
+        .frame(width: 68, height: 68)
+        .overlay(
+          RoundedRectangle(cornerRadius: 19, style: .continuous)
+            .strokeBorder(
+              LinearGradient(
+                colors: dark
+                  ? [Color.white.opacity(0.20), Color.white.opacity(0.05)]
+                  : [Color.black.opacity(0.04), Color.black.opacity(0.09)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+              ),
+              lineWidth: 1
+            )
+        )
+        .shadow(
+          color: dark ? Color.indigo.opacity(0.24) : .black.opacity(0.09),
+          radius: 14,
+          y: 6
+        )
+      Image("AppLogo")
+        .resizable()
+        .scaledToFit()
+        .frame(width: 56, height: 56)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+    .accessibilityHidden(true)
+  }
+
   private var header: some View {
     VStack(spacing: 11) {
-      Image("AppLogo").resizable().scaledToFit().frame(width: 66, height: 66)
-        .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(.primary.opacity(0.08))
-        )
-        .shadow(color: dark ? Color.indigo.opacity(0.24) : .black.opacity(0.09), radius: 14, y: 6)
-        .accessibilityHidden(true)
+      logoBadge
       VStack(spacing: 5) {
         Text("Modex").font(.system(size: 27, weight: .bold)).tracking(-0.4)
         Text("Codex 电脑端开源移动伴侣")
@@ -198,6 +224,17 @@ struct OnboardingGuide: View {
       }.font(.system(size: 16, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
         .frame(maxWidth: .infinity).frame(height: 52).foregroundStyle(.white)
         .background(brand, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .strokeBorder(
+              LinearGradient(
+                colors: [Color.white.opacity(0.22), Color.white.opacity(0.02)],
+                startPoint: .top,
+                endPoint: .bottom
+              ),
+              lineWidth: 0.75
+            )
+        )
         .shadow(color: brand.opacity(dark ? 0.26 : 0.18), radius: 10, y: 4)
     }.buttonStyle(SetupButtonStyle()).disabled(pairing)
   }
@@ -296,6 +333,13 @@ struct OnboardingGuide: View {
         }.padding(.horizontal, 20).padding(.vertical, 8)
       }
       .navigationTitle("手动终端安装").navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("完成") { manual = false }
+            .fontWeight(.semibold)
+            .accessibilityIdentifier("setup.manual.done")
+        }
+      }
     }.presentationDetents([.fraction(0.56), .large]).presentationDragIndicator(.visible)
       .presentationBackground(Color(uiColor: .systemBackground))
   }
@@ -345,42 +389,53 @@ struct OnboardingGuide: View {
   }
   private var linkSheet: some View {
     let target = try? Host.parse(link).0
-    return ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        Text("输入配对链接").font(.headline)
-        pasteRow
-        platforms
-        Text("在电脑的\(platform.terminal)中运行下方命令，复制完整的一次性链接。请勿转发。")
-          .font(.subheadline).foregroundStyle(.secondary)
-        inlineCommand(platform.launch + " link")
-        SecureField("codexmobile://pair?…", text: $link).textInputAutocapitalization(.never)
-          .autocorrectionDisabled().textFieldStyle(.roundedBorder).privacySensitive()
-          .accessibilityIdentifier("setup.invitation")
-          .onChange(of: link) { _, text in
-            if !text.isEmpty { pasteFailed = false }
+    return NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          pasteRow
+          platforms
+          Text("在电脑的\(platform.terminal)中运行下方命令，复制完整的一次性链接。请勿转发。")
+            .font(.subheadline).foregroundStyle(.secondary)
+          inlineCommand(platform.launch + " link")
+          SecureField("codexmobile://pair?…", text: $link).textInputAutocapitalization(.never)
+            .autocorrectionDisabled().textFieldStyle(.roundedBorder).privacySensitive()
+            .accessibilityIdentifier("setup.invitation")
+            .onChange(of: link) { _, text in
+              if !text.isEmpty { pasteFailed = false }
+            }
+          if let target {
+            Label(
+              target.addresses.isEmpty
+                ? "E2EE 中继 \(target.relayHost ?? "")"
+                : "电脑地址 \(target.addresses.joined(separator: "、")) · 端口 \(String(target.port))",
+              systemImage: "desktopcomputer"
+            )
+            .font(.footnote).foregroundStyle(.secondary).privacySensitive()
+          } else if !link.isEmpty || pasteFailed {
+            Text("请只粘贴一条完整的 Modex 配对链接。").foregroundStyle(.orange).font(.footnote)
           }
-        if let target {
-          Label(
-            target.addresses.isEmpty
-              ? "E2EE 中继 \(target.relayHost ?? "")"
-              : "电脑地址 \(target.addresses.joined(separator: "、")) · 端口 \(String(target.port))",
-            systemImage: "desktopcomputer"
-          )
-          .font(.footnote).foregroundStyle(.secondary).privacySensitive()
-        } else if !link.isEmpty || pasteFailed {
-          Text("请只粘贴一条完整的 Modex 配对链接。").foregroundStyle(.orange).font(.footnote)
+          Button {
+            let input = link
+            showLink = false
+            link = ""
+            accept(input)
+          } label: {
+            Text("配对这台电脑").frame(maxWidth: .infinity)
+          }.buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(target == nil || pairing)
+        }.padding(22).padding(.top, 4)
+      }
+      .navigationTitle("输入配对链接")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("完成") { showLink = false }
+            .fontWeight(.semibold)
+            .accessibilityIdentifier("setup.link.done")
         }
-        Button {
-          let input = link
-          showLink = false
-          link = ""
-          accept(input)
-        } label: {
-          Text("配对这台电脑").frame(maxWidth: .infinity)
-        }.buttonStyle(.borderedProminent).controlSize(.large)
-          .disabled(target == nil || pairing)
-      }.padding(22).padding(.top, 10)
-    }.presentationDetents([.fraction(0.72), .large]).presentationDragIndicator(.visible)
-      .presentationBackground(Color(uiColor: .systemBackground))
+      }
+    }
+    .presentationDetents([.fraction(0.72), .large]).presentationDragIndicator(.visible)
+    .presentationBackground(Color(uiColor: .systemBackground))
   }
 }

@@ -30,8 +30,7 @@ enum ModexSwipeActionAdjuster {
       MainActor.assumeIsolated {
         guard view.isKind(of: targetClass) else { return }
         let offset = view.modex_computeSwipeButtonOffset()
-        guard offset != 0 else { return }
-        let targetTransform = CGAffineTransform(translationX: offset, y: 0)
+        let targetTransform = offset == 0 ? .identity : CGAffineTransform(translationX: offset, y: 0)
         if view.transform != targetTransform {
           view.transform = targetTransform
         }
@@ -46,18 +45,65 @@ enum ModexSwipeActionAdjuster {
 }
 
 private extension UIView {
+  /// Returns ±16pt ONLY for edge-to-edge `.plain` lists (like HomeView's 16pt-inset card rows).
+  /// Skips `.insetGrouped` / `.grouped` lists (e.g. ArchiveSheet, Settings, MoveChatToProjectSheet)
+  /// where UIKit already insets sections/cells and renders native grouped swipe pills.
   func modex_computeSwipeButtonOffset() -> CGFloat {
+    // Native titled swipe action pills (e.g., insetGrouped ArchiveSheet) should never be shifted.
+    if let button = self as? UIButton {
+      if let title = button.title(for: .normal), !title.isEmpty { return 0 }
+      if let cfgTitle = button.configuration?.title, !cfgTitle.isEmpty { return 0 }
+    }
+
     var sawSwipeContainer = false
+    var resolvedOffset: CGFloat?
+    var pullView: UIView?
+    var scrollContainer: UIScrollView?
     var current: UIView? = self.superview
+
     while let v = current {
+      // Never shift swipe actions inside grouped / insetGrouped UITableView.
+      if let tableView = v as? UITableView {
+        if tableView.style != .plain {
+          return 0
+        }
+        scrollContainer = scrollContainer ?? tableView
+      }
+
+      // Inspect UICollectionView (SwiftUI List backing store on iOS 16–27).
+      if let collectionView = v as? UICollectionView {
+        scrollContainer = scrollContainer ?? collectionView
+        // In .insetGrouped lists, visible cells are inset from the collectionView's edges
+        // (minX >= 8pt or width <= bounds.width - 16pt). In .plain lists (HomeView), cells
+        // span the full width of the collectionView while card insets live inside the cell.
+        let collectionWidth = collectionView.bounds.width
+        if collectionWidth > 100 {
+          if let sampleCell = collectionView.visibleCells.first(where: { $0.bounds.width > 40 }) {
+            let leftInset = sampleCell.frame.minX
+            let totalInset = collectionWidth - sampleCell.frame.width
+            if leftInset >= 8 || totalInset >= 16 {
+              return 0
+            }
+          }
+          if collectionView.layoutMargins.left >= 16 && collectionView.backgroundColor != .clear {
+            // Secondary guard when cells haven't settled yet on grouped system background.
+            let layoutName = String(describing: type(of: collectionView.collectionViewLayout))
+            if layoutName.contains("InsetGrouped") || layoutName.contains("Grouped") {
+              return 0
+            }
+          }
+        }
+      }
+
       // Layer 1: UIRectEdge.left (2) -> leading (+16), UIRectEdge.right (8) -> trailing (-16)
       if v.responds(to: NSSelectorFromString("cellEdge")) {
         sawSwipeContainer = true
-        if let edge = v.value(forKey: "cellEdge") as? UInt {
+        pullView = pullView ?? v
+        if resolvedOffset == nil, let edge = v.value(forKey: "cellEdge") as? UInt {
           if edge == 2 {
-            return 16
+            resolvedOffset = 16
           } else if edge == 8 {
-            return -16
+            resolvedOffset = -16
           }
         }
       }
@@ -66,16 +112,35 @@ private extension UIView {
       let className = String(describing: type(of: v))
       if className.contains("PullView") || className.contains("SwipeAction") {
         sawSwipeContainer = true
-        if let parent = v.superview {
+        pullView = pullView ?? v
+        if resolvedOffset == nil, let parent = v.superview {
           let midX = v.frame.midX
           let parentMidX = parent.bounds.midX
           if parentMidX > 0 {
-            return midX < parentMidX ? 16 : -16
+            resolvedOffset = midX < parentMidX ? 16 : -16
           }
         }
       }
 
       current = v.superview
+    }
+
+    // Extra geometric guard: if the swipe pull container itself is already inset from the
+    // scroll view's left/right edge (typical of iOS .insetGrouped lists), do not shift it.
+    if let pullView, let scrollContainer, scrollContainer.bounds.width > 100 {
+      let frameInScroll = pullView.convert(pullView.bounds, to: scrollContainer)
+      if let offset = resolvedOffset {
+        if offset > 0 && frameInScroll.minX >= 8 {
+          return 0
+        }
+        if offset < 0 && (scrollContainer.bounds.width - frameInScroll.maxX) >= 8 {
+          return 0
+        }
+      }
+    }
+
+    if let resolvedOffset {
+      return resolvedOffset
     }
 
     // Layer 3: Window fallback only when confirmed inside a swipe-action container
@@ -118,6 +183,7 @@ struct ChatQuery: Equatable {
   let archived: Bool
   let full: Bool
   let partialProjects: Bool
+  var sortOrder: String = "updated"
 }
 
 enum ChatSwipeBadge {
@@ -242,8 +308,9 @@ final class ChatBrowser: ObservableObject {
   // Navigating back from a conversation starts the view task again. Keep
   // older rows and their cursor until the user refreshes or changes scope.
   func resume(_ q: ChatQuery, _ device: Device) async {
-    let needsSearch = q.full && (q.archived || !q.term.isEmpty) && cursor == nil
-    if query != q || key != "pinned-" + fingerprint(device.id) || needsSearch {
+    let needsFetch =
+      q.full && (q.archived || !q.term.isEmpty || q.sortOrder == "created") && cursor == nil
+    if query != q || key != "pinned-" + fingerprint(device.id) || needsFetch {
       await begin(q, device)
     }
   }
@@ -263,7 +330,7 @@ final class ChatBrowser: ObservableObject {
       movingProject = nil
       return
     }
-    guard !q.term.isEmpty || q.archived else { return }
+    guard !q.term.isEmpty || q.archived || q.sortOrder == "created" else { return }
     if !q.term.isEmpty {
       loading = true
       try? await Task.sleep(for: .milliseconds(320))
@@ -279,13 +346,20 @@ final class ChatBrowser: ObservableObject {
     let ticket = generation
     defer { if generation == ticket { loading = false } }
     do {
+      let sortParam = q.sortOrder == "created" ? "created_at" : "updated_at"
       let page = try await API.fetch(
         Page.self, device,
         API.path(
-          "threads", ["archived": q.archived ? "1" : "0", "search": q.term, "cursor": cursor]))
+          "threads",
+          [
+            "archived": q.archived ? "1" : "0",
+            "search": q.term,
+            "cursor": cursor,
+            "sort": sortParam,
+          ]))
       guard generation == ticket, !Task.isCancelled else { return }
-      // The list is sorted by update time. A new turn may move a row between
-      // pages while its next cursor is in flight.
+      // The list is sorted by update or creation time. A new turn may move a row
+      // between pages while its next cursor is in flight.
       var known = Set(pages.map(\.id))
       pages += page.chats.filter { known.insert($0.id).inserted }
       self.cursor = page.cursor == cursor ? "" : page.cursor
@@ -310,6 +384,8 @@ final class ChatBrowser: ObservableObject {
         removePin(chat)
         pages.removeAll { $0.id == chat.id }
         ModexSessionCache.shared.clearThread(deviceID: device.id, threadID: chat.id)
+      } else if kind == "unarchive" {
+        pages.removeAll { $0.id == chat.id }
       }
       UINotificationFeedbackGenerator().notificationOccurred(.success)
       await refresh()
