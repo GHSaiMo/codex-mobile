@@ -6,7 +6,9 @@ import SwiftUI
 enum TokenExportKind: String, Identifiable {
   case report, poster
   var id: Self { self }
-  var title: String { self == .poster ? "分享 Token 海报" : "分享 Token 报告" }
+  var title: String {
+    self == .poster ? String(localized: "分享 Token 海报") : String(localized: "分享 Token 报告")
+  }
 }
 
 private enum TokenTheme: String, CaseIterable, Identifiable {
@@ -16,9 +18,9 @@ private enum TokenTheme: String, CaseIterable, Identifiable {
   var id: Self { self }
   var title: String {
     switch self {
-    case .dusk: return "暮云"
-    case .day: return "晴空"
-    case .night: return "极夜"
+    case .dusk: return String(localized: "暮云")
+    case .day: return String(localized: "晴空")
+    case .night: return String(localized: "极夜")
     }
   }
   var scheme: ColorScheme { self == .day ? .light : .dark }
@@ -183,22 +185,22 @@ struct TokenExportSheet: View {
     saving = true
     defer { saving = false }
     guard let png = rendered(scale: 3)?.pngData() else {
-      saveError = "无法生成图片，请稍后重试。"
+      saveError = String(localized: "无法生成图片，请稍后重试。")
       return
     }
     let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
     guard !Task.isCancelled else { return }
     guard status == .authorized || status == .limited else {
-      saveError = "请在系统设置中允许 Modex 添加照片，或点右上角分享以保存到文件。"
+      saveError = String(localized: "请在系统设置中允许 Modex 添加照片，或点右上角分享以保存到文件。")
       return
     }
     do {
       try await PHPhotoLibrary.shared().performChanges {
         PHAssetCreationRequest.forAsset().addResource(with: .photo, data: png, options: nil)
       }
-      CopiedHUD.show("已保存到相册")
+      CopiedHUD.show(String(localized: "已保存到相册"))
     } catch {
-      saveError = "未能保存到相册，请检查可用空间。"
+      saveError = String(localized: "未能保存到相册，请检查可用空间。")
     }
   }
 }
@@ -229,7 +231,7 @@ private struct TokenExportCard: View {
         metric(
           "记录中活跃日",
           history.dailyUsageBuckets.isEmpty
-            ? nil : "\(history.dailyUsageBuckets.filter { $0.total > 0 }.count) 天")
+            ? nil : String(localized: "\(history.dailyUsageBuckets.filter { $0.total > 0 }.count) 天"))
       }
       if kind == .poster {
         Spacer(minLength: 0)
@@ -238,7 +240,7 @@ private struct TokenExportCard: View {
           graph
           if let selected {
             HStack {
-              Text(selected.date + " 用量").font(.system(size: 13, weight: .medium))
+              Text("\(selected.date) 用量").font(.system(size: 13, weight: .medium))
               Spacer()
               Text(selected.total.formatted()).lineLimit(1).minimumScaleFactor(0.6)
                 .font(.system(size: 16, weight: .bold, design: .monospaced)).foregroundStyle(
@@ -271,15 +273,21 @@ private struct TokenExportCard: View {
 
   private var hero: some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(history.summary.lifetimeTokens == nil ? (selected?.date ?? "") + " 用量" : "累计总 Token")
-        .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+      Group {
+        if history.summary.lifetimeTokens == nil {
+          Text("\(selected?.date ?? "") 用量")
+        } else {
+          Text("累计总 Token")
+        }
+      }
+      .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
       if let total = history.summary.lifetimeTokens ?? selected?.total {
         Text(TokenHistory.compact(total)).font(.system(size: 55, weight: .heavy, design: .rounded))
           .lineLimit(1).minimumScaleFactor(0.58)
       }
     }
   }
-  private func metric(_ title: String, _ value: String?) -> some View {
+  private func metric(_ title: LocalizedStringKey, _ value: String?) -> some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(value ?? "—").font(.system(size: 16, weight: .bold, design: .rounded)).lineLimit(1)
         .minimumScaleFactor(0.65)

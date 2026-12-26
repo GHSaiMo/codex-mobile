@@ -236,16 +236,16 @@ enum ChatRowConfirmation: Equatable {
     switch self {
     case .pin(_, let isPinned):
       return isPinned
-        ? "确定取消置顶此会话吗？"
-        : "确定置顶此会话吗？\n置顶后该会话将固定显示在会话列表顶部。"
+        ? String(localized: "确定取消置顶此会话吗？")
+        : String(localized: "确定置顶此会话吗？\n置顶后该会话将固定显示在会话列表顶部。")
     case .archive(_, let isArchived):
       return isArchived
-        ? "确定取消归档此会话吗？"
-        : "确定归档此会话吗？\n归档后该会话将移入「已归档」，随时可查看或恢复。"
+        ? String(localized: "确定取消归档此会话吗？")
+        : String(localized: "确定归档此会话吗？\n归档后该会话将移入「已归档」，随时可查看或恢复。")
     case .delete(_, let isArchived):
       return isArchived
-        ? "确定永久删除此归档会话吗？\n此操作将永久删除会话记录且无法撤销。"
-        : "确定删除此会话吗？\n此操作将永久删除会话记录且无法撤销。"
+        ? String(localized: "确定永久删除此归档会话吗？\n此操作将永久删除会话记录且无法撤销。")
+        : String(localized: "确定删除此会话吗？\n此操作将永久删除会话记录且无法撤销。")
     }
   }
 }

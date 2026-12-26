@@ -36,7 +36,7 @@ struct QuotaSheet: View {
 
   @State private var pendingSwitch: PendingAccountSwitch?
   @State private var switchingHandle: String?
-  @State private var actionErrorTitle = "操作失败"
+  @State private var actionErrorTitle = String(localized: "操作失败")
   @State private var actionErrorMessage: String?
 
   @State private var showResetConfirm = false
@@ -327,7 +327,7 @@ struct QuotaSheet: View {
           pendingSwitch = nil
         }
       } message: { target in
-        let workspaceSuffix = target.workspace.map { "（\($0)）" } ?? ""
+        let workspaceSuffix = target.workspace.map { String(localized: "（\($0)）") } ?? ""
         if target.isNativeSilent {
           Text(
             "将立即静默切换至 \(target.displayName)\(workspaceSuffix)，不会关闭或重启电脑上的 Codex 桌面端。切换完成后会自动刷新配额与会话列表。"
@@ -563,7 +563,7 @@ struct QuotaSheet: View {
         if !hideLabels, let label = session.label, !label.isEmpty {
           return label
         }
-        return "已登录账号 \(session.number)"
+        return String(localized: "已登录账号 \(session.number)")
       }()
       let handle = session.switchHandle
       let showButton = canSwitchAccount && !(handle ?? "").isEmpty
@@ -693,7 +693,8 @@ struct QuotaSheet: View {
         ForEach(resolvedBackups) { entry in
           let item = entry.account
           let prefix = hideLabels ? nil : item.label
-          let cardTitle = prefix.map { "\($0) · \(item.number)" } ?? "备用账号 \(item.number)"
+          let cardTitle =
+            prefix.map { "\($0) · \(item.number)" } ?? String(localized: "备用账号 \(item.number)")
           let handle = entry.effectiveHandle
           let canSwitchThis = canSwitchAccount && !(handle ?? "").isEmpty
           QuotaAccountCard(
@@ -711,7 +712,7 @@ struct QuotaSheet: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 pendingSwitch = PendingAccountSwitch(
                   id: "cockpit-\(item.number)",
-                  displayName: prefix ?? "备用账号 \(item.number)",
+                  displayName: prefix ?? String(localized: "备用账号 \(item.number)"),
                   workspace: nil,
                   switchHandle: handle!,
                   isNativeSilent: entry.isNativeSilent
@@ -766,9 +767,11 @@ struct QuotaSheet: View {
     let earliest = live.earliestExpiringResetCredit
     let expiringSoon = earliest?.isExpiringSoon() == true
     let accentColor: Color = expiringSoon ? .orange : .teal
-    let expireClause = earliest?.formattedExpireLabel().map { "（最早 \($0)）" } ?? ""
+    let expireClause = earliest?.formattedExpireLabel().map { String(localized: "（最早 \($0)）") } ?? ""
     let remainingAfter = max(0, count - 1)
-    let remText = remainingAfter > 0 ? "核销后剩余 \(remainingAfter) 张。" : "核销后无剩余重置券。"
+    let remText =
+      remainingAfter > 0
+      ? String(localized: "核销后剩余 \(remainingAfter) 张。") : String(localized: "核销后无剩余重置券。")
 
     ZStack {
       Color.black.opacity(0.46)
@@ -895,7 +898,7 @@ struct QuotaSheet: View {
     .transition(.opacity)
   }
 
-  private func note(_ message: String) -> some View {
+  private func note(_ message: LocalizedStringKey) -> some View {
     Text(message).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4)
   }
 
@@ -921,7 +924,7 @@ struct QuotaSheet: View {
       if let wait = report.refreshAfter, wait > 0 {
         withAnimation(.easeOut(duration: 0.2)) {
           statusBanner = StatusBanner(
-            message: "实时刷新冷却中，请 \(wait) 秒后再试（已显示最近缓存）。",
+            message: String(localized: "实时刷新冷却中，请 \(wait) 秒后再试（已显示最近缓存）。"),
             isPositive: false
           )
         }
@@ -929,15 +932,15 @@ struct QuotaSheet: View {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         withAnimation(.easeOut(duration: 0.2)) {
           statusBanner = StatusBanner(
-            message: "已从 Cockpit Tools 实时刷新备用账号配额。",
+            message: String(localized: "已从 Cockpit Tools 实时刷新备用账号配额。"),
             isPositive: true
           )
         }
       }
     } else {
       UINotificationFeedbackGenerator().notificationOccurred(.error)
-      actionErrorTitle = "实时刷新失败"
-      actionErrorMessage = "无法实时刷新 Cockpit Tools 配额，请确认电脑端 Cockpit Tools 正在运行。"
+      actionErrorTitle = String(localized: "实时刷新失败")
+      actionErrorMessage = String(localized: "无法实时刷新 Cockpit Tools 配额，请确认电脑端 Cockpit Tools 正在运行。")
     }
   }
 
@@ -953,15 +956,18 @@ struct QuotaSheet: View {
         showResetConfirm = false
         switch outcome {
         case "reset":
-          statusBanner = StatusBanner(message: "已成功核销 1 张重置券，当前限额已刷新。", isPositive: true)
+          statusBanner = StatusBanner(
+            message: String(localized: "已成功核销 1 张重置券，当前限额已刷新。"), isPositive: true)
         case "nothingToReset":
-          statusBanner = StatusBanner(message: "当前额度已满，无需重置（未消耗重置券）。", isPositive: false)
+          statusBanner = StatusBanner(
+            message: String(localized: "当前额度已满，无需重置（未消耗重置券）。"), isPositive: false)
         case "alreadyRedeemed":
-          statusBanner = StatusBanner(message: "该重置请求已核销，配额已同步最新状态。", isPositive: false)
+          statusBanner = StatusBanner(
+            message: String(localized: "该重置请求已核销，配额已同步最新状态。"), isPositive: false)
         case "noCredit":
-          statusBanner = StatusBanner(message: "当前没有可用的额度重置券。", isPositive: false)
+          statusBanner = StatusBanner(message: String(localized: "当前没有可用的额度重置券。"), isPositive: false)
         default:
-          statusBanner = StatusBanner(message: "已提交重置券核销，当前配额已更新。", isPositive: true)
+          statusBanner = StatusBanner(message: String(localized: "已提交重置券核销，当前配额已更新。"), isPositive: true)
         }
       }
       if outcome == "reset" {
@@ -1005,8 +1011,8 @@ struct QuotaSheet: View {
       withAnimation(.easeOut(duration: 0.2)) {
         statusBanner = StatusBanner(
           message: target.isNativeSilent
-            ? "已静默切换至 \(target.displayName)，正在同步配额…"
-            : "已切换至 \(target.displayName)，正在同步配额…",
+            ? String(localized: "已静默切换至 \(target.displayName)，正在同步配额…")
+            : String(localized: "已切换至 \(target.displayName)，正在同步配额…"),
           isPositive: true
         )
       }
@@ -1019,22 +1025,22 @@ struct QuotaSheet: View {
       withAnimation(.easeOut(duration: 0.2)) {
         statusBanner = StatusBanner(
           message: target.isNativeSilent
-            ? "已静默切换至 \(target.displayName)，配额已同步。"
-            : "已切换至 \(target.displayName)，配额已同步。",
+            ? String(localized: "已静默切换至 \(target.displayName)，配额已同步。")
+            : String(localized: "已切换至 \(target.displayName)，配额已同步。"),
           isPositive: true
         )
       }
     } catch LinkFailure.changed {
       UINotificationFeedbackGenerator().notificationOccurred(.error)
-      actionErrorTitle = "无法切换账号"
+      actionErrorTitle = String(localized: "无法切换账号")
       actionErrorMessage =
         target.isNativeSilent
-        ? "电脑端当前有对话正在运行，或该工作区需要在电脑端重新验证登录，已取消切号。"
-        : "电脑端当前有对话正在运行，已取消切号以保护进行中的任务。"
+        ? String(localized: "电脑端当前有对话正在运行，或该工作区需要在电脑端重新验证登录，已取消切号。")
+        : String(localized: "电脑端当前有对话正在运行，已取消切号以保护进行中的任务。")
       await reconnect()
     } catch {
       UINotificationFeedbackGenerator().notificationOccurred(.error)
-      actionErrorTitle = "切换账号失败"
+      actionErrorTitle = String(localized: "切换账号失败")
       actionErrorMessage = error.localizedDescription
     }
   }
@@ -1069,10 +1075,10 @@ private struct QuotaAccountCard: View {
 
   private var statusText: String {
     switch status {
-    case "failed": return "读取失败"
-    case "stale": return "缓存已过期"
-    case "available": return "缓存"
-    default: return "暂无缓存"
+    case "failed": return String(localized: "读取失败")
+    case "stale": return String(localized: "缓存已过期")
+    case "available": return String(localized: "缓存")
+    default: return String(localized: "暂无缓存")
     }
   }
 
@@ -1210,7 +1216,7 @@ private struct QuotaAccountCard: View {
 
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 5) {
-            Text(earliest?.resolvedTitle ?? "额度重置券")
+            Text(earliest?.resolvedTitle ?? String(localized: "额度重置券"))
               .font(.system(size: 12.5, weight: .semibold))
               .foregroundStyle(.primary)
               .lineLimit(1)
@@ -1223,7 +1229,10 @@ private struct QuotaAccountCard: View {
               .background(accent.opacity(0.14), in: Capsule())
               .fixedSize()
           }
-          Text(expireText.map { "优先消耗最早过期 · \($0)" } ?? "静默核销，立即重置限额窗口")
+          Text(
+            expireText.map { String(localized: "优先消耗最早过期 · \($0)") }
+              ?? String(localized: "静默核销，立即重置限额窗口")
+          )
             .font(.system(size: 11))
             .foregroundStyle(expiringSoon ? accent : .secondary)
             .lineLimit(1)
@@ -1309,7 +1318,7 @@ private struct QuotaMetric: View {
         }
         QuotaProgressBar(remainingPercent: limit.remaining, tint: tint, pace: pace, height: 6)
         if let resetText = expired
-          ? "重置时间已过" : limit.compactResetText(at: context.date, includeClock: true)
+          ? String(localized: "重置时间已过") : limit.compactResetText(at: context.date, includeClock: true)
         {
           Text(resetText)
             .font(.system(size: 11))

@@ -307,6 +307,15 @@ enum ShareCardPreset: String, CaseIterable, Identifiable {
 
   var id: Self { self }
 
+  var displayName: String {
+    switch self {
+    case .light: return String(localized: "浅色")
+    case .dark: return String(localized: "深色")
+    case .warmPaper: return String(localized: "暖纸")
+    case .slate: return String(localized: "岩灰")
+    }
+  }
+
   var colorScheme: ColorScheme {
     switch self {
     case .light, .warmPaper: return .light
@@ -467,7 +476,7 @@ struct MessageShareCard: View {
             }
             Picker("卡片主题", selection: $preset) {
               ForEach(ShareCardPreset.allCases) { p in
-                Text(p.rawValue).tag(p)
+                Text(p.displayName).tag(p)
               }
             }
             .pickerStyle(.segmented)

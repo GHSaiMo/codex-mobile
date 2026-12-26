@@ -244,7 +244,9 @@ struct StepPlanCardView: View {
   var active: Bool { running && steps.contains { $0.status != "completed" } }
   var hasInProgressStep: Bool { steps.contains { $0.status == "inProgress" } }
   var isCardExpanded: Bool { override ?? active }
-  var chipLabel: String { "\(steps.filter{$0.status=="completed"}.count)/\(steps.count) 步" }
+  var chipLabel: String {
+    String(localized: "\(steps.filter { $0.status == "completed" }.count)/\(steps.count) 步")
+  }
   func togglePlanExpanded() {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     withAnimation(.spring(response: 0.28, dampingFraction: 1)) { override = !isCardExpanded }

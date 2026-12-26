@@ -9,17 +9,17 @@ enum QuotaWindowPreference: String, CaseIterable, Identifiable {
 
   var title: String {
     switch self {
-    case .auto: return "自动最紧"
-    case .fiveHour: return "5小时"
-    case .weekly: return "每周"
+    case .auto: return String(localized: "自动最紧")
+    case .fiveHour: return String(localized: "5小时")
+    case .weekly: return String(localized: "每周")
     }
   }
 
   var shortLabel: String {
     switch self {
-    case .auto: return "顶栏：自动最紧"
-    case .fiveHour: return "顶栏：5小时"
-    case .weekly: return "顶栏：每周"
+    case .auto: return String(localized: "顶栏：自动最紧")
+    case .fiveHour: return String(localized: "顶栏：5小时")
+    case .weekly: return String(localized: "顶栏：每周")
     }
   }
 
@@ -67,19 +67,19 @@ struct Quotas: Decodable {
     func formattedExpireLabel(at now: Date = Date()) -> String? {
       guard let expireDate else { return nil }
       let delta = expireDate.timeIntervalSince(now)
-      if delta <= 0 { return "即将过期" }
+      if delta <= 0 { return String(localized: "即将过期") }
       let days = Int(ceil(delta / 86400.0))
-      if days <= 1 { return "24小时内过期" }
-      if days <= 7 { return "\(days)天后过期" }
+      if days <= 1 { return String(localized: "24小时内过期") }
+      if days <= 7 { return String(localized: "\(days)天后过期") }
       let formatter = Self.expireDateFormatter
       formatter.timeZone = .current
-      return "\(formatter.string(from: expireDate)) 过期"
+      return String(localized: "\(formatter.string(from: expireDate)) 过期")
     }
 
     var resolvedTitle: String {
       switch resetType {
-      case "codexRateLimits": return "Codex 额度重置券"
-      default: return "额度重置券"
+      case "codexRateLimits": return String(localized: "Codex 额度重置券")
+      default: return String(localized: "额度重置券")
       }
     }
   }
@@ -93,10 +93,10 @@ struct Quotas: Decodable {
     var tint: Color { remaining < 20 ? .red : remaining < 50 ? .orange : .green }
     var interval: String {
       let minutes = windowDurationMins
-      if minutes <= 0 { return "当前周期" }
-      if minutes.isMultiple(of: 1440) { return "\(minutes / 1440)天" }
-      if minutes.isMultiple(of: 60) { return "\(minutes / 60)小时" }
-      return "\(minutes)分钟"
+      if minutes <= 0 { return String(localized: "当前周期") }
+      if minutes.isMultiple(of: 1440) { return String(localized: "\(minutes / 1440)天") }
+      if minutes.isMultiple(of: 60) { return String(localized: "\(minutes / 60)小时") }
+      return String(localized: "\(minutes)分钟")
     }
     var reset: Date? { resetsAt > 0 ? Date(timeIntervalSince1970: Double(resetsAt)) : nil }
     func pace(at now: Date) -> PaceInfo? {
@@ -119,17 +119,19 @@ struct Quotas: Decodable {
     func compactResetText(at now: Date, includeClock: Bool = true) -> String? {
       guard let reset else { return nil }
       let secs = Int(reset.timeIntervalSince(now))
-      if secs <= 0 { return "等待更新" }
+      if secs <= 0 { return String(localized: "等待更新") }
       let days = secs / 86400
       let hours = (secs % 86400) / 3600
       let mins = (secs % 3600) / 60
       let countdown: String
       if days > 0 {
-        countdown = hours > 0 ? "\(days)天\(hours)时" : "\(days)天"
+        countdown =
+          hours > 0 ? String(localized: "\(days)天\(hours)时") : String(localized: "\(days)天")
       } else if hours > 0 {
-        countdown = mins > 0 ? "\(hours)时\(mins)分" : "\(hours)小时"
+        countdown =
+          mins > 0 ? String(localized: "\(hours)时\(mins)分") : String(localized: "\(hours)小时")
       } else {
-        countdown = "\(max(1, mins))分钟"
+        countdown = String(localized: "\(max(1, mins))分钟")
       }
       if includeClock {
         let formatter = Self.clockFormatter
@@ -205,8 +207,8 @@ struct NativeSessionAccount: Decodable, Identifiable, Equatable {
 
   var displayKindLabel: String? {
     switch kind {
-    case "personal": return "个人"
-    case "workspace": return "工作区"
+    case "personal": return String(localized: "个人")
+    case "workspace": return String(localized: "工作区")
     default: return nil
     }
   }
@@ -307,7 +309,7 @@ final class QuotaStore: ObservableObject {
       guard version == ticket, !Task.isCancelled else { return }
       current = nil
       refreshed = nil
-      self.error = "暂时无法读取当前配额，请检查电脑上的 Codex 登录状态。"
+      self.error = String(localized: "暂时无法读取当前配额，请检查电脑上的 Codex 登录状态。")
     }
   }
 
@@ -444,10 +446,10 @@ enum CompactRelativeTime {
     guard timestamp > 0 else { return "" }
     let date = Date(timeIntervalSince1970: Double(timestamp))
     let delta = Int(now.timeIntervalSince(date))
-    if delta < 60 { return "刚刚" }
-    if delta < 3600 { return "\(delta / 60)分钟前" }
-    if delta < 86400 { return "\(delta / 3600)小时前" }
-    if delta < 86400 * 30 { return "\(delta / 86400)天前" }
+    if delta < 60 { return String(localized: "刚刚") }
+    if delta < 3600 { return String(localized: "\(delta / 60)分钟前") }
+    if delta < 86400 { return String(localized: "\(delta / 3600)小时前") }
+    if delta < 86400 * 30 { return String(localized: "\(delta / 86400)天前") }
     let formatter = shortDateFormatter
     formatter.timeZone = .current
     return formatter.string(from: date)

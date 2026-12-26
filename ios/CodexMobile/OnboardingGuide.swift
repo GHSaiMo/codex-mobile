@@ -6,7 +6,7 @@ private enum SetupPlatform: String, CaseIterable {
   case mac = "macOS"
   case windows = "Windows"
 
-  var terminal: String { self == .mac ? "终端" : "PowerShell" }
+  var terminal: String { self == .mac ? String(localized: "终端") : "PowerShell" }
   var launch: String {
     switch self {
     case .mac: return "~/.local/bin/modex"
@@ -45,8 +45,12 @@ struct OnboardingGuide: View {
   @State private var link = ""
   @State private var pasteFailed = false
   @State private var copied: String?
-  private let prompt =
-    "请阅读 https://modex.page/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。"
+  private var prompt: String {
+    String(
+      localized:
+        "请阅读 https://modex.page/install.md 并在这台电脑上安装 Modex 网关，设为登录后自动运行，验证已连接 Codex 共享桌面，然后在本机打开配对二维码。"
+    )
+  }
   private let guide = URL(
     string: "https://github.com/GHSaiMo/codex-mobile/blob/main/README_ZH.md#快速开始")!
   private var dark: Bool { scheme == .dark }
@@ -216,7 +220,7 @@ struct OnboardingGuide: View {
     }.padding(.bottom, 14)
   }
 
-  private func scanButton(_ title: String, action: @escaping () -> Void) -> some View {
+  private func scanButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       HStack(spacing: 8) {
         if pairing { ProgressView().tint(.white) } else { Image(systemName: "qrcode.viewfinder") }
@@ -406,8 +410,10 @@ struct OnboardingGuide: View {
           if let target {
             Label(
               target.addresses.isEmpty
-                ? "E2EE 中继 \(target.relayHost ?? "")"
-                : "电脑地址 \(target.addresses.joined(separator: "、")) · 端口 \(String(target.port))",
+                ? String(localized: "E2EE 中继 \(target.relayHost ?? "")")
+                : String(
+                  localized: "电脑地址 \(target.addresses.joined(separator: "、")) · 端口 \(String(target.port))"
+                ),
               systemImage: "desktopcomputer"
             )
             .font(.footnote).foregroundStyle(.secondary).privacySensitive()

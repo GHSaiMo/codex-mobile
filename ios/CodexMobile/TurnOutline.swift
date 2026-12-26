@@ -11,7 +11,8 @@ struct OutlineRow: Codable, Identifiable, Equatable {
     startedAt = turn.startedAt
     let user = turn.items.first { $0.role == "user" }
     prompt =
-      user?.text.isEmpty == false ? user!.text : (user?.images?.isEmpty == false ? "[图片]" : "")
+      user?.text.isEmpty == false
+      ? user!.text : (user?.images?.isEmpty == false ? String(localized: "[图片]") : "")
     reply =
       turn.items.last { $0.role == "assistant" || $0.role == "plan" }?.text ?? ""
   }
@@ -48,11 +49,11 @@ extension Conversation {
   var turnCount: Int { (earlier?.count ?? 0) + transcript.turnIDs.count }
   func turnLabel(at id: String?) -> String {
     let ids = transcript.turnIDs
-    guard knownTotal else { return "最近 \(ids.count) 轮" }
+    guard knownTotal else { return String(localized: "最近 \(ids.count) 轮") }
     let position = id.flatMap { key in ids.firstIndex(of: key) }.map {
       $0 + 1 + (earlier?.count ?? 0)
     }
-    return "第 \(position ?? turnCount)/\(turnCount) 轮"
+    return String(localized: "第 \(position ?? turnCount)/\(turnCount) 轮")
   }
 }
 
@@ -223,7 +224,7 @@ struct TurnNavigator: View {
     }.modexPage()
   }
 
-  private func roleBadge(_ label: String, color: Color) -> some View {
+  private func roleBadge(_ label: LocalizedStringKey, color: Color) -> some View {
     Text(label)
       .font(.system(size: 9.5, weight: .bold))
       .foregroundStyle(color)
@@ -237,7 +238,7 @@ struct TurnNavigator: View {
     let selected = turn.id == current
     let promptText = cleanPreview(turn.prompt)
     let replyText = cleanPreview(turn.reply)
-    let promptDisplay = promptText.isEmpty ? "任务" : promptText
+    let promptDisplay = promptText.isEmpty ? String(localized: "任务") : promptText
     return HStack(alignment: .top, spacing: 12) {
       VStack(spacing: 0) {
         Rectangle().fill(first ? Color.clear : Color.indigo.opacity(0.22)).frame(

@@ -450,11 +450,11 @@ struct MainView: View {
     if notify {
       Task {
         do { try await API.remove(device) } catch LinkFailure.revoked {} catch {
-          hostError = "已从本机移除，请在「\(device.displayName)」的网关核对撤销结果。"
+          hostError = String(localized: "已从本机移除，请在「\(device.displayName)」的网关核对撤销结果。")
         }
       }
     } else {
-      hostError = "「\(device.displayName)」已撤销此设备的配对。"
+      hostError = String(localized: "「\(device.displayName)」已撤销此设备的配对。")
     }
   }
   private var welcome: some View {
@@ -470,7 +470,7 @@ struct MainView: View {
     defer { pairing = false }
     do {
       #if targetEnvironment(simulator)
-        let deviceName = "iPhone 模拟器"
+        let deviceName = String(localized: "iPhone 模拟器")
       #else
         let deviceName = UIDevice.current.model
       #endif

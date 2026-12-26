@@ -17,9 +17,9 @@ enum SpeedTier: String, Codable, CaseIterable, Identifiable {
   var id: String { rawValue }
   var title: String {
     switch self {
-    case .standard: "标准"
-    case .fast: "快速"
-    case .ultrafast: "超快速"
+    case .standard: String(localized: "标准")
+    case .fast: String(localized: "快速")
+    case .ultrafast: String(localized: "超快速")
     }
   }
   var icon: String {
@@ -44,7 +44,7 @@ struct TurnSpeedMenu: View {
   @State private var pending: TurnSpeed?
   private var inherited: SpeedTier? { chat.settings?.speed.flatMap(SpeedTier.init) }
   private var inheritLabel: String {
-    inherited.map { "沿用会话 · \($0.title)" } ?? "沿用桌面设置"
+    inherited.map { String(localized: "沿用会话 · \($0.title)") } ?? String(localized: "沿用桌面设置")
   }
   private var active: Bool {
     !chat.denied && !chat.busy && chat.streaming && !chat.live
@@ -69,7 +69,8 @@ struct TurnSpeedMenu: View {
       }
     } label: {
       Label(
-        selected?.title ?? inherited?.title ?? "速度", systemImage: selected?.icon ?? "speedometer"
+        selected?.title ?? inherited?.title ?? String(localized: "速度"),
+        systemImage: selected?.icon ?? "speedometer"
       )
       .font(.system(size: 13, weight: .medium))
       .foregroundStyle(selected == nil ? Color.primary : .indigo)
@@ -84,7 +85,9 @@ struct TurnSpeedMenu: View {
     }
     .disabled(!active)
     .accessibilityIdentifier("chat.speed")
-    .accessibilityLabel(selected.map { "下一轮速度，\($0.title)" } ?? inheritLabel)
+    .accessibilityLabel(
+      selected.map { String(localized: "下一轮速度，\($0.title)") } ?? inheritLabel
+    )
     .confirmationDialog(
       "下一轮使用\(pending?.tier.title ?? "")模式？",
       isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),

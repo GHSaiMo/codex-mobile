@@ -463,7 +463,7 @@ final class Conversation: ObservableObject {
   var modelLabel: String {
     if !model.isEmpty { return effort.isEmpty ? model : model + " · " + effort }
     if let s = settings, !s.model.isEmpty { return s.model }
-    return chat.model.flatMap { $0.isEmpty ? nil : $0 } ?? "默认模型"
+    return chat.model.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "默认模型")
   }
   func changeMode() {
     guard canSwitchMode, streaming, !live, !busy, let current = settings?.mode,
@@ -1052,7 +1052,7 @@ final class Conversation: ObservableObject {
         return
       } catch {
         if Task.isCancelled || serial != subscriptionID { return }
-        self.error = "连接中断，正在恢复…"
+        self.error = String(localized: "连接中断，正在恢复…")
       }
       guard serial == subscriptionID else { return }
       disconnected()
@@ -1085,7 +1085,8 @@ final class Conversation: ObservableObject {
         guard !receipt.thread.isEmpty, !receipt.turn.isEmpty else { throw LinkFailure.unknown }
         onCreated(
           .init(
-            id: receipt.thread, title: text.isEmpty ? "图片" : String(text.prefix(48)),
+            id: receipt.thread,
+            title: text.isEmpty ? String(localized: "图片") : String(text.prefix(48)),
             project: chat.project, active: true, updated: Int(Date().timeIntervalSince1970),
             model: choice?.model))
       } catch { self.error = error.localizedDescription }
@@ -1096,7 +1097,7 @@ final class Conversation: ObservableObject {
     let sentQuotes = quotes
     let composed = kind == "interrupt" ? "" : composing(text)
     guard composed.utf8.count <= 64000 else {
-      error = "内容过长，请缩短消息或移除部分引用。"
+      error = String(localized: "内容过长，请缩短消息或移除部分引用。")
       return
     }
     let sentPhotoIDs = Set(photos.map(\.id))

@@ -8,6 +8,13 @@ enum MobileTheme: String, CaseIterable, Identifiable {
   case light = "浅色"
   case dark = "深色"
   var id: Self { self }
+  var displayName: String {
+    switch self {
+    case .system: return String(localized: "跟随系统")
+    case .light: return String(localized: "浅色")
+    case .dark: return String(localized: "深色")
+    }
+  }
   var scheme: ColorScheme? {
     switch self {
     case .system: return nil
@@ -21,6 +28,12 @@ enum MessageDelivery: String, CaseIterable, Identifiable {
   case immediate = "追加到本轮"
   case queue = "排队等待"
   var id: Self { self }
+  var displayName: String {
+    switch self {
+    case .immediate: return String(localized: "追加到本轮")
+    case .queue: return String(localized: "排队等待")
+    }
+  }
 }
 
 enum SettingsFontSizeScale: String, CaseIterable, Identifiable {
@@ -33,10 +46,10 @@ enum SettingsFontSizeScale: String, CaseIterable, Identifiable {
 
   var displayName: String {
     switch self {
-    case .compact: return "紧凑 (90%)"
-    case .standard: return "标准 (100%)"
-    case .comfortable: return "舒适 (115%)"
-    case .large: return "大号 (130%)"
+    case .compact: return String(localized: "紧凑 (90%)")
+    case .standard: return String(localized: "标准 (100%)")
+    case .comfortable: return String(localized: "舒适 (115%)")
+    case .large: return String(localized: "大号 (130%)")
     }
   }
 
@@ -58,8 +71,8 @@ enum SettingsHomeSortOrder: String, CaseIterable, Identifiable {
 
   var displayName: String {
     switch self {
-    case .updated: return "最近活跃"
-    case .created: return "创建时间"
+    case .updated: return String(localized: "最近活跃")
+    case .created: return String(localized: "创建时间")
     }
   }
 
@@ -80,17 +93,17 @@ enum SettingsDefaultNewTarget: String, CaseIterable, Identifiable {
 
   var displayName: String {
     switch self {
-    case .ask: return "每次选择工作区"
-    case .lastProject: return "记住上次工作区"
-    case .independent: return "直接开始独立会话"
+    case .ask: return String(localized: "每次选择工作区")
+    case .lastProject: return String(localized: "记住上次工作区")
+    case .independent: return String(localized: "直接开始独立会话")
     }
   }
 
   var subtitle: String {
     switch self {
-    case .ask: return "轻点「+」时打开工作区列表选择项目。"
-    case .lastProject: return "自动沿用最近一次新建会话所使用的工作区。"
-    case .independent: return "跳过项目选择，直接发起独立对话。"
+    case .ask: return String(localized: "轻点「+」时打开工作区列表选择项目。")
+    case .lastProject: return String(localized: "自动沿用最近一次新建会话所使用的工作区。")
+    case .independent: return String(localized: "跳过项目选择，直接发起独立对话。")
     }
   }
 
@@ -104,8 +117,8 @@ enum SettingsDefaultNewTarget: String, CaseIterable, Identifiable {
 }
 
 private struct PreferenceToggle: View {
-  let title: String
-  let subtitle: String
+  let title: LocalizedStringKey
+  let subtitle: LocalizedStringKey
   @Binding var value: Bool
   var body: some View {
     Toggle(
@@ -169,7 +182,7 @@ struct HomeListSettings: View {
         VStack(alignment: .leading, spacing: 4) {
           Picker("列表分组", selection: $grouping) {
             ForEach(ConversationGrouping.allCases) { mode in
-              Label(mode.rawValue, systemImage: groupingIcon(mode)).tag(mode)
+              Label(mode.displayName, systemImage: groupingIcon(mode)).tag(mode)
             }
           }
           .accessibilityIdentifier("settings.grouping")
@@ -312,7 +325,7 @@ struct ChatInterfaceSettings: View {
       Section {
         Picker("工具执行详情", selection: $tools) {
           ForEach(ToolDisplay.allCases, id: \.self) { choice in
-            Text(choice.rawValue).tag(choice)
+            Text(choice.displayName).tag(choice)
           }
         }
         .accessibilityIdentifier("settings.tools")
@@ -411,7 +424,7 @@ struct InputInteractionSettings: View {
     Form {
       Section {
         Picker("运行中发送消息", selection: $delivery) {
-          ForEach(MessageDelivery.allCases) { Text($0.rawValue).tag($0) }
+          ForEach(MessageDelivery.allCases) { Text($0.displayName).tag($0) }
         }
         .pickerStyle(.segmented)
         .onChange(of: delivery) { _, _ in
@@ -696,7 +709,7 @@ struct GesturesGuide: View {
       }
     }.navigationTitle("手势与使用技巧").navigationBarTitleDisplayMode(.inline)
   }
-  private func tip(_ title: String, _ detail: String) -> some View {
+  private func tip(_ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(title).font(.subheadline.weight(.semibold))
       Text(detail).font(.subheadline).foregroundStyle(.secondary)

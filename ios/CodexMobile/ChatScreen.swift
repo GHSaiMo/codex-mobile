@@ -406,7 +406,8 @@ struct ChatScreen: View {
 
   private func openNewWorkspaceChat() {
     guard full, !isArchived else { return }
-    let draftTitle = chat.chat.project.isEmpty ? "独立会话" : "新建会话"
+    let draftTitle =
+      chat.chat.project.isEmpty ? String(localized: "独立会话") : String(localized: "新建会话")
     openTask(
       Snapshot.Chat(
         id: UUID().uuidString,
@@ -524,7 +525,7 @@ struct ChatScreen: View {
           }.accessibilityIdentifier("chat.settings")
           Button("复制会话 ID", systemImage: "doc.on.doc") {
             UIPasteboard.general.string = chat.chat.id
-            CopiedHUD.show("已复制会话 ID")
+            CopiedHUD.show(String(localized: "已复制会话 ID"))
           }
           if full && !isArchived {
             Button("打开插件与任务中心", systemImage: "puzzlepiece.extension") {
@@ -839,7 +840,7 @@ struct ChatScreen: View {
             openTask(item)
           },
           prepareSchedule: {
-            let prefix = "请先拟定本对话的定时任务，等我确认后再创建或启用。"
+            let prefix = String(localized: "请先拟定本对话的定时任务，等我确认后再创建或启用。")
             if !chat.draft.hasPrefix(prefix) { chat.draft = prefix + "\n" + chat.draft }
             showSkills = false
           },
@@ -872,7 +873,8 @@ struct ChatScreen: View {
       else { throw LinkFailure.unknown }
       openBranch(
         .init(
-          id: receipt.thread, title: "分叉自「" + chat.liveTitle + "」", project: chat.chat.project,
+          id: receipt.thread, title: String(localized: "分叉自「\(chat.liveTitle)」"),
+          project: chat.chat.project,
           active: false, updated: nil, model: nil))
     } catch { chat.error = error.localizedDescription }
   }
@@ -1031,7 +1033,7 @@ private struct ChatJumpStepperOverlay: View {
             icon: "chevron.up.2", size: buttonSize, tint: .indigo,
             borderColor: Color.indigo.opacity(0.36), label: "回到顶部"
           ) {
-            onJumpToTurn(firstID, "第 1 轮")
+            onJumpToTurn(firstID, String(localized: "第 1 轮"))
           }
         }
 
@@ -1042,7 +1044,7 @@ private struct ChatJumpStepperOverlay: View {
             borderColor: Color.primary.opacity(0.15), label: "上一轮"
           ) {
             let prevIdx = max(0, currentIdx - 1)
-            onJumpToTurn(orderedTurnIDs[prevIdx], "第 \(prevIdx + 1) 轮")
+            onJumpToTurn(orderedTurnIDs[prevIdx], String(localized: "第 \(prevIdx + 1) 轮"))
           }
           .disabled(isAtTop)
 
@@ -1053,7 +1055,7 @@ private struct ChatJumpStepperOverlay: View {
               borderColor: Color.primary.opacity(0.15), label: "下一轮"
             ) {
               let nextIdx = min(orderedTurnIDs.count - 1, currentIdx + 1)
-              onJumpToTurn(orderedTurnIDs[nextIdx], "第 \(nextIdx + 1) 轮")
+              onJumpToTurn(orderedTurnIDs[nextIdx], String(localized: "第 \(nextIdx + 1) 轮"))
             }
           }
         }
@@ -1075,7 +1077,7 @@ private struct ChatJumpStepperOverlay: View {
     size: CGFloat,
     tint: Color,
     borderColor: Color,
-    label: String,
+    label: LocalizedStringKey,
     action: @escaping () -> Void
   ) -> some View {
     Button {
@@ -1388,7 +1390,7 @@ private struct ChatTranscriptScrollView: View, Equatable {
           scrollHUD.visibleTurnId = id
           if let turnIdx = transcript.turns.firstIndex(where: { $0.id == id }) {
             let offset = chat.earlier?.count ?? 0
-            flashJumpHUD("第 \(turnIdx + 1 + offset) 轮")
+            flashJumpHUD(String(localized: "第 \(turnIdx + 1 + offset) 轮"))
           }
           await Task.yield()
           guard !Task.isCancelled else { return }
@@ -1782,11 +1784,20 @@ private struct TurnErrorRescueCard: View {
       let info: (icon: String, title: String, detail: String, color: Color) = {
         switch errorKind {
         case "rate_limit":
-          return ("speedometer", "已触发请求速率限制", "请稍候片刻再重试，或切换其他可用模型。", .orange)
+          return (
+            "speedometer", String(localized: "已触发请求速率限制"),
+            String(localized: "请稍候片刻再重试，或切换其他可用模型。"), .orange
+          )
         case "auth_required":
-          return ("person.crop.circle.badge.exclamationmark", "电脑端需要重新登录", "请在电脑端 Codex 客户端完成账号授权后再继续。", .red)
+          return (
+            "person.crop.circle.badge.exclamationmark", String(localized: "电脑端需要重新登录"),
+            String(localized: "请在电脑端 Codex 客户端完成账号授权后再继续。"), .red
+          )
         default:
-          return ("wifi.exclamationmark", "网络请求中断", "请检查电脑端网络连接与代理状态后重试。", .orange)
+          return (
+            "wifi.exclamationmark", String(localized: "网络请求中断"),
+            String(localized: "请检查电脑端网络连接与代理状态后重试。"), .orange
+          )
         }
       }()
       HStack(alignment: .top, spacing: 9) {
@@ -2124,7 +2135,7 @@ struct MessageBubble: View, Equatable {
         if !isUser {
           Button("复制 Markdown", systemImage: "text.badge.checkmark") {
             UIPasteboard.general.string = item.text
-            CopiedHUD.show("已复制 Markdown")
+            CopiedHUD.show(String(localized: "已复制 Markdown"))
           }
         }
         if isUser {
@@ -2271,29 +2282,29 @@ private struct ActiveTurnStatusPill: View {
     let h = secs / 3600
     let m = (secs % 3600) / 60
     let s = secs % 60
-    if h > 0 { return "\(h)时\(m)分" }
-    if m > 0 { return "\(m)分\(s)秒" }
-    return "\(s)秒"
+    if h > 0 { return String(localized: "\(h)时\(m)分") }
+    if m > 0 { return String(localized: "\(m)分\(s)秒") }
+    return String(localized: "\(s)秒")
   }
 
   private var phaseLabel: String {
-    guard let last = turn.items.last else { return "处理中" }
-    if last.role == "compaction" { return "正在压缩上下文" }
-    if last.role == "reasoning" { return "正在深度思考" }
+    guard let last = turn.items.last else { return String(localized: "处理中") }
+    if last.role == "compaction" { return String(localized: "正在压缩上下文") }
+    if last.role == "reasoning" { return String(localized: "正在深度思考") }
     if last.role == "activity" && last.status == "inProgress" {
       switch last.text {
-      case "运行命令": return "正在运行命令"
-      case "读取文件": return "正在读取文件"
-      case "浏览目录": return "正在浏览目录"
-      case "搜索代码": return "正在搜索代码"
-      case "查看图像": return "正在查看图像"
-      case "生成图像": return "正在生成图像"
-      case "搜索网页": return "正在搜索网页"
-      case "子代理任务": return "子代理运行中"
-      default: return "运行中"
+      case "运行命令": return String(localized: "正在运行命令")
+      case "读取文件": return String(localized: "正在读取文件")
+      case "浏览目录": return String(localized: "正在浏览目录")
+      case "搜索代码": return String(localized: "正在搜索代码")
+      case "查看图像": return String(localized: "正在查看图像")
+      case "生成图像": return String(localized: "正在生成图像")
+      case "搜索网页": return String(localized: "正在搜索网页")
+      case "子代理任务": return String(localized: "子代理运行中")
+      default: return String(localized: "运行中")
       }
     }
-    return "处理中"
+    return String(localized: "处理中")
   }
 
   var body: some View {
@@ -2352,6 +2363,20 @@ extension ChatItem {
     default: return "puzzlepiece.extension"
     }
   }
+  fileprivate var localizedActivityTitle: String {
+    switch text {
+    case "运行命令": return String(localized: "运行命令")
+    case "读取文件": return String(localized: "读取文件")
+    case "浏览目录": return String(localized: "浏览目录")
+    case "搜索代码": return String(localized: "搜索代码")
+    case "查看图像": return String(localized: "查看图像")
+    case "生成图像": return String(localized: "生成图像")
+    case "搜索网页": return String(localized: "搜索网页")
+    case "等待": return String(localized: "等待")
+    case "子代理任务": return String(localized: "子代理任务")
+    default: return text
+    }
+  }
 }
 
 private struct ActivityRow: View, Equatable {
@@ -2396,7 +2421,7 @@ private struct ActivityRow: View, Equatable {
 
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 6) {
-            Text(verbatim: item.text)
+            Text(verbatim: item.localizedActivityTitle)
               .font(.system(size: 12.5, weight: subtitleText != nil ? .medium : .regular))
               .foregroundStyle(item.activityFailed ? Color.primary : Color.secondary)
               .lineLimit(1)
@@ -2485,7 +2510,7 @@ private struct ActivityRow: View, Equatable {
             Button {
               UIPasteboard.general.string = trimmedOutput
               UIImpactFeedbackGenerator(style: .light).impactOccurred()
-              CopiedHUD.show("已复制输出")
+              CopiedHUD.show(String(localized: "已复制输出"))
             } label: {
               Label("复制", systemImage: "doc.on.doc")
                 .font(.system(size: 10.5, weight: .medium))
@@ -2548,16 +2573,16 @@ private struct ToolSummary: View, Equatable {
       }
     }
     var parts: [String] = []
-    if cmd > 0 { parts.append("运行 \(cmd) 条命令") }
-    if read > 0 { parts.append("探索 \(read) 处文件") }
-    if search > 0 { parts.append("检索 \(search) 次") }
-    if image > 0 { parts.append("查看 \(image) 张图像") }
-    if web > 0 { parts.append("搜索网页 \(web) 次") }
-    if subagent > 0 { parts.append("子代理 \(subagent) 次") }
-    if other > 0 { parts.append("\(other) 项工具") }
+    if cmd > 0 { parts.append(String(localized: "运行 \(cmd) 条命令")) }
+    if read > 0 { parts.append(String(localized: "探索 \(read) 处文件")) }
+    if search > 0 { parts.append(String(localized: "检索 \(search) 次")) }
+    if image > 0 { parts.append(String(localized: "查看 \(image) 张图像")) }
+    if web > 0 { parts.append(String(localized: "搜索网页 \(web) 次")) }
+    if subagent > 0 { parts.append(String(localized: "子代理 \(subagent) 次")) }
+    if other > 0 { parts.append(String(localized: "\(other) 项工具")) }
     let joined = parts.joined(separator: " · ")
     let active = items.contains(where: { $0.status == "inProgress" })
-    return active ? "正在\(joined)…" : "已\(joined)"
+    return active ? String(localized: "正在\(joined)…") : String(localized: "已\(joined)")
   }
 
   private var leadIcon: String {

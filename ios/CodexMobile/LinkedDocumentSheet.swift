@@ -197,7 +197,7 @@ struct LinkedDocumentSheet: View {
     } catch LinkFailure.offline {
       self.error = LinkFailure.offline.localizedDescription
     } catch {
-      self.error = "请核对原始回复和文件位置。仅支持不超过 10 MiB 的 PDF、Office 文档和常见图片。"
+      self.error = String(localized: "请核对原始回复和文件位置。仅支持不超过 10 MiB 的 PDF、Office 文档和常见图片。")
     }
   }
 }

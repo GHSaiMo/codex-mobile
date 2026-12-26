@@ -706,7 +706,7 @@ private final class ModexDictationAudioRuntime: @unchecked Sendable {
         commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)
     else {
       deactivateSessionIfOwnedOnQueue()
-      if isIntended(generation) { onFailure("不支持 16kHz PCM 音频格式") }
+      if isIntended(generation) { onFailure(String(localized: "不支持 16kHz PCM 音频格式")) }
       return
     }
 
@@ -823,11 +823,11 @@ private final class ModexDictationAudioRuntime: @unchecked Sendable {
     if isIntended(generation) {
       let granted = AVAudioApplication.shared.recordPermission == .granted
       if !granted {
-        onFailure("麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。")
+        onFailure(String(localized: "麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。"))
       } else if let lastError {
-        onFailure("启动麦克风失败：\(lastError.localizedDescription)")
+        onFailure(String(localized: "启动麦克风失败：\(lastError.localizedDescription)"))
       } else {
-        onFailure("当前麦克风不可用，请检查蓝牙或系统音频设备后重试。")
+        onFailure(String(localized: "当前麦克风不可用，请检查蓝牙或系统音频设备后重试。"))
       }
     }
   }
@@ -998,7 +998,7 @@ final class ModexAudioDictationManager {
       isDictating = false
       self.triggerSource = .none
       self.isHoldToTalkActive = false
-      onError("麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。")
+      onError(String(localized: "麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。"))
       finishSession(expectedGeneration: activeGen, failed: true, completedCleanly: false)
 
     case .undetermined:
@@ -1012,7 +1012,7 @@ final class ModexAudioDictationManager {
             self.launchCapture(generation: activeGen)
           }
         } else {
-          self.onError?("麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。")
+          self.onError?(String(localized: "麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。"))
           self.finishSession(expectedGeneration: activeGen, failed: true, completedCleanly: false)
         }
       }
@@ -1126,7 +1126,7 @@ final class ModexAudioDictationManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
           guard let self, self.sessionGeneration == gen, self.isFinalizing else { return }
           self.uploadTask?.cancel()
-          self.onError?("语音识别超时，请重试。")
+          self.onError?(String(localized: "语音识别超时，请重试。"))
           self.finishSession(expectedGeneration: gen, failed: true, completedCleanly: false)
         }
       }
@@ -1190,17 +1190,17 @@ final class ModexAudioDictationManager {
         let msg: String
         switch linkErr {
         case .rejected:
-          msg = "尚未配置语音识别引擎或网关不支持语音转文字，请先在「设置 → 输入与交互 → 语音识别引擎」完成配置。"
+          msg = String(localized: "尚未配置语音识别引擎或网关不支持语音转文字，请先在「设置 → 输入与交互 → 语音识别引擎」完成配置。")
         case .offline:
-          msg = "无法连接电脑网关，请检查网络后重试。"
+          msg = String(localized: "无法连接电脑网关，请检查网络后重试。")
         default:
-          msg = "语音识别失败：\(linkErr.localizedDescription)"
+          msg = String(localized: "语音识别失败：\(linkErr.localizedDescription)")
         }
         self.onError?(msg)
         self.finishSession(expectedGeneration: generation, failed: true, completedCleanly: false)
       } catch {
         guard self.sessionGeneration == generation else { return }
-        self.onError?("语音识别失败：\(error.localizedDescription)")
+        self.onError?(String(localized: "语音识别失败：\(error.localizedDescription)"))
         self.finishSession(expectedGeneration: generation, failed: true, completedCleanly: false)
       }
     }

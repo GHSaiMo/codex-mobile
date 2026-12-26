@@ -4,7 +4,7 @@ import PhotosUI
 import SwiftUI
 
 extension Snapshot.Project {
-  static var independent: Self { .init(id: "", name: "独立会话") }
+  static var independent: Self { .init(id: "", name: String(localized: "独立会话")) }
 }
 
 /// Local-only workspace remark aliases stored in UserDefaults (zero host path exposure).
@@ -150,10 +150,10 @@ struct NewConversationSheet: View {
     let count = independent && snapshot.projectsPartial == true ? 0 : counts[project.id, default: 0]
     let remark = independent ? nil : aliases.alias(for: project.id)
     let subtitle: String = {
-      if independent { return "不关联任何工作区" }
-      if project.unavailable == true { return "暂时无法在此项目新建会话" }
+      if independent { return String(localized: "不关联任何工作区") }
+      if project.unavailable == true { return String(localized: "暂时无法在此项目新建会话") }
       if let remark { return remark }
-      return "本机工作区"
+      return String(localized: "本机工作区")
     }()
 
     return Button {
@@ -251,40 +251,42 @@ private struct LaunchpadPromptTile: Identifiable {
   let tint: Color
   let starter: String
 
-  static let items: [Self] = [
-    Self(
-      id: "review",
-      title: "代码审查",
-      subtitle: "检查改动与潜在缺陷",
-      icon: "checklist.checked",
-      tint: .indigo,
-      starter: "请帮我审查当前改动，重点关注边界条件、并发安全与潜在回归风险：\n"
-    ),
-    Self(
-      id: "debug",
-      title: "定位修复",
-      subtitle: "排查报错并给最小修复",
-      icon: "wrench.and.screwdriver.fill",
-      tint: .orange,
-      starter: "请帮我排查以下问题，定位根因并给出最小可验证的修复方案：\n"
-    ),
-    Self(
-      id: "architecture",
-      title: "架构拆解",
-      subtitle: "梳理模块边界与调用链",
-      icon: "square.3.layers.3d",
-      tint: .blue,
-      starter: "请帮我梳理这部分代码的模块边界、核心数据流与关键调用链：\n"
-    ),
-    Self(
-      id: "qa",
-      title: "快速问答",
-      subtitle: "方案对比与底层权衡",
-      icon: "sparkles",
-      tint: .teal,
-      starter: "请对比以下方案的底层权衡、适用前提与主要风险：\n"
-    ),
-  ]
+  static var items: [Self] {
+    [
+      Self(
+        id: "review",
+        title: String(localized: "代码审查"),
+        subtitle: String(localized: "检查改动与潜在缺陷"),
+        icon: "checklist.checked",
+        tint: .indigo,
+        starter: String(localized: "请帮我审查当前改动，重点关注边界条件、并发安全与潜在回归风险：\n")
+      ),
+      Self(
+        id: "debug",
+        title: String(localized: "定位修复"),
+        subtitle: String(localized: "排查报错并给最小修复"),
+        icon: "wrench.and.screwdriver.fill",
+        tint: .orange,
+        starter: String(localized: "请帮我排查以下问题，定位根因并给出最小可验证的修复方案：\n")
+      ),
+      Self(
+        id: "architecture",
+        title: String(localized: "架构拆解"),
+        subtitle: String(localized: "梳理模块边界与调用链"),
+        icon: "square.3.layers.3d",
+        tint: .blue,
+        starter: String(localized: "请帮我梳理这部分代码的模块边界、核心数据流与关键调用链：\n")
+      ),
+      Self(
+        id: "qa",
+        title: String(localized: "快速问答"),
+        subtitle: String(localized: "方案对比与底层权衡"),
+        icon: "sparkles",
+        tint: .teal,
+        starter: String(localized: "请对比以下方案的底层权衡、适用前提与主要风险：\n")
+      ),
+    ]
+  }
 }
 
 @MainActor
@@ -376,7 +378,7 @@ private struct DraftConversationContent: View {
   }
 
   private var resolvedWorkspaceTitle: String {
-    guard !chat.chat.project.isEmpty else { return "独立会话" }
+    guard !chat.chat.project.isEmpty else { return String(localized: "独立会话") }
     if let matched = workspaceCache.projects(for: chat.device.id).first(where: {
       $0.id == chat.chat.project
     }) {
@@ -409,8 +411,8 @@ private struct DraftConversationContent: View {
                   .lineLimit(2)
                 Text(
                   chat.chat.project.isEmpty
-                    ? "不关联任何工作区"
-                    : (currentProjectRemark ?? "在此工作区开始新会话")
+                    ? String(localized: "不关联任何工作区")
+                    : (currentProjectRemark ?? String(localized: "在此工作区开始新会话"))
                 )
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

@@ -23,9 +23,9 @@ struct PatchApprovalSheet: View {
   private var busy: Bool { chat.busy || chat.awaiting.contains(prompt.id) }
   private var title: String {
     switch choice {
-    case "accept": return "允许在电脑上应用全部改动？"
-    case "decline": return "拒绝改动并让任务继续？"
-    default: return "拒绝改动并取消本轮？"
+    case "accept": return String(localized: "允许在电脑上应用全部改动？")
+    case "decline": return String(localized: "拒绝改动并让任务继续？")
+    default: return String(localized: "拒绝改动并取消本轮？")
     }
   }
   var body: some View {
@@ -117,7 +117,7 @@ struct PatchApprovalSheet: View {
           else { throw LinkFailure.changed }
           patch = data
         } catch {
-          if !Task.isCancelled { self.error = "无法核对完整补丁，或审批请求已更新。请在电脑上查看。" }
+          if !Task.isCancelled { self.error = String(localized: "无法核对完整补丁，或审批请求已更新。请在电脑上查看。") }
         }
       }
     }
@@ -135,11 +135,11 @@ private struct PatchPreviewCard: View {
     _expanded = State(initialValue: initiallyOpen)
   }
   private var operation: String {
-    if file.moveTo != nil { return "移动并修改" }
+    if file.moveTo != nil { return String(localized: "移动并修改") }
     switch file.kind {
-    case "add": return "新增"
-    case "delete": return "删除"
-    default: return "修改"
+    case "add": return String(localized: "新增")
+    case "delete": return String(localized: "删除")
+    default: return String(localized: "修改")
     }
   }
   var body: some View {

@@ -20,6 +20,13 @@ struct WorkspaceSheet: View {
     case changes = "本会话改动"
     case code = "搜索代码"
     case files = "搜索文件"
+    var displayName: String {
+      switch self {
+      case .changes: return String(localized: "本会话改动")
+      case .code: return String(localized: "搜索代码")
+      case .files: return String(localized: "搜索文件")
+      }
+    }
   }
   @ObservedObject var chat: Conversation
   @Environment(\.dismiss) private var dismiss
@@ -52,7 +59,7 @@ struct WorkspaceSheet: View {
     NavigationStack {
       VStack(spacing: 0) {
         Picker("视图", selection: $selection) {
-          ForEach(tabs, id: \.self) { tab in Text(tab.rawValue).tag(tab) }
+          ForEach(tabs, id: \.self) { tab in Text(tab.displayName).tag(tab) }
         }
         .pickerStyle(.segmented)
         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)

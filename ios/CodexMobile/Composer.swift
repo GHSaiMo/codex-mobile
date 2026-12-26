@@ -13,28 +13,30 @@ struct LocalPromptTemplate: Codable, Identifiable, Equatable {
   var prompt: String
   var icon: String = "text.badge.star"
 
-  static let defaults: [LocalPromptTemplate] = [
-    LocalPromptTemplate(
-      title: "代码审查",
-      prompt: "请审查本次改动，重点检查边界条件、并发安全、性能隐患与潜在回归，按严重程度列出。",
-      icon: "checkmark.shield"
-    ),
-    LocalPromptTemplate(
-      title: "解释原理",
-      prompt: "请从第一性原理拆解这段实现的核心逻辑、数据流与关键取舍，并举例说明。",
-      icon: "lightbulb"
-    ),
-    LocalPromptTemplate(
-      title: "编写单测",
-      prompt: "请为相关逻辑补充高覆盖率单元测试，覆盖正常路径、边界输入与异常分支。",
-      icon: "testtube.2"
-    ),
-    LocalPromptTemplate(
-      title: "总结改动",
-      prompt: "请用简洁条目总结目前为止的关键改动、验证结果与遗留风险。",
-      icon: "list.bullet.clipboard"
-    ),
-  ]
+  static var defaults: [LocalPromptTemplate] {
+    [
+      LocalPromptTemplate(
+        title: String(localized: "代码审查"),
+        prompt: String(localized: "请审查本次改动，重点检查边界条件、并发安全、性能隐患与潜在回归，按严重程度列出。"),
+        icon: "checkmark.shield"
+      ),
+      LocalPromptTemplate(
+        title: String(localized: "解释原理"),
+        prompt: String(localized: "请从第一性原理拆解这段实现的核心逻辑、数据流与关键取舍，并举例说明。"),
+        icon: "lightbulb"
+      ),
+      LocalPromptTemplate(
+        title: String(localized: "编写单测"),
+        prompt: String(localized: "请为相关逻辑补充高覆盖率单元测试，覆盖正常路径、边界输入与异常分支。"),
+        icon: "testtube.2"
+      ),
+      LocalPromptTemplate(
+        title: String(localized: "总结改动"),
+        prompt: String(localized: "请用简洁条目总结目前为止的关键改动、验证结果与遗留风险。"),
+        icon: "list.bullet.clipboard"
+      ),
+    ]
+  }
 }
 
 @MainActor
@@ -145,10 +147,10 @@ private struct ChatAttachmentGlassPopover: View {
     VStack(alignment: .leading, spacing: 4) {
       glassRow(
         icon: "camera.fill",
-        title: "拍照",
+        title: String(localized: "拍照"),
         disabled: !allowsImages || remainingImages <= 0,
         trailingIcon: (allowsImages && scannerAvailable) ? "doc.viewfinder" : nil,
-        trailingLabel: "扫描文稿",
+        trailingLabel: String(localized: "扫描文稿"),
         trailingDisabled: !allowsImages || remainingImages <= 0,
         action: onCamera,
         trailingAction: (allowsImages && scannerAvailable) ? onScanDocument : nil
@@ -157,31 +159,31 @@ private struct ChatAttachmentGlassPopover: View {
       glassRow(
         icon: "photo.on.rectangle.angled",
         title: remainingImages < PhotoDraft.maxPhotos
-          ? "相册图片（还可添加 \(remainingImages) 张）" : "相册图片",
+          ? String(localized: "相册图片（还可添加 \(remainingImages) 张）") : String(localized: "相册图片"),
         disabled: !allowsImages || remainingImages <= 0,
         action: onPhotos
       )
 
       glassRow(
         icon: "doc.text",
-        title: "导入文档与代码",
+        title: String(localized: "导入文档与代码"),
         disabled: false,
         action: onImportDocument
       )
 
       glassRow(
         icon: "at",
-        title: "引用项目文件",
+        title: String(localized: "引用项目文件"),
         disabled: !canSearchFiles,
         action: onMentionFiles
       )
 
       glassRow(
         icon: "doc.on.clipboard",
-        title: "粘贴剪贴板",
+        title: String(localized: "粘贴剪贴板"),
         disabled: false,
         trailingIcon: isExpanded ? nil : "arrow.up.left.and.arrow.down.right",
-        trailingLabel: "全屏编辑",
+        trailingLabel: String(localized: "全屏编辑"),
         trailingDisabled: false,
         action: onPasteClipboard,
         trailingAction: isExpanded ? nil : onExpandEditor
@@ -553,7 +555,7 @@ struct ChatComposer: View {
     } else if let skill = item.skill, full, skill.enabled {
       if !chat.selectedSkills.contains(where: { $0.id == skill.id }) {
         guard chat.selectedSkills.count < 8 else {
-          chat.error = "每次最多选择 8 个技能。"
+          chat.error = String(localized: "每次最多选择 8 个技能。")
           return
         }
         chat.selectedSkills.append(skill)
@@ -666,7 +668,7 @@ struct ChatComposer: View {
   private func startRealtimeVoiceCall() {
     guard !chat.denied else { return }
     guard !chat.chat.localDraft else {
-      chat.error = "请先发送首条消息创建会话，再开启实时语音。"
+      chat.error = String(localized: "请先发送首条消息创建会话，再开启实时语音。")
       return
     }
     guard let rv = realtimeVoice else { return }
@@ -741,13 +743,13 @@ struct ChatComposer: View {
     } else if allowsImages, let img = UIPasteboard.general.image {
       Task { await chat.addImages([img]) }
     } else {
-      chat.error = "剪贴板为空。"
+      chat.error = String(localized: "剪贴板为空。")
     }
   }
 
   private func openCamera() {
     guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-      chat.error = "当前设备不支持拍照。"
+      chat.error = String(localized: "当前设备不支持拍照。")
       return
     }
     writing = false
@@ -756,7 +758,7 @@ struct ChatComposer: View {
 
   private func openDocumentScanner() {
     guard VNDocumentCameraViewController.isSupported else {
-      chat.error = "当前设备不支持文稿扫描。"
+      chat.error = String(localized: "当前设备不支持文稿扫描。")
       return
     }
     writing = false
@@ -765,11 +767,11 @@ struct ChatComposer: View {
 
   private func triggerForkCommand() {
     guard full, chat.canFork, !chat.chat.localDraft else {
-      chat.error = "当前会话暂不支持分叉。"
+      chat.error = String(localized: "当前会话暂不支持分叉。")
       return
     }
     guard let latestCompleted = chat.turns.last(where: { $0.status == "completed" }) else {
-      chat.error = "完成至少一轮对话后可分叉会话。"
+      chat.error = String(localized: "完成至少一轮对话后可分叉会话。")
       return
     }
     writing = false
@@ -959,7 +961,7 @@ struct ChatComposer: View {
   var body: some View {
     composerWithLifecycle
       .fullScreenCover(item: $previewQuote) { quote in
-        TextSelectionSheet(title: "引用回复", content: quote.text)
+        TextSelectionSheet(title: String(localized: "引用回复"), content: quote.text)
       }
       .fullScreenCover(isPresented: $showCamera) {
         CameraPickerView { captured in
@@ -1067,7 +1069,7 @@ struct ChatComposer: View {
       let text = await Task.detached { Self.readDraft(url) }.value
       guard !chat.denied, !Task.isCancelled else { return }
       guard let text, text.utf8.count + chat.draft.utf8.count < 64000 else {
-        chat.error = "请选择非空的 UTF-8 文本或代码文件，含草稿需小于 64 KB。"
+        chat.error = String(localized: "请选择非空的 UTF-8 文本或代码文件，含草稿需小于 64 KB。")
         return
       }
       insert(text, separate: true)
@@ -1331,8 +1333,8 @@ struct ChatComposer: View {
   private var editor: some View {
     let hint =
       chat.editingQueueItem != nil
-      ? "编辑队列消息…"
-      : chat.live ? "向本轮追加指令…" : "发送给 Agent 的指令…"
+      ? String(localized: "编辑队列消息…")
+      : chat.live ? String(localized: "向本轮追加指令…") : String(localized: "发送给 Agent 的指令…")
     let reserveTrailing = (!expanded && multiline) || (!expanded && !floating && showInlineMicButton)
     return ComposerText(
       text: $chat.draft,
@@ -1524,7 +1526,7 @@ struct ChatComposer: View {
             writing = false
             open(.changes)
           } else {
-            insert("请审查本次改动，检查边界条件与潜在回归。", separate: !chat.draft.isEmpty)
+            insert(String(localized: "请审查本次改动，检查边界条件与潜在回归。"), separate: !chat.draft.isEmpty)
           }
         } label: {
           Label("/review · 代码审查与改动", systemImage: "doc.text.magnifyingglass")
@@ -1936,9 +1938,11 @@ private struct SendHoldActionButton: View {
 
   private var accessibilityTitle: String {
     if isLive {
-      return willQueueOnTap ? "加入队列，长按立即追加到本轮" : "追加到本轮，长按立即发送"
+      return willQueueOnTap
+        ? String(localized: "加入队列，长按立即追加到本轮")
+        : String(localized: "追加到本轮，长按立即发送")
     }
-    return "发送，长按立即发送"
+    return String(localized: "发送，长按立即发送")
   }
 
   private func cancelHoldState() {
@@ -2725,7 +2729,9 @@ private final class WeChatVoiceToggleControlView: UIControl {
 
     accessibilityTraits = isToggleDisabled ? [.button, .notEnabled] : .button
     accessibilityLabel =
-      isToggleDisabled ? "语音通话中" : (isVoiceBarActive ? "切换为键盘输入" : "切换为按住说话")
+      isToggleDisabled
+      ? String(localized: "语音通话中")
+      : (isVoiceBarActive ? String(localized: "切换为键盘输入") : String(localized: "切换为按住说话"))
   }
 }
 
@@ -2868,7 +2874,7 @@ private final class WeChatHoldToTalkControlView: UIView {
     isExclusiveTouch = true
     isAccessibilityElement = true
     accessibilityTraits = .button
-    accessibilityHint = "按住说话，松开完成语音转文字，向上滑动取消"
+    accessibilityHint = String(localized: "按住说话，松开完成语音转文字，向上滑动取消")
 
     layer.cornerCurve = .continuous
     clipsToBounds = true
@@ -3033,28 +3039,30 @@ private final class WeChatHoldToTalkControlView: UIView {
       border = UIColor.systemRed.withAlphaComponent(0.55)
       fg = .systemRed
       icon = Self.cancelImage
-      title = "松开手指，取消发送"
+      title = String(localized: "松开手指，取消发送")
       showSpinner = false
     case .recording:
       bg = Self.opaqueTinted(.systemIndigo, alpha: isDark ? 0.28 : 0.14, traits: traitCollection)
       border = UIColor.systemIndigo.withAlphaComponent(0.45)
       fg = .systemIndigo
       icon = Self.waveformImage
-      title = autoSendOnRelease ? "松开 发送 · 上滑取消" : "松开 转文字 · 上滑取消"
+      title =
+        autoSendOnRelease
+        ? String(localized: "松开 发送 · 上滑取消") : String(localized: "松开 转文字 · 上滑取消")
       showSpinner = false
     case .finalizing:
       bg = Self.opaqueTinted(.systemIndigo, alpha: isDark ? 0.16 : 0.08, traits: traitCollection)
       border = UIColor.systemIndigo.withAlphaComponent(0.32)
       fg = .systemIndigo
       icon = nil
-      title = "正在识别语音…"
+      title = String(localized: "正在识别语音…")
       showSpinner = true
     case .idle:
       bg = isDark ? .tertiarySystemBackground : .secondarySystemBackground
       border = UIColor.label.withAlphaComponent(isDark ? 0.12 : 0.08)
       fg = .label
       icon = Self.micImage
-      title = "按住 说话"
+      title = String(localized: "按住 说话")
       showSpinner = false
     }
 

@@ -20,21 +20,42 @@ struct PluginInfo: Decodable {
 }
 private enum PluginAction: String {
   case enablePlugin, disablePlugin, installPlugin, uninstallPlugin
-  var verb: String {
+  var confirmTitle: String {
     switch self {
-    case .enablePlugin: return "启用"
-    case .disablePlugin: return "停用"
-    case .installPlugin: return "安装"
-    case .uninstallPlugin: return "卸载"
+    case .enablePlugin: return String(localized: "确认启用")
+    case .disablePlugin: return String(localized: "确认停用")
+    case .installPlugin: return String(localized: "确认安装")
+    case .uninstallPlugin: return String(localized: "确认卸载")
     }
   }
   var warning: String {
     switch self {
-    case .installPlugin: return "插件可能在这台主机上执行代码、访问文件或连接外部服务。请确认来源可信。"
-    case .uninstallPlugin: return "这台主机上的其他对话也将失去该插件。请先确认相关任务已结束。"
-    case .enablePlugin: return "将更改主机设置。插件可提供工具、技能或自动运行的操作。"
-    case .disablePlugin: return "将更改主机设置。其他对话也会受到影响。"
+    case .installPlugin: return String(localized: "插件可能在这台主机上执行代码、访问文件或连接外部服务。请确认来源可信。")
+    case .uninstallPlugin: return String(localized: "这台主机上的其他对话也将失去该插件。请先确认相关任务已结束。")
+    case .enablePlugin: return String(localized: "将更改主机设置。插件可提供工具、技能或自动运行的操作。")
+    case .disablePlugin: return String(localized: "将更改主机设置。其他对话也会受到影响。")
     }
+  }
+  func confirmMessage(name: String, id: String) -> String {
+    switch self {
+    case .enablePlugin: return String(localized: "将启用「\(name)」\n\(id)\n\(warning)")
+    case .disablePlugin: return String(localized: "将停用「\(name)」\n\(id)\n\(warning)")
+    case .installPlugin: return String(localized: "将安装「\(name)」\n\(id)\n\(warning)")
+    case .uninstallPlugin: return String(localized: "将卸载「\(name)」\n\(id)\n\(warning)")
+    }
+  }
+  func completedNotice(name: String, needsLogin: Bool) -> String {
+    let base: String
+    switch self {
+    case .enablePlugin: base = String(localized: "已启用「\(name)」。")
+    case .disablePlugin: base = String(localized: "已停用「\(name)」。")
+    case .installPlugin: base = String(localized: "已安装「\(name)」。")
+    case .uninstallPlugin: base = String(localized: "已卸载「\(name)」。")
+    }
+    if needsLogin {
+      return String(localized: "\(base)请在电脑上完成账号授权。")
+    }
+    return base
   }
 }
 private struct PluginChoice {
@@ -127,15 +148,14 @@ struct PluginBoard: View {
       titleVisibility: .visible, presenting: choice
     ) { selected in
       Button(
-        "确认" + selected.action.verb, role: selected.action == .uninstallPlugin ? .destructive : nil
+        selected.action.confirmTitle,
+        role: selected.action == .uninstallPlugin ? .destructive : nil
       ) {
         Task { await perform(selected) }
       }
       Button("取消", role: .cancel) {}
     } message: { selected in
-      Text(
-        "将\(selected.action.verb)「\(selected.plugin.name)」\n\(selected.plugin.id)\n\(selected.action.warning)"
-      )
+      Text(selected.action.confirmMessage(name: selected.plugin.name, id: selected.plugin.id))
     }
   }
   @MainActor private func browse(clear: Bool = true) async {
@@ -149,7 +169,7 @@ struct PluginBoard: View {
     } catch {
       marketplace = nil
       warning = true
-      notice = "无法读取主机的插件市场，请在电脑上核对来源与连接。"
+      notice = String(localized: "无法读取主机的插件市场，请在电脑上核对来源与连接。")
     }
   }
   @MainActor private func perform(_ picked: PluginChoice) async {
@@ -162,13 +182,13 @@ struct PluginBoard: View {
     do {
       let receipt = try await API.mutate(device, mutation)
       warning = receipt.needsLogin == true
-      notice = "已\(op.verb)「\(picked.plugin.name)」。" + (warning ? "请在电脑上完成账号授权。" : "")
+      notice = op.completedNotice(name: picked.plugin.name, needsLogin: warning)
     } catch {
       warning = true
       switch error as? LinkFailure {
-      case .changed: notice = "主机上的插件或配置已变化。请核对刷新后的状态。"
-      case .denied: notice = "请在 Modex 网关核对这台设备的插件权限。"
-      default: notice = "无法确认更改结果。请先核对电脑上的插件状态，避免重复操作。"
+      case .changed: notice = String(localized: "主机上的插件或配置已变化。请核对刷新后的状态。")
+      case .denied: notice = String(localized: "请在 Modex 网关核对这台设备的插件权限。")
+      default: notice = String(localized: "无法确认更改结果。请先核对电脑上的插件状态，避免重复操作。")
       }
     }
     await refresh()
@@ -184,7 +204,9 @@ private struct PluginRow: View {
   private var installed: Bool { info?.installed != false }
   private var badgeTitle: String {
     if let reason = info?.restriction { return reason }
-    return installed ? (plugin.enabled ? "已启用" : "已停用") : "可安装"
+    return installed
+      ? (plugin.enabled ? String(localized: "已启用") : String(localized: "已停用"))
+      : String(localized: "可安装")
   }
   private var badgeColor: Color {
     if info?.restriction != nil { return .orange }

@@ -7,6 +7,13 @@ enum ConversationGrouping: String, CaseIterable, Identifiable {
   case project = "项目"
   case state = "状态"
   var id: Self { self }
+  var displayName: String {
+    switch self {
+    case .none: return String(localized: "不分组")
+    case .project: return String(localized: "项目")
+    case .state: return String(localized: "状态")
+    }
+  }
 }
 
 enum ConversationFilter: String, CaseIterable, Identifiable {
@@ -17,6 +24,16 @@ enum ConversationFilter: String, CaseIterable, Identifiable {
   case unread = "未读"
   case idle = "空闲"
   var id: Self { self }
+  var displayName: String {
+    switch self {
+    case .all: return String(localized: "全部")
+    case .running: return String(localized: "运行中")
+    case .attention: return String(localized: "待处理")
+    case .error: return String(localized: "异常")
+    case .unread: return String(localized: "未读")
+    case .idle: return String(localized: "空闲")
+    }
+  }
   var tint: Color {
     switch self {
     case .running: return .green
@@ -67,10 +84,13 @@ extension Snapshot.Chat {
   }
   var badge: String? {
     switch state {
-    case "question": return "待回答"
-    case "approval": return "待审批"
-    case "error": return "异常"
-    default: return active ? (runningCommand == true ? "执行命令" : "运行中") : nil
+    case "question": return String(localized: "待回答")
+    case "approval": return String(localized: "待审批")
+    case "error": return String(localized: "异常")
+    default:
+      return active
+        ? (runningCommand == true ? String(localized: "执行命令") : String(localized: "运行中"))
+        : nil
     }
   }
 }
@@ -103,7 +123,7 @@ struct ConversationFilterBar: View {
               if filter != .idle && filter != .all && count > 0 {
                 Circle().fill(selected ? Color.white : filter.tint).frame(width: 5.5, height: 5.5)
               }
-              Text(filter.rawValue).font(.system(size: 12, weight: selected ? .semibold : .medium))
+              Text(filter.displayName).font(.system(size: 12, weight: selected ? .semibold : .medium))
               if count > 0 || filter == .all {
                 Text(more && filter == .all ? "\(count)+" : "\(count)")
                   .font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -149,7 +169,7 @@ struct ConversationGroup: Identifiable {
     return ids.compactMap { key in
       guard let items = rows[key], let first = items.first else { return nil }
       return Self(
-        id: key, title: mode == .project ? name(first) : first.category.rawValue, chats: items)
+        id: key, title: mode == .project ? name(first) : first.category.displayName, chats: items)
     }
   }
 }

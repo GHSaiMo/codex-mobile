@@ -8,7 +8,7 @@ struct ModelChoice: Hashable, Codable, Identifiable {
     switch effort.lowercased() {
     case "xhigh": "XHigh"
     case "persistent": "Persistent"
-    case "": "默认"
+    case "": String(localized: "默认")
     default: effort.capitalized
     }
   }
@@ -123,7 +123,7 @@ struct ModelPickerRow: Identifiable {
     if !chat.model.isEmpty { return ModelChoice(model: chat.model, effort: chat.effort) }
     if chat.chat.localDraft, let first = favorites.first { return first }
     let id = chat.settings?.model.isEmpty == false ? chat.settings!.model : (chat.chat.model ?? "")
-    if id.isEmpty { return ModelChoice(model: "默认模型", effort: "") }
+    if id.isEmpty { return ModelChoice(model: String(localized: "默认模型"), effort: "") }
     let reported = chat.settings?.effort ?? ""
     return ModelChoice(
       model: id,

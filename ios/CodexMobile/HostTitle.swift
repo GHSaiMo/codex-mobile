@@ -222,7 +222,9 @@ struct HostTitle: View {
     .accessibilityHidden(!isCollapsed)
     .accessibilityLabel(
       multiHost
-        ? (hasPendingAction ? "当前主机 \(title)，其他主机有待处理" : "当前主机 \(title)")
+        ? (hasPendingAction
+          ? String(localized: "当前主机 \(title)，其他主机有待处理")
+          : String(localized: "当前主机 \(title)"))
         : title
     )
     .accessibilityIdentifier("home.hosts")
@@ -293,7 +295,7 @@ struct HostStatus: View {
     }
   }
 
-  private func pill(_ label: String, _ color: Color) -> some View {
+  private func pill(_ label: LocalizedStringKey, _ color: Color) -> some View {
     Text(label)
       .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
       .foregroundStyle(color)

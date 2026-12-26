@@ -118,43 +118,50 @@ struct ConversationHub: View {
           }
 
           row(
-            "对话导航", "list.bullet",
+            String(localized: "对话导航"), "list.bullet",
             detail: chat.turns.isEmpty ? nil : chat.turnLabel(at: chat.turns.last?.id)
           ) { open(.search) }
           if chat.canReadChanges || chat.canSearchFiles {
-            row(chat.canReadChanges ? "工作区改动与搜索" : "项目文件", "folder") { open(.changes) }
+            row(
+              chat.canReadChanges ? String(localized: "工作区改动与搜索") : String(localized: "项目文件"),
+              "folder"
+            ) { open(.changes) }
           }
           if !chat.isArchived {
             row(
-              "任务与记忆", "terminal",
+              String(localized: "任务与记忆"), "terminal",
               badge: chat.activeTaskCount > 0
-                ? "\(chat.activeTaskCount) 个后台" : (chat.live ? "运行中" : nil),
+                ? String(localized: "\(chat.activeTaskCount) 个后台")
+                : (chat.live ? String(localized: "运行中") : nil),
               badgeColor: .green
             ) { open(.tasks) }
           }
           if full && !chat.isArchived {
-            row("技能、插件与 MCP", "puzzlepiece.extension") { open(.skills) }
+            row(String(localized: "技能、插件与 MCP"), "puzzlepiece.extension") { open(.skills) }
             if let onNewSession {
-              row("在此工作区新开会话", "plus.bubble") {
+              row(String(localized: "在此工作区新开会话"), "plus.bubble") {
                 close()
                 onNewSession()
               }
             }
           }
           if !chat.isArchived {
-            row("上下文用量", "gauge.with.dots.needle.67percent", detail: chat.usage?.label) {
+            row(
+              String(localized: "上下文用量"), "gauge.with.dots.needle.67percent",
+              detail: chat.usage?.label
+            ) {
               open(.compact)
             }
           }
-          row("设置", "gearshape") {
+          row(String(localized: "设置"), "gearshape") {
             close()
             settings()
           }.accessibilityIdentifier("chat.hub.settings")
 
           if let last = replies.first {
             Divider().opacity(0.45).padding(.vertical, 6).padding(.horizontal, 6)
-            row("查看与分享最新回复", "doc.richtext") { read(.reply(last)) }
-            row("分享长图", "photo.badge.plus") { read(.image(last)) }
+            row(String(localized: "查看与分享最新回复"), "doc.richtext") { read(.reply(last)) }
+            row(String(localized: "分享长图"), "photo.badge.plus") { read(.image(last)) }
           }
           if !files.isEmpty {
             Divider().opacity(0.45).padding(.vertical, 6).padding(.horizontal, 6)
@@ -206,13 +213,13 @@ struct ConversationHub: View {
       }
       Button("取消", role: .cancel) {}
     } message: { task in
-      Text(task.command ?? "此后台终端将被终止。")
+      Text(task.command ?? String(localized: "此后台终端将被终止。"))
     }
   }
 
   private func liveTaskCard(_ task: BackgroundTask, index: Int) -> some View {
     let cmd = task.command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    let label = cmd.isEmpty ? "后台终端 \(index + 1)" : cmd
+    let label = cmd.isEmpty ? String(localized: "后台终端 \(index + 1)") : cmd
     return HStack(spacing: 8) {
       Image(systemName: "terminal.fill")
         .font(.system(size: 11.5, weight: .semibold))

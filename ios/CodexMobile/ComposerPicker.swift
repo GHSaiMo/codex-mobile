@@ -44,24 +44,31 @@ struct ComposerSuggestions: View {
   private var commands: [ComposerOption] {
     if token.files { return matches }
     var list: [ComposerOption] = []
-    if full && !chat.live { list.append(ComposerOption(.model, "选择下一轮使用的模型与推理强度", "cpu")) }
+    if full && !chat.live {
+      list.append(ComposerOption(.model, String(localized: "选择下一轮使用的模型与推理强度"), "cpu"))
+    }
     if !chat.live && chat.canSwitchMode && ["plan", "default"].contains(chat.settings?.mode ?? "") {
       list.append(
         ComposerOption(
-          .plan, chat.effectiveMode == "plan" ? "下一轮切换到默认模式" : "下一轮切换到计划模式", "checklist"))
+          .plan,
+          chat.effectiveMode == "plan"
+            ? String(localized: "下一轮切换到默认模式") : String(localized: "下一轮切换到计划模式"),
+          "checklist"))
     }
     if full && !chat.chat.localDraft {
-      list.append(ComposerOption(.skills, "选择当前项目可用的技能", "wand.and.stars"))
+      list.append(ComposerOption(.skills, String(localized: "选择当前项目可用的技能"), "wand.and.stars"))
     }
     if chat.canCompact {
-      list.append(ComposerOption(.compact, "查看上下文用量并确认压缩", "arrow.down.right.and.arrow.up.left"))
+      list.append(
+        ComposerOption(.compact, String(localized: "查看上下文用量并确认压缩"), "arrow.down.right.and.arrow.up.left")
+      )
     }
     if chat.canReadChanges || chat.canSearchFiles {
-      list.append(ComposerOption(.changes, "工作区改动与搜索", "doc.text.magnifyingglass"))
+      list.append(ComposerOption(.changes, String(localized: "工作区改动与搜索"), "doc.text.magnifyingglass"))
     }
     if !chat.chat.localDraft {
-      list.append(ComposerOption(.tasks, "查看任务、会话目标与记忆", "list.bullet.clipboard"))
-      list.append(ComposerOption(.search, "搜索本次对话中已加载的消息", "magnifyingglass"))
+      list.append(ComposerOption(.tasks, String(localized: "查看任务、会话目标与记忆"), "list.bullet.clipboard"))
+      list.append(ComposerOption(.search, String(localized: "搜索本次对话中已加载的消息"), "magnifyingglass"))
     }
     return (list + matches).filter {
       token.term.isEmpty || $0.name.localizedCaseInsensitiveContains(token.term)
@@ -77,18 +84,18 @@ struct ComposerSuggestions: View {
   }
   private func load() async {
     if chat.chat.localDraft {
-      if token.files { error = "发送第一条消息后可引用工作区文件。" }
+      if token.files { error = String(localized: "发送第一条消息后可引用工作区文件。") }
       return
     }
     error = nil
     matches = []
     if token.files {
       guard chat.canSearchFiles else {
-        error = "请先在 Modex 网关允许这台设备搜索项目文件名。"
+        error = String(localized: "请先在 Modex 网关允许这台设备搜索项目文件名。")
         return
       }
       guard !token.term.isEmpty else {
-        error = "输入文件名，在当前项目的工作目录中查找。"
+        error = String(localized: "输入文件名，在当前项目的工作目录中查找。")
         return
       }
     } else if !full {
@@ -112,7 +119,10 @@ struct ComposerSuggestions: View {
       }
     } catch {
       if !Task.isCancelled {
-        self.error = token.files ? "无法搜索，请检查文件名、项目归属和设备权限。" : "暂时无法加载项目技能。"
+        self.error =
+          token.files
+          ? String(localized: "无法搜索，请检查文件名、项目归属和设备权限。")
+          : String(localized: "暂时无法加载项目技能。")
       }
     }
   }
@@ -181,7 +191,12 @@ struct ComposerPicker: View {
       if commands.isEmpty {
         HStack(spacing: 10) {
           if isLoading { ProgressView().scaleEffect(0.85) }
-          Text(notice ?? (isLoading ? "正在查询…" : files ? "没有匹配的文件" : "没有匹配的命令或技能"))
+          Text(
+            notice
+              ?? (isLoading
+                ? String(localized: "正在查询…")
+                : files ? String(localized: "没有匹配的文件") : String(localized: "没有匹配的命令或技能"))
+          )
             .font(.system(size: 13.5))
             .foregroundColor(.secondary)
           Spacer()

@@ -5,20 +5,20 @@ enum LinkFailure: LocalizedError {
     gitUnavailable, modelUnavailable, unknown, pairingUnconfirmed
   var errorDescription: String? {
     switch self {
-    case .denied: return "请在 Modex 网关的「已配对设备」中授权此对话。"
-    case .changed: return "电脑端的任务已变化，请核对最新消息后再操作。"
-    case .rejected: return "Codex 暂时无法完成操作，请检查电脑端的服务和权限。"
-    case .gitUnavailable: return "网关未找到 Git。请在电脑上安装 Git，或检查安装位置后重启网关。"
-    case .modelUnavailable: return "当前模型或选项已不可用，请重新选择模型、强度或速度。"
-    case .unknown: return "没有收到回执。请先核对对话，避免重复发送。"
-    case .pairingUnconfirmed: return "未收到配对回执。请先在电脑上核对已配对设备，再决定是否重新生成配对码。"
-    case .duplicate: return "这台主机已配对，可直接在「已配对主机」中切换。"
-    case .code: return "请扫描 Modex 网关生成的二维码。"
-    case .expired: return "二维码已过期或已使用，请在电脑上重新生成。"
-    case .revoked: return "这台 iPhone 的授权已撤销，请重新配对。"
-    case .offline: return "无法连接网关。请检查局域网、Tailscale 或远程中继连接。"
-    case .keychain: return "无法保存设备授权，请先解锁手机再试。"
-    case .certificate: return "未能验证这台电脑的身份。请检查网关并重新扫码。"
+    case .denied: return String(localized: "请在 Modex 网关的「已配对设备」中授权此对话。")
+    case .changed: return String(localized: "电脑端的任务已变化，请核对最新消息后再操作。")
+    case .rejected: return String(localized: "Codex 暂时无法完成操作，请检查电脑端的服务和权限。")
+    case .gitUnavailable: return String(localized: "网关未找到 Git。请在电脑上安装 Git，或检查安装位置后重启网关。")
+    case .modelUnavailable: return String(localized: "当前模型或选项已不可用，请重新选择模型、强度或速度。")
+    case .unknown: return String(localized: "没有收到回执。请先核对对话，避免重复发送。")
+    case .pairingUnconfirmed: return String(localized: "未收到配对回执。请先在电脑上核对已配对设备，再决定是否重新生成配对码。")
+    case .duplicate: return String(localized: "这台主机已配对，可直接在「已配对主机」中切换。")
+    case .code: return String(localized: "请扫描 Modex 网关生成的二维码。")
+    case .expired: return String(localized: "二维码已过期或已使用，请在电脑上重新生成。")
+    case .revoked: return String(localized: "这台 iPhone 的授权已撤销，请重新配对。")
+    case .offline: return String(localized: "无法连接网关。请检查局域网、Tailscale 或远程中继连接。")
+    case .keychain: return String(localized: "无法保存设备授权，请先解锁手机再试。")
+    case .certificate: return String(localized: "未能验证这台电脑的身份。请检查网关并重新扫码。")
     }
   }
 }

@@ -95,16 +95,16 @@ struct ContextMeter: View {
 
 extension Conversation {
   var compactUnavailable: String? {
-    if !streaming || denied { return "请先连接共享桌面。" }
-    if !canCompact { return "如需压缩，请在 Modex 网关允许这台设备压缩会话上下文。" }
-    if busy || live { return "请等待当前任务结束。" }
-    guard let latest = turns.last else { return "发送第一条消息后可以压缩上下文。" }
+    if !streaming || denied { return String(localized: "请先连接共享桌面。") }
+    if !canCompact { return String(localized: "如需压缩，请在 Modex 网关允许这台设备压缩会话上下文。") }
+    if busy || live { return String(localized: "请等待当前任务结束。") }
+    guard let latest = turns.last else { return String(localized: "发送第一条消息后可以压缩上下文。") }
     if latest.status == "completed" && latest.items.contains(where: { $0.role == "compaction" }) {
-      return "上下文已压缩。继续对话后可再次压缩。"
+      return String(localized: "上下文已压缩。继续对话后可再次压缩。")
     }
-    if compactRequest == current { return "压缩请求已提交，请在对话中查看进度。" }
-    guard let queue else { return "暂时无法确认队列状态。" }
-    if queue.more || !queue.items.isEmpty { return "请先处理队列中的待发消息。" }
+    if compactRequest == current { return String(localized: "压缩请求已提交，请在对话中查看进度。") }
+    guard let queue else { return String(localized: "暂时无法确认队列状态。") }
+    if queue.more || !queue.items.isEmpty { return String(localized: "请先处理队列中的待发消息。") }
     return nil
   }
 
@@ -147,15 +147,15 @@ struct ContextSheet: View {
             if usage.fraction >= 0.95 {
               warningBanner(
                 icon: "exclamationmark.octagon.fill",
-                title: "上下文即将溢出（\(usage.label)）",
-                detail: "继续发送可能触发上下文超限错误，建议立即压缩或开启新会话。",
+                title: String(localized: "上下文即将溢出（\(usage.label)）"),
+                detail: String(localized: "继续发送可能触发上下文超限错误，建议立即压缩或开启新会话。"),
                 color: .red
               )
             } else if usage.fraction >= 0.75 {
               warningBanner(
                 icon: "exclamationmark.triangle.fill",
-                title: "上下文占用较高（\(usage.label)）",
-                detail: "适时压缩上下文有助于保持推理准确度与响应速度。",
+                title: String(localized: "上下文占用较高（\(usage.label)）"),
+                detail: String(localized: "适时压缩上下文有助于保持推理准确度与响应速度。"),
                 color: .orange
               )
             }
@@ -182,22 +182,22 @@ struct ContextSheet: View {
 
               // Compact summary tiles (k/M formatting)
               HStack(spacing: 8) {
-                compactTile("当前占用", ContextUsage.compact(usage.tokens), accent: usage.tint)
-                compactTile("窗口上限", ContextUsage.compact(usage.window), accent: .indigo)
+                compactTile(String(localized: "当前占用"), ContextUsage.compact(usage.tokens), accent: usage.tint)
+                compactTile(String(localized: "窗口上限"), ContextUsage.compact(usage.window), accent: .indigo)
                 if let total = usage.total {
-                  compactTile("累计消耗", ContextUsage.compact(total), accent: .blue)
+                  compactTile(String(localized: "累计消耗"), ContextUsage.compact(total), accent: .blue)
                 }
               }
 
-              metric("最近上报 Token", usage.tokens)
-              metric("上下文窗口", usage.window)
-              metric("会话累计用量", usage.total)
+              metric(String(localized: "最近上报 Token"), usage.tokens)
+              metric(String(localized: "上下文窗口"), usage.window)
+              metric(String(localized: "会话累计用量"), usage.total)
 
               if usage.input != nil || usage.output != nil {
                 Divider()
                 DisclosureGroup("最近一次请求明细", isExpanded: $expanded) {
                   VStack(spacing: 10) {
-                    metric("输入", usage.input)
+                    metric(String(localized: "输入"), usage.input)
                     if let cached = usage.cached {
                       HStack {
                         Text("其中缓存命中").font(.system(size: 12.5)).foregroundStyle(.secondary)
@@ -216,8 +216,8 @@ struct ContextSheet: View {
                         }
                       }
                     }
-                    metric("输出", usage.output)
-                    metric("其中推理", usage.reasoning)
+                    metric(String(localized: "输出"), usage.output)
+                    metric(String(localized: "其中推理"), usage.reasoning)
                   }.padding(.top, 8)
                 }.font(.subheadline.weight(.medium)).accessibilityIdentifier("context.breakdown")
               }

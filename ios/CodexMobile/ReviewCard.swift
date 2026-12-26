@@ -367,7 +367,7 @@ struct QuestionPanel: View {
         }.accessibilityIdentifier("option." + q.id + "." + String(i))
       }
       if q.isOther && q.options?.isEmpty == false {
-        row("自定义输入", detail: "", selected: custom(p, q), pencil: true) {
+        row(String(localized: "自定义输入"), detail: "", selected: custom(p, q), pencil: true) {
           choices[p.version, default: [:]][q.id] = ""
           focus = key(p, q)
         }.accessibilityIdentifier("custom." + q.id)

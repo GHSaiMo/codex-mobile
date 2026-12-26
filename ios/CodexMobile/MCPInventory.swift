@@ -51,14 +51,16 @@ struct MCPServerSection: View {
   private var state: String { item.server?.state ?? "unknown" }
   private var status: String {
     switch state {
-    case "connected": return "已连接"
-    case "starting": return "连接中"
-    case "notStarted": return "未启动"
-    case "authenticationRequired": return "需要登录"
-    case "failed": return "连接失败"
-    case "cancelled": return "已取消"
-    case "disabled": return "已停用"
-    default: return item.server?.configured == false ? "配置已停用" : "未报告状态"
+    case "connected": return String(localized: "已连接")
+    case "starting": return String(localized: "连接中")
+    case "notStarted": return String(localized: "未启动")
+    case "authenticationRequired": return String(localized: "需要登录")
+    case "failed": return String(localized: "连接失败")
+    case "cancelled": return String(localized: "已取消")
+    case "disabled": return String(localized: "已停用")
+    default:
+      return item.server?.configured == false
+        ? String(localized: "配置已停用") : String(localized: "未报告状态")
     }
   }
   private var badgeColor: Color {
@@ -122,7 +124,7 @@ struct MCPServerSection: View {
             .labelsHidden()
             .scaleEffect(0.85)
             .disabled(busy)
-            .accessibilityLabel("启用 " + item.name)
+            .accessibilityLabel("启用 \(item.name)")
             .accessibilityIdentifier("mcp.toggle." + item.name)
           }
         }
@@ -329,7 +331,7 @@ struct MCPConfirmation: ViewModifier {
   @MainActor private func reloadMCP() async {
     guard mcpAdmin, !reloading else { return }
     guard let device = envDevice ?? (try? Keychain.read().current) else {
-      reloadError = "未找到当前已配对主机，请返回重试。"
+      reloadError = String(localized: "未找到当前已配对主机，请返回重试。")
       return
     }
     reloading = true
@@ -339,17 +341,17 @@ struct MCPConfirmation: ViewModifier {
       if let onReloaded {
         await onReloaded()
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        CopiedHUD.show("已重载 MCP 服务")
+        CopiedHUD.show(String(localized: "已重载 MCP 服务"))
       } else {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        CopiedHUD.show("已重载 MCP，下拉可刷新状态")
+        CopiedHUD.show(String(localized: "已重载 MCP，下拉可刷新状态"))
       }
     } catch LinkFailure.denied {
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
-      reloadError = "请在电脑端 Modex 网关确认已开启「启停个人 MCP 服务」权限。"
+      reloadError = String(localized: "请在电脑端 Modex 网关确认已开启「启停个人 MCP 服务」权限。")
     } catch LinkFailure.rejected {
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
-      reloadError = "当前桌面网关暂不支持远程重载 MCP 服务，请更新网关或在电脑端刷新。"
+      reloadError = String(localized: "当前桌面网关暂不支持远程重载 MCP 服务，请更新网关或在电脑端刷新。")
     } catch {
       UINotificationFeedbackGenerator().notificationOccurred(.error)
       reloadError = error.localizedDescription

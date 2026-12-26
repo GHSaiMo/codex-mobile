@@ -40,16 +40,16 @@ private enum MemoryPreference: String, CaseIterable {
   case feature, use, generate
   var title: String {
     switch self {
-    case .feature: return "记忆功能"
-    case .use: return "使用已有记忆"
-    case .generate: return "生成新记忆"
+    case .feature: return String(localized: "记忆功能")
+    case .use: return String(localized: "使用已有记忆")
+    case .generate: return String(localized: "生成新记忆")
     }
   }
   var note: String {
     switch self {
-    case .feature: return "启用后，Codex 可以按以下设置使用和生成记忆。关闭不会删除已保存的内容。"
-    case .use: return "允许 Codex 在回答时参考之前的对话记忆。"
-    case .generate: return "允许 Codex 从符合条件的对话中提取并保存记忆。"
+    case .feature: return String(localized: "启用后，Codex 可以按以下设置使用和生成记忆。关闭不会删除已保存的内容。")
+    case .use: return String(localized: "允许 Codex 在回答时参考之前的对话记忆。")
+    case .generate: return String(localized: "允许 Codex 从符合条件的对话中提取并保存记忆。")
     }
   }
   var identifier: String {
@@ -67,7 +67,8 @@ private enum MemoryPreference: String, CaseIterable {
     }
   }
   func label(_ value: Bool?) -> String {
-    value.map { $0 ? "开启" : "关闭" } ?? "跟随默认"
+    value.map { $0 ? String(localized: "开启") : String(localized: "关闭") }
+      ?? String(localized: "跟随默认")
   }
 }
 
@@ -83,13 +84,15 @@ private struct PreferenceEdit {
   var message: String {
     let detail: String
     if value == nil {
-      detail = "将移除此项用户设置。默认值或其他配置可能会开启此项。"
+      detail = String(localized: "将移除此项用户设置。默认值或其他配置可能会开启此项。")
     } else if value == true || preference == .feature {
       detail = preference.note
     } else {
-      detail = "已有记忆不会被删除。"
+      detail = String(localized: "已有记忆不会被删除。")
     }
-    return "\(preference.title) → \(preference.label(value))\n\(detail)\n此更改影响这台电脑上共用该配置的 Codex 会话。"
+    return String(
+      localized: "\(preference.title) → \(preference.label(value))\n\(detail)\n此更改影响这台电脑上共用该配置的 Codex 会话。"
+    )
   }
 }
 
@@ -115,9 +118,12 @@ struct MemorySettings: View {
         if let profile = record.memory {
           preferences(record, profile)
           Section("记忆索引") {
-            LabeledContent("索引状态", value: profile.ready.map { $0 ? "已就绪" : "准备中" } ?? "未知")
+            LabeledContent(
+              "索引状态",
+              value: profile.ready.map { $0 ? String(localized: "已就绪") : String(localized: "准备中") }
+                ?? String(localized: "未知"))
             if let count = profile.count {
-              LabeledContent("已整合的对话", value: "\(count) 条")
+              LabeledContent("已整合的对话", value: String(localized: "\(count) 条"))
             }
           }
         } else {
@@ -161,7 +167,7 @@ struct MemorySettings: View {
             HStack(spacing: 6) {
               Text(key.title).font(.system(size: 13.5, weight: .semibold))
               Spacer()
-              Text(p.user == nil ? "未知" : key.label(setting)).font(
+              Text(p.user == nil ? String(localized: "未知") : key.label(setting)).font(
                 .system(size: 11.5, weight: .semibold)
               )
               .padding(.horizontal, 6).padding(.vertical, 3)
@@ -186,7 +192,7 @@ struct MemorySettings: View {
                 } label: {
                   Text("编辑").font(.system(size: 12.5, weight: .semibold))
                 }.buttonStyle(.bordered).tint(.indigo).fixedSize().disabled(saving)
-                  .accessibilityLabel("编辑" + key.title).accessibilityIdentifier(key.identifier)
+                  .accessibilityLabel("编辑 \(key.title)").accessibilityIdentifier(key.identifier)
               }
             }
             Text(key.note).font(.system(size: 12)).foregroundStyle(.secondary)
@@ -235,14 +241,14 @@ struct MemorySettings: View {
     do {
       _ = try await API.mutate(device, edit.request)
       confirmed = true
-      feedback = "已在电脑端核对\(edit.preference.title)设置。"
+      feedback = String(localized: "已在电脑端核对\(edit.preference.title)设置。")
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     } catch LinkFailure.changed {
-      feedback = "电脑上的配置已变化，请核对最新设置后再修改。"
+      feedback = String(localized: "电脑上的配置已变化，请核对最新设置后再修改。")
     } catch LinkFailure.denied {
-      feedback = "请在电脑端确认记忆设置权限。"
+      feedback = String(localized: "请在电脑端确认记忆设置权限。")
     } catch {
-      feedback = "无法确认修改结果，请先核对电脑上的配置。"
+      feedback = String(localized: "无法确认修改结果，请先核对电脑上的配置。")
     }
     await load()
   }

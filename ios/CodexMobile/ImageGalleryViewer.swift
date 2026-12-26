@@ -314,13 +314,13 @@ enum ModexImageActions {
     switch await saveToPhotos(data: data, fallbackImage: fallbackImage) {
     case .saved:
       UINotificationFeedbackGenerator().notificationOccurred(.success)
-      CopiedHUD.show("已保存到相册")
+      CopiedHUD.show(String(localized: "已保存到相册"))
     case .denied:
       UINotificationFeedbackGenerator().notificationOccurred(.error)
-      CopiedHUD.show("请在系统设置中开启相册权限")
+      CopiedHUD.show(String(localized: "请在系统设置中开启相册权限"))
     case .failed:
       UINotificationFeedbackGenerator().notificationOccurred(.error)
-      CopiedHUD.show("保存失败")
+      CopiedHUD.show(String(localized: "保存失败"))
     }
   }
 }
@@ -438,7 +438,7 @@ private final class ModexGalleryViewController: UIViewController,
     ])
 
     // Top bar: counter pill + close button
-    let closeBtn = makeGlassIconButton(systemName: "xmark", accessibilityLabel: "关闭")
+    let closeBtn = makeGlassIconButton(systemName: "xmark", accessibilityLabel: String(localized: "关闭"))
     closeBtn.accessibilityIdentifier = "gallery.close"
     closeBtn.addTarget(self, action: #selector(handleClose), for: .touchUpInside)
     chromeContainer.addSubview(closeBtn)
@@ -477,11 +477,11 @@ private final class ModexGalleryViewController: UIViewController,
     captionLabel.textAlignment = .center
     bottomBar.addSubview(captionLabel)
 
-    let saveBtn = makeGlassActionPill(title: "保存", systemName: "square.and.arrow.down")
+    let saveBtn = makeGlassActionPill(title: String(localized: "保存"), systemName: "square.and.arrow.down")
     saveBtn.accessibilityIdentifier = "gallery.save"
     saveBtn.addTarget(self, action: #selector(handleSave), for: .touchUpInside)
 
-    let shareBtn = makeGlassActionPill(title: "分享", systemName: "square.and.arrow.up")
+    let shareBtn = makeGlassActionPill(title: String(localized: "分享"), systemName: "square.and.arrow.up")
     shareBtn.accessibilityIdentifier = "gallery.share"
     shareBtn.addTarget(self, action: #selector(handleShare), for: .touchUpInside)
 
@@ -734,7 +734,7 @@ private final class ModexGalleryViewController: UIViewController,
       } else if let fallbackImage {
         activityItems = [fallbackImage]
       } else {
-        CopiedHUD.show("图片尚未加载完成")
+        CopiedHUD.show(String(localized: "图片尚未加载完成"))
         return
       }
       let sheet = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
@@ -821,7 +821,7 @@ private final class ModexZoomPageController: UIViewController, UIScrollViewDeleg
     spinner.hidesWhenStopped = true
     view.addSubview(spinner)
 
-    errorLabel.text = "图片暂时无法读取，请在电脑上查看。"
+    errorLabel.text = String(localized: "图片暂时无法读取，请在电脑上查看。")
     errorLabel.textColor = UIColor.white.withAlphaComponent(0.75)
     errorLabel.font = .systemFont(ofSize: 14)
     errorLabel.textAlignment = .center
@@ -955,20 +955,20 @@ private final class ModexZoomPageController: UIViewController, UIScrollViewDeleg
     guard gesture.state == .began else { return }
     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-    sheet.addAction(UIAlertAction(title: "保存到相册", style: .default) { [weak self] _ in
+    sheet.addAction(UIAlertAction(title: String(localized: "保存到相册"), style: .default) { [weak self] _ in
       self?.onRequestSave()
     })
-    sheet.addAction(UIAlertAction(title: "拷贝图片", style: .default) { [weak self] _ in
+    sheet.addAction(UIAlertAction(title: String(localized: "拷贝图片"), style: .default) { [weak self] _ in
       if let img = self?.imageView.image {
         UIPasteboard.general.image = img
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        CopiedHUD.show("已拷贝图片")
+        CopiedHUD.show(String(localized: "已拷贝图片"))
       }
     })
-    sheet.addAction(UIAlertAction(title: "分享图片", style: .default) { [weak self] _ in
+    sheet.addAction(UIAlertAction(title: String(localized: "分享图片"), style: .default) { [weak self] _ in
       self?.onRequestShare()
     })
-    sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+    sheet.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel))
     if let pop = sheet.popoverPresentationController {
       pop.sourceView = view
       pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)

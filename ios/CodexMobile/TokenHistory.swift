@@ -110,7 +110,7 @@ struct TokenHistoryPage: View {
     } catch {
       if !Task.isCancelled {
         report = nil
-        self.error = "无法读取账号用量，请检查桌面登录状态和网关授权。"
+        self.error = String(localized: "无法读取账号用量，请检查桌面登录状态和网关授权。")
       }
     }
   }
@@ -128,11 +128,14 @@ struct TokenHistoryPage: View {
         today.map {
           Calendar.current.isDateInToday(
             TokenHistoryChartData.dayFormatter.date(from: $0.date) ?? .distantPast)
-            ? "今日消耗" : "最新单日"
-        } ?? "今日消耗", today?.total, s.currentStreakDays.map { "连续活跃 \($0) 天" } ?? "按上报日期")
-      metric("近 7 日", data.thisWeekTotal, "\(week.count) 天有记录")
-      metric("累计总 Token", s.lifetimeTokens, "账号累计用量")
-      metric("单日峰值", s.peakDailyTokens, s.longestStreakDays.map { "最长连续 \($0) 天" } ?? "历史最高")
+            ? String(localized: "今日消耗") : String(localized: "最新单日")
+        } ?? String(localized: "今日消耗"), today?.total,
+        s.currentStreakDays.map { String(localized: "连续活跃 \($0) 天") } ?? String(localized: "按上报日期"))
+      metric(String(localized: "近 7 日"), data.thisWeekTotal, String(localized: "\(week.count) 天有记录"))
+      metric(String(localized: "累计总 Token"), s.lifetimeTokens, String(localized: "账号累计用量"))
+      metric(
+        String(localized: "单日峰值"), s.peakDailyTokens,
+        s.longestStreakDays.map { String(localized: "最长连续 \($0) 天") } ?? String(localized: "历史最高"))
     }
     if let longest = s.longestRunningTurnSec {
       HStack(spacing: 10) {

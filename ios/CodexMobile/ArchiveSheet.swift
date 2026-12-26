@@ -25,13 +25,13 @@ struct ArchiveSheet: View {
       let displayTotal = max(serverTotal, browser.pages.count)
       if displayTotal > 0 {
         let more = (browser.cursor ?? "").isEmpty ? "" : "+"
-        return "已归档会话 (\(displayTotal)\(more))"
+        return String(localized: "已归档会话 (\(displayTotal)\(more))")
       }
-      return "已归档会话"
+      return String(localized: "已归档会话")
     }
-    guard !browser.pages.isEmpty else { return "已归档会话" }
+    guard !browser.pages.isEmpty else { return String(localized: "已归档会话") }
     let more = (browser.cursor ?? "").isEmpty ? "" : "+"
-    return "已归档会话 (\(browser.pages.count)\(more))"
+    return String(localized: "已归档会话 (\(browser.pages.count)\(more))")
   }
 
   var body: some View {
@@ -125,7 +125,7 @@ struct ArchiveSheet: View {
                 }
                 Button {
                   UIPasteboard.general.string = chat.id
-                  CopiedHUD.show("已复制会话 ID")
+                  CopiedHUD.show(String(localized: "已复制会话 ID"))
                 } label: {
                   Label("复制会话 ID", systemImage: "doc.on.doc")
                 }
@@ -227,8 +227,9 @@ struct ArchiveSheet: View {
         HStack(spacing: 6) {
           Text(
             chat.project.isEmpty
-              ? (snapshot.projectsPartial == true ? "未确认项目" : "独立会话")
-              : project?.name ?? "未归属项目"
+              ? (snapshot.projectsPartial == true
+                ? String(localized: "未确认项目") : String(localized: "独立会话"))
+              : project?.name ?? String(localized: "未归属项目")
           )
           .fontDesign(chat.project.isEmpty ? .default : .monospaced)
           .lineLimit(1)

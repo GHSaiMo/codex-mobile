@@ -89,7 +89,7 @@ struct PairingScanner: View {
         Spacer(minLength: 0)
         RoundedRectangle(cornerRadius: 16).stroke(.indigo, lineWidth: 5)
           .frame(width: size, height: size)
-        Text(hint ?? "对准电脑上的 Modex 配对二维码")
+        Text(hint ?? String(localized: "对准电脑上的 Modex 配对二维码"))
           .font(.system(size: 14, weight: .medium)).shadow(radius: 4)
           .multilineTextAlignment(.center).padding(.horizontal, 18)
         Spacer(minLength: 0)
@@ -108,7 +108,7 @@ struct PairingScanner: View {
               ? "需要相机权限以扫描配对二维码" : camera == .restricted ? "相机已被设备策略限制" : "当前设备没有可用相机"
           )
           .font(.headline)
-          Text(hint ?? "可从相册选择配对二维码，或粘贴电脑上的配对链接。")
+          Text(hint ?? String(localized: "可从相册选择配对二维码，或粘贴电脑上的配对链接。"))
             .font(.subheadline).foregroundStyle(hint == nil ? Color.secondary : .orange)
           Button(action: choosePhoto) {
             action("从相册选择", icon: "photo.on.rectangle")
@@ -126,7 +126,7 @@ struct PairingScanner: View {
     }
   }
 
-  private func action(_ title: String, icon: String) -> some View {
+  private func action(_ title: LocalizedStringKey, icon: String) -> some View {
     Label(title, systemImage: icon).font(.system(size: 14.5, weight: .semibold))
       .frame(maxWidth: .infinity).padding(.vertical, 13)
       .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 12))
@@ -165,10 +165,10 @@ struct PairingScanner: View {
       finished = true
       UINotificationFeedbackGenerator().notificationOccurred(.success)
       onCode(text)
-    case .unreadable: hint = "无法读取图片，请重新选择。"
-    case .missing: hint = "未识别到二维码，请试试清晰的原图。"
-    case .unrelated: hint = "请使用 Modex 网关生成的配对二维码。"
-    case .multiple: hint = "检测到多个配对码，请只保留目标电脑的二维码。"
+    case .unreadable: hint = String(localized: "无法读取图片，请重新选择。")
+    case .missing: hint = String(localized: "未识别到二维码，请试试清晰的原图。")
+    case .unrelated: hint = String(localized: "请使用 Modex 网关生成的配对二维码。")
+    case .multiple: hint = String(localized: "检测到多个配对码，请只保留目标电脑的二维码。")
     }
   }
 }

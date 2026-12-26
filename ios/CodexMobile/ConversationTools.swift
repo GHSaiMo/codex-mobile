@@ -15,10 +15,15 @@ struct ChatDetails: Decodable {
     let tokensUsed, timeUsedSeconds: Int
     let tokenBudget: Int?
     var label: String {
-      [
-        "active": "进行中", "paused": "已暂停", "blocked": "受阻", "usageLimited": "达到用量限制",
-        "budgetLimited": "达到预算限制", "complete": "已完成",
-      ][status] ?? status
+      switch status {
+      case "active": return String(localized: "进行中")
+      case "paused": return String(localized: "已暂停")
+      case "blocked": return String(localized: "受阻")
+      case "usageLimited": return String(localized: "达到用量限制")
+      case "budgetLimited": return String(localized: "达到预算限制")
+      case "complete": return String(localized: "已完成")
+      default: return status
+      }
     }
   }
   let moreTerminals: Bool?
@@ -64,7 +69,7 @@ extension Conversation {
       let sentPhotoIDs = Set(photos.map(\.id))
       let composed = kind == "enqueue" ? composing(text) : text
       guard composed.utf8.count <= 64000 else {
-        error = "内容过长，请缩短消息或移除部分引用。"
+        error = String(localized: "内容过长，请缩短消息或移除部分引用。")
         return
       }
       let request = Mutation(
@@ -326,7 +331,7 @@ struct ThreadTasks: View {
       .navigationTitle("任务与记忆").navigationBarTitleDisplayMode(.inline)
       .refreshable { await refresh() }
       .confirmationDialog(
-        decision?.question ?? "确认更改？",
+        decision?.question ?? String(localized: "确认更改？"),
         isPresented: Binding(get: { decision != nil }, set: { if !$0 { decision = nil } }),
         titleVisibility: .visible, presenting: decision
       ) { request in

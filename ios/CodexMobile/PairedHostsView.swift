@@ -136,7 +136,7 @@ struct PairedHostsView: View {
   private func copyDeviceID(_ id: String) {
     UIPasteboard.general.string = id
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    CopiedHUD.show("已复制设备 ID")
+    CopiedHUD.show(String(localized: "已复制设备 ID"))
   }
 }
 
@@ -356,7 +356,7 @@ private struct PairedHostRow: View {
       .fixedSize()
   }
 
-  private func pill(_ text: String, _ color: Color) -> some View {
+  private func pill(_ text: LocalizedStringKey, _ color: Color) -> some View {
     Text(text)
       .font(.system(size: 11, weight: .semibold).monospacedDigit())
       .foregroundStyle(color)

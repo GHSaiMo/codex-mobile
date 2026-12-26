@@ -163,7 +163,9 @@ struct WorkspaceSearchTabView: View {
         } else if hits.isEmpty {
           emptyHint(
             !searched
-              ? (chat.canReadWorkspace ? "点击搜索浏览或按文件名定位" : "输入路径或文件名搜索")
+              ? (chat.canReadWorkspace
+                ? String(localized: "点击搜索浏览或按文件名定位")
+                : String(localized: "输入路径或文件名搜索"))
               : String(localized: "未找到匹配文件"))
         } else {
           List(hits) { hit in
@@ -252,9 +254,12 @@ struct WorkspaceSearchTabView: View {
     } catch {
       guard !Task.isCancelled, request == id else { return }
       switch error {
-      case LinkFailure.rejected where isRegex: errorMessage = "无法搜索，请检查正则表达式和 Git 工作区。"
-      case LinkFailure.rejected: errorMessage = "无法搜索，请在电脑上检查项目与 Git 工作区。"
-      case LinkFailure.changed: errorMessage = "工作区正在更新或检索中，请稍后重试。"
+      case LinkFailure.rejected where isRegex:
+        errorMessage = String(localized: "无法搜索，请检查正则表达式和 Git 工作区。")
+      case LinkFailure.rejected:
+        errorMessage = String(localized: "无法搜索，请在电脑上检查项目与 Git 工作区。")
+      case LinkFailure.changed:
+        errorMessage = String(localized: "工作区正在更新或检索中，请稍后重试。")
       default: errorMessage = error.localizedDescription
       }
     }
@@ -348,7 +353,7 @@ struct WorkspaceFilePreviewSheet: View {
           return
         } catch {
           if !chat.canReadWorkspace {
-            self.error = "请核对原始回复和文件位置。仅支持不超过 128 KiB 的 UTF-8 文档。"
+            self.error = String(localized: "请核对原始回复和文件位置。仅支持不超过 128 KiB 的 UTF-8 文档。")
             return
           }
         }
@@ -362,7 +367,7 @@ struct WorkspaceFilePreviewSheet: View {
             "workspace", ["thread": chat.chat.id, "kind": "resolve", "q": item.relativePath]))
         guard !Task.isCancelled, chat.canReadWorkspace, !chat.denied else { return }
         guard matches.items.count == 1, let match = matches.items.first else {
-          error = "无法在当前 Git 工作目录中预览此文件。请确认路径、文件类型和大小，或在电脑上打开。"
+          error = String(localized: "无法在当前 Git 工作目录中预览此文件。请确认路径、文件类型和大小，或在电脑上打开。")
           return
         }
         hit = match
@@ -373,7 +378,7 @@ struct WorkspaceFilePreviewSheet: View {
       guard !Task.isCancelled, chat.canReadWorkspace, !chat.denied else { return }
       guard page.relativePath == hit.relativePath else { throw LinkFailure.changed }
       content = page.content
-    } catch LinkFailure.changed { error = "文件内容或路径已变化，请重新搜索。" } catch {
+    } catch LinkFailure.changed { error = String(localized: "文件内容或路径已变化，请重新搜索。") } catch {
       self.error = error.localizedDescription
     }
   }

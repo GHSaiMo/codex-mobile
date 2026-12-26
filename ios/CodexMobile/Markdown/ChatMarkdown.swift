@@ -1618,7 +1618,7 @@ struct CodeLanguageStyle {
     case "ruby", "rb":
       return .init(displayName: "Ruby", icon: "diamond.fill", accent: Color(red: 0.80, green: 0.22, blue: 0.20))
     case "":
-      return .init(displayName: "代码", icon: "doc.plaintext", accent: .indigo)
+      return .init(displayName: String(localized: "代码"), icon: "doc.plaintext", accent: .indigo)
     default:
       return .init(displayName: raw, icon: "chevron.left.forwardslash.chevron.right", accent: .indigo)
     }
@@ -1725,7 +1725,7 @@ private struct MarkdownCarouselView<SlideContent: View>: View {
             Image(systemName: "photo.stack.fill")
               .font(.system(size: 12.5, weight: .semibold))
               .foregroundStyle(.blue)
-            Text(currentSlide.title ?? "轮播内容")
+            Text(currentSlide.title ?? String(localized: "轮播内容"))
               .font(.system(size: 12.5, weight: .semibold))
               .foregroundStyle(.primary)
               .lineLimit(1)
@@ -2268,7 +2268,7 @@ struct ChatMarkdown: View {
             Button("拷贝图片", systemImage: "doc.on.doc") {
               UIPasteboard.general.image = image
               UINotificationFeedbackGenerator().notificationOccurred(.success)
-              CopiedHUD.show("已拷贝图片")
+              CopiedHUD.show(String(localized: "已拷贝图片"))
             }
           }
         } else {
@@ -2336,7 +2336,7 @@ struct ChatMarkdown: View {
       } else if let remoteURL = URL(string: path),
         ["http", "https"].contains(remoteURL.scheme?.lowercased() ?? "")
       {
-        let labelText = alt.isEmpty ? (remoteURL.host ?? "打开链接") : alt
+        let labelText = alt.isEmpty ? (remoteURL.host ?? String(localized: "打开链接")) : alt
         Link(destination: remoteURL) {
           HStack(spacing: 5) {
             Image(systemName: "arrow.up.right.square")
@@ -2351,14 +2351,15 @@ struct ChatMarkdown: View {
           .background(Color.blue.opacity(scheme == .dark ? 0.14 : 0.08), in: Capsule())
         }
       } else {
-        Label(alt.isEmpty ? "图片 · 在电脑查看" : alt, systemImage: "photo").foregroundStyle(.secondary)
+        Label(alt.isEmpty ? String(localized: "图片 · 在电脑查看") : alt, systemImage: "photo")
+          .foregroundStyle(.secondary)
       }
     case .agentEmbed(_, let text), .pluginCard(_, let text), .automationCard(_, let text):
       Label(text, systemImage: "rectangle.on.rectangle").font(.footnote).foregroundStyle(.secondary)
     case .carousel(_, let slides):
       if exporting {
         ForEach(slides) { slide in
-          inlineView(slide.title ?? "内容", isStreaming: false).bold()
+          inlineView(slide.title ?? String(localized: "内容"), isStreaming: false).bold()
           nested(slide.content, isStreaming: false)
         }
       } else {
@@ -2405,7 +2406,7 @@ struct ChatMarkdown: View {
           Button {
             UIPasteboard.general.string = code.hasSuffix("\n") ? code : code + "\n"
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            CopiedHUD.show("已复制代码")
+            CopiedHUD.show(String(localized: "已复制代码"))
           } label: {
             Label("复制", systemImage: "doc.on.doc").font(.system(size: 11, weight: .medium)).foregroundStyle(
               .secondary)

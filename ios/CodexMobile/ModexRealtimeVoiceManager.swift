@@ -301,7 +301,7 @@ final class ModexRealtimeVoiceManager {
   func startCall(device: Device, threadID: String) {
     let cleanThread = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanThread.isEmpty else {
-      callState = .failed("请先发送首条消息创建会话，再使用实时语音。")
+      callState = .failed(String(localized: "请先发送首条消息创建会话，再使用实时语音。"))
       return
     }
     if isInCall { return }
@@ -348,7 +348,7 @@ final class ModexRealtimeVoiceManager {
       }
       guard !Task.isCancelled, self.callGeneration == gen else { return }
       guard granted else {
-        self.callState = .failed("麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。")
+        self.callState = .failed(String(localized: "麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。"))
         self.endCall(preserveFailure: true)
         return
       }
@@ -369,7 +369,7 @@ final class ModexRealtimeVoiceManager {
         }
         let sid = reply.resolvedSessionID
         guard !sid.isEmpty else {
-          self.callState = .failed("实时语音启动失败：网关未返回会话标识。")
+          self.callState = .failed(String(localized: "实时语音启动失败：网关未返回会话标识。"))
           self.endCall(preserveFailure: true)
           return
         }
@@ -379,20 +379,20 @@ final class ModexRealtimeVoiceManager {
         let msg: String
         switch linkErr {
         case .rejected:
-          msg = "当前电脑端 Codex 或网关暂不支持实验性实时语音。"
+          msg = String(localized: "当前电脑端 Codex 或网关暂不支持实验性实时语音。")
         case .changed:
-          msg = "已有进行中的实时语音会话，请稍后重试。"
+          msg = String(localized: "已有进行中的实时语音会话，请稍后重试。")
         case .offline:
-          msg = "无法连接电脑网关，请检查网络后重试。"
+          msg = String(localized: "无法连接电脑网关，请检查网络后重试。")
         default:
-          msg = "实时语音启动失败：\(linkErr.localizedDescription)"
+          msg = String(localized: "实时语音启动失败：\(linkErr.localizedDescription)")
         }
         self.callState = .failed(msg)
         self.endCall(preserveFailure: true)
         return
       } catch {
         guard self.callGeneration == gen else { return }
-        self.callState = .failed("实时语音启动失败：\(error.localizedDescription)")
+        self.callState = .failed(String(localized: "实时语音启动失败：\(error.localizedDescription)"))
         self.endCall(preserveFailure: true)
         return
       }
@@ -429,7 +429,7 @@ final class ModexRealtimeVoiceManager {
           } catch let err as LinkFailure where err == .rejected || err == .revoked || err == .denied {
             await MainActor.run {
               guard let mgr = weakBox.value, mgr.callGeneration == gen, mgr.isInCall else { return }
-              mgr.callState = .failed("实时语音连接已失效。")
+              mgr.callState = .failed(String(localized: "实时语音连接已失效。"))
               mgr.endCall(preserveFailure: true)
             }
             break
@@ -457,7 +457,7 @@ final class ModexRealtimeVoiceManager {
           return
         } catch {
           guard mgr.callGeneration == gen, mgr.isInCall else { return }
-          mgr.callState = .failed("实时语音流已断开：\(error.localizedDescription)")
+          mgr.callState = .failed(String(localized: "实时语音流已断开：\(error.localizedDescription)"))
           mgr.endCall(preserveFailure: true)
         }
       }
@@ -598,15 +598,16 @@ final class ModexRealtimeVoiceManager {
       enqueuePlaybackPCM16(pcm, sampleRate: sr)
 
     case "error":
-      let msg = (event.message ?? "实时语音发生错误").trimmingCharacters(in: .whitespacesAndNewlines)
-      callState = .failed(msg.isEmpty ? "实时语音发生错误" : msg)
+      let fallback = String(localized: "实时语音发生错误")
+      let msg = (event.message ?? fallback).trimmingCharacters(in: .whitespacesAndNewlines)
+      callState = .failed(msg.isEmpty ? fallback : msg)
       endCall(preserveFailure: true)
 
     case "closed":
       let reason = (event.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       if !reason.isEmpty && reason != "requested" && reason != "normal" && reason != "client_closed"
       {
-        callState = .failed("实时语音已结束：\(reason)")
+        callState = .failed(String(localized: "实时语音已结束：\(reason)"))
         endCall(preserveFailure: true)
       } else {
         endCall()
@@ -710,7 +711,7 @@ final class ModexRealtimeVoiceManager {
         Task { @MainActor [weak self] in
           guard let self, self.callGeneration == callGen, self.isInCall else { return }
           self.isSettingUpAudio = false
-          self.callState = .failed("麦克风或实时音频引擎初始化失败。")
+          self.callState = .failed(String(localized: "麦克风或实时音频引擎初始化失败。"))
           self.endCall(preserveFailure: true)
         }
       }
@@ -1285,9 +1286,9 @@ struct ModexRealtimeVoiceCard: View {
 
   private var statusLabel: String {
     switch voice.callState {
-    case .connecting: return "连接中…"
+    case .connecting: return String(localized: "连接中…")
     case .listening: return formattedDuration
-    case .failed: return "连接失败"
+    case .failed: return String(localized: "连接失败")
     case .idle: return "00:00"
     }
   }
@@ -1295,7 +1296,7 @@ struct ModexRealtimeVoiceCard: View {
   private var effectiveTranscript: String {
     if !voice.liveTranscriptText.isEmpty { return voice.liveTranscriptText }
     if case .connecting = voice.callState {
-      return "正在准备麦克风并建立 Codex 实时语音…"
+      return String(localized: "正在准备麦克风并建立 Codex 实时语音…")
     }
     return ""
   }

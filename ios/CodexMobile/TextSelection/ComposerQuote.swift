@@ -97,7 +97,7 @@ extension Conversation {
     let quote = QuotedText(text: snippet)
     guard quotes.count < 6, (quotes + [quote]).reduce(0, { $0 + $1.markdown.utf8.count }) <= 32000
     else {
-      error = "最多引用 6 个片段，引用过长时请缩短选区。"
+      error = String(localized: "最多引用 6 个片段，引用过长时请缩短选区。")
       return
     }
     quotes.append(quote)

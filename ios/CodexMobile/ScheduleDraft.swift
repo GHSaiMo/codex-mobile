@@ -8,16 +8,26 @@ struct ScheduleDraft: Codable, Equatable {
   var weekday = 1
   var interval = 1
 
-  static let days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+  static var days: [String] {
+    [
+      String(localized: "周一"), String(localized: "周二"), String(localized: "周三"),
+      String(localized: "周四"), String(localized: "周五"), String(localized: "周六"),
+      String(localized: "周日"),
+    ]
+  }
   var summary: String {
     let clock = String(format: "%02d:%02d", hour, minute)
     switch frequency {
-    case "minutes": return "每 \(interval) 分钟"
-    case "hourly": return "每 \(interval) 小时 · " + (minute == 0 ? "整点" : "第 \(minute) 分钟")
-    case "daily": return "每天 \(clock)"
-    case "weekdays": return "工作日 \(clock)"
-    case "weekly" where (1...7).contains(weekday): return "每\(Self.days[weekday-1]) \(clock)"
-    default: return "自定义时间"
+    case "minutes": return String(localized: "每 \(interval) 分钟")
+    case "hourly":
+      return minute == 0
+        ? String(localized: "每 \(interval) 小时 · 整点")
+        : String(localized: "每 \(interval) 小时 · 第 \(minute) 分钟")
+    case "daily": return String(localized: "每天 \(clock)")
+    case "weekdays": return String(localized: "工作日 \(clock)")
+    case "weekly" where (1...7).contains(weekday):
+      return String(localized: "每\(Self.days[weekday-1]) \(clock)")
+    default: return String(localized: "自定义时间")
     }
   }
 }
@@ -33,7 +43,7 @@ struct Heartbeat: Decodable, Identifiable {
   let active, muted: Bool
   let timing: ScheduleDraft?
   let version: String?
-  var summary: String { timing?.summary ?? "自定义时间 · 在电脑查看" }
+  var summary: String { timing?.summary ?? String(localized: "自定义时间 · 在电脑查看") }
 }
 struct ScheduleSelection: Identifiable {
   let item: Heartbeat?
@@ -46,33 +56,36 @@ enum ScheduleOperation: String, Identifiable {
   var id: String { rawValue }
   var question: String {
     switch self {
-    case .pauseSchedule: "暂停此定时任务？"
-    case .resumeSchedule: "启用此定时任务？"
-    case .muteSchedule: "仅在执行失败时通知？"
-    case .unmuteSchedule: "恢复默认通知？"
-    case .editSchedule: "将更改应用到电脑？"
-    case .createSchedule: "在电脑上保存为暂停状态？"
-    case .schedule: "提交到当前电脑的对话中预览？"
+    case .pauseSchedule: String(localized: "暂停此定时任务？")
+    case .resumeSchedule: String(localized: "启用此定时任务？")
+    case .muteSchedule: String(localized: "仅在执行失败时通知？")
+    case .unmuteSchedule: String(localized: "恢复默认通知？")
+    case .editSchedule: String(localized: "将更改应用到电脑？")
+    case .createSchedule: String(localized: "在电脑上保存为暂停状态？")
+    case .schedule: String(localized: "提交到当前电脑的对话中预览？")
     }
   }
   var label: String {
     switch self {
-    case .pauseSchedule: "确认暂停"
-    case .resumeSchedule: "确认启用"
-    case .muteSchedule, .unmuteSchedule: "确认更改"
-    case .editSchedule: "保存更改"
-    case .createSchedule: "保存为暂停"
-    case .schedule: "提交草稿"
+    case .pauseSchedule: String(localized: "确认暂停")
+    case .resumeSchedule: String(localized: "确认启用")
+    case .muteSchedule, .unmuteSchedule: String(localized: "确认更改")
+    case .editSchedule: String(localized: "保存更改")
+    case .createSchedule: String(localized: "保存为暂停")
+    case .schedule: String(localized: "提交草稿")
     }
   }
   func explanation(active: Bool) -> String {
     switch self {
-    case .pauseSchedule: "不会中断已经开始的轮次。"
-    case .resumeSchedule: "Codex 将在绑定的对话中自动执行，可能运行工具、修改文件或消耗用量。"
-    case .muteSchedule, .unmuteSchedule: "只更改该任务的通知偏好，执行计划保持不变。"
-    case .editSchedule: active ? "任务仍处于启用状态，后续将按修改后的内容自动执行，可能消耗用量。" : "任务会保留暂停状态。"
-    case .createSchedule: "保存后不会自动执行。可在任务列表中单独启用。"
-    case .schedule: "提交的是暂停状态的草稿，请在电脑上确认。"
+    case .pauseSchedule: String(localized: "不会中断已经开始的轮次。")
+    case .resumeSchedule: String(localized: "Codex 将在绑定的对话中自动执行，可能运行工具、修改文件或消耗用量。")
+    case .muteSchedule, .unmuteSchedule: String(localized: "只更改该任务的通知偏好，执行计划保持不变。")
+    case .editSchedule:
+      active
+        ? String(localized: "任务仍处于启用状态，后续将按修改后的内容自动执行，可能消耗用量。")
+        : String(localized: "任务会保留暂停状态。")
+    case .createSchedule: String(localized: "保存后不会自动执行。可在任务列表中单独启用。")
+    case .schedule: String(localized: "提交的是暂停状态的草稿，请在电脑上确认。")
     }
   }
 }
@@ -143,10 +156,10 @@ struct ScheduleEditor: View {
   @ViewBuilder private func detail(_ item: Heartbeat) -> some View {
     Section {
       Text(item.name).font(.headline)
-      LabeledContent("状态", value: item.active ? "计划运行" : "已暂停")
+      LabeledContent("状态", value: item.active ? String(localized: "计划运行") : String(localized: "已暂停"))
       LabeledContent("执行频率", value: item.summary)
       LabeledContent("绑定对话", value: item.chat.title)
-      LabeledContent("通知", value: item.muted ? "仅失败时" : "默认")
+      LabeledContent("通知", value: item.muted ? String(localized: "仅失败时") : String(localized: "默认"))
     }
     Section("提示词") { Text(item.prompt).font(.subheadline).textSelection(.enabled) }
     if item.version != nil {
@@ -215,7 +228,7 @@ struct ScheduleEditor: View {
         DatePicker("触发时间", selection: clock, displayedComponents: .hourAndMinute)
       }
     } footer: {
-      let zone = TimeZone(secondsFromGMT: info.offset)?.abbreviation() ?? "本地"
+      let zone = TimeZone(secondsFromGMT: info.offset)?.abbreviation() ?? String(localized: "本地")
       Text("采用电脑当地时间（\(zone)）。")
     }
     if selection.item == nil {
@@ -250,7 +263,7 @@ struct ScheduleEditor: View {
       dismiss()
     } catch {
       stale = true
-      self.error = error.localizedDescription + " 请关闭并重新查看最新任务。"
+      self.error = String(localized: "\(error.localizedDescription) 请关闭并重新查看最新任务。")
     }
   }
 }

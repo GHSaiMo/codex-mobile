@@ -137,7 +137,7 @@ struct TerminalBoard: View {
       }
     }
     if failed > 0 {
-      batchError = "有 \(failed) 个任务未能确认停止，请下拉刷新核对。"
+      batchError = String(localized: "有 \(failed) 个任务未能确认停止，请下拉刷新核对。")
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
     } else {
       UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -187,7 +187,7 @@ struct TerminalRow: View {
       task.command?.split(whereSeparator: \.isWhitespace).first.map {
         ($0.description as NSString).lastPathComponent
       } ?? ""
-    return name.isEmpty ? "后台终端 \(index+1)" : "运行 \(name)"
+    return name.isEmpty ? String(localized: "后台终端 \(index+1)") : String(localized: "运行 \(name)")
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {

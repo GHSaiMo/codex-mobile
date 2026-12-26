@@ -5,9 +5,16 @@ private struct SkillCategory: View {
   let skill: Resource
   var body: some View {
     let builtIn = ["system", "admin"].contains(skill.skillScope ?? "")
-    let label =
-      ["user": "个人", "system": "内置", "repo": "项目", "admin": "组织", "plugin": "插件"][
-        skill.skillScope ?? ""] ?? "技能"
+    let label: String = {
+      switch skill.skillScope ?? "" {
+      case "user": return String(localized: "个人")
+      case "system": return String(localized: "内置")
+      case "repo": return String(localized: "项目")
+      case "admin": return String(localized: "组织")
+      case "plugin": return String(localized: "插件")
+      default: return String(localized: "技能")
+      }
+    }()
     Text(label)
       .font(.system(size: 10.5, weight: .medium))
       .padding(.horizontal, 6).padding(.vertical, 2)
@@ -71,7 +78,8 @@ struct SkillDetail: View {
               Toggle("在主机上启用", isOn: Binding(get: { skill.enabled }, set: { _ in confirm = true }))
                 .tint(.indigo).accessibilityIdentifier("skill.toggle")
             } else {
-              LabeledContent("状态", value: skill.enabled ? "已启用" : "未启用")
+              LabeledContent(
+                "状态", value: skill.enabled ? String(localized: "已启用") : String(localized: "未启用"))
             }
             if working { ProgressView().controlSize(.small) }
           }.font(.subheadline)
@@ -97,7 +105,11 @@ struct SkillDetail: View {
         }
         Button("取消", role: .cancel) {}
       } message: {
-        Text("将\(skill.enabled ? "停用":"启用")个人技能「\(skill.name)」。此更改适用于主机上的其他对话。")
+        if skill.enabled {
+          Text("将停用个人技能「\(skill.name)」。此更改适用于主机上的其他对话。")
+        } else {
+          Text("将启用个人技能「\(skill.name)」。此更改适用于主机上的其他对话。")
+        }
       }
     }.interactiveDismissDisabled(working)
       .task {
@@ -107,7 +119,7 @@ struct SkillDetail: View {
           skill = fresh
           if !fresh.enabled { onDisabled(fresh.id) }
         } else if !Task.isCancelled {
-          message = "无法读取最新技能状态，请关闭详情后重试。"
+          message = String(localized: "无法读取最新技能状态，请关闭详情后重试。")
         }
       }
   }
@@ -130,8 +142,8 @@ struct SkillDetail: View {
     } catch {
       message =
         (error as? LinkFailure) == .changed
-        ? "主机上的技能已变化，本次操作未生效。请重新打开详情核对状态。"
-        : "无法确认更改结果。请关闭详情，下拉刷新技能列表后核对状态。"
+        ? String(localized: "主机上的技能已变化，本次操作未生效。请重新打开详情核对状态。")
+        : String(localized: "无法确认更改结果。请关闭详情，下拉刷新技能列表后核对状态。")
       if let fresh = await refresh() {
         skill = fresh
         if !fresh.enabled { onDisabled(fresh.id) }

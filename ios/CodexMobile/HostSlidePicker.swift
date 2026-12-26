@@ -315,7 +315,7 @@ struct HostSlidePicker: View {
         let device = hosts.devices.first(where: { $0.id == nextID })
       else { return }
       switchBannerTask?.cancel()
-      switchBannerText = "已切换至 \(device.displayName)"
+      switchBannerText = String(localized: "已切换至 \(device.displayName)")
       switchBannerTask = Task {
         try? await Task.sleep(for: .milliseconds(1800))
         guard !Task.isCancelled else { return }

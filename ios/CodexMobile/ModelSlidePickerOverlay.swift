@@ -668,7 +668,7 @@ struct ModelChip: View {
         }
       }
       .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
-      .accessibilityIdentifier("model.chip").accessibilityLabel("切换模型，当前 " + deck.label(active))
+      .accessibilityIdentifier("model.chip").accessibilityLabel("切换模型，当前 \(deck.label(active))")
       .accessibilityHint("轻点切换常用模型，长按上滑选择模型，向右滑选择推理强度")
       .accessibilityAction { toggle(active) }.accessibilityAction(named: "选择全部模型") {
         if enabled && !chat.busy { fallback() }

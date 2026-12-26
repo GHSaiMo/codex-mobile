@@ -28,23 +28,23 @@ struct LibraryScreen: View {
   private var title: String {
     switch kind {
     case "mcp": return "MCP"
-    case "skills": return "技能"
-    case "tasks": return "运行中的对话"
-    case "models": return "可用模型"
-    case "schedule": return "定时任务"
-    default: return "已安装插件"
+    case "skills": return String(localized: "技能")
+    case "tasks": return String(localized: "运行中的对话")
+    case "models": return String(localized: "可用模型")
+    case "schedule": return String(localized: "定时任务")
+    default: return String(localized: "已安装插件")
     }
   }
   var board: Bool { ["mcp", "skills", "plugins", "tasks", "schedule"].contains(kind) }
   var prompt: String {
     switch kind {
-    case "mcp": return "搜索 MCP 服务或工具名称"
-    case "skills": return "搜索技能名称或描述"
-    case "plugins": return "搜索插件名称或描述"
-    case "schedule": return "搜索定时任务或提示词"
-    case "tasks": return "搜索命令或会话标题"
-    case "models": return "搜索模型名称或描述"
-    default: return "搜索"
+    case "mcp": return String(localized: "搜索 MCP 服务或工具名称")
+    case "skills": return String(localized: "搜索技能名称或描述")
+    case "plugins": return String(localized: "搜索插件名称或描述")
+    case "schedule": return String(localized: "搜索定时任务或提示词")
+    case "tasks": return String(localized: "搜索命令或会话标题")
+    case "models": return String(localized: "搜索模型名称或描述")
+    default: return String(localized: "搜索")
     }
   }
   var body: some View {
@@ -157,7 +157,8 @@ struct LibraryScreen: View {
       }
     }
     .presentationDragIndicator(.visible)
-    .navigationTitle(board ? "工具与任务看板" : title).navigationBarTitleDisplayMode(.inline)
+    .navigationTitle(board ? String(localized: "工具与任务看板") : title)
+    .navigationBarTitleDisplayMode(.inline)
     .modifier(
       BoardSearch(
         enabled: kind != "schedule" || scheduleAccess.read, search: $search, prompt: prompt)
@@ -208,7 +209,9 @@ struct LibraryScreen: View {
       ).modexPage()
     }
   }
-  private func empty(_ noItems: String, _ noMatches: String, _ icon: String) -> some View {
+  private func empty(
+    _ noItems: LocalizedStringKey, _ noMatches: LocalizedStringKey, _ icon: String
+  ) -> some View {
     Section {
       VStack(spacing: 8) {
         Image(systemName: search.isEmpty ? icon : "magnifyingglass").font(.system(size: 32))
@@ -231,14 +234,17 @@ struct LibraryScreen: View {
           kind: original ? "disableMCP" : "enableMCP", thread: thread?.id ?? "", entry: item.id,
           version: version))
       mcpSuccess = true
-      mcpNotice = "已在电脑的个人配置中\(original ? "停用" : "启用") \(item.name)。已打开的对话可能需要重新打开。"
+      mcpNotice =
+        original
+        ? String(localized: "已在电脑的个人配置中停用 \(item.name)。已打开的对话可能需要重新打开。")
+        : String(localized: "已在电脑的个人配置中启用 \(item.name)。已打开的对话可能需要重新打开。")
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     } catch LinkFailure.changed {
-      mcpNotice = "电脑上的配置已变化，请核对后再操作。"
+      mcpNotice = String(localized: "电脑上的配置已变化，请核对后再操作。")
     } catch LinkFailure.denied {
-      mcpNotice = "请在电脑端确认 MCP 服务管理权限。"
+      mcpNotice = String(localized: "请在电脑端确认 MCP 服务管理权限。")
     } catch {
-      mcpNotice = "暂时无法确认修改结果，请先在电脑上核对配置。"
+      mcpNotice = String(localized: "暂时无法确认修改结果，请先在电脑上核对配置。")
     }
     if kind == "mcp" { await load(preserve: true) }
   }
@@ -315,7 +321,8 @@ private struct ModelInformation: View {
         Text(item.id).font(.footnote.monospaced()).textSelection(.enabled)
       }
       if let images = row.images {
-        LabeledContent("输入", value: images ? "文字、图片" : "文字")
+        LabeledContent(
+          "输入", value: images ? String(localized: "文字、图片") : String(localized: "文字"))
       }
       if let choices = item.options, !choices.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
@@ -333,7 +340,9 @@ private struct ModelInformation: View {
       }
       if !row.speeds.isEmpty {
         LabeledContent(
-          "单轮速度", value: ([SpeedTier.standard] + row.speeds).map(\.title).joined(separator: "、"))
+          "单轮速度",
+          value: ([SpeedTier.standard] + row.speeds).map(\.title).joined(
+            separator: String(localized: "、")))
         if !canChooseSpeed {
           Text("如需为下一轮选择速度，请在电脑的 Modex 网关为此设备单独开启。")
             .font(.footnote).foregroundStyle(.secondary)
@@ -460,21 +469,21 @@ struct ModelSelector: View {
                         .foregroundStyle(isSelectedModel ? Color.indigo : Color.primary)
                         .lineLimit(1)
                       if item.enabled {
-                        capabilityBadge("默认", icon: "checkmark.seal.fill", color: .green)
+                        capabilityBadge(String(localized: "默认"), icon: "checkmark.seal.fill", color: .green)
                       }
                     }
                     HStack(spacing: 5) {
                       if row.images == true {
-                        capabilityBadge("识图", icon: "photo", color: .teal)
+                        capabilityBadge(String(localized: "识图"), icon: "photo", color: .teal)
                       } else if row.images == false {
-                        capabilityBadge("纯文本", icon: "text.alignleft", color: .secondary)
+                        capabilityBadge(String(localized: "纯文本"), icon: "text.alignleft", color: .secondary)
                       }
                       if !row.speeds.isEmpty {
-                        capabilityBadge("多档加速", icon: "bolt.fill", color: .orange)
+                        capabilityBadge(String(localized: "多档加速"), icon: "bolt.fill", color: .orange)
                       }
                       if row.hasSubmenu {
                         capabilityBadge(
-                          "\(row.variantsTopToBottom.count) 档推理",
+                          String(localized: "\(row.variantsTopToBottom.count) 档推理"),
                           icon: "slider.horizontal.3",
                           color: .indigo
                         )

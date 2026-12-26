@@ -303,7 +303,7 @@ struct TokenDailyBarsChartView: View {
               .accessibilityElement(children: .ignore)
               .accessibilityLabel(slot.date)
               .accessibilityIdentifier("usage.day." + slot.date)
-              .accessibilityValue(slot.record == nil ? "没有记录" : slot.total.formatted())
+              .accessibilityValue(slot.record == nil ? String(localized: "没有记录") : slot.total.formatted())
               .onTapGesture {
                 guard let rec = slot.record, let onSelectDate else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -429,7 +429,7 @@ struct TokenHeatmapGridChartView: View {
                 )
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(cell.date)
-                .accessibilityValue(cell.record?.total.formatted() ?? "没有记录")
+                .accessibilityValue(cell.record?.total.formatted() ?? String(localized: "没有记录"))
                 .onTapGesture {
                   guard let rec = cell.record, let onSelectDate else { return }
                   UIImpactFeedbackGenerator(style: .light).impactOccurred()

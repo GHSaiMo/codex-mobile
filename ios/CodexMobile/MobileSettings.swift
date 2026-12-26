@@ -8,6 +8,13 @@ enum ToolDisplay: String, CaseIterable {
   case summary = "单行摘要"
   case expanded = "展开"
   case hidden = "省略"
+  var displayName: String {
+    switch self {
+    case .summary: return String(localized: "单行摘要")
+    case .expanded: return String(localized: "展开")
+    case .hidden: return String(localized: "省略")
+    }
+  }
 }
 
 struct MobileSettings: View {
@@ -62,9 +69,11 @@ struct MobileSettings: View {
   @State private var activeTransport: ModexConnectionPool.ActiveTransport?
 
   private var scope: String {
-    guard let snapshot else { return "等待连接" }
-    if snapshot.accountChanged == true { return "授权已暂停" }
-    return snapshot.full ? "全部对话" : (snapshot.scope ?? "").isEmpty ? "仅概览" : "指定对话"
+    guard let snapshot else { return String(localized: "等待连接") }
+    if snapshot.accountChanged == true { return String(localized: "授权已暂停") }
+    return snapshot.full
+      ? String(localized: "全部对话")
+      : (snapshot.scope ?? "").isEmpty ? String(localized: "仅概览") : String(localized: "指定对话")
   }
 
   private var version: String {
@@ -85,7 +94,7 @@ struct MobileSettings: View {
       && homePaceCursor
       && !homeFloatingNewChat
       && homeDefaultNewTarget == .ask
-    return isDefault ? "默认" : "自定义"
+    return isDefault ? String(localized: "默认") : String(localized: "自定义")
   }
 
   private var chatInterfaceSummary: String {
@@ -95,7 +104,7 @@ struct MobileSettings: View {
       && chatTimestamps
       && chatBubble == .indigo
       && chatLaunchpad
-    return isDefault ? "默认" : "自定义"
+    return isDefault ? String(localized: "默认") : String(localized: "自定义")
   }
 
   private var inputInteractionSummary: String {
@@ -107,7 +116,7 @@ struct MobileSettings: View {
       && composerSlash
       && !chatConfirmBeforeStop
       && !voiceEnabled
-    return isDefault ? "默认" : "自定义"
+    return isDefault ? String(localized: "默认") : String(localized: "自定义")
   }
 
   private var trimmedQuery: String {
@@ -118,13 +127,13 @@ struct MobileSettings: View {
     let latest = ModexE2EE.shared.latestDevice(device)
     let transport = activeTransport ?? ModexConnectionPool.shared.lastActiveTransport(for: latest.host)
     if snapshot?.accountChanged == true {
-      return (.orange, "授权已暂停", .orange)
+      return (.orange, String(localized: "授权已暂停"), .orange)
     }
     if let snapshot, !snapshot.connected {
-      return (.orange, "桌面未就绪", .orange)
+      return (.orange, String(localized: "桌面未就绪"), .orange)
     }
     if let transport {
-      let kindLabel = transport.isLAN ? "局域网 TLS" : "E2EE 中继"
+      let kindLabel = transport.isLAN ? String(localized: "局域网 TLS") : String(localized: "E2EE 中继")
       let msLabel = transport.rttMs > 0 ? " · \(transport.rttMs)ms" : ""
       if snapshot?.connected == true {
         return (.green, "\(kindLabel)\(msLabel)", .secondary)
@@ -132,10 +141,12 @@ struct MobileSettings: View {
       return (.orange, "\(kindLabel)\(msLabel)", .secondary)
     }
     if snapshot?.connected == true {
-      let fallback = latest.host.addresses.contains(where: Host.lan) ? "局域网 TLS" : "E2EE 中继"
+      let fallback =
+        latest.host.addresses.contains(where: Host.lan)
+        ? String(localized: "局域网 TLS") : String(localized: "E2EE 中继")
       return (.green, fallback, .secondary)
     }
-    return (.secondary, "等待连接", .secondary)
+    return (.secondary, String(localized: "等待连接"), .secondary)
   }
 
   var body: some View {
@@ -203,7 +214,7 @@ struct MobileSettings: View {
         Task {
           await ModexSessionCache.shared.clearAllLocalCaches()
           localCacheBytes = await ModexSessionCache.shared.totalDiskUsageBytes()
-          CopiedHUD.show("已清空本地缓存")
+          CopiedHUD.show(String(localized: "已清空本地缓存"))
         }
       }
     } message: {
@@ -583,7 +594,7 @@ struct MobileSettings: View {
   private var appearanceSection: some View {
     Section {
       Picker("外观模式", selection: $theme) {
-        ForEach(MobileTheme.allCases) { Text($0.rawValue).tag($0) }
+        ForEach(MobileTheme.allCases) { Text($0.displayName).tag($0) }
       }
       .pickerStyle(.segmented)
       .onChange(of: theme) { _, _ in
@@ -792,7 +803,7 @@ struct MobileSettings: View {
   }
 
   private func externalLinkRow(
-    title: String, trailing: String?, urlString: String, accessibilityID: String
+    title: LocalizedStringKey, trailing: String?, urlString: String, accessibilityID: String
   ) -> some View {
     Button {
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -836,90 +847,90 @@ struct MobileSettings: View {
     if actions != nil {
       list.append(
         SearchEntry(
-          id: "hosts", title: "已配对主机", section: "设备配对",
+          id: "hosts", title: String(localized: "已配对主机"), section: String(localized: "设备配对"),
           keywords: "hosts pair device id switch add rename remove 主机 配对 设备 切换 添加 重命名"))
       list.append(
         SearchEntry(
-          id: "unpair", title: "解除设备配对", section: "设备配对",
+          id: "unpair", title: String(localized: "解除设备配对"), section: String(localized: "设备配对"),
           keywords: "unpair disconnect remove host 解除 配对 断开 移除"))
     }
     list.append(
       SearchEntry(
-        id: "network", title: "连接状态与网络诊断", section: "网络",
+        id: "network", title: String(localized: "连接状态与网络诊断"), section: String(localized: "网络"),
         keywords: "network status ping rtt lan tls e2ee relay vpn wifi cellular diagnostics probe reconnect export 网络 诊断 连接 局域网 中继 延迟 测速 重连 导出"))
     list.append(
       SearchEntry(
-        id: "permissions", title: "连接与权限", section: "网络",
+        id: "permissions", title: String(localized: "连接与权限"), section: String(localized: "网络"),
         keywords: "permissions grants scope fingerprint cert pin tls account switch reset credit 权限 授权 证书 指纹 访问范围 账号切换 重置额度"))
     if snapshot?.full == true {
       list.append(
         SearchEntry(
-          id: "models", title: "可用模型与首选模型", section: "模型",
+          id: "models", title: String(localized: "可用模型与首选模型"), section: String(localized: "模型"),
           keywords: "model favorite primary secondary effort reasoning speed 模型 首选 次选 推理 强度 速度"))
       list.append(
         SearchEntry(
-          id: "board", title: "工具与任务看板", section: "扩展与能力",
+          id: "board", title: String(localized: "工具与任务看板"), section: String(localized: "扩展与能力"),
           keywords: "mcp skills plugins schedules tasks terminal reload 看板 工具 技能 插件 定时 任务 终端"))
       list.append(
         SearchEntry(
-          id: "memory", title: "全局记忆", section: "扩展与能力",
+          id: "memory", title: String(localized: "全局记忆"), section: String(localized: "扩展与能力"),
           keywords: "memory agent auto remember 记忆 自动记忆"))
       list.append(
         SearchEntry(
-          id: "hooks", title: "生命周期 Hooks", section: "扩展与能力",
+          id: "hooks", title: String(localized: "生命周期 Hooks"), section: String(localized: "扩展与能力"),
           keywords: "hooks lifecycle 钩子 生命周期"))
     }
     list.append(
       SearchEntry(
-        id: "notifications", title: "提醒规则与免打扰", section: "通知与提醒",
+        id: "notifications", title: String(localized: "提醒规则与免打扰"), section: String(localized: "通知与提醒"),
         keywords: "notification push alert quiet hours dnd desktop mute approval question completed error 通知 提醒 推送 免打扰 勿扰 审批 回答 完成 异常 静音"))
     list.append(
       SearchEntry(
-        id: "pushChannels", title: "外部推送渠道", section: "通知与提醒",
+        id: "pushChannels", title: String(localized: "外部推送渠道"), section: String(localized: "通知与提醒"),
         keywords: "external push channel bark feishu dingtalk telegram discord slack webhook test 外部 推送 渠道 飞书 钉钉 机器人 回调 测试"))
     list.append(
       SearchEntry(
-        id: "theme", title: "外观模式", section: "外观与界面",
+        id: "theme", title: String(localized: "外观模式"), section: String(localized: "外观与界面"),
         keywords: "theme dark light system appearance 外观 深色 浅色 跟随系统 主题"))
     list.append(
       SearchEntry(
-        id: "fontScale", title: "字号缩放", section: "外观与界面",
+        id: "fontScale", title: String(localized: "字号缩放"), section: String(localized: "外观与界面"),
         keywords: "font size scale compact standard comfortable large text 字号 字体 缩放 大小 紧凑 标准 舒适 大号"))
     list.append(
       SearchEntry(
-        id: "home", title: "首页界面", section: "外观与界面",
+        id: "home", title: String(localized: "首页界面"), section: String(localized: "外观与界面"),
         keywords: "home list group sort updated created pace cursor quota branch status filter floating button target host title project 首页 列表 分组 排序 刻度针 配额 分支 状态 筛选 悬浮 新建 目标 主机名 项目聚合"))
     list.append(
       SearchEntry(
-        id: "chat", title: "对话界面", section: "外观与界面",
+        id: "chat", title: String(localized: "对话界面"), section: String(localized: "外观与界面"),
         keywords: "chat bubble color indigo gray blue sage teal warm tools context meter timestamp launchpad 对话 气泡 配色 工具 详情 上下文 胶囊 时间 启动台"))
     list.append(
       SearchEntry(
-        id: "input", title: "输入与交互", section: "外观与界面",
+        id: "input", title: String(localized: "输入与交互"), section: String(localized: "外观与界面"),
         keywords: "input composer floating keyboard slash delivery queue immediate stop confirm popover attachment voice mic wechat realtime 输入 悬浮 键盘 斜杠 发送 队列 追加 停止 二次确认 气泡 附件 语音 麦克风 实时"))
     list.append(
       SearchEntry(
-        id: "voiceEngine", title: "语音识别引擎（自定义 STT）", section: "外观与界面",
+        id: "voiceEngine", title: String(localized: "语音识别引擎（自定义 STT）"), section: String(localized: "外观与界面"),
         keywords: "voice stt whisper sensevoice siliconflow groq openai api key dictation punctuation 语音 识别 听写 引擎 模型 标点 热词"))
     list.append(
       SearchEntry(
-        id: "guide", title: "功能速查与手势指南", section: "手势与使用技巧",
+        id: "guide", title: String(localized: "功能速查与手势指南"), section: String(localized: "手势与使用技巧"),
         keywords: "gestures tips guide help shortcuts 手势 技巧 指南 快捷"))
     list.append(
       SearchEntry(
-        id: "storage", title: "文件与存储（本地缓存设置）", section: "文件与存储",
+        id: "storage", title: String(localized: "文件与存储（本地缓存设置）"), section: String(localized: "文件与存储"),
         keywords: "files storage cache retention days media limit mb size 文件 存储 缓存 保留 时长 媒体 上限"))
     list.append(
       SearchEntry(
-        id: "clearCache", title: "清空本地缓存", section: "文件与存储",
+        id: "clearCache", title: String(localized: "清空本地缓存"), section: String(localized: "文件与存储"),
         keywords: "clear cache purge delete storage 清空 清理 缓存"))
     list.append(
       SearchEntry(
-        id: "privacy", title: "隐私政策", section: "关于与法务",
+        id: "privacy", title: String(localized: "隐私政策"), section: String(localized: "关于与法务"),
         keywords: "privacy policy telemetry security 隐私 政策 安全 权限"))
     list.append(
       SearchEntry(
-        id: "licenses", title: "开源许可", section: "关于与法务",
+        id: "licenses", title: String(localized: "开源许可"), section: String(localized: "关于与法务"),
         keywords: "open source license mit multigravity notices 开源 许可 协议"))
     return list
   }
@@ -1030,7 +1041,7 @@ struct MobileSettings: View {
       VStack(alignment: .leading, spacing: 8) {
         searchRowLabel(item)
         Picker("外观模式", selection: $theme) {
-          ForEach(MobileTheme.allCases) { Text($0.rawValue).tag($0) }
+          ForEach(MobileTheme.allCases) { Text($0.displayName).tag($0) }
         }
         .pickerStyle(.segmented)
         .onChange(of: theme) { _, _ in
@@ -1137,7 +1148,9 @@ struct MobileSettings: View {
 
   // MARK: - 连接与权限（20 项只读能力授权）
 
-  private func access(_ label: String, _ value: Bool?, _ fallback: String = "仅电脑端") -> some View {
+  private func access(
+    _ label: LocalizedStringKey, _ value: Bool?, _ fallback: LocalizedStringKey = "仅电脑端"
+  ) -> some View {
     LabeledContent(label) {
       Text(value == true ? "已授权" : fallback)
         .foregroundStyle(value == true ? Color.green : .secondary)
@@ -1158,7 +1171,7 @@ struct MobileSettings: View {
         }
         LabeledContent("访问范围", value: scope)
         if snapshot?.documents == true {
-          LabeledContent("对话文档与图片", value: "随对话开放")
+          LabeledContent("对话文档与图片", value: String(localized: "随对话开放"))
         }
         DisclosureGroup("证书指纹") {
           Text(latest.host.pin).font(.caption.monospaced()).textSelection(.enabled)
@@ -1276,19 +1289,19 @@ private final class DeviceNetworkPathMonitor: ObservableObject {
   }
 
   var displayLabel: String {
-    guard hasObserved else { return "检测中…" }
-    if !isConnected { return "无网络连接" }
+    guard hasObserved else { return String(localized: "检测中…") }
+    if !isConnected { return String(localized: "无网络连接") }
     let base: String
     if isWiFi {
       base = "Wi-Fi"
     } else if isWired {
-      base = "有线网络"
+      base = String(localized: "有线网络")
     } else if isCellular {
-      base = "蜂窝网络"
+      base = String(localized: "蜂窝网络")
     } else if isVPN {
       return "VPN"
     } else {
-      base = "已联网"
+      base = String(localized: "已联网")
     }
     return isVPN ? "\(base) (VPN)" : base
   }
@@ -1337,16 +1350,21 @@ struct NetworkDiagnosticsView: View {
     case "darwin", "macos", "mac": return "macOS"
     case "windows", "win": return "Windows"
     case "linux": return "Linux"
-    default: return "未知"
+    default: return String(localized: "未知")
     }
   }
 
   private var desktopStatus: (text: String, color: Color) {
     guard let snap = effectiveSnapshot else {
-      return (probeError != nil ? "未连接" : "等待响应", probeError != nil ? .red : .secondary)
+      return (
+        probeError != nil ? String(localized: "未连接") : String(localized: "等待响应"),
+        probeError != nil ? .red : .secondary
+      )
     }
-    if snap.accountChanged == true { return ("授权已暂停", .orange) }
-    return snap.connected ? ("已就绪", .green) : ("未就绪（请确认桌面端 Codex 已打开）", .orange)
+    if snap.accountChanged == true { return (String(localized: "授权已暂停"), .orange) }
+    return snap.connected
+      ? (String(localized: "已就绪"), .green)
+      : (String(localized: "未就绪（请确认桌面端 Codex 已打开）"), .orange)
   }
 
   private var effectiveLatencyMs: Int? {
@@ -1464,7 +1482,7 @@ struct NetworkDiagnosticsView: View {
 
       Section {
         if lanAddresses.isEmpty {
-          LabeledContent("局域网地址", value: "未配置（仅远程中继）")
+          LabeledContent("局域网地址", value: String(localized: "未配置（仅远程中继）"))
         } else {
           ForEach(lanAddresses, id: \.self) { ip in
             let isActiveIP = transport?.isLAN == true && transport?.endpoint == ip
@@ -1509,7 +1527,7 @@ struct NetworkDiagnosticsView: View {
                   .background(Color.teal.opacity(0.14), in: Capsule())
               }
             }
-            Text(dev.host.relayHost ?? "未配置")
+            Text(dev.host.relayHost ?? String(localized: "未配置"))
               .font(.system(size: 12.5, design: .monospaced))
               .foregroundStyle(.secondary)
               .lineLimit(1)
@@ -1606,15 +1624,16 @@ struct NetworkDiagnosticsView: View {
   }
 
   private var statusHeadline: String {
-    if effectiveSnapshot?.accountChanged == true { return "授权已暂停" }
-    if effectiveSnapshot?.connected == true { return "已连接电脑网关" }
-    if probeError != nil { return "连接异常" }
-    return "等待连接"
+    if effectiveSnapshot?.accountChanged == true { return String(localized: "授权已暂停") }
+    if effectiveSnapshot?.connected == true { return String(localized: "已连接电脑网关") }
+    if probeError != nil { return String(localized: "连接异常") }
+    return String(localized: "等待连接")
   }
 
   private var activeTransportLabel: String {
-    guard let transport else { return "待探测" }
-    return transport.isLAN ? "局域网 TLS 1.3 直连" : "E2EE 端到端加密中继"
+    guard let transport else { return String(localized: "待探测") }
+    return transport.isLAN
+      ? String(localized: "局域网 TLS 1.3 直连") : String(localized: "E2EE 端到端加密中继")
   }
 
   @MainActor
@@ -1930,11 +1949,11 @@ private struct ModexLifecycleHooksSheet: View {
     } catch LinkFailure.rejected {
       guard !Task.isCancelled else { return }
       hooks = nil
-      unavailableMessage = "当前电脑端网关或 Codex 版本暂不支持读取生命周期 Hooks，请更新网关后重试。"
+      unavailableMessage = String(localized: "当前电脑端网关或 Codex 版本暂不支持读取生命周期 Hooks，请更新网关后重试。")
     } catch LinkFailure.denied {
       guard !Task.isCancelled else { return }
       hooks = nil
-      unavailableMessage = "需要完整账号访问权限才能查看生命周期 Hooks。"
+      unavailableMessage = String(localized: "需要完整账号访问权限才能查看生命周期 Hooks。")
     } catch {
       guard !Task.isCancelled else { return }
       hooks = nil
@@ -2027,95 +2046,101 @@ private struct ModexOpenSourceLicensesSheet: View {
     let fullText: String
   }
 
-  private let notices: [LicenseNotice] = [
-    LicenseNotice(
-      id: "modex",
-      name: "Modex (Codex Mobile)",
-      license: "MIT License",
-      summary: "Copyright (c) 2026 Codex Mobile Contributors",
-      fullText: """
-        MIT License
+  private var notices: [LicenseNotice] {
+    [
+      LicenseNotice(
+        id: "modex",
+        name: "Modex (Codex Mobile)",
+        license: "MIT License",
+        summary: "Copyright (c) 2026 Codex Mobile Contributors",
+        fullText: """
+          MIT License
 
-        Copyright (c) 2026 Codex Mobile Contributors
+          Copyright (c) 2026 Codex Mobile Contributors
 
-        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
-        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+          The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
-        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-        """
-    ),
-    LicenseNotice(
-      id: "multigravity",
-      name: "Multigravity (antigravity-mobile)",
-      license: "MIT License",
-      summary:
-        "Copyright (c) 2026 Antigravity Mobile Contributors — SwiftUI 界面、分组设置、配对主机管理、Markdown 渲染引擎、长图/报告导出与工具看板组件改编自 Multigravity。",
-      fullText: """
-        MIT License
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          """
+      ),
+      LicenseNotice(
+        id: "multigravity",
+        name: "Multigravity (antigravity-mobile)",
+        license: "MIT License",
+        summary: String(
+          localized:
+            "Copyright (c) 2026 Antigravity Mobile Contributors — SwiftUI 界面、分组设置、配对主机管理、Markdown 渲染引擎、长图/报告导出与工具看板组件改编自 Multigravity。"
+        ),
+        fullText: """
+          MIT License
 
-        Copyright (c) 2026 Antigravity Mobile Contributors
+          Copyright (c) 2026 Antigravity Mobile Contributors
 
-        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
-        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+          The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
-        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-        """
-    ),
-    LicenseNotice(
-      id: "go-toml",
-      name: "github.com/pelletier/go-toml/v2",
-      license: "MIT License",
-      summary: "Copyright (c) 2021 - 2023 Thomas Pelletier — 桌面端网关 TOML 配置解析依赖。",
-      fullText: """
-        The MIT License (MIT)
-        Copyright (c) 2021 - 2023 Thomas Pelletier
-        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
-        """
-    ),
-    LicenseNotice(
-      id: "gorilla-websocket",
-      name: "github.com/gorilla/websocket",
-      license: "BSD-2-Clause",
-      summary: "Copyright (c) 2013 The Gorilla WebSocket Authors — 桌面端网关 WebSocket 通信依赖。",
-      fullText: """
-        Copyright (c) 2013 The Gorilla WebSocket Authors. All rights reserved.
-        Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
-        - Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-        - Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
-        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
-        """
-    ),
-    LicenseNotice(
-      id: "go-qrcode",
-      name: "github.com/skip2/go-qrcode",
-      license: "MIT License",
-      summary: "Copyright (c) 2014 Tom Harwood — 桌面端配对二维码生成依赖。",
-      fullText: """
-        Copyright (c) 2014 Tom Harwood
-        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
-        """
-    ),
-    LicenseNotice(
-      id: "golang-x",
-      name: "golang.org/x/net & golang.org/x/sys",
-      license: "BSD-3-Clause",
-      summary: "Copyright 2009 The Go Authors — 桌面端网关网络与系统调用依赖。",
-      fullText: """
-        Copyright 2009 The Go Authors.
-        Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
-        - Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
-        - Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
-        - Neither the name of Google LLC nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
-        THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
-        """
-    ),
-  ]
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+          """
+      ),
+      LicenseNotice(
+        id: "go-toml",
+        name: "github.com/pelletier/go-toml/v2",
+        license: "MIT License",
+        summary: String(
+          localized: "Copyright (c) 2021 - 2023 Thomas Pelletier — 桌面端网关 TOML 配置解析依赖。"),
+        fullText: """
+          The MIT License (MIT)
+          Copyright (c) 2021 - 2023 Thomas Pelletier
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+          The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+          """
+      ),
+      LicenseNotice(
+        id: "gorilla-websocket",
+        name: "github.com/gorilla/websocket",
+        license: "BSD-2-Clause",
+        summary: String(
+          localized: "Copyright (c) 2013 The Gorilla WebSocket Authors — 桌面端网关 WebSocket 通信依赖。"),
+        fullText: """
+          Copyright (c) 2013 The Gorilla WebSocket Authors. All rights reserved.
+          Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+          - Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+          - Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+          THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
+          """
+      ),
+      LicenseNotice(
+        id: "go-qrcode",
+        name: "github.com/skip2/go-qrcode",
+        license: "MIT License",
+        summary: String(localized: "Copyright (c) 2014 Tom Harwood — 桌面端配对二维码生成依赖。"),
+        fullText: """
+          Copyright (c) 2014 Tom Harwood
+          Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+          The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+          THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+          """
+      ),
+      LicenseNotice(
+        id: "golang-x",
+        name: "golang.org/x/net & golang.org/x/sys",
+        license: "BSD-3-Clause",
+        summary: String(localized: "Copyright 2009 The Go Authors — 桌面端网关网络与系统调用依赖。"),
+        fullText: """
+          Copyright 2009 The Go Authors.
+          Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+          - Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+          - Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+          - Neither the name of Google LLC nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+          THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
+          """
+      ),
+    ]
+  }
 
   var body: some View {
     NavigationStack {

@@ -368,7 +368,7 @@ struct DocumentScannerView: UIViewControllerRepresentable {
 
 struct QuickImageEditorSheet: View {
   let image: UIImage
-  var confirmTitle: String = "完成"
+  var confirmTitle: String = String(localized: "完成")
   let onCancel: () -> Void
   let onComplete: (UIImage) -> Void
 
@@ -589,7 +589,7 @@ struct QuickImageEditorSheet: View {
     .padding(.bottom, 18)
   }
 
-  private func modeTab(_ title: String, icon: String, target: Mode) -> some View {
+  private func modeTab(_ title: LocalizedStringKey, icon: String, target: Mode) -> some View {
     let active = mode == target
     return Button {
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -847,9 +847,10 @@ struct ImageViewStripView: View, Equatable {
     let count = refs.count
     let allGenerated = !items.isEmpty && items.allSatisfy { $0.text == "生成图像" }
     if isRunning {
-      return allGenerated ? "正在生成图像…" : "正在查看图像…"
+      return allGenerated ? String(localized: "正在生成图像…") : String(localized: "正在查看图像…")
     }
-    return allGenerated ? "已生成 \(count) 张图像" : "已查看 \(count) 张图像"
+    return allGenerated
+      ? String(localized: "已生成 \(count) 张图像") : String(localized: "已查看 \(count) 张图像")
   }
 
   private func open(at index: Int) {
@@ -1073,7 +1074,7 @@ private struct SingleAspectRemotePhotoTile: View {
         Button("拷贝图片", systemImage: "doc.on.doc") {
           UIPasteboard.general.image = image
           UINotificationFeedbackGenerator().notificationOccurred(.success)
-          CopiedHUD.show("已拷贝图片")
+          CopiedHUD.show(String(localized: "已拷贝图片"))
         }
       }
     }
@@ -1256,7 +1257,7 @@ private struct RemoteThumbnailTile: View {
             Button("拷贝图片", systemImage: "doc.on.doc") {
               UIPasteboard.general.image = image
               UINotificationFeedbackGenerator().notificationOccurred(.success)
-              CopiedHUD.show("已拷贝图片")
+              CopiedHUD.show(String(localized: "已拷贝图片"))
             }
           }
         }
@@ -1326,7 +1327,7 @@ struct SavedPhoto: View {
             .value
         else { throw LinkFailure.rejected }
         if !Task.isCancelled { loaded = UIImage(cgImage: cg) }
-      } catch { self.error = "图片暂时无法读取，请在电脑上查看。" }
+      } catch { self.error = String(localized: "图片暂时无法读取，请在电脑上查看。") }
     }
   }
 }
@@ -1336,7 +1337,7 @@ extension Conversation {
     guard !importing, !busy, !denied else { return }
     let remaining = max(0, PhotoDraft.maxPhotos - photos.count)
     guard remaining > 0 else {
-      error = "单条消息最多附加 \(PhotoDraft.maxPhotos) 张图片。"
+      error = String(localized: "单条消息最多附加 \(PhotoDraft.maxPhotos) 张图片。")
       return
     }
     importing = true
@@ -1345,7 +1346,7 @@ extension Conversation {
       guard let bytes = try? await item.loadTransferable(type: Data.self),
         let photo = await Task.detached(operation: { PhotoDraft.make(bytes) }).value
       else {
-        error = "无法导入这张图片，请选择其他照片。"
+        error = String(localized: "无法导入这张图片，请选择其他照片。")
         continue
       }
       guard !Task.isCancelled && !denied else { return }
@@ -1357,7 +1358,7 @@ extension Conversation {
     guard !importing, !busy, !denied, !images.isEmpty else { return }
     let remaining = max(0, PhotoDraft.maxPhotos - photos.count)
     guard remaining > 0 else {
-      error = "单条消息最多附加 \(PhotoDraft.maxPhotos) 张图片。"
+      error = String(localized: "单条消息最多附加 \(PhotoDraft.maxPhotos) 张图片。")
       return
     }
     importing = true
@@ -1368,11 +1369,11 @@ extension Conversation {
       if let photo {
         photos.append(photo)
       } else {
-        error = "无法处理这张图片，请重试。"
+        error = String(localized: "无法处理这张图片，请重试。")
       }
     }
     if images.count > remaining {
-      error = "最多附加 \(PhotoDraft.maxPhotos) 张图片，已导入前 \(remaining) 张。"
+      error = String(localized: "最多附加 \(PhotoDraft.maxPhotos) 张图片，已导入前 \(remaining) 张。")
     }
   }
 
@@ -1380,7 +1381,7 @@ extension Conversation {
     guard !denied else { return }
     let replacement = await Task.detached(operation: { PhotoDraft.make(from: image) }).value
     guard let replacement, !denied else {
-      error = "无法保存编辑后的图片。"
+      error = String(localized: "无法保存编辑后的图片。")
       return
     }
     if let idx = photos.firstIndex(where: { $0.id == id }) {

@@ -184,18 +184,19 @@ struct HomeView: View {
   }
 
   private var ungroupedName: String {
-    snapshot?.projectsPartial == true ? "未确认项目" : "独立会话"
+    snapshot?.projectsPartial == true ? String(localized: "未确认项目") : String(localized: "独立会话")
   }
 
   private func projectName(_ c: Snapshot.Chat) -> String {
     c.project.isEmpty
-      ? ungroupedName : snapshot?.projects.first { $0.id == c.project }?.name ?? "未归属项目"
+      ? ungroupedName
+      : snapshot?.projects.first { $0.id == c.project }?.name ?? String(localized: "未归属项目")
   }
 
   private var activeProjectDisplayName: String? {
     guard let project else { return nil }
     if project.isEmpty { return ungroupedName }
-    return snapshot?.projects.first { $0.id == project }?.name ?? "项目"
+    return snapshot?.projects.first { $0.id == project }?.name ?? String(localized: "项目")
   }
 
   private var resolvedHomeLargeTitle: String {
@@ -226,34 +227,34 @@ struct HomeView: View {
 
   private var searchPlaceholder: String {
     if let secName = activeSectionDisplayName {
-      return "在分区「\(secName)」中搜索…"
+      return String(localized: "在分区「\(secName)」中搜索…")
     }
     if let name = activeProjectDisplayName {
-      return "在「\(name)」中搜索…"
+      return String(localized: "在「\(name)」中搜索…")
     }
-    return "搜索会话或工作区…"
+    return String(localized: "搜索会话或工作区…")
   }
 
   private var newLabel: String {
     guard let project,
       let name = snapshot?.projects.first(where: { $0.id == project && $0.unavailable != true })?
         .name
-    else { return "新建会话" }
-    return "在 \(name) 新建会话"
+    else { return String(localized: "新建会话") }
+    return String(localized: "在 \(name) 新建会话")
   }
 
   private func archivedMenuLabel(_ snapshot: Snapshot?) -> String {
     if let count = snapshot?.archivedCount {
-      return "已归档 (\(count))"
+      return String(localized: "已归档 (\(count))")
     }
-    return "已归档"
+    return String(localized: "已归档")
   }
 
   private func archivedFooterLabel(_ snapshot: Snapshot) -> String {
     if let count = snapshot.archivedCount {
-      return "已归档会话 (\(count))"
+      return String(localized: "已归档会话 (\(count))")
     }
-    return "已归档会话"
+    return String(localized: "已归档会话")
   }
 
   private func pulseHighlightedGroup(_ id: String, reader: ScrollViewProxy) {
@@ -484,7 +485,7 @@ struct HomeView: View {
               Menu {
                 Picker("列表分组", selection: $grouping) {
                   ForEach(ConversationGrouping.allCases) { option in
-                    Text(option.rawValue).tag(option)
+                    Text(option.displayName).tag(option)
                   }
                 }.pickerStyle(.menu)
                 Picker("排序方式", selection: $sortOrder) {
@@ -524,7 +525,8 @@ struct HomeView: View {
                     }
                   } label: {
                     Label(
-                      activeSectionDisplayName.map { "分区：\($0)" } ?? "分区",
+                      activeSectionDisplayName.map { String(localized: "分区：\($0)") }
+                        ?? String(localized: "分区"),
                       systemImage: "rectangle.stack"
                     )
                   }
@@ -942,12 +944,13 @@ struct HomeView: View {
         if activeChats > 0 || activeTerms > 0 {
           let runningLabel: String = {
             if activeChats > 0 && activeTerms > 0 {
-              return "\(activeChats) 个对话 · \(activeTerms) 个后台命令运行中"
+              return String(localized: "\(activeChats) 个对话 · \(activeTerms) 个后台命令运行中")
             } else if activeChats > 0 {
               return (snapshot.cursor ?? "").isEmpty
-                ? "\(activeChats) 个对话运行中" : "最近有 \(activeChats) 个对话运行中"
+                ? String(localized: "\(activeChats) 个对话运行中")
+                : String(localized: "最近有 \(activeChats) 个对话运行中")
             } else {
-              return "\(activeTerms) 个后台命令运行中"
+              return String(localized: "\(activeTerms) 个后台命令运行中")
             }
           }()
           Button {
@@ -987,7 +990,7 @@ struct HomeView: View {
         if let project {
           let activeProjectName =
             project.isEmpty
-            ? ungroupedName : snapshot.projects.first { $0.id == project }?.name ?? "项目"
+            ? ungroupedName : snapshot.projects.first { $0.id == project }?.name ?? String(localized: "项目")
           let loadedOtherAttention = loaded.filter {
             $0.project != project && $0.category == .attention
           }.count
@@ -1421,13 +1424,13 @@ struct HomeView: View {
       }
       Button {
         UIPasteboard.general.string = chat.id
-        CopiedHUD.show("已复制会话 ID")
+        CopiedHUD.show(String(localized: "已复制会话 ID"))
       } label: {
         Label("复制会话 ID", systemImage: "doc.on.doc")
       }
       Button {
         UIPasteboard.general.string = chat.title
-        CopiedHUD.show("已复制标题")
+        CopiedHUD.show(String(localized: "已复制标题"))
       } label: {
         Label("复制标题", systemImage: "doc.on.doc")
       }
@@ -1871,11 +1874,13 @@ private struct HomeOfflineErrorCard: View {
   let retrying: Bool
   let onRetry: () -> Void
 
-  private let steps: [String] = [
-    "确认电脑已开机，且 Modex 网关与 Codex 桌面端正在运行。",
-    "确认手机与电脑在同一局域网，或已开启 Tailscale / E2EE 远程中继。",
-    "若刚切换网络或重启网关，点击下方「重试」刷新路由连接。",
-  ]
+  private var steps: [String] {
+    [
+      String(localized: "确认电脑已开机，且 Modex 网关与 Codex 桌面端正在运行。"),
+      String(localized: "确认手机与电脑在同一局域网，或已开启 Tailscale / E2EE 远程中继。"),
+      String(localized: "若刚切换网络或重启网关，点击下方「重试」刷新路由连接。"),
+    ]
+  }
 
   var body: some View {
     VStack(spacing: 14) {

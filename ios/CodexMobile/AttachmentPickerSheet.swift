@@ -57,7 +57,7 @@ final class RecentPhotosModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
   }
 
   var currentAlbumTitle: String {
-    currentAlbum?.title ?? "最近项目"
+    currentAlbum?.title ?? String(localized: "最近项目")
   }
 
   var assetCount: Int {
@@ -165,10 +165,10 @@ final class RecentPhotosModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
         let title: String
         if isRecents {
           hasRecents = true
-          title = "最近项目"
+          title = String(localized: "最近项目")
         } else {
           let localized = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-          title = (localized?.isEmpty == false) ? localized! : "未命名相簿"
+          title = (localized?.isEmpty == false) ? localized! : String(localized: "未命名相簿")
         }
         smartItems.append(
           PhotoAlbumItem(
@@ -187,7 +187,7 @@ final class RecentPhotosModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
       smartItems.insert(
         PhotoAlbumItem(
           id: PhotoAlbumItem.recentsFallbackId,
-          title: "最近项目",
+          title: String(localized: "最近项目"),
           collection: nil,
           count: allImages.count,
           coverAsset: allImages.firstObject,
@@ -209,7 +209,7 @@ final class RecentPhotosModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
         let assets = PHAsset.fetchAssets(in: collection, options: imageOptions)
         guard assets.count > 0 else { return }
         let localized = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = (localized?.isEmpty == false) ? localized! : "未命名相簿"
+        let title = (localized?.isEmpty == false) ? localized! : String(localized: "未命名相簿")
         let cover = assets.firstObject
         let item = PhotoAlbumItem(
           id: collection.localIdentifier,
@@ -435,7 +435,7 @@ struct AttachmentPickerSheet: View {
     .fullScreenCover(item: $editingImage) { item in
       QuickImageEditorSheet(
         image: item.image,
-        confirmTitle: "添加",
+        confirmTitle: String(localized: "添加"),
         onCancel: {
           editingImage = nil
         },
@@ -499,12 +499,12 @@ struct AttachmentPickerSheet: View {
 
             if !allowsImages {
               infoBanner(
-                text: "当前模型暂不支持发送图片，可继续使用文件或引用功能。",
+                text: String(localized: "当前模型暂不支持发送图片，可继续使用文件或引用功能。"),
                 tint: .orange
               )
             } else if remainingImageSlots <= 0 {
               infoBanner(
-                text: "单条消息最多附加 \(PhotoDraft.maxPhotos) 张图片，已达到上限。",
+                text: String(localized: "单条消息最多附加 \(PhotoDraft.maxPhotos) 张图片，已达到上限。"),
                 tint: .secondary
               )
             } else if photos.authorization == .limited {
@@ -857,7 +857,7 @@ struct AttachmentPickerSheet: View {
 
   private func actionTile(
     icon: String,
-    title: String,
+    title: LocalizedStringKey,
     disabled: Bool,
     action: @escaping () -> Void
   ) -> some View {
