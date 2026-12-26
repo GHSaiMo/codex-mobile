@@ -263,6 +263,7 @@ fun ExpandedComposer(room: Room, mode: String, expected: String) {
                 listOfNotNull(
                     room.inputModel?.label,
                     room.photos.size.takeIf { it > 0 }?.let { "%d 张图片".loc(it) },
+                    room.files.size.takeIf { it > 0 }?.let { "%d 个附件".loc(it) },
                     room.skills.size.takeIf { it > 0 }?.let { "%d 项技能".loc(it) },
                 )
             if (!short && meta.isNotEmpty())
@@ -273,6 +274,23 @@ fun ExpandedComposer(room: Room, mode: String, expected: String) {
                     modifier = Modifier.padding(start = 7.dp),
                     lines = 1,
                 )
+            if (!short && room.files.isNotEmpty()) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    room.files.forEach { file ->
+                        key(file.id) {
+                            DraftFileChip(
+                                file = file,
+                                onRemove = { room.removeFile(file.id) },
+                                onRetry = { room.retryFile(file.id) },
+                            )
+                        }
+                    }
+                }
+            }
             Row(
                 Modifier.weight(1f).fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

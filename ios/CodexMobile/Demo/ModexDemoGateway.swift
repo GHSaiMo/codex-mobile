@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 
@@ -309,7 +310,21 @@ final class ModexDemoGateway: @unchecked Sendable {
     displayName: "Local SenseVoice",
     currentRealtimeVoice: "marin"
   )
+  struct DemoStoredAttachment {
+    let id: String
+    let name: String
+    let path: String
+    let size: Int64
+    let mime: String
+    let sha256: String
+    let kind: String
+    let line: String
+    let estimatedTokens: Int64
+    let data: Data
+  }
+
   var uploadedImages: [String: Data] = [:]
+  var demoAttachments: [String: DemoStoredAttachment] = [:]
   var activeStreamTasks: [String: Task<Void, Never>] = [:]
   var subscribers: [String: [UUID: AsyncStream<ChatEvent>.Continuation]] = [:]
   var nextSequence: Int = 100
@@ -356,6 +371,7 @@ final class ModexDemoGateway: @unchecked Sendable {
     }
     subscribers.removeAll()
     uploadedImages.removeAll()
+    demoAttachments.removeAll()
     isSeeded = false
     lock.unlock()
 
@@ -488,6 +504,8 @@ final class ModexDemoGateway: @unchecked Sendable {
     default:
       if endpoint.hasPrefix("push/channels/") {
         data = try handlePushChannelSubpath(endpoint: endpoint, method: upperMethod, body: body)
+      } else if endpoint.hasPrefix("attachments/") {
+        data = try handleDemoAttachmentRoute(endpoint: endpoint, method: upperMethod, query: query)
       } else {
         throw LinkFailure.rejected
       }
@@ -692,5 +710,134 @@ final class ModexDemoGateway: @unchecked Sendable {
     if let v = r.reason { d["reason"] = v }
     if let v = r.choices { d["choices"] = v }
     return d
+  }
+
+  // MARK: - Demo Attachments & WeChat Archive Preview
+
+  func handleAttachmentUpload(fileName: String, data: Data) async throws -> (Data, String) {
+    ensureSeeded()
+    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    let id = String(digest.prefix(16))
+    let cleanName = fileName
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: "/", with: "_")
+    let finalName = cleanName.isEmpty ? "file.bin" : cleanName
+    let ext = (finalName as NSString).pathExtension.lowercased()
+    let path = "~/Modex/Inbox/demo/\(id)-\(finalName)"
+    let sizeLabel = AttachmentRules.formatFileSize(Int64(data.count))
+    let kind = AttachmentRules.isZipName(finalName) ? "archive" : "document"
+    let line = "- \(path) (\(ext.isEmpty ? kind : ext), \(sizeLabel))"
+    let tokens = AttachmentRules.estimateLocalTokens(name: finalName, size: Int64(data.count))
+
+    let stored = DemoStoredAttachment(
+      id: id,
+      name: finalName,
+      path: path,
+      size: Int64(data.count),
+      mime: "application/octet-stream",
+      sha256: digest,
+      kind: kind,
+      line: line,
+      estimatedTokens: tokens,
+      data: data
+    )
+    withLock {
+      demoAttachments[id] = stored
+    }
+
+    let payload: [String: Any] = [
+      "id": stored.id,
+      "path": stored.path,
+      "name": stored.name,
+      "size": stored.size,
+      "mime": stored.mime,
+      "sha256": stored.sha256,
+      "kind": stored.kind,
+      "line": stored.line,
+      "estimatedTokens": stored.estimatedTokens,
+    ]
+    return (try jsonData(payload), "127.0.0.1")
+  }
+
+  func appendDemoAttachments(to text: String, ids: [String]) -> String {
+    guard !ids.isEmpty else { return text }
+    let lines: [String] = withLock {
+      ids.compactMap { demoAttachments[$0]?.line }
+    }
+    guard !lines.isEmpty else { return text }
+    let header = AttachmentRules.localizedBlockHeader
+    let block = header + "\n" + lines.joined(separator: "\n")
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return block }
+    return trimmed + "\n\n" + block
+  }
+
+  func handleDemoAttachmentRoute(
+    endpoint: String, method: String, query: [String: String]
+  ) throws -> Data {
+    guard method == "GET" else { throw LinkFailure.rejected }
+    let rest = String(endpoint.dropFirst("attachments/".count))
+    let parts = rest.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    guard let id = parts.first, !id.isEmpty else { throw LinkFailure.rejected }
+    let stored: DemoStoredAttachment? = withLock { demoAttachments[id] }
+    guard let stored else { throw LinkFailure.rejected }
+
+    if parts.count == 1 {
+      return stored.data
+    }
+    if parts.count == 2 && parts[1] == "wechat-archive" {
+      let isWeChat = AttachmentRules.isWeChatChatArchive(stored.name)
+      let payload: [String: Any] = [
+        "is_wechat_archive": isWeChat,
+        "title": isWeChat
+          ? stored.name.replacingOccurrences(of: ".zip", with: "", options: .caseInsensitive)
+          : stored.name,
+        "date_range": "2026-12-26",
+        "is_multi_day": false,
+        "file_name": stored.name,
+        "message_count": isWeChat ? 2 : 0,
+        "messages": isWeChat
+          ? [
+            [
+              "id": 1,
+              "sender": Self.t("演示成员 A", "Demo User A"),
+              "sender_initial": "A",
+              "color_index": 0,
+              "timestamp": "2026-12-26 10:12:00",
+              "display_time": "10:12",
+              "kind": "text",
+              "text": Self.t(
+                "这是离线演示模式下的微信聊天记录压缩包预览。",
+                "Offline demo preview of an exported WeChat chat archive."
+              ),
+            ],
+            [
+              "id": 2,
+              "sender": Self.t("演示成员 B", "Demo User B"),
+              "sender_initial": "B",
+              "color_index": 1,
+              "timestamp": "2026-12-26 10:14:30",
+              "display_time": "10:14",
+              "kind": "text",
+              "text": Self.t(
+                "连接真实电脑端网关后，可直接解析真实聊天记录、图片与附件。",
+                "Connect to a live host gateway to inspect real WeChat messages and embedded media."
+              ),
+            ],
+          ] : [],
+        "entries": [
+          [
+            "path": stored.name,
+            "name": stored.name,
+            "size": stored.size,
+          ]
+        ],
+      ]
+      return try jsonData(payload)
+    }
+    if parts.count == 3 && parts[1] == "wechat-archive" && parts[2] == "entry" {
+      return stored.data
+    }
+    throw LinkFailure.rejected
   }
 }

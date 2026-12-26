@@ -31,6 +31,7 @@ final class ModexNavTitleCollapseState {
 @main struct MobileApp: App {
   init() {
     _ = ModexSwipeActionAdjuster.activateOnce
+    ShareInbox.shared.cleanupStale()
     if let hook = NSClassFromString("ModexNotificationBootstrap") as? ModexLaunchHook.Type {
       hook.activateOnLaunch()
     }
@@ -100,6 +101,9 @@ struct MainView: View {
     let chat: Snapshot.Chat
   }
   @State private var path: [Route] = []
+  @State private var shareInbox = ShareInbox.shared
+  @State private var pendingShareRoute: Route?
+  @State private var shareAlertMessage: String?
   @State private var pendingOpenThread: (deviceID: String?, threadID: String)?
   @State private var pendingMarkRead: Set<String> = []
   @State private var recentMarkReadAt: [String: Date] = [:]
@@ -254,7 +258,6 @@ struct MainView: View {
       }
     }
   }
-
   private var rootNavigationStack: some View {
     NavigationStack(path: $path) {
       rootContent
@@ -283,6 +286,42 @@ struct MainView: View {
     .preferredColorScheme(theme.scheme)
   }
 
+  @ViewBuilder
+  private var shareTargetSheetContent: some View {
+    if let peer {
+      ShareTargetSheet(
+        inbox: shareInbox,
+        snapshot: snapshot,
+        currentConversationId: path.last?.owner == peer.id ? path.last?.chat.id : nil,
+        onSelectProject: { project in
+          guard self.peer?.id == peer.id, snapshot?.full == true else { return }
+          let draftChat = Snapshot.Chat(
+            id: UUID().uuidString,
+            title: project.name,
+            project: project.id,
+            active: false,
+            localDraft: true
+          )
+          pendingShareRoute = route(draftChat, on: peer)
+          shareInbox.deliver(to: draftChat.id, notifyImmediately: false)
+        },
+        onSelectConversation: { chat in
+          guard self.peer?.id == peer.id, snapshot?.permits(chat) == true else { return }
+          if path.last?.owner == peer.id && path.last?.chat.id == chat.id {
+            pendingShareRoute = nil
+            shareInbox.deliver(to: chat.id, notifyImmediately: true)
+          } else {
+            if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+              markThreadRead(chat.id, for: peer, force: true)
+            }
+            pendingShareRoute = route(chat, on: peer)
+            shareInbox.deliver(to: chat.id, notifyImmediately: false)
+          }
+        }
+      )
+    }
+  }
+
   private func applyRootPresentation<V: View>(to content: V) -> some View {
     content
       .task(id: phase == .active ? (peer?.id ?? "welcome") : nil) {
@@ -294,6 +333,7 @@ struct MainView: View {
         if !isDemoMode && catalog == nil { catalog = try? Keychain.read() }
         if isDemoMode { ModexDemoGateway.shared.ensureSeeded() }
         guard peer != nil else { return }
+        shareInbox.receiveFromAppGroup()
         while !Task.isCancelled {
           await refresh()
           // Slow down home-list background polling while actively inside a chat so
@@ -339,6 +379,48 @@ struct MainView: View {
       }
   }
 
+  private func applyRootShareOverlays<V: View>(to content: V) -> some View {
+    content
+      .overlay(alignment: .bottom) {
+        if shareInbox.hasStagedContent && !shareInbox.showSheet && path.isEmpty && hasPairedHost {
+          SharePendingDeliveryPill(
+            fileCount: shareInbox.files.count,
+            hasSharedText: !(shareInbox.sharedText?.isEmpty ?? true),
+            onTap: { shareInbox.showSheet = true }
+          )
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+      }
+      .onOpenURL { url in
+        handleIncomingShareURL(url)
+      }
+      .sheet(
+        isPresented: $shareInbox.showSheet,
+        onDismiss: {
+          if let target = pendingShareRoute {
+            pendingShareRoute = nil
+            if path.last != target {
+              path = [target]
+            }
+            shareInbox.notifyDeliveryReady()
+          }
+        }
+      ) {
+        shareTargetSheetContent
+      }
+      .alert(
+        "外部分享",
+        isPresented: Binding(
+          get: { shareAlertMessage != nil },
+          set: { if !$0 { shareAlertMessage = nil } }
+        )
+      ) {
+        Button("知道了", role: .cancel) {}
+      } message: {
+        Text(shareAlertMessage ?? "")
+      }
+  }
+
   private func applyRootEvents<V: View>(to content: V) -> some View {
     content
       .onReceive(NotificationCenter.default.publisher(for: .modexRequestReconnect)) { _ in
@@ -364,7 +446,11 @@ struct MainView: View {
         handleOpenThread(threadID: threadID, deviceID: deviceID)
       }
       .onChange(of: phase) { _, value in
-        if value != .active { picker.dismiss() }
+        if value != .active {
+          picker.dismiss()
+        } else if hasPairedHost {
+          shareInbox.receiveFromAppGroup()
+        }
       }
       .onChange(of: path.isEmpty) { wasEmpty, isEmpty in
         if !wasEmpty && isEmpty {
@@ -396,7 +482,8 @@ struct MainView: View {
 
   var body: some View {
     let presented = applyRootPresentation(to: rootNavigationStack)
-    let wired = applyRootEvents(to: presented)
+    let shared = applyRootShareOverlays(to: presented)
+    let wired = applyRootEvents(to: shared)
     return applyRootEnvironment(to: wired)
   }
   private var hostActions: HostActions {
@@ -600,6 +687,38 @@ struct MainView: View {
       }
     }
   }
+  @MainActor private func handleIncomingShareURL(_ url: URL) {
+    if url.isFileURL {
+      guard hasPairedHost else {
+        // Remove orphaned Documents/Inbox copy if user is not paired yet.
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+          let inboxDir = docs.appendingPathComponent("Inbox", isDirectory: true)
+          if ShareExtensionHandoff.isPathContained(url, inside: inboxDir, resolveSymlinks: true) {
+            try? FileManager.default.removeItem(at: url)
+          }
+        }
+        shareAlertMessage = String(localized: "请先配对电脑端网关（或进入演示模式），再分享文件到 Modex。")
+        return
+      }
+      shareInbox.receive([url])
+      return
+    }
+    let scheme = url.scheme?.lowercased() ?? ""
+    guard (scheme == ShareExtensionHandoff.deepLinkScheme || scheme == "codexmobile"),
+      url.host?.lowercased() == ShareExtensionHandoff.deepLinkHost
+    else { return }
+    guard hasPairedHost else {
+      shareInbox.discardAppGroupInbox()
+      shareAlertMessage = String(localized: "请先配对电脑端网关（或进入演示模式），再分享内容到 Modex。")
+      return
+    }
+    let batchID = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+      .queryItems?
+      .first(where: { $0.name == "batch" })?
+      .value
+    shareInbox.receiveFromAppGroup(preferredBatchId: batchID)
+  }
+
   @MainActor private func handleOpenThread(threadID: String, deviceID: String?) {
     let cleanThread = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !cleanThread.isEmpty, !pairing else { return }
@@ -711,6 +830,7 @@ struct MainView: View {
       if snapshot != reconciled {
         snapshot = reconciled
       }
+      AttachmentRules.syncUploadLimits(maxUploadMB: reconciled.maxUploadMB)
       if message != nil {
         message = nil
       }

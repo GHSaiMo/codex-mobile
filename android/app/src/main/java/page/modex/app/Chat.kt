@@ -457,6 +457,20 @@ fun ChatPage(s: Session, row: Obj) {
     hubShareTarget?.let { (tid, item) -> ReplyCard(room, tid, item) { hubShareTarget = null } }
     room.target?.let { target -> DocumentSheet(room, target) { room.target = null } }
     room.galleryState?.let { gs -> FullScreenImageGallery(room, gs) { room.galleryState = null } }
+    room.previewAttachment?.let { target ->
+        val attId = target.attachmentId
+        if (!attId.isNullOrBlank()) {
+            AttachmentPreviewSheet(
+                session = s,
+                attachmentId = attId,
+                fileName = target.name,
+                isZip = AttachmentRules.isZipName(target.name),
+                onDismiss = { room.previewAttachment = null },
+            )
+        } else {
+            room.previewAttachment = null
+        }
+    }
 }
 
 @Composable

@@ -522,6 +522,16 @@ fun OptimisticUserBubbleRow(preview: SendingPreview, prefs: Prefs) {
                 }
             }
         }
+        if (preview.files.isNotEmpty()) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                preview.files.forEach { file ->
+                    MessageFileCard(file = file, onClick = null)
+                }
+            }
+        }
         if (preview.text.isNotBlank()) {
             BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
                 Column(
@@ -839,6 +849,16 @@ private fun Bubble(
     }
 
     val photos = item["images"].rows()
+    val parsedBlock = remember(text, user) { if (user) AttachmentRules.parseBlock(text) else null }
+    val parsedUser =
+        remember(parsedBlock, user) {
+            if (user && parsedBlock != null) QuotedText.extractLeadingQuotes(parsedBlock.body)
+            else null
+        }
+    val userFiles = parsedBlock?.files.orEmpty()
+    val hasUserTextBubble =
+        if (user && parsedUser != null) parsedUser.quotes.isNotEmpty() || parsedUser.body.isNotEmpty()
+        else text.isNotBlank()
 
     Column(
         Modifier.fillMaxWidth(),
@@ -850,7 +870,25 @@ private fun Bubble(
             UserBubblePhotos(room, turn.id, item.id, photos)
         }
 
-        if (text.isNotBlank() || (!user && photos.isNotEmpty())) {
+        // User attached files (WeChat ZIP archives, PDFs, Office docs, code, media)
+        if (user && userFiles.isNotEmpty()) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                userFiles.forEach { file ->
+                    MessageFileCard(
+                        file = file,
+                        onClick =
+                            if (!file.attachmentId.isNullOrBlank()) {
+                                { room.previewAttachment = file }
+                            } else null,
+                    )
+                }
+            }
+        }
+
+        if (hasUserTextBubble || (!user && photos.isNotEmpty())) {
             BoxWithConstraints(
                 Modifier.fillMaxWidth(),
                 contentAlignment = if (user) Alignment.CenterEnd else Alignment.CenterStart,
@@ -864,7 +902,6 @@ private fun Bubble(
                         else -> Modifier
                     }
 
-                val parsedUser = remember(text, user) { if (user) QuotedText.extractLeadingQuotes(text) else null }
                 val userBody = parsedUser?.body.orEmpty()
                 val rawLines = remember(userBody) { if (userBody.isEmpty()) 0 else userBody.count { it == '\n' } + 1 }
                 val visualLines = remember(userBody) { estimatedVisualLines(userBody) }

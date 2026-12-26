@@ -782,7 +782,7 @@ fun ChatAttachmentGlassPopover(
                             onDismiss()
                             onPickPhotos()
                         }
-                        GlassPopoverRow(RI.Description, "导入文本与代码".loc, paint.accent) {
+                        GlassPopoverRow(RI.AttachFile, "添加文件".loc, paint.accent) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onDismiss()
                             onImportFile()

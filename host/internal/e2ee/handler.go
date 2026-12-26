@@ -47,10 +47,14 @@ const (
 	compressMinBytes = 512
 	flateLevel       = 4
 
-	// MaxEncryptedRPCBytes caps outer encrypted RPC request bodies (covers 7 MiB action uploads + overhead).
-	MaxEncryptedRPCBytes = 16 << 20
-	// MaxResponseBytes caps buffered inner RPC responses (covers Android's 20 MiB payload limit + headroom).
-	MaxResponseBytes = 24 << 20
+	// MaxRelayPayloadBytes is the max plaintext payload transported via E2EE relay RPC (64 MiB).
+	MaxRelayPayloadBytes = 64 << 20
+	// RelayEnvelopeHeadroom reserves framing, metadata, and GCM tag overhead on top of MaxRelayPayloadBytes.
+	RelayEnvelopeHeadroom = 64 << 10
+	// MaxEncryptedRPCBytes caps outer encrypted RPC request bodies (covers 64 MiB attachment uploads + framing overhead).
+	MaxEncryptedRPCBytes = MaxRelayPayloadBytes + RelayEnvelopeHeadroom
+	// MaxResponseBytes caps buffered inner RPC responses (covers 64 MiB attachment/archive downloads).
+	MaxResponseBytes = 64 << 20
 
 	defaultPairRateLimitPerIP     = 12
 	defaultPairRateLimitGlobal    = 60
@@ -606,7 +610,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(60 * time.Second))
+	_ = rc.SetReadDeadline(time.Now().Add(180 * time.Second))
 	encBody, err := io.ReadAll(io.LimitReader(r.Body, MaxEncryptedRPCBytes+1))
 	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil {

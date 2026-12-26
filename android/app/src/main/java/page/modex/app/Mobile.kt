@@ -472,6 +472,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 val rawNext = link.state()
                 currentCoroutineContext().ensureActive()
                 if (link !== api) return@withLock
+                AttachmentRules.setConfiguredMaxUploadMB(rawNext.maxUploadMB)
                 val previous = session
                 issue =
                     when {

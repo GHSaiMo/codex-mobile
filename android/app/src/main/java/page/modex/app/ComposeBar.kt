@@ -226,44 +226,14 @@ fun ComposeBar(
     }
 
     val filesLauncher =
-        rememberLauncherForActivityResult(OpenDocument()) { uri ->
-            if (uri != null && room.current && !s.busy && !room.importing) {
-                room.importing = true
-                scope.launch {
-                    try {
-                        val text =
-                            withContext(Dispatchers.IO) {
-                                require(uri.scheme == "content")
-                                requireNotNull(ctx.contentResolver.openInputStream(uri))
-                                    .use(::readDraft)
-                            }
-                        if (!room.current) return@launch
-                        room.draft = insertDraft(room.draft, text, room.quotes)
-                        room.expanded = true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        s.notify("请选择非空的 UTF-8 文本或代码文件，含草稿与引用需小于 64 KB。".loc)
-                    } finally {
-                        room.importing = false
-                    }
-                }
+        rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty() && room.current && !s.busy && !room.archived) {
+                room.addAttachmentsFromUris(ctx, uris)
             }
         }
 
     fun openFileImporter() {
-        filesLauncher.launch(
-            arrayOf(
-                "text/*",
-                "application/json",
-                "application/xml",
-                "application/javascript",
-                "application/octet-stream",
-                "application/x-kotlin",
-                "application/x-yaml",
-                "application/yaml",
-            )
-        )
+        filesLauncher.launch(arrayOf("*/*"))
     }
 
     fun openSystemPhotoPicker() {
@@ -487,6 +457,27 @@ fun ComposeBar(
                 }
             }
 
+            room.attachmentNotice?.let { notice ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(paint.orange.copy(0.11f))
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Glyph(RI.AttachFile, paint.orange, 15)
+                    Label(notice, 12, paint.orange, modifier = Modifier.weight(1f), lines = 2)
+                    Glyph(
+                        RI.Close,
+                        paint.sub,
+                        16,
+                        "关闭".loc,
+                        Modifier.clickable { room.attachmentNotice = null },
+                    )
+                }
+            }
+
             if (
                 room.input.selection.collapsed &&
                     room.input.selection.end == room.draft.length &&
@@ -604,6 +595,25 @@ fun ComposeBar(
                         if (room.importing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                         room.skills.forEach { skill ->
                             Pill(skill.label, icon = RI.Close) { room.skills = room.skills - skill }
+                        }
+                    }
+                }
+
+                // Draft File Attachment Strip (ZIP / WeChat archive / PDF / Office / code / media)
+                if (room.files.isNotEmpty()) {
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        room.files.forEach { file ->
+                            key(file.id) {
+                                DraftFileChip(
+                                    file = file,
+                                    onRemove = { room.removeFile(file.id) },
+                                    onRetry = { room.retryFile(file.id) },
+                                )
+                            }
                         }
                     }
                 }
@@ -1087,7 +1097,8 @@ private fun ComposerSingleSlotAction(
     val t = room.timeline
     val s = room.s
     val prefs = s.prefs
-    val hasDraft = room.draft.isNotBlank() || room.photos.isNotEmpty()
+    val hasDraft =
+        room.draft.isNotBlank() || room.photos.isNotEmpty() || room.files.isNotEmpty()
     val showRealtimeVoice =
         prefs.voiceEnabled && prefs.codexRealtimeEnabled && !room.local && !t.live && !hasDraft
 

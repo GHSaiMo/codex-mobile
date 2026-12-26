@@ -368,6 +368,7 @@ private struct CenterToolbarTitleIfAvailable: ViewModifier {
 
 struct ChatScreen: View {
   @StateObject private var chat: Conversation
+  @EnvironmentObject private var deck: ModelDeck
   @State private var scrollHUD = ModexScrollHUD()
   @State private var realtimeVoice = ModexRealtimeVoiceManager()
   let full: Bool
@@ -385,6 +386,7 @@ struct ChatScreen: View {
   @State private var selecting: ChatItem?
   @State private var pendingQuote: String?
   @State private var reading: ReadingTarget?
+  @State private var previewAttachment: AttachmentPreviewTarget?
   @State private var overview = false
   @State private var patch: ChangeReference?
   @State private var showWorkspace = false
@@ -517,6 +519,7 @@ struct ChatScreen: View {
       selectText: { selecting = $0 },
       openGallery: { gallery = $0 },
       read: { openDocumentOrImage($0) },
+      openAttachment: { previewAttachment = $0 },
       fork: { forkTurn = $0 },
       revert: { revertTurnID = $0 },
       viewChanges: { patch = $0 },
@@ -779,6 +782,7 @@ struct ChatScreen: View {
         showPhotos = false
         gallery = nil
         reading = nil
+        previewAttachment = nil
         overview = false
         showWorkspace = false
         selecting = nil
@@ -850,30 +854,60 @@ struct ChatScreen: View {
     .sheet(isPresented: $chooseModel) {
       ModelSelector(device: chat.device, model: $chat.model, effort: $chat.effort)
     }
-    .sheet(isPresented: $showSkills) {
-      NavigationStack {
-        LibraryScreen(
-          device: chat.device, kind: "skills", thread: chat.chat,
-          openTask: { item in
-            showSkills = false
-            openTask(item)
-          },
-          prepareSchedule: {
-            let prefix = String(localized: "请先拟定本对话的定时任务，等我确认后再创建或启用。")
-            if !chat.draft.hasPrefix(prefix) { chat.draft = prefix + "\n" + chat.draft }
-            showSkills = false
-          },
-          onDisabled: { id in chat.selectedSkills.removeAll { $0.id == id } },
-          pick: { r in
-            if !chat.selectedSkills.contains(where: { $0.id == r.id })
-              && chat.selectedSkills.count < 8
-            {
-              chat.selectedSkills.append(r)
+    .modifier(
+      ChatShareAndSkillsModifier(
+        chat: chat,
+        previewAttachment: $previewAttachment,
+        showSkills: $showSkills,
+        openTask: openTask,
+        onConsumeShare: consumeSharedFiles
+      ))
+  }
+
+  private func consumeSharedFiles() {
+    guard !isArchived, !chat.denied else { return }
+    let targetID = chat.chat.id
+    if let sharedText = ShareInbox.shared.takeTextDelivery(for: targetID) {
+      let existing = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+      chat.draft = existing.isEmpty ? sharedText : (chat.draft + "\n\n" + sharedText)
+    }
+    let delivered = ShareInbox.shared.takeDelivery(for: targetID)
+    guard !delivered.isEmpty else { return }
+    let imageFiles = delivered.filter(\.isImage)
+    var otherFiles = delivered.filter { !$0.isImage }
+    let activeModel = deck.active(chat).model
+    let allowsImgs = !full || deck.rows.first(where: { $0.id == activeModel })?.images != false
+    if !imageFiles.isEmpty {
+      let remaining = allowsImgs ? max(0, PhotoDraft.maxPhotos - chat.photos.count) : 0
+      let asPhotos = Array(imageFiles.prefix(remaining))
+      let overflow = Array(imageFiles.dropFirst(remaining))
+      otherFiles.append(contentsOf: overflow)
+      if !asPhotos.isEmpty {
+        Task {
+          let loaded: [UIImage] = await Task.detached(priority: .userInitiated) {
+            asPhotos.compactMap { file -> UIImage? in
+              defer {
+                try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+              }
+              guard let data = try? Data(contentsOf: file.url) else { return nil }
+              return UIImage(data: data)
             }
-            showSkills = false
+          }.value
+          if !loaded.isEmpty {
+            await chat.addImages(loaded)
           }
-        )
-      }.modexPage()
+        }
+      }
+    }
+    if !otherFiles.isEmpty {
+      let dirsToClean = otherFiles.map { $0.url.deletingLastPathComponent() }
+      chat.addFiles(from: otherFiles.map(\.url)) { _ in
+        Task.detached(priority: .utility) {
+          for dir in dirsToClean {
+            try? FileManager.default.removeItem(at: dir)
+          }
+        }
+      }
     }
   }
 
@@ -896,6 +930,52 @@ struct ChatScreen: View {
           project: chat.chat.project,
           active: false, updated: nil, model: nil))
     } catch { chat.error = error.localizedDescription }
+  }
+}
+
+private struct ChatShareAndSkillsModifier: ViewModifier {
+  @ObservedObject var chat: Conversation
+  @Binding var previewAttachment: AttachmentPreviewTarget?
+  @Binding var showSkills: Bool
+  let openTask: (Snapshot.Chat) -> Void
+  let onConsumeShare: () -> Void
+
+  func body(content: Content) -> some View {
+    content
+      .sheet(item: $previewAttachment) { target in
+        AttachmentPreviewSheet(device: chat.device, target: target)
+      }
+      .onAppear {
+        onConsumeShare()
+      }
+      .onChange(of: ShareInbox.shared.deliveryTick) { _, _ in
+        onConsumeShare()
+      }
+      .sheet(isPresented: $showSkills) {
+        NavigationStack {
+          LibraryScreen(
+            device: chat.device, kind: "skills", thread: chat.chat,
+            openTask: { item in
+              showSkills = false
+              openTask(item)
+            },
+            prepareSchedule: {
+              let prefix = String(localized: "请先拟定本对话的定时任务，等我确认后再创建或启用。")
+              if !chat.draft.hasPrefix(prefix) { chat.draft = prefix + "\n" + chat.draft }
+              showSkills = false
+            },
+            onDisabled: { id in chat.selectedSkills.removeAll { $0.id == id } },
+            pick: { r in
+              if !chat.selectedSkills.contains(where: { $0.id == r.id })
+                && chat.selectedSkills.count < 8
+              {
+                chat.selectedSkills.append(r)
+              }
+              showSkills = false
+            }
+          )
+        }.modexPage()
+      }
   }
 }
 
@@ -1149,6 +1229,7 @@ private struct ChatTranscriptScrollView: View, Equatable {
   let selectText: (ChatItem) -> Void
   let openGallery: (GalleryPresentation) -> Void
   let read: (ReadingTarget) -> Void
+  let openAttachment: (AttachmentPreviewTarget) -> Void
   let fork: (String) -> Void
   let revert: (String) -> Void
   let viewChanges: (ChangeReference) -> Void
@@ -1260,6 +1341,7 @@ private struct ChatTranscriptScrollView: View, Equatable {
         selectText: selectText,
         openGallery: openGallery,
         read: read,
+        openAttachment: openAttachment,
         loadImages: { await chat.inlineImages($0) },
         loadOlderTurnItems: { tid in
           scrollHUD.enterUserBrowsing()
@@ -1495,6 +1577,7 @@ private struct EquatableTranscriptRow: View, Equatable {
   let selectText: (ChatItem) -> Void
   let openGallery: (GalleryPresentation) -> Void
   let read: (ReadingTarget) -> Void
+  let openAttachment: (AttachmentPreviewTarget) -> Void
   let loadImages: (ChatItem) async -> [String: UIImage]
   let loadOlderTurnItems: (String) -> Void
   let loadItemOutput: (String, String) async -> String?
@@ -1648,7 +1731,8 @@ private struct EquatableTranscriptRow: View, Equatable {
     case .message(let item, let streaming, let canFork, let canRevert):
       MessageBubble(
         device: device, threadId: threadId, turnId: row.turnId,
-        item: item, read: read, openGallery: openGallery, loadImages: loadImages,
+        item: item, read: read, openGallery: openGallery, openAttachment: openAttachment,
+        loadImages: loadImages,
         canReadWorkspace: canReadWorkspace,
         canReadDocuments: canReadDocuments,
         fontSizeScaleKey: fontSizeScaleKey,
@@ -1919,6 +2003,18 @@ private struct OptimisticUserBubbleRow: View {
         }
       }
 
+      if !preview.files.isEmpty {
+        HStack {
+          Spacer(minLength: 32)
+          VStack(alignment: .trailing, spacing: 6) {
+            ForEach(preview.files) { file in
+              MessageFileCardView(file: file, onTap: nil)
+                .opacity(0.88)
+            }
+          }
+        }
+      }
+
       if !preview.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         HStack {
           Spacer(minLength: 32)
@@ -1968,6 +2064,7 @@ struct MessageBubble: View, Equatable {
   let item: ChatItem
   let read: (ReadingTarget) -> Void
   let openGallery: (GalleryPresentation) -> Void
+  let openAttachment: (AttachmentPreviewTarget) -> Void
   let loadImages: (ChatItem) async -> [String: UIImage]
   let canReadWorkspace: Bool
   let canReadDocuments: Bool
@@ -2005,6 +2102,7 @@ struct MessageBubble: View, Equatable {
     item: ChatItem,
     read: @escaping (ReadingTarget) -> Void,
     openGallery: @escaping (GalleryPresentation) -> Void,
+    openAttachment: @escaping (AttachmentPreviewTarget) -> Void,
     loadImages: @escaping (ChatItem) async -> [String: UIImage],
     canReadWorkspace: Bool,
     canReadDocuments: Bool,
@@ -2022,6 +2120,7 @@ struct MessageBubble: View, Equatable {
     self.item = item
     self.read = read
     self.openGallery = openGallery
+    self.openAttachment = openAttachment
     self.loadImages = loadImages
     self.canReadWorkspace = canReadWorkspace
     self.canReadDocuments = canReadDocuments
@@ -2221,113 +2320,138 @@ struct MessageBubble: View, Equatable {
 
   @ViewBuilder
   private func userBubbleContent(palette: UserBubblePalette, scale: CGFloat) -> some View {
-    let parsed = QuotedText.extractLeadingQuotes(from: item.text)
+    let block = AttachmentRules.parseBlock(item.text)
+    let parsed = QuotedText.extractLeadingQuotes(from: block.body)
+    let hasTextBubble = !parsed.quotes.isEmpty || !parsed.body.isEmpty
     let rawLines = parsed.body.isEmpty ? 0 : parsed.body.components(separatedBy: "\n").count
     let visualLines = Self.estimatedVisualLines(in: parsed.body)
     let isLongPrompt = visualLines > 8 && parsed.body.count > 160
 
-    if isLongPrompt {
-      VStack(alignment: .leading, spacing: 0) {
-        VStack(alignment: .leading, spacing: 8) {
-          ForEach(Array(parsed.quotes.enumerated()), id: \.offset) { _, q in
-            UserBubbleQuotedTextCard(text: q, scale: scale, palette: palette)
-          }
-          if !parsed.body.isEmpty {
-            if isLongPromptExpanded {
-              Text(verbatim: parsed.body)
-                .font(.system(size: 15.5 * scale))
-                .foregroundStyle(palette.foreground)
-                .fixedSize(horizontal: false, vertical: true)
-            } else {
-              ZStack(alignment: .bottom) {
-                Text(verbatim: parsed.body)
-                  .font(.system(size: 15.5 * scale))
-                  .foregroundStyle(palette.foreground)
-                  .frame(maxWidth: .infinity, alignment: .topLeading)
-                  .frame(maxHeight: 146 * scale, alignment: .top)
-                  .clipped()
-
-                LinearGradient(
-                  stops: [
-                    .init(color: palette.background.opacity(0.0), location: 0.0),
-                    .init(color: palette.background.opacity(0.75), location: 0.58),
-                    .init(color: palette.background, location: 1.0),
-                  ],
-                  startPoint: .top,
-                  endPoint: .bottom
+    VStack(alignment: .trailing, spacing: 6) {
+      if !block.files.isEmpty {
+        ForEach(block.files) { file in
+          MessageFileCardView(
+            file: file,
+            onTap: file.attachmentId.map { id in
+              {
+                openAttachment(
+                  AttachmentPreviewTarget(
+                    attachmentId: id,
+                    name: file.name,
+                    isZip: AttachmentRules.isZipName(file.name)
+                  )
                 )
-                .frame(height: 44 * scale)
-                .allowsHitTesting(false)
               }
             }
-          }
+          )
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, isLongPromptExpanded ? 10 : 4)
+      }
 
-        Rectangle()
-          .fill(palette.foreground.opacity(palette.isLightSurface ? 0.14 : 0.22))
-          .frame(height: 0.5)
-          .padding(.horizontal, 14)
+      if hasTextBubble {
+        if isLongPrompt {
+          VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+              ForEach(Array(parsed.quotes.enumerated()), id: \.offset) { _, q in
+                UserBubbleQuotedTextCard(text: q, scale: scale, palette: palette)
+              }
+              if !parsed.body.isEmpty {
+                if isLongPromptExpanded {
+                  Text(verbatim: parsed.body)
+                    .font(.system(size: 15.5 * scale))
+                    .foregroundStyle(palette.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                  ZStack(alignment: .bottom) {
+                    Text(verbatim: parsed.body)
+                      .font(.system(size: 15.5 * scale))
+                      .foregroundStyle(palette.foreground)
+                      .frame(maxWidth: .infinity, alignment: .topLeading)
+                      .frame(maxHeight: 146 * scale, alignment: .top)
+                      .clipped()
 
-        Button {
-          UIImpactFeedbackGenerator(style: .light).impactOccurred()
-          withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
-            isLongPromptExpanded.toggle()
-          }
-        } label: {
-          HStack(spacing: 6) {
-            Text("\(max(rawLines, visualLines)) 行 · \(parsed.body.count) 字")
-              .font(.system(size: 11.5 * min(1.15, scale), weight: .medium).monospacedDigit())
-              .foregroundStyle(palette.foreground.opacity(0.74))
-              .lineLimit(1)
-            Spacer(minLength: 8)
-            HStack(spacing: 3.5) {
-              Text(isLongPromptExpanded ? "收起" : "展开全文")
-                .font(.system(size: 12 * min(1.15, scale), weight: .semibold))
-              Image(systemName: isLongPromptExpanded ? "chevron.up" : "chevron.down")
-                .font(.system(size: 9.5, weight: .bold))
+                    LinearGradient(
+                      stops: [
+                        .init(color: palette.background.opacity(0.0), location: 0.0),
+                        .init(color: palette.background.opacity(0.75), location: 0.58),
+                        .init(color: palette.background, location: 1.0),
+                      ],
+                      startPoint: .top,
+                      endPoint: .bottom
+                    )
+                    .frame(height: 44 * scale)
+                    .allowsHitTesting(false)
+                  }
+                }
+              }
             }
-            .foregroundStyle(palette.foreground)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(
-              palette.foreground.opacity(palette.isLightSurface ? 0.10 : 0.18),
-              in: Capsule()
-            )
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, isLongPromptExpanded ? 10 : 4)
+
+            Rectangle()
+              .fill(palette.foreground.opacity(palette.isLightSurface ? 0.14 : 0.22))
+              .frame(height: 0.5)
+              .padding(.horizontal, 14)
+
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+                isLongPromptExpanded.toggle()
+              }
+            } label: {
+              HStack(spacing: 6) {
+                Text("\(max(rawLines, visualLines)) 行 · \(parsed.body.count) 字")
+                  .font(.system(size: 11.5 * min(1.15, scale), weight: .medium).monospacedDigit())
+                  .foregroundStyle(palette.foreground.opacity(0.74))
+                  .lineLimit(1)
+                Spacer(minLength: 8)
+                HStack(spacing: 3.5) {
+                  Text(isLongPromptExpanded ? "收起" : "展开全文")
+                    .font(.system(size: 12 * min(1.15, scale), weight: .semibold))
+                  Image(systemName: isLongPromptExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9.5, weight: .bold))
+                }
+                .foregroundStyle(palette.foreground)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .background(
+                  palette.foreground.opacity(palette.isLightSurface ? 0.10 : 0.18),
+                  in: Capsule()
+                )
+              }
+              .padding(.horizontal, 14)
+              .padding(.vertical, 8.5)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isLongPromptExpanded ? "收起提示词" : "展开全文")
           }
+          .background(palette.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          .overlay {
+            if let border = palette.borderColor {
+              RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(border, lineWidth: 0.6)
+            }
+          }
+        } else {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(parsed.quotes.enumerated()), id: \.offset) { _, q in
+              UserBubbleQuotedTextCard(text: q, scale: scale, palette: palette)
+            }
+            if !parsed.body.isEmpty {
+              Text(verbatim: parsed.body)
+                .font(.system(size: 15.5 * scale))
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .foregroundStyle(palette.foreground)
           .padding(.horizontal, 14)
-          .padding(.vertical, 8.5)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isLongPromptExpanded ? "收起提示词" : "展开全文")
-      }
-      .background(palette.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-      .overlay {
-        if let border = palette.borderColor {
-          RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(border, lineWidth: 0.6)
-        }
-      }
-    } else {
-      VStack(alignment: .leading, spacing: 8) {
-        ForEach(Array(parsed.quotes.enumerated()), id: \.offset) { _, q in
-          UserBubbleQuotedTextCard(text: q, scale: scale, palette: palette)
-        }
-        if !parsed.body.isEmpty {
-          Text(verbatim: parsed.body)
-            .font(.system(size: 15.5 * scale))
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .foregroundStyle(palette.foreground)
-      .padding(.horizontal, 14)
-      .padding(.vertical, 10)
-      .background(palette.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-      .overlay {
-        if let border = palette.borderColor {
-          RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(border, lineWidth: 0.6)
+          .padding(.vertical, 10)
+          .background(palette.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          .overlay {
+            if let border = palette.borderColor {
+              RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(border, lineWidth: 0.6)
+            }
+          }
         }
       }
     }

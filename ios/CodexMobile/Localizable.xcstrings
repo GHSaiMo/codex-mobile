@@ -197,6 +197,34 @@
         }
       }
     },
+    "%@ · 上传中": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · Uploading"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · アップロード中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 上传中"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 上傳中"
+          }
+        }
+      }
+    },
     "%@ · 下次实时语音对话生效": {
       "localizations": {
         "en": {
@@ -757,6 +785,34 @@
         }
       }
     },
+    "%lld 个文件待投递 · 选择去向": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld files waiting · Choose destination"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件のファイル待機中 · 送信先を選択"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个文件待投递 · 选择去向"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 個檔案待投遞 · 選擇去向"
+          }
+        }
+      }
+    },
     "%lld 个结果": {
       "localizations": {
         "en": {
@@ -1061,6 +1117,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 筆符合"
+          }
+        }
+      }
+    },
+    "%lld 条记录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld messages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件のメッセージ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 則記錄"
           }
         }
       }
@@ -5014,6 +5098,34 @@
         }
       }
     },
+    "一条消息最多附带 %lld 个文件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Up to %lld files per message"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1メッセージあたり最大 %lld 件のファイルまで添付できます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一条消息最多附带 %lld 个文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一則訊息最多附帶 %lld 個檔案"
+          }
+        }
+      }
+    },
     "一次性文件审批": {
       "localizations": {
         "en": {
@@ -5514,6 +5626,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "上下文詳情"
+          }
+        }
+      }
+    },
+    "上传失败，点按重试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload failed, tap to retry"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アップロード失敗、タップして再試行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传失败，点按重试"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上傳失敗，點按重試"
           }
         }
       }
@@ -9158,6 +9298,34 @@
         }
       }
     },
+    "全部丢弃": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard All"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべて破棄"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部丢弃"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部丟棄"
+          }
+        }
+      }
+    },
     "全部事件": {
       "localizations": {
         "en": {
@@ -10190,6 +10358,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "分享圖片"
+          }
+        }
+      }
+    },
+    "分享文本待投递 · 选择去向": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shared text waiting · Choose destination"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有テキスト待機中 · 送信先を選択"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享文本待投递 · 选择去向"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享文字待投遞 · 選擇去向"
           }
         }
       }
@@ -12098,6 +12294,34 @@
         }
       }
     },
+    "压缩包内容": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archive Contents"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アーカイブの内容"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩包内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "壓縮檔內容"
+          }
+        }
+      }
+    },
     "压缩当前会话的上下文？": {
       "localizations": {
         "en": {
@@ -13382,6 +13606,35 @@
           "stringUnit": {
             "state": "translated",
             "value": "同一區域網路掃碼直連 · 在電腦上授權對話"
+          }
+        }
+      }
+    },
+    "同一局域网扫码直连 · 配对即可完整使用": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一局域网扫码直连 · 配对即可完整使用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一區網掃碼直連 · 配對即可完整使用"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan on LAN for direct link · Ready with full access once paired"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAN で QR スキャン直結・ペアリング後すぐ全機能利用可能"
           }
         }
       }
@@ -16126,6 +16379,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "外觀模式"
+          }
+        }
+      }
+    },
+    "外部分享": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Share"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部共有"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部分享"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部分享"
           }
         }
       }
@@ -19042,6 +19323,34 @@
         }
       }
     },
+    "展开更早的过程记录": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开更早的过程记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展開較早的過程記錄"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load Earlier Steps"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前の実行履歴を表示"
+          }
+        }
+      }
+    },
     "展示与跳转": {
       "localizations": {
         "en": {
@@ -19458,6 +19767,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "已%@"
+          }
+        }
+      }
+    },
+    "已上传": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uploaded"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アップロード済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上传"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上傳"
           }
         }
       }
@@ -23214,6 +23551,34 @@
         }
       }
     },
+    "当前仅授权访问指定对话，可直接投递至已授权会话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access is scoped to one authorized conversation; deliver directly below"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定された会話のみ許可されています。許可済みの会話にそのまま送信できます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前仅授权访问指定对话，可直接投递至已授权会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前僅授權存取指定對話，可直接投遞至已授權工作階段"
+          }
+        }
+      }
+    },
     "当前仍有 ≥20% 剩余额度，核销后未用完的额度不会结转。": {
       "localizations": {
         "en": {
@@ -23238,6 +23603,35 @@
           "stringUnit": {
             "state": "translated",
             "value": "目前仍有 ≥20% 剩餘額度，核銷後未用完的額度不會結轉。"
+          }
+        }
+      }
+    },
+    "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前以 API 模式連線，不適用 ChatGPT 訂閱配額視窗。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected in API mode. ChatGPT subscription quota windows do not apply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API モードで接続中のため、ChatGPT サブスクリプションのクォータ枠は対象外です。"
           }
         }
       }
@@ -24390,6 +24784,34 @@
         }
       }
     },
+    "当前通过中继连接，单文件上限 %lldMB（局域网直连最高 %lldMB）：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay file limit is %1$lldMB (LAN direct up to %2$lldMB): %3$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リレー接続時の上限は %1$lldMB です（LAN直結は最大 %2$lldMB）：%3$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前通过中继连接，单文件上限 %lldMB（局域网直连最高 %lldMB）：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前透過中繼連線，單檔上限 %1$lldMB（區域網路直連最高 %2$lldMB）：%3$@"
+          }
+        }
+      }
+    },
     "当前配额更新于": {
       "localizations": {
         "en": {
@@ -24834,6 +25256,62 @@
           "stringUnit": {
             "state": "translated",
             "value": "待補全設定"
+          }
+        }
+      }
+    },
+    "微信聊天记录": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WeChat Chat Archive"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WeChat チャット履歴"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "微信聊天记录"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "微信聊天記錄"
+          }
+        }
+      }
+    },
+    "微信聊天记录 · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WeChat Chat Archive · %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WeChat チャット履歴 · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "微信聊天记录 · %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "微信聊天記錄 · %@"
           }
         }
       }
@@ -25954,6 +26432,90 @@
           "stringUnit": {
             "state": "translated",
             "value": "將工具列與輸入框放在同一張圓角卡片中。"
+          }
+        }
+      }
+    },
+    "投递 %lld 个文件到…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deliver %lld files to…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件のファイルの送信先…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "投递 %lld 个文件到…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "投遞 %lld 個檔案到…"
+          }
+        }
+      }
+    },
+    "投递分享文本到…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deliver shared text to…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共有テキストの送信先…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "投递分享文本到…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "投遞分享文字到…"
+          }
+        }
+      }
+    },
+    "投递文本与 %lld 个文件到…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deliver text & %lld files to…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキストと %lld 件のファイルの送信先…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "投递文本与 %lld 个文件到…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "投遞文字與 %lld 個檔案到…"
           }
         }
       }
@@ -27526,6 +28088,34 @@
         }
       }
     },
+    "搜索会话或工作区": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search conversations or workspaces"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話またはワークスペースを検索"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索会话或工作区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜尋對話或工作區"
+          }
+        }
+      }
+    },
     "搜索会话或工作区…": {
       "localizations": {
         "en": {
@@ -28590,6 +29180,34 @@
         }
       }
     },
+    "文件为空：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File is empty: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイルが空です：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件为空：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檔案為空：%@"
+          }
+        }
+      }
+    },
     "文件内容或路径已变化，请重新搜索。": {
       "localizations": {
         "en": {
@@ -28614,6 +29232,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "檔案內容或路徑已變更，請重新搜尋。"
+          }
+        }
+      }
+    },
+    "文件名无效": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid file name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無効なファイル名"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件名无效"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檔案名稱無效"
           }
         }
       }
@@ -28702,6 +29348,62 @@
         }
       }
     },
+    "文件超过 %lldMB：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File exceeds %1$lldMB: %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイルが %1$lldMB を超えています：%2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件超过 %lldMB：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檔案超過 %1$lldMB：%2$@"
+          }
+        }
+      }
+    },
+    "文件超过上传上限": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File exceeds upload limit"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アップロード上限を超えています"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件超过上传上限"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檔案超過上傳上限"
+          }
+        }
+      }
+    },
     "文字": {
       "localizations": {
         "en": {
@@ -28754,6 +29456,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "文字、圖片"
+          }
+        }
+      }
+    },
+    "文本与 %lld 个文件待投递 · 选择去向": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text & %lld files waiting · Choose destination"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキストと %lld 件のファイル待機中 · 送信先を選択"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文本与 %lld 个文件待投递 · 选择去向"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文字與 %lld 個檔案待投遞 · 選擇去向"
           }
         }
       }
@@ -30046,6 +30776,62 @@
         }
       }
     },
+    "无法读取所选文件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read selected file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したファイルを読み取れません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取所选文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取所選檔案"
+          }
+        }
+      }
+    },
+    "无法读取文件：%@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read file: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイルを読み取れません：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取文件：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取檔案：%@"
+          }
+        }
+      }
+    },
     "无法读取最新技能状态，请关闭详情后重试。": {
       "localizations": {
         "en": {
@@ -30210,6 +30996,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法連線至閘道。請檢查區域網路、Tailscale 或遠端中繼連線。"
+          }
+        }
+      }
+    },
+    "无法预览附件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to preview attachment"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイルをプレビューできません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法预览附件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法預覽附件"
           }
         }
       }
@@ -30606,6 +31420,34 @@
         }
       }
     },
+    "暂无匹配的会话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching conversations"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一致する会話が見つかりません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无匹配的会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無符合的對話"
+          }
+        }
+      }
+    },
     "暂无可移入的项目": {
       "localizations": {
         "en": {
@@ -30966,6 +31808,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "尚無自訂分區"
+          }
+        }
+      }
+    },
+    "暂无输出内容": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无输出内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無輸出內容"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Output"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出力はありません"
           }
         }
       }
@@ -31890,6 +32760,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "有線網路"
+          }
+        }
+      }
+    },
+    "有附件上传失败，请点按重试或移除后再发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some attachments failed to upload. Tap to retry or remove them before sending."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アップロードに失敗した添付ファイルがあります。再試行するか削除してから送信してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有附件上传失败，请点按重试或移除后再发送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有附件上傳失敗，請點按重試或移除後再傳送。"
           }
         }
       }
@@ -33206,6 +34104,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "本機離線模擬通道"
+          }
+        }
+      }
+    },
+    "本地缓存文件已失效，请重新添加": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local cached file expired; please add again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルキャッシュが失効しました。もう一度追加してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地缓存文件已失效，请重新添加"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本機快取檔案已失效，請重新新增"
           }
         }
       }
@@ -35198,6 +36124,34 @@
         }
       }
     },
+    "正在加载更早记录…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载更早记录…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在載入較早記錄…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading Earlier Steps…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前の履歴を読み込み中…"
+          }
+        }
+      }
+    },
     "正在加载模型列表…": {
       "localizations": {
         "en": {
@@ -35222,6 +36176,62 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在載入模型清單…"
+          }
+        }
+      }
+    },
+    "正在加载输出…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载输出…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在載入輸出…"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading Output…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出力を読み込み中…"
+          }
+        }
+      }
+    },
+    "正在加载附件…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading attachment…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイルを読み込み中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载附件…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在載入附件…"
           }
         }
       }
@@ -35278,6 +36288,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在壓縮上下文…"
+          }
+        }
+      }
+    },
+    "正在同步会话与工作区…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Syncing conversations and workspaces…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会話とワークスペースを同期中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在同步会话与工作区…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在同步對話與工作區…"
           }
         }
       }
@@ -36962,6 +38000,34 @@
         }
       }
     },
+    "没有可投递的内容": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing available to deliver"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信できるコンテンツがありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可投递的内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有可投遞的內容"
+          }
+        }
+      }
+    },
     "没有收到回执。请先核对对话，避免重复发送。": {
       "localizations": {
         "en": {
@@ -37718,6 +38784,34 @@
         }
       }
     },
+    "添加文件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Files"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイルを追加"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加文件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增檔案"
+          }
+        }
+      }
+    },
     "添加新主机": {
       "localizations": {
         "en": {
@@ -38442,6 +39536,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "環境變數通道"
+          }
+        }
+      }
+    },
+    "现有对话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing Chats"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既存の会話"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "现有对话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現有對話"
           }
         }
       }
@@ -40990,6 +42112,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除目標"
+          }
+        }
+      }
+    },
+    "移除附件": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove attachment"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイルを削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除附件"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除附件"
           }
         }
       }
@@ -45222,6 +46372,62 @@
         }
       }
     },
+    "请先配对电脑端网关（或进入演示模式），再分享内容到 Modex。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pair with your desktop gateway (or enter Demo Mode) before sharing content to Modex."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modex に共有する前にデスクトップゲートウェイとペアリング（またはデモモードを起動）してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先配对电脑端网关（或进入演示模式），再分享内容到 Modex。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先配對電腦端閘道（或進入演示模式），再分享內容到 Modex。"
+          }
+        }
+      }
+    },
+    "请先配对电脑端网关（或进入演示模式），再分享文件到 Modex。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pair with your desktop gateway (or enter Demo Mode) before sharing files to Modex."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modex にファイルを共有する前にデスクトップゲートウェイとペアリング（またはデモモードを起動）してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先配对电脑端网关（或进入演示模式），再分享文件到 Modex。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先配對電腦端閘道（或進入演示模式），再分享檔案到 Modex。"
+          }
+        }
+      }
+    },
     "请只粘贴一条完整的 Modex 配对链接。": {
       "localizations": {
         "en": {
@@ -45890,6 +47096,93 @@
           "stringUnit": {
             "state": "translated",
             "value": "請更新電腦上的 Modex 閘道，再重新開啟此對話。"
+          }
+        }
+      }
+    },
+    "请更新至最新版 Modex 网关以启用一键静默核销。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以启用一键静默核销。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以啟用一鍵靜默核銷。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Modex Gateway to the latest version to enable one-tap silent credit redemption."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワンタップのサイレントリセット利用を有効にするには、Modex ゲートウェイを最新版に更新してください。"
+          }
+        }
+      }
+    },
+    "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以自動啟用備用帳號配額與一鍵切換。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Modex Gateway to the latest version to automatically enable backup quotas and one-tap switching."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予備アカウントのクォータ表示とワンタップ切替を有効にするには、Modex ゲートウェイを最新版に更新してください。"
+          }
+        }
+      }
+    },
+    "请更新至最新版 Modex 网关以自动启用手机端一键切号。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以自动启用手机端一键切号。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以自動啟用手機端一鍵切換帳號。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Modex Gateway to the latest version to enable one-tap mobile account switching automatically."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モバイルでのワンタップアカウント切替を利用するには、Modex ゲートウェイを最新版に更新してください。"
           }
         }
       }
@@ -50934,6 +52227,62 @@
         }
       }
     },
+    "附件总大小超过 %lldMB": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Total attachments exceed %lldMB"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイルの合計サイズが %lldMB を超えています"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件总大小超过 %lldMB"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件總大小超過 %lldMB"
+          }
+        }
+      }
+    },
+    "附件正在上传，请稍候再发送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attachments are still uploading. Please wait before sending."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添付ファイルをアップロード中です。完了してから送信してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件正在上传，请稍候再发送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "附件正在上傳，請稍候再傳送。"
+          }
+        }
+      }
+    },
     "随对话开放": {
       "localizations": {
         "en": {
@@ -52614,259 +53963,30 @@
         }
       }
     },
-    "展开更早的过程记录": {
+    "📎 附件（已上传到本机，可直接读取）：": {
       "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展开更早的过程记录"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "展開較早的過程記錄"
-          }
-        },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Load Earlier Steps"
+            "value": "📎 Attachments (uploaded locally, ready to read):"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以前の実行履歴を表示"
+            "value": "📎 添付ファイル（ローカルにアップロード済み・読み取り可能）："
           }
-        }
-      }
-    },
-    "正在加载更早记录…": {
-      "localizations": {
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在加载更早记录…"
+            "value": "📎 附件（已上传到本机，可直接读取）："
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在載入較早記錄…"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading Earlier Steps…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "以前の履歴を読み込み中…"
-          }
-        }
-      }
-    },
-    "正在加载输出…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在加载输出…"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "正在載入輸出…"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading Output…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "出力を読み込み中…"
-          }
-        }
-      }
-    },
-    "暂无输出内容": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暂无输出内容"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "暫無輸出內容"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No Output"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "出力はありません"
-          }
-        }
-      }
-    },
-    "同一局域网扫码直连 · 配对即可完整使用": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同一局域网扫码直连 · 配对即可完整使用"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "同一區網掃碼直連 · 配對即可完整使用"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Scan on LAN for direct link · Ready with full access once paired"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "LAN で QR スキャン直結・ペアリング後すぐ全機能利用可能"
-          }
-        }
-      }
-    },
-    "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "目前以 API 模式連線，不適用 ChatGPT 訂閱配額視窗。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected in API mode. ChatGPT subscription quota windows do not apply."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "API モードで接続中のため、ChatGPT サブスクリプションのクォータ枠は対象外です。"
-          }
-        }
-      }
-    },
-    "请更新至最新版 Modex 网关以自动启用手机端一键切号。": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请更新至最新版 Modex 网关以自动启用手机端一键切号。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請更新至最新版 Modex 閘道器以自動啟用手機端一鍵切換帳號。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Modex Gateway to the latest version to enable one-tap mobile account switching automatically."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "モバイルでのワンタップアカウント切替を利用するには、Modex ゲートウェイを最新版に更新してください。"
-          }
-        }
-      }
-    },
-    "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請更新至最新版 Modex 閘道器以自動啟用備用帳號配額與一鍵切換。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Modex Gateway to the latest version to automatically enable backup quotas and one-tap switching."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "予備アカウントのクォータ表示とワンタップ切替を有効にするには、Modex ゲートウェイを最新版に更新してください。"
-          }
-        }
-      }
-    },
-    "请更新至最新版 Modex 网关以启用一键静默核销。": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请更新至最新版 Modex 网关以启用一键静默核销。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "請更新至最新版 Modex 閘道器以啟用一鍵靜默核銷。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Update Modex Gateway to the latest version to enable one-tap silent credit redemption."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ワンタップのサイレントリセット利用を有効にするには、Modex ゲートウェイを最新版に更新してください。"
+            "value": "📎 附件（已上傳至本機，可直接讀取）："
           }
         }
       }

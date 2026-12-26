@@ -106,6 +106,9 @@ struct Snapshot: Codable, Equatable {
   let pluginLifecycle: Bool?
   let pluginAdmin: Bool?
   let compact: Bool?
+  let attachments: Bool?
+  let maxUploadMB: Int?
+  let relayMaxUploadMB: Int?
   let cursor: String?
   var full: Bool { scope == "*" }
   func permits(_ chat: Chat) -> Bool { full || scope == chat.id }
@@ -424,7 +427,9 @@ enum API {
     return nil
   }
 
-  private static func mapInnerStatus(_ code: Int, writing: Bool, pairing: Bool = false) throws {
+  private static func mapInnerStatus(
+    _ code: Int, writing: Bool, pairing: Bool = false, body: Data? = nil
+  ) throws {
     let uncertain: LinkFailure = pairing ? .pairingUnconfirmed : .unknown
     switch code {
     case 200, 204: return
@@ -432,6 +437,15 @@ enum API {
     case 401: throw LinkFailure.revoked
     case 403: throw LinkFailure.denied
     case 409: throw LinkFailure.changed
+    case 413:
+      if let body,
+        let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+        let msg = (obj["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !msg.isEmpty
+      {
+        throw AttachmentUploadError(message: msg)
+      }
+      throw AttachmentUploadError(message: String(localized: "文件超过上传上限"))
     case 424: throw LinkFailure.gitUnavailable
     case 422: throw LinkFailure.modelUnavailable
     case 400, 404: throw LinkFailure.rejected
@@ -521,62 +535,23 @@ enum API {
 
   private static func buildEncryptedRPCRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
-    path: String, method: String, body: Data?, contentType: String, grantVersion: String?
+    path: String, method: String, body: Data?, contentType: String,
+    extraHeaders: [String: String] = [:], grantVersion: String?
   ) throws -> URLRequest {
-    if body == nil || contentType == "application/json" {
-      return try ModexE2EE.shared.buildEncryptedRPCRequest(
-        relayBaseURL: relayBaseURL, deviceID: deviceID, key: key, token: token,
-        path: path, method: method, body: body, grantVersion: grantVersion)
+    var mergedExtra = extraHeaders
+    if body != nil && contentType != "application/json" {
+      mergedExtra["Content-Type"] = contentType
     }
-    let cleanBase = relayBaseURL
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
-      let outerURL = URL(string: cleanBase + "/v1/e2ee/rpc")
-    else { throw URLError(.badURL) }
-
-    struct InnerReqMeta: Encodable {
-      let m: String
-      let p: String
-      let h: [String: String]?
-      let ts: Int64
-      let id: String
-    }
-
-    var headers: [String: String] = ["Authorization": "Bearer " + token]
-    if let grantVersion, !grantVersion.isEmpty { headers["X-Modex-Grant"] = grantVersion }
-    headers["Content-Type"] = contentType
-
-    let innerPath = path.hasPrefix("/") ? path : "/v1/" + path
-    let meta = InnerReqMeta(
-      m: method.uppercased(), p: innerPath, h: headers,
-      ts: ModexE2EE.shared.adjustedTimestampMs(forHost: host),
-      id: ModexE2EE.generateRequestID())
-    let metaData = try JSONEncoder().encode(meta)
-    let rawBody = body ?? Data()
-    var frame = Data(capacity: 1 + 4 + metaData.count + rawBody.count)
-    frame.append(0x01)
-    var metaLenBE = UInt32(metaData.count).bigEndian
-    withUnsafeBytes(of: &metaLenBE) { frame.append(contentsOf: $0) }
-    frame.append(metaData)
-    frame.append(rawBody)
-
-    let enc = try ModexE2EE.encrypt(
-      key: key, plaintext: frame,
-      aad: ModexE2EE.frameAAD(deviceID: deviceID, direction: "c2s"))
-    var req = URLRequest(url: outerURL)
-    req.httpMethod = "POST"
-    req.httpBody = enc
-    req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-    req.setValue(deviceID, forHTTPHeaderField: ModexE2EE.deviceHeader)
-    req.setValue(ModexE2EE.supportedEncValue, forHTTPHeaderField: ModexE2EE.acceptEncHeader)
-    return req
+    return try ModexE2EE.shared.buildEncryptedRPCRequest(
+      relayBaseURL: relayBaseURL, deviceID: deviceID, key: key, token: token,
+      path: path, method: method, body: body, grantVersion: grantVersion,
+      extraHeaders: mergedExtra)
   }
 
   static func call(
     _ peer: Device, path: String, method: String = "GET", body: Data? = nil,
-    contentType: String = "application/json", timeout: TimeInterval? = nil,
-    grantVersion: String? = nil
+    contentType: String = "application/json", extraHeaders: [String: String] = [:],
+    timeout: TimeInterval? = nil, grantVersion: String? = nil
   ) async throws -> (Data, String) {
     if peer.isDemo {
       return try await ModexDemoGateway.shared.handleRequest(
@@ -620,6 +595,9 @@ enum API {
               if outgoing.httpBody != nil && contentType != "application/json" {
                 outgoing.setValue(contentType, forHTTPHeaderField: "Content-Type")
               }
+              for (k, v) in extraHeaders {
+                outgoing.setValue(v, forHTTPHeaderField: k)
+              }
               if let timeout, outgoing.httpMethod != "HEAD" {
                 outgoing.timeoutInterval = timeout
               }
@@ -659,6 +637,9 @@ enum API {
           if outgoing.httpBody != nil && contentType != "application/json" {
             outgoing.setValue(contentType, forHTTPHeaderField: "Content-Type")
           }
+          for (k, v) in extraHeaders {
+            outgoing.setValue(v, forHTTPHeaderField: k)
+          }
           if let timeout, outgoing.httpMethod != "HEAD" {
             outgoing.timeoutInterval = timeout
           }
@@ -689,22 +670,24 @@ enum API {
     return try await callViaRelay(
       device: current, relayURL: initialRelayURL, key: key,
       path: cleanPath, method: upperMethod, body: body, contentType: contentType,
-      timeout: timeout, grantVersion: grantVersion, writing: writing)
+      extraHeaders: extraHeaders, timeout: timeout, grantVersion: grantVersion, writing: writing)
   }
 
   static func request(
     _ device: Device, path: String, method: String = "GET", body: Data? = nil,
-    contentType: String = "application/json", timeout: TimeInterval? = nil
+    contentType: String = "application/json", extraHeaders: [String: String] = [:],
+    timeout: TimeInterval? = nil
   ) async throws -> Data {
     let (data, _) = try await call(
       device, path: path, method: method, body: body, contentType: contentType,
-      timeout: timeout, grantVersion: device.grantVersion)
+      extraHeaders: extraHeaders, timeout: timeout, grantVersion: device.grantVersion)
     return data
   }
 
   private static func callViaRelay(
     device: Device, relayURL: String, key: Data, path: String, method: String,
-    body: Data?, contentType: String, timeout: TimeInterval?, grantVersion: String?,
+    body: Data?, contentType: String, extraHeaders: [String: String] = [:],
+    timeout: TimeInterval?, grantVersion: String?,
     writing: Bool, allowClockRetry: Bool = true, allowPoolFailover: Bool = true
   ) async throws -> (Data, String) {
     let customSession: URLSession? =
@@ -717,7 +700,7 @@ enum API {
     var outerReq = try buildEncryptedRPCRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key, token: device.token,
       path: path, method: method, body: body, contentType: contentType,
-      grantVersion: grantVersion)
+      extraHeaders: extraHeaders, grantVersion: grantVersion)
     if let timeout {
       outerReq.timeoutInterval = timeout
     }
@@ -738,7 +721,7 @@ enum API {
         return try await callViaRelay(
           device: updated, relayURL: migrated, key: key,
           path: path, method: method, body: body, contentType: contentType,
-          timeout: timeout, grantVersion: grantVersion,
+          extraHeaders: extraHeaders, timeout: timeout, grantVersion: grantVersion,
           writing: writing, allowClockRetry: allowClockRetry, allowPoolFailover: false)
       }
       if writing {
@@ -760,7 +743,7 @@ enum API {
         return try await callViaRelay(
           device: device, relayURL: relayURL, key: key,
           path: path, method: method, body: body, contentType: contentType,
-          timeout: timeout, grantVersion: grantVersion,
+          extraHeaders: extraHeaders, timeout: timeout, grantVersion: grantVersion,
           writing: writing, allowClockRetry: false, allowPoolFailover: allowPoolFailover)
       }
       throw LinkFailure.revoked
@@ -777,7 +760,7 @@ enum API {
         return try await callViaRelay(
           device: updated, relayURL: migrated, key: key,
           path: path, method: method, body: body, contentType: contentType,
-          timeout: timeout, grantVersion: grantVersion,
+          extraHeaders: extraHeaders, timeout: timeout, grantVersion: grantVersion,
           writing: writing, allowClockRetry: allowClockRetry, allowPoolFailover: false)
       }
       throw LinkFailure.offline
@@ -793,7 +776,7 @@ enum API {
       throw writing ? LinkFailure.unknown : LinkFailure.rejected
     }
     applyHotCloudURL(inner.headers, to: device)
-    try mapInnerStatus(inner.statusCode, writing: writing)
+    try mapInnerStatus(inner.statusCode, writing: writing, body: inner.body)
     let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
     ModexConnectionPool.shared.recordActiveTransport(
       for: device.host, kind: .relay, endpoint: relayURL, rttMs: rttMs)

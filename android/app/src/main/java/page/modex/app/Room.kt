@@ -11,6 +11,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
@@ -74,6 +75,7 @@ data class SendingPreview(
     val id: String = UUID.randomUUID().toString(),
     val text: String,
     val thumbnails: List<Bitmap>,
+    val files: List<ParsedAttachmentFile> = emptyList(),
     val kind: String,
     val confirming: Boolean = false,
 )
@@ -175,6 +177,20 @@ class Room(val s: Session, val row: Obj) {
     }
 
     var photos by mutableStateOf<List<Photo>>(emptyList())
+    var files by mutableStateOf<List<AttachmentFile>>(emptyList())
+    var attachmentNotice by mutableStateOf<String?>(null)
+    var previewAttachment by mutableStateOf<ParsedAttachmentFile?>(null)
+    private val uploadScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val uploadJobs = LinkedHashMap<String, Job>()
+
+    val hasUploadingFiles: Boolean
+        get() = files.any { it.state == UploadState.PENDING || it.state == UploadState.UPLOADING }
+
+    val hasFailedFiles: Boolean
+        get() = files.any { it.state == UploadState.FAILED }
+
+    val uploadedAttachmentIds: List<String>
+        get() = files.mapNotNull { if (it.state == UploadState.DONE) it.attachmentId else null }
 
     fun replacePhoto(index: Int, photo: Photo) {
         if (index !in photos.indices) return
@@ -183,10 +199,186 @@ class Room(val s: Session, val row: Obj) {
         photos = next
     }
 
+    fun addAttachmentsFromUris(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty() || archived) return
+        val appCtx = context.applicationContext
+        val isRelay = s.api.isRelayUploadActive()
+        val maxCopyBytes = AttachmentRules.configuredMaxUploadBytes
+        uploadScope.launch {
+            var firstError: String? = null
+            val addedIds = mutableListOf<String>()
+            for (uri in uris) {
+                val mime = appCtx.contentResolver.getType(uri).orEmpty()
+                val looksLikeImage = mime.startsWith("image/")
+                if (looksLikeImage && allowsImages && photos.size < Photo.MAX_PHOTOS) {
+                    val loadedPhoto =
+                        withContext(Dispatchers.IO) {
+                            runCatching { Photo.load(appCtx, uri) }.getOrNull()
+                        }
+                    if (loadedPhoto != null) {
+                        photos = photos + loadedPhoto
+                        continue
+                    }
+                }
+                val copied =
+                    withContext(Dispatchers.IO) {
+                        DraftFileCache.copyFromUri(appCtx, uri, maxCopyBytes)
+                    }
+                if (copied == null) {
+                    if (firstError == null) firstError = "无法读取所选文件".loc
+                    continue
+                }
+                if (copied.isImage && allowsImages && photos.size < Photo.MAX_PHOTOS) {
+                    val loadedPhoto =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                    Photo.load(
+                                        appCtx,
+                                        Uri.fromFile(copied.localFile),
+                                    )
+                                }
+                                .getOrNull()
+                        }
+                    if (loadedPhoto != null) {
+                        DraftFileCache.deleteFile(copied.localFile.absolutePath)
+                        photos = photos + loadedPhoto
+                        continue
+                    }
+                }
+                val reason =
+                    AttachmentRules.validate(
+                        copied.displayName,
+                        copied.size,
+                        files,
+                        isRelay = isRelay,
+                    )
+                if (reason != null) {
+                    DraftFileCache.deleteFile(copied.localFile.absolutePath)
+                    if (firstError == null) firstError = reason
+                    continue
+                }
+                val draftFile =
+                    AttachmentFile(
+                        name = copied.displayName,
+                        size = copied.size,
+                        localPath = copied.localFile.absolutePath,
+                        state = UploadState.PENDING,
+                    )
+                files = files + draftFile
+                addedIds.add(draftFile.id)
+            }
+            if (firstError != null) {
+                attachmentNotice = firstError
+            } else if (addedIds.isNotEmpty()) {
+                attachmentNotice = null
+            }
+            addedIds.forEach { startFileUpload(it) }
+        }
+    }
+
+    fun removeFile(fileId: String) {
+        uploadJobs.remove(fileId)?.cancel()
+        files.firstOrNull { it.id == fileId }?.let { DraftFileCache.deleteFile(it.localPath) }
+        files = files.filterNot { it.id == fileId }
+        if (files.isEmpty()) attachmentNotice = null
+    }
+
+    fun retryFile(fileId: String) {
+        val idx = files.indexOfFirst { it.id == fileId }
+        if (idx < 0) return
+        val next = files.toMutableList()
+        next[idx] = next[idx].copy(state = UploadState.PENDING, progress = 0f, error = null)
+        files = next
+        attachmentNotice = null
+        startFileUpload(fileId)
+    }
+
+    fun clearDraftFiles() {
+        uploadJobs.values.forEach { it.cancel() }
+        uploadJobs.clear()
+        files.forEach { DraftFileCache.deleteFile(it.localPath) }
+        files = emptyList()
+        attachmentNotice = null
+    }
+
+    private fun startFileUpload(fileId: String) {
+        uploadJobs.remove(fileId)?.cancel()
+        val idx = files.indexOfFirst { it.id == fileId }
+        if (idx < 0) return
+        val currentFile = files[idx]
+        if (currentFile.isUploaded) return
+        val localFile = File(currentFile.localPath)
+        if (!localFile.isFile) {
+            updateFile(fileId) {
+                it.copy(
+                    state = UploadState.FAILED,
+                    progress = 0f,
+                    error = "本地缓存文件已失效，请重新添加".loc,
+                )
+            }
+            return
+        }
+        updateFile(fileId) { it.copy(state = UploadState.UPLOADING, progress = 0.02f, error = null) }
+        val job =
+            uploadScope.launch {
+                try {
+                    val uploaded =
+                        s.api.uploadAttachment(
+                            grant = s.access.version,
+                            file = localFile,
+                            displayName = currentFile.name,
+                            onProgress = { frac ->
+                                uploadScope.launch {
+                                    updateFile(fileId) { f ->
+                                        if (f.state == UploadState.UPLOADING && frac > f.progress)
+                                            f.copy(progress = frac)
+                                        else f
+                                    }
+                                }
+                            },
+                        )
+                    updateFile(fileId) {
+                        it.copy(
+                            state = UploadState.DONE,
+                            progress = 1f,
+                            attachmentId = uploaded.id,
+                            line = uploaded.line,
+                            estimatedTokens = uploaded.estimatedTokens,
+                            mimeType = uploaded.mime,
+                            sha256 = uploaded.sha256,
+                            gatewayPath = uploaded.path,
+                            kind = uploaded.kind,
+                            error = null,
+                        )
+                    }
+                    DraftFileCache.deleteFile(currentFile.localPath)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val msg = e.notice().loc
+                    updateFile(fileId) {
+                        it.copy(state = UploadState.FAILED, progress = 0f, error = msg)
+                    }
+                    attachmentNotice = msg
+                } finally {
+                    uploadJobs.remove(fileId)
+                }
+            }
+        uploadJobs[fileId] = job
+    }
+
+    private fun updateFile(fileId: String, transform: (AttachmentFile) -> AttachmentFile) {
+        val idx = files.indexOfFirst { it.id == fileId }
+        if (idx < 0) return
+        val next = files.toMutableList()
+        next[idx] = transform(next[idx])
+        files = next
+    }
+
     internal fun unsent(): MessageDraft {
         val textToSave =
             if (editingQueueItem != null) savedDraftBeforeQueueEdit else draft
-        return MessageDraft(textToSave, quotes, photos, skills)
+        return MessageDraft(textToSave, quotes, photos, files, skills)
     }
 
     internal fun restore(value: MessageDraft) {
@@ -197,7 +389,11 @@ class Room(val s: Session, val row: Obj) {
         draft = value.text.ifEmpty { diskDraft }
         quotes = value.quotes
         photos = value.photos
+        files = value.files
         skills = value.skills
+        value.files
+            .filter { it.state == UploadState.PENDING || it.state == UploadState.UPLOADING }
+            .forEach { startFileUpload(it.id) }
     }
 
     fun persistDraftToDisk() {
@@ -288,7 +484,11 @@ class Room(val s: Session, val row: Obj) {
         get() = current && timeline.online && !archived && !s.busy && !importing
 
     val canSend
-        get() = ready && (draft.isNotBlank() || photos.isNotEmpty())
+        get() =
+            ready &&
+                !hasUploadingFiles &&
+                !hasFailedFiles &&
+                (draft.isNotBlank() || photos.isNotEmpty() || files.isNotEmpty())
 
     val speeds
         get() =
@@ -490,6 +690,7 @@ class Room(val s: Session, val row: Obj) {
                         quotes = emptyList()
                         expanded = false
                         photos = emptyList()
+                        clearDraftFiles()
                         skills = emptyList()
                         sendingPreview = null
                         editingQueueItem = null
@@ -626,7 +827,17 @@ class Room(val s: Session, val row: Obj) {
             } else op
         val stop = op == "interrupt"
         val pending = op == "enqueue"
-        if (!stop && !canSend) return
+        if (!stop) {
+            if (hasUploadingFiles) {
+                s.notify("附件正在上传，请稍候再发送。".loc)
+                return
+            }
+            if (hasFailedFiles) {
+                s.notify("有附件上传失败，请点按重试或移除后再发送。".loc)
+                return
+            }
+            if (!canSend) return
+        }
         if (pending && queue.isEmpty()) {
             s.notify("当前队列暂不可用。".loc)
             return
@@ -663,6 +874,10 @@ class Room(val s: Session, val row: Obj) {
             } else null
         val msg = draft
         val selectedPhotos = photos
+        val selectedFiles = if (stop) emptyList() else files
+        val selectedFileIds = selectedFiles.map { it.id }.toSet()
+        val attachmentIds =
+            selectedFiles.mapNotNull { if (it.state == UploadState.DONE) it.attachmentId else null }
         val selectedSkills = skills
         val oldQuotes = quotes
         val change =
@@ -679,15 +894,27 @@ class Room(val s: Session, val row: Obj) {
                 "skills" to
                     selectedSkills.map { it.id }.takeIf { !stop && !local && it.isNotEmpty() },
                 "images" to selectedPhotos.map { it.jpeg }.takeIf { !stop && it.isNotEmpty() },
+                "attachments" to attachmentIds.takeIf { !stop && it.isNotEmpty() },
             )
         if (start) speed = ""
         if (op == "start" || op == "steer") {
             stopGuardUntilMs = SystemClock.elapsedRealtime() + 650L
             if (!local) {
+                val previewFiles =
+                    selectedFiles.map { f ->
+                        ParsedAttachmentFile(
+                            path = f.gatewayPath ?: f.name,
+                            attachmentId = f.attachmentId,
+                            name = f.name,
+                            ext = f.name.substringAfterLast('.', "").lowercase(),
+                            sizeLabel = AttachmentRules.formatFileSize(f.size),
+                        )
+                    }
                 sendingPreview =
                     SendingPreview(
                         text = text,
                         thumbnails = selectedPhotos.map { it.thumbnail },
+                        files = previewFiles,
                         kind = op,
                         confirming = false,
                     )
@@ -697,11 +924,12 @@ class Room(val s: Session, val row: Obj) {
         s.post(change) { result ->
             if (!current) return@post
             if (local) {
+                val fallbackTitle = selectedFiles.firstOrNull()?.name ?: "图片".loc
                 restore(MessageDraft())
                 s.chat =
                     fields(
                         "id" to result.str("thread"),
-                        "title" to text.take(46).ifBlank { "图片".loc },
+                        "title" to text.take(46).ifBlank { fallbackTitle },
                         "project" to row.str("project"),
                         "active" to true,
                         "model" to choice?.model,
@@ -712,6 +940,8 @@ class Room(val s: Session, val row: Obj) {
                 quotes = quotes - oldQuotes.toSet()
                 if (draft.isBlank()) expanded = false
                 photos = photos - selectedPhotos.toSet()
+                files = files.filterNot { it.id in selectedFileIds }
+                if (selectedFileIds.isNotEmpty()) attachmentNotice = null
                 skills = skills - selectedSkills.toSet()
                 sendingPreview = sendingPreview?.copy(confirming = true)
                 if (start) {

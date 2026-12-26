@@ -1,5 +1,7 @@
 package page.modex.app
 
+import java.io.File
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -44,8 +46,14 @@ object DemoGateway {
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val seq = AtomicInteger(100)
+    private data class DemoStoredAttachment(
+        val meta: UploadedAttachment,
+        val bytes: ByteArray,
+    )
+
     private val eventBus = ConcurrentHashMap<String, MutableSharedFlow<Obj>>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val demoAttachments = ConcurrentHashMap<String, DemoStoredAttachment>()
 
     private var seededLang: L10n.AppLang? = null
     private var hasUserMutation: Boolean = false
@@ -87,6 +95,7 @@ object DemoGateway {
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
         eventBus.clear()
+        demoAttachments.clear()
         synchronized(lock) {
             seed = null
             seededLang = null
@@ -165,6 +174,9 @@ object DemoGateway {
                 "pendingAttention" to pendingAttention,
                 "pushReady" to true,
                 "voiceReady" to true,
+                "attachments" to true,
+                "maxUploadMB" to 200,
+                "relayMaxUploadMB" to 64,
                 "projects" to
                     data.projects.map { p ->
                         fields("id" to p.id, "name" to p.name, "path" to p.path, "branch" to p.branch)
@@ -573,7 +585,7 @@ object DemoGateway {
         val kind = change.str("kind")
         val tid = change.str("thread")
         val reqTurn = change.str("turn")
-        val text = change.str("text")
+        val text = appendDemoAttachments(change.str("text"), change.strings("attachments"))
 
         return synchronized(lock) {
             val data = ensureSeededLocked()
@@ -1285,9 +1297,105 @@ object DemoGateway {
 
                 clean == "realtime/audio" || clean == "realtime/stop" -> fields("ok" to true)
 
+                clean.startsWith("attachments/") && clean.endsWith("/wechat-archive") && upper == "GET" -> {
+                    val id = clean.removePrefix("attachments/").removeSuffix("/wechat-archive")
+                    val stored = demoAttachments[id] ?: fail(Fault.REJECTED)
+                    val isWeChat = AttachmentRules.isWeChatChatArchive(stored.meta.name)
+                    fields(
+                        "is_wechat_archive" to isWeChat,
+                        "title" to
+                            if (isWeChat) stored.meta.name.removeSuffix(".zip").removeSuffix(".ZIP")
+                            else stored.meta.name,
+                        "date_range" to "2026-12-26",
+                        "is_multi_day" to false,
+                        "file_name" to stored.meta.name,
+                        "message_count" to if (isWeChat) 2 else 0,
+                        "messages" to
+                            if (isWeChat) {
+                                listOf(
+                                    fields(
+                                        "id" to 1,
+                                        "sender" to demoText("演示成员 A", "演示成員 A", "Demo User A", "デモユーザー A"),
+                                        "sender_initial" to "A",
+                                        "color_index" to 0,
+                                        "timestamp" to "2026-12-26 10:12:00",
+                                        "display_time" to "10:12",
+                                        "kind" to "text",
+                                        "text" to
+                                            demoText(
+                                                "这是离线演示模式下的微信聊天记录压缩包预览。",
+                                                "這是離線演示模式下的微信聊天記錄壓縮包預覽。",
+                                                "Offline demo preview of an exported WeChat chat archive.",
+                                                "オフラインデモでの WeChat チャット履歴アーカイブプレビューです。",
+                                            ),
+                                    ),
+                                    fields(
+                                        "id" to 2,
+                                        "sender" to demoText("演示成员 B", "演示成員 B", "Demo User B", "デモユーザー B"),
+                                        "sender_initial" to "B",
+                                        "color_index" to 1,
+                                        "timestamp" to "2026-12-26 10:14:30",
+                                        "display_time" to "10:14",
+                                        "kind" to "text",
+                                        "text" to
+                                            demoText(
+                                                "连接真实电脑端网关后，可直接解析真实聊天记录、图片与附件。",
+                                                "連線真實電腦端閘道後，可直接解析真實聊天記錄、圖片與附件。",
+                                                "Connect to a live host gateway to inspect real WeChat messages and embedded media.",
+                                                "実ゲートウェイに接続すると実際のチャット履歴やメディアを閲覧できます。",
+                                            ),
+                                    ),
+                                )
+                            } else emptyList<Obj>(),
+                        "entries" to
+                            listOf(
+                                fields(
+                                    "path" to stored.meta.name,
+                                    "name" to stored.meta.name,
+                                    "size" to stored.meta.size,
+                                )
+                            ),
+                    )
+                }
+
                 else -> read(clean, params)
             }
         }
+
+    fun uploadAttachment(file: File, displayName: String): UploadedAttachment {
+        val bytes = file.readBytes()
+        val digest =
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val id = digest.take(16)
+        val cleanName = ShareInbox.sanitizeSharedFileName(displayName)
+        val ext = cleanName.substringAfterLast('.', "").lowercase()
+        val path = "~/Modex/Inbox/demo/$id-$cleanName"
+        val kind = if (AttachmentRules.isZipName(cleanName)) "archive" else "document"
+        val line = "- $path (${ext.ifBlank { kind }}, ${AttachmentRules.formatFileSize(bytes.size.toLong())})"
+        val meta =
+            UploadedAttachment(
+                id = id,
+                path = path,
+                name = cleanName,
+                size = bytes.size.toLong(),
+                mime = "application/octet-stream",
+                sha256 = digest,
+                kind = kind,
+                line = line,
+                estimatedTokens = AttachmentRules.estimateLocalTokens(cleanName, bytes.size.toLong()),
+            )
+        demoAttachments[id] = DemoStoredAttachment(meta, bytes)
+        return meta
+    }
+
+    private fun appendDemoAttachments(text: String, ids: List<String>): String {
+        if (ids.isEmpty()) return text
+        val lines = ids.mapNotNull { demoAttachments[it]?.meta?.line }
+        if (lines.isEmpty()) return text
+        val block = AttachmentRules.localizedBlockHeader() + "\n" + lines.joinToString("\n")
+        val trimmed = text.trim()
+        return if (trimmed.isEmpty()) block else "$trimmed\n\n$block"
+    }
 
     fun requestRaw(
         path: String,
@@ -1297,6 +1405,12 @@ object DemoGateway {
         @Suppress("UNUSED_PARAMETER") contentType: String,
     ): ByteArray {
         val clean = normalizeGatewayPath(path)
+        if (clean.startsWith("attachments/") && method.equals("GET", ignoreCase = true)) {
+            val rest = clean.removePrefix("attachments/")
+            val id = rest.substringBefore('/')
+            val stored = demoAttachments[id] ?: fail(Fault.REJECTED)
+            return stored.bytes
+        }
         if (clean == "audio/dictate") {
             val sample =
                 demoText(

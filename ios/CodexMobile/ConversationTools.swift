@@ -58,6 +58,16 @@ extension Conversation {
       error = LinkFailure.changed.localizedDescription
       return
     }
+    if kind == "enqueue" {
+      if hasUploadingFiles {
+        error = String(localized: "附件正在上传，请稍候再发送。")
+        return
+      }
+      if hasFailedFiles {
+        error = String(localized: "有附件上传失败，请点按重试或移除后再发送。")
+        return
+      }
+    }
     busy = true
     error = nil
     defer {
@@ -67,6 +77,8 @@ extension Conversation {
     do {
       let sentQuotes = quotes
       let sentPhotoIDs = Set(photos.map(\.id))
+      let sentFileIDs = kind == "enqueue" ? Set(files.map(\.id)) : []
+      let attachmentIDs = kind == "enqueue" ? uploadedAttachmentIDs : []
       let composed = kind == "enqueue" ? composing(text) : text
       guard composed.utf8.count <= 64000 else {
         error = String(localized: "内容过长，请缩短消息或移除部分引用。")
@@ -76,12 +88,18 @@ extension Conversation {
         kind: kind, thread: chat.id, turn: expected, text: composed, entry: entry?.id ?? "",
         version: order ?? entry?.version ?? "",
         skills: kind == "enqueue" ? selectedSkills.map(\.id) : [],
-        images: kind == "enqueue" ? photos.map(\.data) : [])
+        images: kind == "enqueue" ? photos.map(\.data) : [],
+        attachments: attachmentIDs)
       let receipt = try await API.mutate(device, request)
       guard receipt.thread == chat.id else { throw LinkFailure.unknown }
       if kind == "enqueue" {
         quotes.removeAll { sentQuotes.contains($0) }
         photos.removeAll { sentPhotoIDs.contains($0.id) }
+        files.removeAll { sentFileIDs.contains($0.id) }
+        if !sentFileIDs.isEmpty {
+          attachmentNotice = nil
+          persistDraftFiles()
+        }
       }
       if kind == "enqueue", draft == text {
         draft = ""

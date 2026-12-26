@@ -18,12 +18,14 @@ extension ModexDemoGateway {
     let effort = json["effort"] as? String ?? ""
     let project = json["project"] as? String ?? ""
     let entry = json["entry"] as? String ?? ""
+    let attachmentIDs = json["attachments"] as? [String] ?? []
+    let enrichedText = appendDemoAttachments(to: text, ids: attachmentIDs)
 
     switch kind {
     case "create", "standalone":
       return try handleCreateThread(
         project: kind == "standalone" ? "" : project,
-        text: text,
+        text: enrichedText,
         model: model,
         effort: effort
       )
@@ -31,14 +33,14 @@ extension ModexDemoGateway {
     case "start":
       return try handleStartTurn(
         threadID: threadID,
-        text: text,
+        text: enrichedText,
         model: model,
         effort: effort,
         mode: json["mode"] as? [String: Any]
       )
 
     case "steer":
-      return try handleSteerTurn(threadID: threadID, turnID: turnID, text: text)
+      return try handleSteerTurn(threadID: threadID, turnID: turnID, text: enrichedText)
 
     case "interrupt":
       return try handleInterruptTurn(threadID: threadID, turnID: turnID)
@@ -51,7 +53,7 @@ extension ModexDemoGateway {
       )
 
     case "enqueue":
-      return try handleEnqueue(threadID: threadID, turnID: turnID, text: text)
+      return try handleEnqueue(threadID: threadID, turnID: turnID, text: enrichedText)
 
     case "editQueued":
       return try handleEditQueued(threadID: threadID, entryID: entry, text: text)

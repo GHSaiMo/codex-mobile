@@ -165,8 +165,8 @@ private struct ChatAttachmentGlassPopover: View {
       )
 
       glassRow(
-        icon: "doc.text",
-        title: String(localized: "导入文档与代码"),
+        icon: "paperclip",
+        title: String(localized: "添加文件"),
         disabled: false,
         action: onImportDocument
       )
@@ -456,12 +456,15 @@ struct ChatComposer: View {
   }
 
   private var hasSendableDraft: Bool {
-    !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.photos.isEmpty
+    !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || !chat.photos.isEmpty
+      || !chat.files.isEmpty
   }
 
   private var isSendDisabled: Bool {
     !chat.streaming || chat.busy || chat.importing || selection.marked || !hasSendableDraft
       || (!chat.photos.isEmpty && !allowsImages)
+      || chat.hasUploadingFiles || chat.hasFailedFiles
   }
 
   private var isWeChatFeatureEnabled: Bool {
@@ -1062,29 +1065,67 @@ struct ChatComposer: View {
       }
       .fileImporter(
         isPresented: $importText,
-        allowedContentTypes: [
-          .plainText, .sourceCode, .json, .commaSeparatedText,
-          UTType(filenameExtension: "md") ?? .plainText,
-        ]
+        allowedContentTypes: [.item],
+        allowsMultipleSelection: true
       ) { result in
         handleFileImportResult(result)
       }
   }
 
-  private func handleFileImportResult(_ result: Result<URL, Error>) {
-    guard case .success(let url) = result, !chat.denied, !chat.importing, !chat.busy else {
+  private func handleFileImportResult(_ result: Result<[URL], Error>) {
+    guard case .success(let urls) = result, !urls.isEmpty, !chat.denied, !chat.busy else {
       return
     }
-    chat.importing = true
-    Task {
-      defer { chat.importing = false }
-      let text = await Task.detached { Self.readDraft(url) }.value
-      guard !chat.denied, !Task.isCancelled else { return }
-      guard let text, text.utf8.count + chat.draft.utf8.count < 64000 else {
-        chat.error = String(localized: "请选择非空的 UTF-8 文本或代码文件，含草稿需小于 64 KB。")
-        return
+    let imageURLs = urls.filter { AttachmentRules.isImageName($0.lastPathComponent) }
+    var fileURLs = urls.filter { !AttachmentRules.isImageName($0.lastPathComponent) }
+
+    if !imageURLs.isEmpty {
+      let imageSlots = allowsImages ? remainingImageSlots : 0
+      let asPhotos = Array(imageURLs.prefix(imageSlots))
+      let overflowImages = Array(imageURLs.dropFirst(imageSlots))
+      fileURLs.append(contentsOf: overflowImages)
+
+      if !asPhotos.isEmpty {
+        let scopedPhotos = asPhotos.map { url in
+          (url: url, scoped: url.startAccessingSecurityScopedResource())
+        }
+        Task {
+          let loaded: [UIImage] = await Task.detached(priority: .userInitiated) {
+            scopedPhotos.compactMap { item -> UIImage? in
+              defer { if item.scoped { item.url.stopAccessingSecurityScopedResource() } }
+              guard let data = try? Data(contentsOf: item.url) else { return nil }
+              return UIImage(data: data)
+            }
+          }.value
+          if !loaded.isEmpty {
+            await chat.addImages(loaded)
+          }
+        }
       }
-      insert(text, separate: true)
+    }
+
+    if !fileURLs.isEmpty {
+      chat.addFiles(from: fileURLs)
+    }
+  }
+
+  @ViewBuilder
+  private func draftFilesStrip(compact: Bool) -> some View {
+    if !chat.files.isEmpty {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(chat.files) { file in
+            DraftFileChipView(
+              file: file,
+              onRemove: { chat.removeFile(file.id) },
+              onRetry: { chat.retryFile(file.id) }
+            )
+          }
+        }
+        .padding(.horizontal, compact ? 12 : 16)
+        .padding(.top, compact ? 6 : 2)
+        .padding(.bottom, compact ? 4 : 2)
+      }
     }
   }
 
@@ -1092,16 +1133,18 @@ struct ChatComposer: View {
 
   private var unifiedFloatingCard: some View {
     let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    let hasTopAttachments = !chat.photos.isEmpty || !chat.files.isEmpty || chat.importing
     return VStack(alignment: .leading, spacing: 0) {
-      // 1. Top 68×68 Unified Media Preview Strip
+      // 1. Top Unified Media & File Preview Strips
       if !chat.photos.isEmpty || chat.importing {
         PhotoStrip(chat: chat, compactStyle: true)
       }
+      draftFilesStrip(compact: true)
 
       // 2. Borderless Multiline Text Area (or WeChat Hold-to-Talk Bar)
       ZStack {
         editor
-          .padding(.top, (!chat.photos.isEmpty || chat.importing) ? 0 : 2)
+          .padding(.top, hasTopAttachments ? 0 : 2)
           .opacity(isWeChatVoiceBarVisible ? 0 : 1)
           .allowsHitTesting(!isWeChatVoiceBarVisible)
           .accessibilityHidden(isWeChatVoiceBarVisible)
@@ -1121,7 +1164,7 @@ struct ChatComposer: View {
             onFinishDictation: finishHoldToTalkDictation
           )
           .padding(.horizontal, 10)
-          .padding(.top, (!chat.photos.isEmpty || chat.importing) ? 2 : 8)
+          .padding(.top, hasTopAttachments ? 2 : 8)
           .padding(.bottom, 2)
         }
       }
@@ -1734,6 +1777,21 @@ struct ChatComposer: View {
     if let error = chat.error {
       Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal, 16)
     }
+    if let notice = chat.attachmentNotice {
+      HStack(spacing: 6) {
+        Text(notice).font(.footnote).foregroundStyle(.orange)
+        Spacer(minLength: 4)
+        Button {
+          chat.attachmentNotice = nil
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 13))
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+      .padding(.horizontal, 16)
+    }
     if let mode = chat.proposedMode, !chat.live {
       HStack {
         Text(mode == "plan" ? "发送后，电脑和手机都将使用计划模式。" : "发送后，电脑和手机都将使用默认模式。")
@@ -1745,6 +1803,7 @@ struct ChatComposer: View {
 
   @ViewBuilder private var notices: some View {
     if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
+    draftFilesStrip(compact: false)
     floatingAboveNotices
   }
 

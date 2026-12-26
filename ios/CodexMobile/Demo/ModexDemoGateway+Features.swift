@@ -60,6 +60,9 @@ extension ModexDemoGateway {
       "pluginLifecycle": true,
       "pluginAdmin": true,
       "compact": true,
+      "attachments": true,
+      "maxUploadMB": 200,
+      "relayMaxUploadMB": 64,
       "cursor": "",
     ]
     return try jsonData(payload)

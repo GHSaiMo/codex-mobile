@@ -243,28 +243,82 @@ fun MainPages(s: Session) {
     val state = remember { HomeState() }
     val metrics = androidx.compose.ui.platform.LocalConfiguration.current
     val wide = metrics.screenWidthDp >= 840 && metrics.smallestScreenWidthDp >= 600
-    if (row != null) BackHandler { s.leaveRoom() }
-    if (wide)
-        Row(Modifier.fillMaxSize()) {
-            Box(Modifier.width((metrics.screenWidthDp * .35f).dp.coerceIn(328.dp, 415.dp))) {
-                HomePage(s, state = state)
-            }
-            VerticalDivider(thickness = .6.dp, color = paint.line)
-            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                if (row != null) key(s.room) { ChatPage(s, row) }
-                else
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(15.dp),
-                    ) {
-                        Logo(73)
-                        Label("选择一条会话".loc, 21, bold = true)
-                        Label("从左侧打开会话，继续电脑上的工作。".loc, 14, paint.sub)
-                        if (s.access.full) Pill("新建会话".loc, true, icon = RI.Add) { s.modal = "new" }
-                    }
-            }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val sharedFiles by ShareInbox.files.collectAsState()
+    val sharedText by ShareInbox.sharedText.collectAsState()
+    val shareSheetVisible by ShareInbox.sheetVisible.collectAsState()
+    val hasStagedShare = sharedFiles.isNotEmpty() || !sharedText.isNullOrBlank()
+
+    fun deliverStagedShareToRoom(targetRoom: Room?) {
+        if (targetRoom == null || targetRoom.archived) return
+        val uris = ShareInbox.deliverableUris(ctx)
+        val text = ShareInbox.sharedText.value?.trim().orEmpty()
+        ShareInbox.release()
+        if (text.isNotEmpty()) {
+            targetRoom.draft =
+                if (targetRoom.draft.isBlank()) text else targetRoom.draft.trimEnd() + "\n\n" + text
         }
-    else if (row == null) HomePage(s, state = state) else key(s.room) { ChatPage(s, row) }
+        if (uris.isNotEmpty()) {
+            targetRoom.addAttachmentsFromUris(ctx, uris)
+        }
+    }
+
+    if (row != null) BackHandler { s.leaveRoom() }
+    Box(Modifier.fillMaxSize()) {
+        if (wide)
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.width((metrics.screenWidthDp * .35f).dp.coerceIn(328.dp, 415.dp))) {
+                    HomePage(s, state = state)
+                }
+                VerticalDivider(thickness = .6.dp, color = paint.line)
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    if (row != null) key(s.room) { ChatPage(s, row) }
+                    else
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(15.dp),
+                        ) {
+                            Logo(73)
+                            Label("选择一条会话".loc, 21, bold = true)
+                            Label("从左侧打开会话，继续电脑上的工作。".loc, 14, paint.sub)
+                            if (s.access.full) Pill("新建会话".loc, true, icon = RI.Add) { s.modal = "new" }
+                        }
+                }
+            }
+        else if (row == null) HomePage(s, state = state) else key(s.room) { ChatPage(s, row) }
+
+        if (hasStagedShare && !shareSheetVisible && row == null) {
+            SharePendingDeliveryPill(
+                fileCount = sharedFiles.size,
+                hasSharedText = !sharedText.isNullOrBlank(),
+                onClick = { ShareInbox.showSheet() },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+            )
+        }
+    }
+
+    if (shareSheetVisible && hasStagedShare) {
+        ShareTargetSheet(
+            session = s,
+            files = sharedFiles,
+            sharedText = sharedText,
+            onRemoveFile = { ShareInbox.remove(ctx, it) },
+            onRemoveText = { ShareInbox.clearText() },
+            onSelectProject = { projectId ->
+                s.draft(projectId)
+                deliverStagedShareToRoom(s.room)
+            },
+            onSelectConversation = { targetChat ->
+                s.open(targetChat)
+                deliverStagedShareToRoom(s.room)
+            },
+            onSelectCurrent = {
+                deliverStagedShareToRoom(s.room)
+            },
+            onDiscard = { ShareInbox.clear(ctx) },
+            onDismiss = { ShareInbox.hideSheet() },
+        )
+    }
 
     fun close() {
         s.modal = ""

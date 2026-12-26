@@ -9,10 +9,11 @@ internal data class MessageDraft(
     val text: String = "",
     val quotes: List<String> = emptyList(),
     val photos: List<Photo> = emptyList(),
+    val files: List<AttachmentFile> = emptyList(),
     val skills: List<Obj> = emptyList(),
 ) {
     val empty
-        get() = text.isBlank() && quotes.isEmpty() && photos.isEmpty() && skills.isEmpty()
+        get() = text.isBlank() && quotes.isEmpty() && photos.isEmpty() && files.isEmpty() && skills.isEmpty()
 
     // Conservative string storage estimate plus a bounded 170 x 170 ARGB thumbnail.
     val weight
@@ -21,6 +22,7 @@ internal data class MessageDraft(
                 (text.length +
                     quotes.sumOf { it.length.toLong() } +
                     skills.sumOf { it.toString().length.toLong() } +
+                    files.sumOf { (it.name.length + (it.line?.length ?: 0)).toLong() } +
                     photos.sumOf { it.jpeg.length.toLong() }) + 170L * 170 * 4 * photos.size
 }
 

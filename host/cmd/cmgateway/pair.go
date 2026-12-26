@@ -426,6 +426,11 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.ScheduleAdmin = ov.Schedules && a.ScheduleAdmin
 			ov.TerminalCommands = a.TerminalCommands
 			ov.TerminalStop = a.TerminalCommands && a.TerminalStop
+			if a.Scope != "" {
+				ov.Attachments = true
+				ov.MaxUploadMB = EffectiveMaxUploadMB()
+				ov.RelayMaxUploadMB = defaultRelayMaxUploadMB
+			}
 		}
 		ov.applyExtendedAccess(a)
 		if ov.Platform == "" {
@@ -450,6 +455,8 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		ov.PendingAttention = countPendingAttention(ov.Chats)
 		jsonOutReq(w, r, ov)
 		g.stamp(id, r)
+	case "POST /v1/attachments":
+		g.handleAttachmentUpload(w, r, id)
 	case "GET /v1/outline", "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/items", "GET /v1/item", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
 		g.conversations(w, r, id)
 	case "POST /v1/push/register", "DELETE /v1/push/register":
@@ -483,6 +490,10 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(204)
 	default:
+		if strings.HasPrefix(r.URL.Path, "/v1/attachments/") {
+			g.handleAttachmentRoute(w, r, id)
+			return
+		}
 		if r.URL.Path == "/v1/push/channels" || strings.HasPrefix(r.URL.Path, "/v1/push/channels/") {
 			g.handlePushChannels(w, r, id)
 			return

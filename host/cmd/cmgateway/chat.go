@@ -892,6 +892,7 @@ type action struct {
 	Mode                                                        *modeChange
 	Reply                                                       *reviewReply
 	Images                                                      [][]byte
+	Attachments                                                 []string
 	Skills                                                      []string
 	Schedule                                                    *suggestion
 	Kind, Thread, Turn, RequestID, Text, Model, Effort, Project string
@@ -917,6 +918,17 @@ func (a action) validate() error {
 	}
 	if len(a.RequestID) < 16 || len(a.RequestID) > 100 || len(a.Text) > 64000 || len(a.Model) > 150 || len(a.Thread) > 150 || len(a.Turn) > 150 || len(a.Project) > 150 {
 		return errInput
+	}
+	if len(a.Attachments) > 0 {
+		if len(a.Attachments) > maxAttachmentsPerMsg ||
+			(a.Kind != "start" && a.Kind != "steer" && a.Kind != "standalone" && a.Kind != "create" && a.Kind != "enqueue") {
+			return errInput
+		}
+		for _, id := range a.Attachments {
+			if !attachmentIDPattern.MatchString(id) {
+				return errInput
+			}
+		}
 	}
 	if a.memoryChange() {
 		return a.validateMemory()
@@ -1115,7 +1127,7 @@ func (a action) validate() error {
 	default:
 		return errInput
 	}
-	if a.Kind != "interrupt" && len(a.Images) == 0 && strings.TrimSpace(a.Text) == "" {
+	if a.Kind != "interrupt" && len(a.Images) == 0 && len(a.Attachments) == 0 && strings.TrimSpace(a.Text) == "" {
 		return errInput
 	}
 	if a.Effort != "" && !effortName(a.Effort) {
@@ -1159,6 +1171,9 @@ func (g *gateway) claim(key string) bool {
 	return true
 }
 func (g *gateway) mutate(device string, a access, req action) (response, error) {
+	return g.mutateWithLang(device, a, req, "")
+}
+func (g *gateway) mutateWithLang(device string, a access, req action, lang string) (response, error) {
 	var reply response
 	if err := req.validate(); err != nil {
 		return reply, err
@@ -1278,6 +1293,13 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 		if catalog, err = c.skills(req.Thread); err != nil {
 			return reply, err
 		}
+	}
+	if len(req.Attachments) > 0 {
+		atts, attErr := resolveAttachmentRefsForDevice(req.Attachments, device, a.Scope == "*")
+		if attErr != nil {
+			return reply, attErr
+		}
+		req.Text = appendAttachmentBlockToText(req.Text, atts, lang)
 	}
 	input, err := req.input(catalog)
 	if err != nil {
@@ -1436,7 +1458,11 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			fail(w, errDenied)
 			return
 		}
-		result, err := g.mutate(device, a, act)
+		lang := r.Header.Get(headerModexLang)
+		if strings.TrimSpace(lang) == "" {
+			lang = r.Header.Get("Accept-Language")
+		}
+		result, err := g.mutateWithLang(device, a, act, lang)
 		if err != nil {
 			fail(w, err)
 			return

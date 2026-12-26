@@ -202,7 +202,7 @@ final class ModexE2EE: Sendable {
   }
 
   /// Decompresses RFC 1951 raw deflate data (matching Go `compress/flate`) with a hard cap.
-  static func inflateRaw(_ data: Data, maxBytes: Int = 25 * 1024 * 1024) throws -> Data {
+  static func inflateRaw(_ data: Data, maxBytes: Int = 65 * 1024 * 1024) throws -> Data {
     guard !data.isEmpty else { return Data() }
     let dummy = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
     dummy.initialize(to: 0)
@@ -307,16 +307,18 @@ final class ModexE2EE: Sendable {
 
   func buildEncryptedRPCRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
-    path: String, method: String, body: Data?, grantVersion: String?
+    path: String, method: String, body: Data?, grantVersion: String?,
+    extraHeaders: [String: String] = [:]
   ) throws -> URLRequest {
     let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
       let outerURL = URL(string: cleanBase + "/v1/e2ee/rpc")
     else { throw URLError(.badURL) }
 
-    var headers: [String: String] = ["Authorization": "Bearer " + token]
+    var headers = extraHeaders
+    headers["Authorization"] = "Bearer " + token
     if let grantVersion, !grantVersion.isEmpty { headers["X-Modex-Grant"] = grantVersion }
-    if body != nil { headers["Content-Type"] = "application/json" }
+    if body != nil && headers["Content-Type"] == nil { headers["Content-Type"] = "application/json" }
 
     let innerPath = path.hasPrefix("/") ? path : "/v1/" + path
     let meta = InnerReqMeta(

@@ -157,7 +157,7 @@ func (a action) validateQueue() error {
 		return errInput
 	}
 	if a.Kind == "enqueue" {
-		if a.Turn == "" || a.Entry != "" || a.Version != "" || (len(a.Images) == 0 && strings.TrimSpace(a.Text) == "") {
+		if a.Turn == "" || a.Entry != "" || a.Version != "" || (len(a.Images) == 0 && len(a.Attachments) == 0 && strings.TrimSpace(a.Text) == "") {
 			return errInput
 		}
 	} else if a.Entry == "" || len(a.Version) != 64 || ((a.Kind == "editQueued") != (strings.TrimSpace(a.Text) != "")) {

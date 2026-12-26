@@ -4,7 +4,7 @@ The [release workflow](../.github/workflows/release.yml) publishes all five pack
 
 ## Cut a release
 
-1. Choose the next stable `X.Y.Z` and increment the shared integer build number. Update `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in [iOS](../ios/App.xcconfig), `versionName` and `versionCode` in [Android](../android/app/build.gradle.kts), and `CFBundleShortVersionString` and `CFBundleVersion` in the [Mac launcher](../host/macos/Info.plist). Run `python3 scripts/release/common.py`. Optionally add bilingual highlights in `docs/releases/vX.Y.Z.md`.
+1. Choose the next stable `X.Y.Z` and increment the shared integer build number. Update `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in [iOS](../ios/Base.xcconfig), `versionName` and `versionCode` in [Android](../android/app/build.gradle.kts), and `CFBundleShortVersionString` and `CFBundleVersion` in the [Mac launcher](../host/macos/Info.plist). Run `python3 scripts/release/common.py`. Optionally add bilingual highlights in `docs/releases/vX.Y.Z.md`.
 2. Merge the changes and check out the intended commit on `main`. Verify the release builds before tagging. Run the following from a clean checkout, substituting the new version.
 
 ```sh

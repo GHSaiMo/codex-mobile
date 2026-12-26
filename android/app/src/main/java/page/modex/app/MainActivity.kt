@@ -1,7 +1,12 @@
 package page.modex.app
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -31,7 +36,12 @@ class MainActivity : ComponentActivity() {
             .listFiles()
             ?.filter { it.lastModified() < expiration }
             ?.forEach { it.delete() }
-        handleLaunchIntent(intent)
+        File(cacheDir, "attachment_preview")
+            .listFiles()
+            ?.filter { it.lastModified() < expiration }
+            ?.forEach { it.delete() }
+        ShareInbox.cleanupStale(applicationContext)
+        handleLaunchIntent(intent, allowShareIntake = savedInstanceState == null)
         ModexNotificationManager.attach(applicationContext, mobile)
         setContent {
             val dark =
@@ -60,10 +70,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleLaunchIntent(intent)
+        handleLaunchIntent(intent, allowShareIntake = true)
     }
 
-    private fun handleLaunchIntent(intent: Intent?) {
+    private fun handleLaunchIntent(intent: Intent?, allowShareIntake: Boolean) {
         if (intent == null) return
         if (intent.getBooleanExtra(EXTRA_DEMO_MODE, false)) {
             intent.removeExtra(EXTRA_DEMO_MODE)
@@ -71,11 +81,76 @@ class MainActivity : ComponentActivity() {
             return
         }
         val threadId = intent.getStringExtra(EXTRA_THREAD_ID)?.trim().orEmpty()
-        if (threadId.isEmpty()) return
-        val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)?.trim()?.ifBlank { null }
-        intent.removeExtra(EXTRA_THREAD_ID)
-        intent.removeExtra(EXTRA_DEVICE_ID)
-        mobile.openThreadFromNotification(threadId = threadId, deviceId = deviceId)
+        if (threadId.isNotEmpty()) {
+            val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)?.trim()?.ifBlank { null }
+            intent.removeExtra(EXTRA_THREAD_ID)
+            intent.removeExtra(EXTRA_DEVICE_ID)
+            mobile.openThreadFromNotification(threadId = threadId, deviceId = deviceId)
+            return
+        }
+        if (allowShareIntake) {
+            handleShareIntent(intent)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handleShareIntent(intent: Intent) {
+        val action = intent.action ?: return
+        val uris = mutableListOf<Uri>()
+        var extraText: String? = null
+        when (action) {
+            Intent.ACTION_SEND -> {
+                val streamUri =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    }
+                if (streamUri != null) uris.add(streamUri)
+                extraText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.ifBlank { null }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val list =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                    }
+                if (list != null) uris.addAll(list)
+                extraText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.ifBlank { null }
+            }
+            Intent.ACTION_VIEW -> {
+                val dataUri = intent.data
+                if (dataUri != null && dataUri.scheme.equals("content", ignoreCase = true)) {
+                    uris.add(dataUri)
+                }
+            }
+            else -> return
+        }
+        if (uris.isEmpty() && extraText.isNullOrBlank()) return
+
+        // Clear action/extras immediately so configuration changes do not re-stage duplicates.
+        intent.action = Intent.ACTION_MAIN
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.data = null
+
+        val safeUris = uris.filter { ShareInbox.isSafeExternalShareUri(applicationContext, it) }
+        val suppressDuplicateZipText =
+            safeUris.isNotEmpty() &&
+                !extraText.isNullOrBlank() &&
+                (extraText.endsWith(".zip", ignoreCase = true) ||
+                    extraText.startsWith("聊天记录"))
+
+        val appCtx = applicationContext
+        if (safeUris.isNotEmpty()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                ShareInbox.stage(appCtx, safeUris)
+            }
+        }
+        if (!extraText.isNullOrBlank() && !suppressDuplicateZipText) {
+            ShareInbox.stageText(extraText)
+        }
     }
 
     override fun onStart() {

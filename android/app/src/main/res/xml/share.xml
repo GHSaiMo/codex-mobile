@@ -1,4 +1,7 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="export" path="exports/" />
     <cache-path name="camera" path="camera/" />
+    <cache-path name="pending_share" path="pending_share/" />
+    <cache-path name="draft_files" path="draft_files/" />
+    <cache-path name="attachment_preview" path="attachment_preview/" />
 </paths>

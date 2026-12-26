@@ -1,10 +1,13 @@
 package page.modex.app
 
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.Proxy
 import java.net.URI
+import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.cert.CertificateException
@@ -243,7 +246,7 @@ internal object ModexRouteCache {
     }
 }
 
-private const val MAX_PAYLOAD = 20L * 1024 * 1024
+private const val MAX_PAYLOAD = 65L * 1024 * 1024
 
 class Gateway
 private constructor(
@@ -311,6 +314,7 @@ private constructor(
         method: String = "GET",
         body: ByteArray? = null,
         contentType: String = "application/json",
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Request {
         val upper = method.uppercase()
         val reqBody =
@@ -321,6 +325,7 @@ private constructor(
             }
         val req = Request.Builder().url(buildLanUrl(ip, path, query)).method(upper, reqBody)
         if (upper != "HEAD") {
+            extraHeaders.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) req.header(k, v) }
             token?.let { req.header("Authorization", "Bearer " + it) }
             if (grant.isNotBlank()) req.header("X-Modex-Grant", grant)
         }
@@ -526,6 +531,7 @@ private constructor(
         method: String,
         bodyBytes: ByteArray?,
         contentType: String = "application/json",
+        extraHeaders: Map<String, String> = emptyMap(),
         timeoutSec: Long? = null,
         allowClockRetry: Boolean = true,
         allowFailover: Boolean = true,
@@ -545,6 +551,7 @@ private constructor(
                 grant = grant,
                 body = bodyBytes,
                 contentType = contentType,
+                extraHeaders = extraHeaders,
             )
         val req =
             Request.Builder()
@@ -585,6 +592,7 @@ private constructor(
                             upper,
                             bodyBytes,
                             contentType,
+                            extraHeaders,
                             timeoutSec,
                             allowClockRetry,
                             allowFailover = false,
@@ -611,6 +619,7 @@ private constructor(
                         upper,
                         bodyBytes,
                         contentType,
+                        extraHeaders,
                         timeoutSec,
                         allowClockRetry = false,
                         allowFailover = allowFailover,
@@ -641,6 +650,7 @@ private constructor(
                         upper,
                         bodyBytes,
                         contentType,
+                        extraHeaders,
                         timeoutSec,
                         allowClockRetry,
                         allowFailover = false,
@@ -689,6 +699,7 @@ private constructor(
         method: String = "GET",
         bodyBytes: ByteArray? = null,
         contentType: String = "application/json",
+        extraHeaders: Map<String, String> = emptyMap(),
         timeoutSec: Long? = null,
     ): ByteArray {
         val upper = method.uppercase()
@@ -748,7 +759,16 @@ private constructor(
                 val startedNs = System.nanoTime()
                 val (_, bytes) =
                     exchangeRaw(
-                        request(ip, cleanPath, params, grant, upper, outgoingBytes, contentType),
+                        request(
+                            ip,
+                            cleanPath,
+                            params,
+                            grant,
+                            upper,
+                            outgoingBytes,
+                            contentType,
+                            extraHeaders,
+                        ),
                         timeoutSec = timeoutSec,
                     ) { cloudHdr ->
                         applyCloudHeader(
@@ -811,6 +831,7 @@ private constructor(
                 method = upper,
                 bodyBytes = outgoingBytes,
                 contentType = contentType,
+                extraHeaders = extraHeaders,
                 timeoutSec = timeoutSec,
             )
         }
@@ -832,12 +853,14 @@ private constructor(
         grant: String,
         method: String = "GET",
         body: Obj? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
         timeoutSec: Long? = null,
     ): Value {
         val upper = method.uppercase()
         val writing = upper != "GET" && upper != "HEAD"
         val bytes = body?.toString()?.encodeToByteArray()
-        val replyBytes = sendRaw(path, params, grant, upper, bytes, "application/json", timeoutSec)
+        val replyBytes =
+            sendRaw(path, params, grant, upper, bytes, "application/json", extraHeaders, timeoutSec)
         return parseJsonValue(replyBytes, writing)
     }
 
@@ -851,7 +874,7 @@ private constructor(
         timeoutSec: Long? = null,
     ): ByteArray {
         if (isDemo) return DemoGateway.requestRaw(path, method, params, body, contentType)
-        return sendRaw(path, params, grant, method, body, contentType, timeoutSec)
+        return sendRaw(path, params, grant, method, body, contentType, emptyMap(), timeoutSec)
     }
 
     suspend fun requestJson(
@@ -863,8 +886,177 @@ private constructor(
         timeoutSec: Long? = null,
     ): Value {
         if (isDemo) return DemoGateway.requestJson(path, method, params, body)
-        return send(path, params, grant, method, body, timeoutSec)
+        return send(path, params, grant, method, body, emptyMap(), timeoutSec)
     }
+
+    fun isRelayUploadActive(): Boolean {
+        if (isDemo) return false
+        val active = ModexRouteCache.lastTransport(host)
+        if (active != null) return active.isRelay
+        val (_, relayUrl, devKey) = currentRelayState()
+        val hasRelay = relayUrl != null && devKey != null && !deviceId.isNullOrBlank()
+        return candidates().isEmpty() && hasRelay
+    }
+
+    suspend fun uploadAttachment(
+        grant: String,
+        file: File,
+        displayName: String,
+        onProgress: (Float) -> Unit = {},
+    ): UploadedAttachment {
+        if (isDemo) {
+            onProgress(0.5f)
+            val uploaded = DemoGateway.uploadAttachment(file, displayName)
+            onProgress(1f)
+            return uploaded
+        }
+        val totalBytes = file.length()
+        if (totalBytes <= 0L) fail(Fault.REJECTED, detail = "文件为空：%s".loc(displayName))
+        val encodedName =
+            URLEncoder.encode(displayName, "UTF-8").replace("+", "%20")
+        val timeoutSec = if (totalBytes > 100L * 1024 * 1024) 300L else 120L
+
+        val (mergedHost, relayUrl, devKey) = currentRelayState()
+        val hasRelay =
+            relayUrl != null &&
+                devKey != null &&
+                !deviceId.isNullOrBlank() &&
+                !token.isNullOrBlank()
+
+        val allLan = candidates()
+        val lanIp: String? =
+            when {
+                allLan.isEmpty() -> null
+                hasRelay ->
+                    when (val cached = ModexRouteCache.lookupLan(mergedHost, writing = true)) {
+                        is ModexRouteCache.Lookup.Hit -> cached.ip
+                        ModexRouteCache.Lookup.Unreachable -> null
+                        ModexRouteCache.Lookup.Miss -> {
+                            val probed = probeLanReachable()
+                            ModexRouteCache.recordLan(mergedHost, probed)
+                            probed
+                        }
+                    }
+                else -> probeLanReachable() ?: allLan.firstOrNull()
+            }
+
+        if (lanIp != null) {
+            val streamBody =
+                object : RequestBody() {
+                    override fun isOneShot() = true
+                    override fun contentType() = "application/octet-stream".toMediaType()
+                    override fun contentLength() = totalBytes
+                    override fun writeTo(sink: BufferedSink) {
+                        FileInputStream(file).use { input ->
+                            val buf = ByteArray(32 * 1024)
+                            var sent = 0L
+                            var lastPct = -1
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                sink.write(buf, 0, n)
+                                sent += n
+                                val frac = (sent.toDouble() / totalBytes.toDouble() * 0.95).toFloat().coerceIn(0f, 0.95f)
+                                val pct = (frac * 100f).toInt()
+                                if (pct > lastPct) {
+                                    lastPct = pct
+                                    onProgress(frac)
+                                }
+                            }
+                        }
+                    }
+                }
+            val reqBuilder =
+                Request.Builder()
+                    .url(buildLanUrl(lanIp, "attachments", emptyMap()))
+                    .header("X-File-Name", encodedName)
+                    .post(streamBody)
+            token?.let { reqBuilder.header("Authorization", "Bearer $it") }
+            if (grant.isNotBlank()) reqBuilder.header("X-Modex-Grant", grant)
+            try {
+                val (_, bytes) =
+                    exchangeRaw(reqBuilder.build(), timeoutSec = timeoutSec) { cloudHdr ->
+                        applyCloudHeader(
+                            cloudHdr,
+                            mergedHost,
+                            devKey?.let(ModexE2EE::base64UrlEncode),
+                        )
+                    }
+                last = lanIp
+                ModexRouteCache.recordLan(mergedHost, lanIp)
+                ModexRouteCache.recordTransport(mergedHost, ActiveTransport.Kind.LAN, lanIp, 1)
+                onProgress(1f)
+                return UploadedAttachment.fromObj(parseJsonValue(bytes, writing = true).obj())
+            } catch (e: IOException) {
+                if (hasRelay && isPreDispatchConnectFailure(e)) {
+                    ModexRouteCache.invalidateLan(mergedHost)
+                } else {
+                    throw e
+                }
+            }
+        }
+
+        if (!hasRelay) fail(Fault.OFFLINE)
+        val relayCap = AttachmentRules.maxFileBytes(isRelay = true)
+        if (totalBytes > relayCap) {
+            val capMB = relayCap / 1024L / 1024L
+            fail(
+                Fault.REJECTED,
+                detail =
+                    "当前通过中继连接，单文件上限 %1\$dMB（局域网直连最高 %2\$dMB）：%3\$s".loc(
+                        capMB,
+                        AttachmentRules.configuredMaxUploadMB,
+                        displayName,
+                    ),
+                httpCode = 413,
+            )
+        }
+        val rawBytes = withContext(Dispatchers.IO) { file.readBytes() }
+        onProgress(0.15f)
+        val respBytes =
+            sendViaRelayRaw(
+                mergedHost = mergedHost,
+                relayUrl = relayUrl!!,
+                devId = deviceId!!,
+                devKey = devKey!!,
+                tok = token!!,
+                path = "attachments",
+                params = emptyMap(),
+                grant = grant,
+                method = "POST",
+                bodyBytes = rawBytes,
+                contentType = "application/octet-stream",
+                extraHeaders = mapOf("X-File-Name" to encodedName),
+                timeoutSec = maxOf(timeoutSec, 180L),
+            )
+        onProgress(1f)
+        return UploadedAttachment.fromObj(parseJsonValue(respBytes, writing = true).obj())
+    }
+
+    suspend fun downloadAttachment(grant: String, attachmentId: String): ByteArray =
+        requestRaw(grant, "attachments/$attachmentId", method = "GET", timeoutSec = 120L)
+
+    suspend fun fetchWeChatArchive(grant: String, attachmentId: String): Obj =
+        requestJson(
+                grant,
+                "attachments/$attachmentId/wechat-archive",
+                method = "GET",
+                timeoutSec = 60L,
+            )
+            .obj()
+
+    suspend fun fetchWeChatArchiveEntry(
+        grant: String,
+        attachmentId: String,
+        entryPath: String,
+    ): ByteArray =
+        requestRaw(
+            grant,
+            "attachments/$attachmentId/wechat-archive/entry",
+            method = "GET",
+            params = mapOf("entry" to entryPath),
+            timeoutSec = 90L,
+        )
 
     suspend fun state(): Snapshot {
         if (isDemo) return DemoGateway.snapshot()
@@ -907,7 +1099,18 @@ private constructor(
     suspend fun write(grant: String, change: Obj, timeoutSec: Long? = null): Obj {
         if (grant.isBlank()) fail(Fault.DENIED)
         if (isDemo) return checkReceipt(change, DemoGateway.write(change))
-        val reply = send("action", emptyMap(), grant, "POST", change, timeoutSec = timeoutSec).obj()
+        val langTag = L10n.currentLang.assetCode ?: "zh-Hans"
+        val reply =
+            send(
+                    "action",
+                    emptyMap(),
+                    grant,
+                    "POST",
+                    change,
+                    extraHeaders = mapOf("X-Modex-Lang" to langTag),
+                    timeoutSec = timeoutSec,
+                )
+                .obj()
         return checkReceipt(change, reply)
     }
 

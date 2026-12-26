@@ -65,12 +65,32 @@ struct SendingPreview: Equatable {
   let id: String
   let text: String
   let thumbnails: [UIImage]
+  let files: [AttachmentRules.ParsedFile]
   let kind: String
   var turnId: String?
   var confirming: Bool
 
+  init(
+    id: String,
+    text: String,
+    thumbnails: [UIImage],
+    files: [AttachmentRules.ParsedFile] = [],
+    kind: String,
+    turnId: String? = nil,
+    confirming: Bool = false
+  ) {
+    self.id = id
+    self.text = text
+    self.thumbnails = thumbnails
+    self.files = files
+    self.kind = kind
+    self.turnId = turnId
+    self.confirming = confirming
+  }
+
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.id == rhs.id && lhs.text == rhs.text && lhs.thumbnails.count == rhs.thumbnails.count
+      && lhs.files == rhs.files
       && lhs.kind == rhs.kind && lhs.turnId == rhs.turnId && lhs.confirming == rhs.confirming
   }
 }
@@ -196,6 +216,7 @@ struct Mutation: Encodable {
   var schedule: ScheduleDraft? = nil
   var skills: [String] = []
   var images: [Data] = []
+  var attachments: [String] = []
   var reply: ReviewReply? = nil
   var mode: ModeChange? = nil
   var goal: GoalMutation? = nil
@@ -257,8 +278,11 @@ extension API {
     try await fetch([Resource].self, device, path("library", ["kind": kind]))
   }
   static func mutate(_ device: Device, _ request: Mutation) async throws -> Receipt {
+    let lang =
+      Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "zh-Hans"
     let (data, _) = try await call(
       device, path: "action", method: "POST", body: JSONEncoder().encode(request),
+      extraHeaders: ["X-Modex-Lang": lang],
       grantVersion: device.grantVersion)
     guard let result = try? JSONDecoder().decode(Receipt.self, from: data) else {
       throw LinkFailure.unknown
@@ -486,7 +510,22 @@ final class Conversation: ObservableObject {
   @Published var reviews: [ReviewPrompt] = []
   @Published var awaiting: Set<String> = []
   @Published var photos: [PhotoDraft] = []
+  @Published var files: [DraftFile] = []
+  @Published var attachmentNotice: String? = nil
   @Published var importing = false
+  private var fileUploadTasks: [String: Task<Void, Never>] = [:]
+  var draftStorageKey: String {
+    "\(device.id)_\(chat.localDraft ? "draft_\(chat.project)" : chat.id)"
+  }
+  var hasUploadingFiles: Bool {
+    files.contains { $0.state == .pending || $0.state == .uploading }
+  }
+  var hasFailedFiles: Bool {
+    files.contains { $0.state == .failed }
+  }
+  var uploadedAttachmentIDs: [String] {
+    files.compactMap { $0.state == .done ? $0.attachmentId : nil }
+  }
   @Published var selectedSkills: [Resource] = []
   @Published var settings: ChatSettings?
   @Published var canFork = false
@@ -545,6 +584,10 @@ final class Conversation: ObservableObject {
       if !savedDraft.isEmpty {
         self._draft = Published(initialValue: savedDraft)
       }
+      let restoredFiles = DraftFileStore.shared.loadMetadata(key: "\(device.id)_\(chat.id)")
+      if !restoredFiles.isEmpty {
+        self._files = Published(initialValue: restoredFiles)
+      }
     }
     // Instant O(1) L1 memory hydration for zero-blank entry (mirroring Multigravity CacheManager).
     if !chat.localDraft && !isArchived,
@@ -553,6 +596,219 @@ final class Conversation: ObservableObject {
     {
       hydrateFromCache(cached)
     }
+    if !files.isEmpty {
+      let pendingIDs = files.filter { $0.state == .pending || $0.state == .uploading }.map(\.id)
+      if !pendingIDs.isEmpty {
+        Task { @MainActor [weak self] in
+          for fid in pendingIDs {
+            self?.startFileUpload(for: fid)
+          }
+        }
+      }
+    }
+  }
+
+  func persistDraftFiles() {
+    guard !chat.localDraft, !isArchived, !denied else { return }
+    DraftFileStore.shared.saveMetadata(files, key: draftStorageKey)
+  }
+
+  func addFiles(from urls: [URL], onCopied: (([URL]) -> Void)? = nil) {
+    guard !urls.isEmpty, !denied, !isArchived else { return }
+    let key = draftStorageKey
+    let isRelay = API.isRelayUploadActive(for: device)
+    let prepared: [(url: URL, name: String, scoped: Bool)] = urls.map { url in
+      let scoped = url.startAccessingSecurityScopedResource()
+      return (url: url, name: url.lastPathComponent, scoped: scoped)
+    }
+
+    Task { @MainActor [weak self] in
+      let copied: [(source: URL, name: String, stored: String, size: Int64)?] = await Task.detached(
+        priority: .userInitiated
+      ) {
+        prepared.map { item in
+          defer { if item.scoped { item.url.stopAccessingSecurityScopedResource() } }
+          guard
+            let res = DraftFileStore.shared.copyIntoDraft(
+              from: item.url, displayName: item.name, key: key)
+          else { return nil }
+          return (source: item.url, name: item.name, stored: res.fileName, size: res.size)
+        }
+      }.value
+
+      guard let self, !self.denied else { return }
+      var firstError: String? = nil
+      var addedIDs: [String] = []
+      var copiedSources: [URL] = []
+
+      for entry in copied {
+        guard let entry else {
+          if firstError == nil { firstError = String(localized: "无法读取所选文件") }
+          continue
+        }
+        copiedSources.append(entry.source)
+        if let reason = AttachmentRules.validate(
+          name: entry.name, size: entry.size, existing: self.files, isRelay: isRelay)
+        {
+          let temp = DraftFile(name: entry.name, size: entry.size, fileName: entry.stored)
+          DraftFileStore.shared.removeFile(temp, key: key)
+          if firstError == nil { firstError = reason }
+          continue
+        }
+        let draftFile = DraftFile(
+          name: entry.name,
+          size: entry.size,
+          fileName: entry.stored,
+          state: .pending,
+          progress: 0
+        )
+        self.files.append(draftFile)
+        addedIDs.append(draftFile.id)
+      }
+
+      if !copiedSources.isEmpty {
+        onCopied?(copiedSources)
+      }
+      if let firstError {
+        self.attachmentNotice = firstError
+      } else if !addedIDs.isEmpty {
+        self.attachmentNotice = nil
+      }
+      self.persistDraftFiles()
+      for id in addedIDs {
+        self.startFileUpload(for: id)
+      }
+    }
+  }
+
+  func removeFile(_ id: String) {
+    fileUploadTasks[id]?.cancel()
+    fileUploadTasks.removeValue(forKey: id)
+    if let removed = files.first(where: { $0.id == id }) {
+      DraftFileStore.shared.removeFile(removed, key: draftStorageKey)
+    }
+    files.removeAll { $0.id == id }
+    if files.isEmpty { attachmentNotice = nil }
+    persistDraftFiles()
+  }
+
+  func retryFile(_ id: String) {
+    guard let idx = files.firstIndex(where: { $0.id == id }) else { return }
+    files[idx].state = .pending
+    files[idx].progress = 0
+    files[idx].error = nil
+    attachmentNotice = nil
+    persistDraftFiles()
+    startFileUpload(for: id)
+  }
+
+  func clearDraftFiles() {
+    for task in fileUploadTasks.values { task.cancel() }
+    fileUploadTasks.removeAll()
+    files.removeAll()
+    attachmentNotice = nil
+    DraftFileStore.shared.clearDraft(key: draftStorageKey)
+  }
+
+  func adoptDraftFiles(from other: Conversation) {
+    guard !other.files.isEmpty else { return }
+    let oldKey = other.draftStorageKey
+    let newKey = self.draftStorageKey
+    var adopted: [DraftFile] = []
+    var restartIDs: [String] = []
+    for var file in other.files {
+      other.fileUploadTasks[file.id]?.cancel()
+      if file.isUploaded {
+        adopted.append(file)
+      } else {
+        let oldURL = DraftFileStore.shared.localURL(for: file, key: oldKey)
+        if let copied = DraftFileStore.shared.copyIntoDraft(
+          from: oldURL, displayName: file.name, key: newKey)
+        {
+          file.fileName = copied.fileName
+          file.size = copied.size
+          file.state = .pending
+          file.progress = 0
+          file.error = nil
+          adopted.append(file)
+          restartIDs.append(file.id)
+        }
+      }
+    }
+    other.fileUploadTasks.removeAll()
+    other.files.removeAll()
+    self.files = adopted
+    self.attachmentNotice = other.attachmentNotice
+    for id in restartIDs {
+      self.startFileUpload(for: id)
+    }
+  }
+
+  private func startFileUpload(for fileID: String) {
+    fileUploadTasks[fileID]?.cancel()
+    guard let idx = files.firstIndex(where: { $0.id == fileID }) else { return }
+    let file = files[idx]
+    if file.isUploaded { return }
+    let key = draftStorageKey
+    let localURL = DraftFileStore.shared.localURL(for: file, key: key)
+    guard FileManager.default.fileExists(atPath: localURL.path) else {
+      files[idx].state = .failed
+      files[idx].error = String(localized: "本地缓存文件已失效，请重新添加")
+      persistDraftFiles()
+      return
+    }
+    files[idx].state = .uploading
+    files[idx].progress = 0.02
+    files[idx].error = nil
+
+    let dev = device
+    let displayName = file.name
+    let task = Task { @MainActor [weak self] in
+      do {
+        let uploaded = try await API.uploadAttachment(
+          dev,
+          fileURL: localURL,
+          displayName: displayName,
+          onProgress: { [weak self] fraction in
+            Task { @MainActor [weak self] in
+              guard let self,
+                let i = self.files.firstIndex(where: { $0.id == fileID }),
+                self.files[i].state == .uploading
+              else { return }
+              if fraction > self.files[i].progress {
+                self.files[i].progress = fraction
+              }
+            }
+          }
+        )
+        guard !Task.isCancelled, let self,
+          let i = self.files.firstIndex(where: { $0.id == fileID })
+        else { return }
+        self.files[i].state = .done
+        self.files[i].progress = 1.0
+        self.files[i].attachmentId = uploaded.id
+        self.files[i].line = uploaded.line
+        self.files[i].estimatedTokens = uploaded.estimatedTokens
+        self.files[i].mimeType = uploaded.mime
+        self.files[i].sha256 = uploaded.sha256
+        self.files[i].gatewayPath = uploaded.path
+        self.files[i].kind = uploaded.kind
+        self.files[i].error = nil
+        DraftFileStore.shared.removeFile(self.files[i], key: key)
+        self.fileUploadTasks.removeValue(forKey: fileID)
+        self.persistDraftFiles()
+      } catch {
+        if Task.isCancelled { return }
+        guard let self, let i = self.files.firstIndex(where: { $0.id == fileID }) else { return }
+        self.files[i].state = .failed
+        self.files[i].progress = 0
+        self.files[i].error = error.localizedDescription
+        self.attachmentNotice = error.localizedDescription
+        self.fileUploadTasks.removeValue(forKey: fileID)
+        self.persistDraftFiles()
+      }
+    }
+    fileUploadTasks[fileID] = task
   }
 
   private func scheduleDraftPersist() {
@@ -1275,6 +1531,7 @@ final class Conversation: ObservableObject {
         ModexDraftStore.clear(deviceID: device.id, threadID: chat.id)
         quotes = []
         photos = []
+        clearDraftFiles()
         sendingPreview = nil
         ModexSessionCache.shared.clearThread(deviceID: device.id, threadID: chat.id)
         if e == .revoked {
@@ -1305,8 +1562,21 @@ final class Conversation: ObservableObject {
     }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !denied, !busy, streaming,
-      kind == "interrupt" || (!importing && (!photos.isEmpty || !text.isEmpty))
+      kind == "interrupt" || (!importing && (!photos.isEmpty || !files.isEmpty || !text.isEmpty))
     else { return }
+    if kind != "interrupt" {
+      if hasUploadingFiles {
+        error = String(localized: "附件正在上传，请稍候再发送。")
+        return
+      }
+      if hasFailedFiles {
+        error = String(localized: "有附件上传失败，请点按重试或移除后再发送。")
+        return
+      }
+    }
+    let sentFiles = kind == "interrupt" ? [] : files
+    let sentFileIDs = Set(sentFiles.map(\.id))
+    let attachmentIDs = sentFiles.compactMap { $0.state == .done ? $0.attachmentId : nil }
     if chat.localDraft {
       guard kind == "start", let onCreated else { return }
       busy = true
@@ -1316,15 +1586,18 @@ final class Conversation: ObservableObject {
       let req = Mutation(
         kind: chat.project.isEmpty ? "standalone" : "create", text: text,
         model: choice?.model ?? "", effort: choice?.effort ?? "", project: chat.project,
-        images: photos.map(\.data), speed: nextSpeed)
+        images: photos.map(\.data), attachments: attachmentIDs, speed: nextSpeed)
       nextSpeed = nil
       do {
         let receipt = try await API.mutate(device, req)
         guard !receipt.thread.isEmpty, !receipt.turn.isEmpty else { throw LinkFailure.unknown }
+        files.removeAll { sentFileIDs.contains($0.id) }
+        DraftFileStore.shared.clearDraft(key: draftStorageKey)
+        let fallbackTitle = sentFiles.first?.name ?? String(localized: "图片")
         onCreated(
           .init(
             id: receipt.thread,
-            title: text.isEmpty ? String(localized: "图片") : String(text.prefix(48)),
+            title: text.isEmpty ? fallbackTitle : String(text.prefix(48)),
             project: chat.project, active: true, updated: Int(Date().timeIntervalSince1970),
             model: choice?.model))
       } catch { self.error = error.localizedDescription }
@@ -1351,17 +1624,30 @@ final class Conversation: ObservableObject {
       kind: kind, thread: chat.id, turn: prev, text: composed,
       model: kind == "start" ? model : "", effort: kind == "start" ? effort : "",
       skills: kind == "interrupt" ? [] : selectedSkills.map(\.id),
-      images: kind == "interrupt" ? [] : photos.map(\.data), mode: mode,
+      images: kind == "interrupt" ? [] : photos.map(\.data),
+      attachments: kind == "interrupt" ? [] : attachmentIDs,
+      mode: mode,
       speed: kind == "start" ? nextSpeed : nil)
     if kind == "start" { nextSpeed = nil }
     busy = true
     error = nil
     let previewID = UUID().uuidString
     if kind != "interrupt" {
+      let previewFiles: [AttachmentRules.ParsedFile] = sentFiles.map { f in
+        let ext = (f.name as NSString).pathExtension.lowercased()
+        return AttachmentRules.ParsedFile(
+          path: f.gatewayPath ?? f.name,
+          attachmentId: f.attachmentId,
+          name: f.name,
+          ext: ext,
+          sizeLabel: AttachmentRules.formatFileSize(f.size)
+        )
+      }
       sendingPreview = SendingPreview(
         id: previewID,
         text: composed,
         thumbnails: photos.map(\.thumbnail),
+        files: previewFiles,
         kind: kind,
         turnId: nil,
         confirming: false
@@ -1385,6 +1671,11 @@ final class Conversation: ObservableObject {
       if kind != "interrupt" {
         quotes.removeAll { sentQuotes.contains($0) }
         photos.removeAll { sentPhotoIDs.contains($0.id) }
+        files.removeAll { sentFileIDs.contains($0.id) }
+        if !sentFileIDs.isEmpty {
+          attachmentNotice = nil
+          persistDraftFiles()
+        }
       }
       if kind != "interrupt" && draft == msg {
         draft = ""

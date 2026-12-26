@@ -326,6 +326,7 @@ private final class DraftSessionHolder: ObservableObject {
     replacement.streaming = authorized
     replacement.draftDefault = draftDefault
     replacement.onCreated = onCreated
+    replacement.adoptDraftFiles(from: old)
     chat = replacement
   }
 }
@@ -450,6 +451,10 @@ private struct DraftConversationContent: View {
     .onAppear {
       chat.streaming = authorized
       chat.onCreated = onCreated
+      consumeSharedFiles()
+    }
+    .onChange(of: ShareInbox.shared.deliveryTick) { _, _ in
+      consumeSharedFiles()
     }
     .task(id: chat.device.id) {
       if workspaceCache.projects(for: chat.device.id).isEmpty,
@@ -620,6 +625,52 @@ private struct DraftConversationContent: View {
       draftDefault: deck.favorites.first,
       onCreated: onCreated
     )
+  }
+
+  private func consumeSharedFiles() {
+    let targetID = chat.chat.id
+    if let sharedText = ShareInbox.shared.takeTextDelivery(for: targetID) {
+      let existing = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+      chat.draft = existing.isEmpty ? sharedText : (chat.draft + "\n\n" + sharedText)
+    }
+    let delivered = ShareInbox.shared.takeDelivery(for: targetID)
+    guard !delivered.isEmpty else { return }
+    let imageFiles = delivered.filter(\.isImage)
+    var otherFiles = delivered.filter { !$0.isImage }
+    let activeModel = deck.active(chat).model
+    let allowsImgs = !authorized || deck.rows.first(where: { $0.id == activeModel })?.images != false
+    if !imageFiles.isEmpty {
+      let remaining = allowsImgs ? max(0, PhotoDraft.maxPhotos - chat.photos.count) : 0
+      let asPhotos = Array(imageFiles.prefix(remaining))
+      let overflow = Array(imageFiles.dropFirst(remaining))
+      otherFiles.append(contentsOf: overflow)
+      if !asPhotos.isEmpty {
+        Task {
+          let loaded: [UIImage] = await Task.detached(priority: .userInitiated) {
+            asPhotos.compactMap { file -> UIImage? in
+              defer {
+                try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+              }
+              guard let data = try? Data(contentsOf: file.url) else { return nil }
+              return UIImage(data: data)
+            }
+          }.value
+          if !loaded.isEmpty {
+            await chat.addImages(loaded)
+          }
+        }
+      }
+    }
+    if !otherFiles.isEmpty {
+      let dirsToClean = otherFiles.map { $0.url.deletingLastPathComponent() }
+      chat.addFiles(from: otherFiles.map(\.url)) { _ in
+        Task.detached(priority: .utility) {
+          for dir in dirsToClean {
+            try? FileManager.default.removeItem(at: dir)
+          }
+        }
+      }
+    }
   }
 
   private func applyStarter(_ starter: String) {

@@ -231,6 +231,7 @@ func main() {
 	}
 	go g.watchDesktop(context.Background())
 	go g.watchNotifications(context.Background())
+	go g.watchAttachmentsInbox(context.Background())
 	go g.startRelay(context.Background())
 	go func() { log.Fatal(server(http.HandlerFunc(g.control)).Serve(local)) }()
 	tlsLAN := tls.NewListener(localNets{Listener: lan, g: g}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}})

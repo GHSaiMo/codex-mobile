@@ -402,6 +402,9 @@ class Snapshot(val raw: Obj) {
     val pendingAttention: Int = raw.int("pendingAttention")?.toInt()?.coerceAtLeast(0) ?: 0
     val pushReady: Boolean = raw.flag("pushReady")
     val voiceReady: Boolean = raw.flag("voiceReady")
+    val attachments: Boolean = raw.flag("attachments")
+    val maxUploadMB: Int? = raw.int("maxUploadMB")?.toInt()
+    val relayMaxUploadMB: Int? = raw.int("relayMaxUploadMB")?.toInt()
     val connected = raw.flag("connected") && !access.changed
     val cursor = raw.str("cursor")
 

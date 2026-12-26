@@ -69,10 +69,13 @@ type Overview struct {
 	Documents       bool   `json:"documents"`
 	Files           bool   `json:"files"`
 	Goals           bool   `json:"goals"`
-	PatchApproval   bool   `json:"patchApproval"`
-	Changes         bool   `json:"changes"`
-	Review          bool   `json:"review"`
-	Cursor          string `json:"cursor,omitempty"`
+	PatchApproval    bool   `json:"patchApproval"`
+	Changes          bool   `json:"changes"`
+	Review           bool   `json:"review"`
+	Attachments      bool   `json:"attachments,omitempty"`
+	MaxUploadMB      int    `json:"maxUploadMB,omitempty"`
+	RelayMaxUploadMB int    `json:"relayMaxUploadMB,omitempty"`
+	Cursor           string `json:"cursor,omitempty"`
 	roots           []projectRecord
 }
 type Project struct {
