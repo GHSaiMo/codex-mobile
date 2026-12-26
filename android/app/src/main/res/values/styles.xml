@@ -1,5 +1,4 @@
 <resources>
-    <string name="app_name" translatable="false">Modex</string>
     <style name="Theme.Modex" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/launch</item>
         <item name="android:windowLightStatusBar">true</item>

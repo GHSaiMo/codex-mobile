@@ -25,12 +25,34 @@ fun Obj.flag(key: String) = (this[key] as? JsonPrimitive)?.booleanOrNull == true
 fun Obj.strings(key: String) =
     (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
 
+const val PINNED_SECTION_ID = "01984de2-8f74-7c91-a3b2-5c5e937cf318"
+
 val Obj.id
     get() = str("id")
 val Obj.title
     get() = str("title").ifBlank { "未命名会话" }
 val Obj.label
     get() = str("name").ifBlank { id }
+val Obj.created: Long?
+    get() = int("created")
+val Obj.updated: Long?
+    get() = int("updated")
+val Obj.queuedCount: Int
+    get() = int("queuedCount")?.toInt()?.coerceAtLeast(0) ?: 0
+val Obj.runningCommand: Boolean
+    get() = flag("runningCommand")
+val Obj.isArchived: Boolean
+    get() = flag("isArchived")
+val Obj.sectionId: String?
+    get() = str("sectionId").ifBlank { null }
+val Obj.sectionPosition: Int?
+    get() = int("sectionPosition")?.toInt()
+val Obj.pinned: Boolean
+    get() = flag("pinned") || sectionId == PINNED_SECTION_ID
+val Obj.grantVersion: String?
+    get() = str("grantVersion").ifBlank { null }
+val Obj.outcome: String?
+    get() = str("outcome").ifBlank { null }
 
 fun valueOf(item: Any?): JsonElement =
     when (item) {
@@ -66,11 +88,20 @@ enum class Fault(val note: String) {
     REJECTED("电脑暂时无法完成这项操作，请检查服务和权限。"),
 }
 
-class GatewayException(val fault: Fault) : IOException(fault.note)
+class GatewayException(
+    val fault: Fault,
+    val detail: String? = null,
+    val httpCode: Int? = null,
+) : IOException(detail?.takeIf { it.isNotBlank() } ?: fault.note)
 
-fun fail(fault: Fault): Nothing = throw GatewayException(fault)
+fun fail(fault: Fault, detail: String? = null, httpCode: Int? = null): Nothing =
+    throw GatewayException(fault, detail, httpCode)
 
-fun Throwable.notice() = (this as? GatewayException)?.fault?.note ?: Fault.REJECTED.note
+fun Throwable.notice(): String {
+    val ge = this as? GatewayException ?: return Fault.REJECTED.note
+    if (ge.fault == Fault.REJECTED && !ge.detail.isNullOrBlank()) return ge.detail
+    return ge.fault.note
+}
 
 data class Host(
     val addresses: List<String>,
@@ -322,7 +353,12 @@ data class Access(
                 "pluginLifecycle",
                 "pluginAdmin",
                 "compact",
+                "accountSwitch",
+                "resetCredit",
             )
+
+        val allFlags: List<String>
+            get() = flags
 
         fun from(o: Obj): Access {
             val scope = o.str("scope")
@@ -333,10 +369,39 @@ data class Access(
     }
 }
 
+data class ThreadSection(
+    val id: String,
+    val name: String,
+    val color: String? = null,
+    val icon: String? = null,
+)
+
 class Snapshot(val raw: Obj) {
     val access = Access.from(raw)
+    val host: String = raw.str("host")
+    val platform: String = raw.str("platform")
+    val gatewayVersion: String = raw.str("gatewayVersion")
     val projects = raw["projects"].rows()
+    val projectsPartial: Boolean = raw.flag("projectsPartial")
+    val hasSections: Boolean = "sections" in raw && raw["sections"] is JsonArray
+    val sections: List<ThreadSection> =
+        raw["sections"].rows().mapNotNull { row ->
+            val sectionId = row.id
+            if (sectionId.isBlank()) null
+            else
+                ThreadSection(
+                    id = sectionId,
+                    name = row.str("name"),
+                    color = row.str("color").ifBlank { null },
+                    icon = row.str("icon").ifBlank { null },
+                )
+        }
     val chats = raw["chats"].rows().distinctBy { it.id }
+    val archivedCount: Int? = raw.int("archivedCount")?.toInt()
+    val activeTerminals: Int = raw.int("activeTerminals")?.toInt()?.coerceAtLeast(0) ?: 0
+    val pendingAttention: Int = raw.int("pendingAttention")?.toInt()?.coerceAtLeast(0) ?: 0
+    val pushReady: Boolean = raw.flag("pushReady")
+    val voiceReady: Boolean = raw.flag("voiceReady")
     val connected = raw.flag("connected") && !access.changed
     val cursor = raw.str("cursor")
 
@@ -364,7 +429,8 @@ fun checkReceipt(request: Obj, reply: Obj): Obj {
                 fail(Fault.UNKNOWN)
         "steer",
         "interrupt",
-        "review" ->
+        "review",
+        "revert" ->
             if (rid != tid || turn.isBlank() || turn != request.str("turn")) fail(Fault.UNKNOWN)
         "start",
         "startQueued" ->
@@ -374,6 +440,18 @@ fun checkReceipt(request: Obj, reply: Obj): Obj {
         "deleteQueued",
         "moveQueuedUp",
         "moveQueuedDown" -> if (rid != tid || turn != request.str("turn")) fail(Fault.UNKNOWN)
+        "pinThread",
+        "unpinThread",
+        "moveSection",
+        "createSection",
+        "updateSection",
+        "deleteSection",
+        "reorderProject",
+        "renameProject",
+        "deleteProject",
+        "reloadMCP",
+        "consumeResetCredit",
+        "switchAccount" -> if (rid.isNotEmpty() && rid != tid) fail(Fault.UNKNOWN)
         else -> if (tid != rid) fail(Fault.UNKNOWN)
     }
     return reply

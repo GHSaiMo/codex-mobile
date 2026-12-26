@@ -334,13 +334,15 @@ object ModexE2EE {
         method: String,
         grant: String,
         body: ByteArray?,
+        contentType: String = "application/json",
     ): ByteArray {
         val host = runCatching { URI(relayBaseUrl).host.orEmpty() }.getOrDefault("")
+        val resolvedContentType = contentType.trim().ifBlank { "application/json" }
         val headersObj =
             fields(
                 "Authorization" to "Bearer $token",
                 "X-Modex-Grant" to grant.takeIf { it.isNotBlank() },
-                "Content-Type" to if (body != null) "application/json" else null,
+                "Content-Type" to if (body != null) resolvedContentType else null,
             )
         val metaJson =
             fields(
@@ -400,13 +402,17 @@ object ModexE2EE {
         deviceId: String,
         key: ByteArray,
         token: String,
-        thread: String,
-        grant: String,
+        thread: String = "",
+        grant: String = "",
+        session: String? = null,
+        path: String? = null,
     ): ByteArray {
         val host = runCatching { URI(relayBaseUrl).host.orEmpty() }.getOrDefault("")
         val payload =
             fields(
-                    "thread" to thread,
+                    "thread" to thread.takeIf { it.isNotBlank() },
+                    "session" to session?.takeIf { it.isNotBlank() },
+                    "path" to path?.takeIf { it.isNotBlank() },
                     "grant" to grant.takeIf { it.isNotBlank() },
                     "auth" to "Bearer $token",
                     "ts" to adjustedTimestampMs(host),
@@ -416,6 +422,25 @@ object ModexE2EE {
                 .encodeToByteArray()
         return encrypt(key, payload, frameAad(deviceId, "stream-open"))
     }
+
+    fun encryptRealtimeStreamOpen(
+        relayBaseUrl: String,
+        deviceId: String,
+        key: ByteArray,
+        token: String,
+        sessionId: String,
+        grant: String,
+    ): ByteArray =
+        encryptStreamOpen(
+            relayBaseUrl = relayBaseUrl,
+            deviceId = deviceId,
+            key = key,
+            token = token,
+            thread = "",
+            grant = grant,
+            session = sessionId,
+            path = "/v1/realtime/events",
+        )
 
     fun decryptStreamEventLine(b64Frame: String, deviceId: String, key: ByteArray, seq: Long): String {
         val raw = decodeBase64Flexible(b64Frame) ?: throw IOException("bad sse b64")

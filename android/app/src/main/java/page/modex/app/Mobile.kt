@@ -8,8 +8,13 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+typealias Prefs = Preferences
 
 class Preferences(private val disk: SharedPreferences) {
     private var revision by mutableIntStateOf(0)
@@ -20,6 +25,8 @@ class Preferences(private val disk: SharedPreferences) {
     }
 
     fun bool(key: String, default: Boolean = false) = text(key, default.toString()) == "true"
+
+    fun int(key: String, default: Int): Int = text(key, default.toString()).toIntOrNull() ?: default
 
     fun set(key: String, value: Any) {
         disk.edit { putString(key, value.toString()) }
@@ -39,6 +46,119 @@ class Preferences(private val disk: SharedPreferences) {
         disk.edit { disk.all.keys.filter { it.startsWith("$id/") }.forEach { remove(it) } }
         revision++
     }
+
+    // --- Typed persisted preference holders aligned with Modex iOS `b5fd4bb` ---
+
+    var hostTitle: Boolean
+        get() = bool("hostTitle", false)
+        set(value) = set("hostTitle", value)
+
+    var fontSizeScale: String
+        get() = text("fontSizeScale", "standard")
+        set(value) = set("fontSizeScale", FontSizeScale.fromKey(value).key)
+
+    val fontScaleMultiplier: Float
+        get() = FontSizeScale.fromKey(fontSizeScale).multiplier
+
+    var paceCursor: Boolean
+        get() = bool("paceCursor", true)
+        set(value) = set("paceCursor", value)
+
+    var sortOrder: String
+        get() = text("sortOrder", "updated")
+        set(value) = set("sortOrder", value)
+
+    var floatingNewChat: Boolean
+        get() = bool("floatingNewChat", false)
+        set(value) = set("floatingNewChat", value)
+
+    var defaultNewTarget: String
+        get() = text("defaultNewTarget", "ask")
+        set(value) = set("defaultNewTarget", value)
+
+    var lastProjectId: String
+        get() = text("lastProjectId", "")
+        set(value) = set("lastProjectId", value)
+
+    var quotaWindow: String
+        get() = text("quotaWindow", "auto")
+        set(value) = set("quotaWindow", value)
+
+    var userBubbleStyle: String
+        get() = text("userBubbleStyle", "indigo")
+        set(value) = set("userBubbleStyle", UserBubbleStyle.fromKey(value).key)
+
+    var launchpad: Boolean
+        get() = bool("launchpad", true)
+        set(value) = set("launchpad", value)
+
+    var showContext: Boolean
+        get() = bool("showContext", true)
+        set(value) = set("showContext", value)
+
+    var confirmBeforeStop: Boolean
+        get() = bool("confirmBeforeStop", false)
+        set(value) = set("confirmBeforeStop", value)
+
+    var glassAttachmentPopover: Boolean
+        get() = bool("glassAttachmentPopover", false)
+        set(value) = set("glassAttachmentPopover", value)
+
+    var floatingComposer: Boolean
+        get() = bool("floatingComposer", true)
+        set(value) = set("floatingComposer", value)
+
+    var autofocus: Boolean
+        get() = bool("autofocus", true)
+        set(value) = set("autofocus", value)
+
+    var slash: Boolean
+        get() = bool("slash", true)
+        set(value) = set("slash", value)
+
+    var voiceEnabled: Boolean
+        get() = bool("voiceEnabled", false)
+        set(value) = set("voiceEnabled", value)
+
+    var wechatHoldToTalk: Boolean
+        get() = bool("wechatHoldToTalk", false)
+        set(value) = set("wechatHoldToTalk", value)
+
+    var autoSendOnRelease: Boolean
+        get() = bool("autoSendOnRelease", false)
+        set(value) = set("autoSendOnRelease", value)
+
+    var codexRealtimeEnabled: Boolean
+        get() = bool("codexRealtimeEnabled", false)
+        set(value) = set("codexRealtimeEnabled", value)
+
+    var cacheRetentionDays: Int
+        get() = int("cacheRetentionDays", ModexCache.DEFAULT_RETENTION_DAYS).coerceIn(1, 365)
+        set(value) {
+            val clamped = value.coerceIn(1, 365)
+            set("cacheRetentionDays", clamped)
+            ModexCache.updatePolicy(retentionDays = clamped)
+        }
+
+    var cacheMediaLimitMB: Int
+        get() = int("cacheMediaLimitMB", ModexCache.DEFAULT_MEDIA_LIMIT_MB).coerceIn(32, 4096)
+        set(value) {
+            val clamped = value.coerceIn(32, 4096)
+            set("cacheMediaLimitMB", clamped)
+            ModexCache.updatePolicy(mediaLimitMB = clamped)
+        }
+
+    var appLanguage: String
+        get() = text("appLanguage", "system")
+        set(value) {
+            val normalized = L10n.AppLang.fromPref(value).prefCode
+            set("appLanguage", normalized)
+            L10n.setLanguagePreference(normalized)
+        }
+
+    var usageExportTheme: String
+        get() = text("usageExportTheme", "midnight")
+        set(value) = set("usageExportTheme", value)
 }
 
 data class Choice(val model: String, val effort: String = "") {
@@ -69,6 +189,13 @@ fun Obj.variants(): List<Choice> {
 
 fun Obj.preferred() = variants().firstOrNull { it.effort == str("preferred") } ?: variants().first()
 
+data class SnapshotUpdate(
+    val deviceId: String,
+    val deviceName: String,
+    val snapshot: Snapshot,
+    val activeThreadId: String?,
+)
+
 class Mobile(app: Application) : AndroidViewModel(app) {
     private val vault = Vault(app)
     val prefs = Preferences(app.getSharedPreferences("interface", 0))
@@ -87,19 +214,61 @@ class Mobile(app: Application) : AndroidViewModel(app) {
 
     var issue by mutableStateOf<String?>(null)
     var alert by mutableStateOf<String?>(null)
+    var switchBannerText by mutableStateOf<String?>(null)
     var session by mutableStateOf<Session?>(null)
         private set
 
     var revoked by mutableStateOf(false)
         private set
 
+    private val _snapshotUpdates = MutableSharedFlow<SnapshotUpdate>(extraBufferCapacity = 16)
+    val snapshotUpdates: SharedFlow<SnapshotUpdate> = _snapshotUpdates.asSharedFlow()
+
     private var api: Gateway? = null
     private var polling: Job? = null
+    private var bannerJob: Job? = null
+    private var pendingOpenThread: Pair<String?, String>? = null
     private val lock = Mutex()
     val active
         get() = hosts.current
 
     internal var pendingCopy: PendingCopy? = null
+
+    fun showSwitchBanner(text: String, durationMs: Long = 1800L) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        switchBannerText = clean
+        bannerJob?.cancel()
+        bannerJob =
+            viewModelScope.launch {
+                delay(durationMs)
+                if (switchBannerText == clean) switchBannerText = null
+            }
+    }
+
+    fun openThreadFromNotification(threadId: String, deviceId: String? = null) {
+        val cleanThread = threadId.trim()
+        val cleanDevice = deviceId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanThread.isEmpty() || pairing) return
+        if (cleanDevice != null && active?.id != cleanDevice) {
+            if (hosts.devices.none { it.id == cleanDevice }) return
+            pendingOpenThread = cleanDevice to cleanThread
+            select(cleanDevice)
+            return
+        }
+        val currentSession = session
+        val currentDevice = active
+        if (currentSession != null && currentDevice != null) {
+            val matched = currentSession.snapshot.chats.firstOrNull { it.id == cleanThread }
+            if (matched != null && currentSession.access.permits(matched.id)) {
+                pendingOpenThread = null
+                currentSession.open(matched)
+                return
+            }
+        }
+        pendingOpenThread = (cleanDevice ?: currentDevice?.id) to cleanThread
+        refreshNow()
+    }
 
     internal fun completeCopy(uri: android.net.Uri?) {
         val pending = pendingCopy
@@ -127,6 +296,11 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        L10n.setLanguagePreference(prefs.appLanguage)
+        ModexCache.updatePolicy(
+            retentionDays = prefs.cacheRetentionDays,
+            mediaLimitMB = prefs.cacheMediaLimitMB,
+        )
         ModexE2EE.setPersistHandler { deviceId, state ->
             viewModelScope.launch { persistRelayState(deviceId, state) }
         }
@@ -183,7 +357,12 @@ class Mobile(app: Application) : AndroidViewModel(app) {
 
     fun visible(now: Boolean) {
         foreground = now
-        if (now) poll() else polling?.cancel()
+        if (now) {
+            api?.clearRouteCache()
+            poll()
+        } else {
+            polling?.cancel()
+        }
     }
 
     private fun poll() {
@@ -202,27 +381,65 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { refresh(true) }
     }
 
+    fun reconnectNow() {
+        api?.clearRouteCache()
+        Gateway.clearAllRouteCaches()
+        refreshNow()
+    }
+
     suspend fun refresh(manual: Boolean = false) =
         lock.withLock {
             val link = api ?: return@withLock
+            val activeDevice = active ?: return@withLock
             if (revoked) return@withLock
             loading = true
             try {
-                val next = link.state()
+                val rawNext = link.state()
                 currentCoroutineContext().ensureActive()
                 if (link !== api) return@withLock
                 val previous = session
                 issue =
                     when {
-                        next.access.changed -> "电脑上的账号已变更，请在网关重新授权。"
-                        !next.connected -> "网关在线，正在等待电脑端 Codex。"
+                        rawNext.access.changed -> "电脑上的账号已变更，请在网关重新授权。"
+                        !rawNext.connected -> "网关在线，正在等待电脑端 Codex。"
                         else -> null
                     }
-                val fresh = previous == null || previous.access != next.access
+                val canReuseInPlace =
+                    previous != null &&
+                        (previous.access == rawNext.access ||
+                            previous.canAdoptGrantInPlace(rawNext.access))
                 val current =
-                    if (!fresh) previous.apply { snapshot = next }
-                    else Session(this@Mobile, viewModelScope, link, next).also { session = it }
-                if (next.connected && next.access.full) current.updateLibrary(fresh || manual)
+                    if (canReuseInPlace) {
+                        val reconciled = previous!!.reconcileSnapshot(rawNext)
+                        previous.adoptSnapshotInPlace(reconciled)
+                        previous
+                    } else {
+                        Session(this@Mobile, viewModelScope, link, rawNext).also { session = it }
+                    }
+                val fresh = !canReuseInPlace
+                if (rawNext.connected && current.access.full) {
+                    current.updateLibrary(fresh || manual)
+                }
+                _snapshotUpdates.tryEmit(
+                    SnapshotUpdate(
+                        deviceId = activeDevice.id,
+                        deviceName = activeDevice.label,
+                        snapshot = current.snapshot,
+                        activeThreadId = current.room?.id?.takeIf { it.isNotBlank() },
+                    )
+                )
+                val pending = pendingOpenThread
+                if (
+                    pending != null &&
+                        (pending.first == null || pending.first == activeDevice.id) &&
+                        current.access.permits(pending.second)
+                ) {
+                    val matched = current.snapshot.chats.firstOrNull { it.id == pending.second }
+                    if (matched != null) {
+                        pendingOpenThread = null
+                        current.open(matched)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -296,6 +513,8 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 ModexE2EE.forgetDevice(device.id)
+                Gateway.invalidatePin(device.host.pin)
+                ModexCache.clearDevice(device.id)
                 h.remove(device.id)
             },
             { prefs.clearHost(device.id) },
@@ -310,7 +529,9 @@ class Session(
     initial: Snapshot,
 ) {
     val device = requireNotNull(mobile.active)
-    val access = initial.access
+    var access by mutableStateOf(initial.access)
+        private set
+
     val prefs
         get() = mobile.prefs
 
@@ -330,6 +551,18 @@ class Session(
     var quotaProblem by mutableStateOf<String?>(null)
     var models by mutableStateOf<List<Obj>>(emptyList())
     var modelProblem by mutableStateOf<String?>(null)
+
+    var recentlyReturnedId by mutableStateOf<String?>(null)
+        private set
+
+    private var recentlyReturnedJob: Job? = null
+    internal var expectedGrantVersion: String? = null
+        private set
+
+    private val pendingMarkRead = LinkedHashSet<String>()
+    private val recentMarkReadMonoMs = HashMap<String, Long>()
+    private val optimisticRenames = HashMap<String, String>()
+
     // Activity recreation must preserve drafts without writing message bodies
     // to saved instance state, preferences or the Android backup transport.
     internal val drafts = Drafts()
@@ -342,7 +575,8 @@ class Session(
             if (
                 value != null &&
                     value.id == room?.id &&
-                    value.str("project") == room?.row?.str("project")
+                    value.str("project") == room?.row?.str("project") &&
+                    value.isArchived == room?.row?.isArchived
             )
                 return
             room?.let { drafts.save(it.row, it.unsent()) }
@@ -380,12 +614,26 @@ class Session(
         if (active) mobile.alert = text
     }
 
+    fun markRecentlyReturned(threadId: String, durationMs: Long = 2400L) {
+        val clean = threadId.trim()
+        if (clean.isEmpty()) return
+        recentlyReturnedId = clean
+        recentlyReturnedJob?.cancel()
+        recentlyReturnedJob =
+            scope.launch {
+                delay(durationMs)
+                if (recentlyReturnedId == clean) recentlyReturnedId = null
+            }
+    }
+
     fun leaveRoom() {
         if (busy || room?.importing == true) {
             notify("正在处理，请稍后返回。")
             return
         }
+        val leavingId = room?.id?.takeIf { it.isNotBlank() && room?.local != true }
         chat = null
+        if (leavingId != null) markRecentlyReturned(leavingId)
     }
 
     fun open(row: Obj) {
@@ -394,8 +642,22 @@ class Session(
             if (!busy) notify(Fault.DENIED.note)
             return
         }
+        if (!row.flag("local") && !row.isArchived && row.flag("unread")) {
+            markThreadRead(row.id, force = true)
+        }
         modal = ""
         chat = row
+    }
+
+    fun openArchived(chat: Obj) {
+        if (room?.importing == true) return
+        if (!active || busy || !access.permits(chat.id)) {
+            if (!busy) notify(Fault.DENIED.note)
+            return
+        }
+        val archivedRow = if (chat.isArchived) chat else Obj(chat + fields("isArchived" to true))
+        modal = ""
+        this.chat = archivedRow
     }
 
     fun draft(project: String) {
@@ -404,11 +666,154 @@ class Session(
         chat = fields("id" to "", "project" to project, "title" to "新建会话", "local" to true)
     }
 
-    suspend fun read(path: String, vararg params: Pair<String, String>): Value {
+    fun switchDraftProject(projectId: String) {
+        val prev = room ?: return
+        if (!active || busy || !access.full || !prev.local || prev.importing) return
+        if (prev.row.str("project") == projectId) return
+        val unsent = prev.unsent()
+        val prevModel = prev.selected
+        val prevSpeed = prev.speed
+        val prevMode = prev.mode
+        drafts.forget(prev.row)
+        val nextRow =
+            fields("id" to "", "project" to projectId, "title" to "新建会话", "local" to true)
+        val nextRoom = Room(this, nextRow)
+        room = nextRoom
+        nextRoom.restore(unsent)
+        if (prevModel != null) nextRoom.choose(prevModel)
+        nextRoom.speed = prevSpeed
+        nextRoom.mode = prevMode
+    }
+
+    fun markThreadRead(threadId: String, force: Boolean = false) {
+        val clean = threadId.trim()
+        if (clean.isEmpty() || !active || !access.full) return
+        patchSnapshotChat(clean) { row ->
+            if (!row.flag("unread")) row else Obj(row + fields("unread" to false))
+        }
+        if (clean in pendingMarkRead) return
+        val nowMono = System.nanoTime() / 1_000_000L
+        val last = recentMarkReadMonoMs[clean]
+        if (!force && last != null && nowMono - last < 2_000L) return
+        pendingMarkRead.add(clean)
+        recentMarkReadMonoMs[clean] = nowMono
+        scope.launch {
+            try {
+                api.write(access.version, action("markRead", "thread" to clean))
+                if (active && room == null) mobile.refreshNow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                recentMarkReadMonoMs.remove(clean)
+            } finally {
+                pendingMarkRead.remove(clean)
+            }
+        }
+    }
+
+    fun beginOptimisticRename(threadId: String, title: String) {
+        val cleanId = threadId.trim()
+        val cleanTitle = title.replace("\r", " ").replace("\n", " ").trim()
+        if (cleanId.isEmpty() || cleanTitle.isEmpty()) return
+        optimisticRenames[cleanId] = cleanTitle
+        patchSnapshotChat(cleanId) { row -> Obj(row + fields("title" to cleanTitle)) }
+    }
+
+    fun commitOptimisticRename(threadId: String) {
+        optimisticRenames.remove(threadId.trim())
+        revision++
+    }
+
+    fun revertOptimisticRename(threadId: String, originalTitle: String) {
+        val cleanId = threadId.trim()
+        optimisticRenames.remove(cleanId)
+        patchSnapshotChat(cleanId) { row -> Obj(row + fields("title" to originalTitle)) }
+    }
+
+    fun optimisticTitleFor(threadId: String): String? = optimisticRenames[threadId]
+
+    fun applyGrantVersion(grantVersion: String) {
+        val clean = grantVersion.trim()
+        if (clean.isEmpty() || !active) return
+        expectedGrantVersion = clean
+        access = access.copy(version = clean, changed = false)
+        if (room != null) chat = null
+        lastQuota = 0L
+        lastModels = 0L
+        revision++
+    }
+
+    internal fun canAdoptGrantInPlace(nextAccess: Access): Boolean {
+        val expected = expectedGrantVersion ?: return false
+        if (nextAccess.changed) return false
+        if (nextAccess.scope != access.scope || nextAccess.permissions != access.permissions) {
+            return false
+        }
+        return nextAccess.version == expected
+    }
+
+    internal fun adoptSnapshotInPlace(next: Snapshot) {
+        val expected = expectedGrantVersion
+        snapshot = next
+        if (expected != null && next.access.version == expected) {
+            access = next.access
+            expectedGrantVersion = null
+        } else if (expected == null) {
+            access = next.access
+        }
+    }
+
+    internal fun reconcileSnapshot(rawNext: Snapshot): Snapshot {
+        if (pendingMarkRead.isEmpty() && optimisticRenames.isEmpty() && recentMarkReadMonoMs.isEmpty()) {
+            return rawNext
+        }
+        var changed = false
+        val patchedChats =
+            rawNext.raw["chats"].rows().map { row ->
+                val tid = row.id
+                var updated = row
+                if (tid in pendingMarkRead) {
+                    if (updated.flag("unread")) {
+                        updated = Obj(updated + fields("unread" to false))
+                        changed = true
+                    }
+                } else if (updated.flag("unread")) {
+                    recentMarkReadMonoMs.remove(tid)
+                }
+                val pendingTitle = optimisticRenames[tid]
+                if (pendingTitle != null && updated.str("title") != pendingTitle) {
+                    updated = Obj(updated + fields("title" to pendingTitle))
+                    changed = true
+                }
+                updated
+            }
+        return if (!changed) rawNext
+        else Snapshot(Obj(rawNext.raw + fields("chats" to patchedChats)))
+    }
+
+    private fun patchSnapshotChat(threadId: String, transform: (Obj) -> Obj) {
+        val currentRaw = snapshot.raw
+        val rows = currentRaw["chats"].rows()
+        var mutated = false
+        val nextRows =
+            rows.map { row ->
+                if (row.id != threadId) row
+                else {
+                    val updated = transform(row)
+                    if (updated != row) mutated = true
+                    updated
+                }
+            }
+        if (mutated) {
+            snapshot = Snapshot(Obj(currentRaw + fields("chats" to nextRows)))
+        }
+    }
+
+    private suspend fun <T> guardedCall(block: suspend (String) -> T): T {
         if (!active || access.scope.isBlank()) fail(Fault.DENIED)
         val result =
             try {
-                api.read(access.version, path, params.toMap())
+                block(access.version)
             } catch (e: GatewayException) {
                 if (e.fault == Fault.REVOKED) mobile.invalidate(this, e.fault)
                 if (e.fault == Fault.DENIED && active) mobile.refreshNow()
@@ -419,9 +824,68 @@ class Session(
         return result
     }
 
-    suspend fun library(kind: String, thread: String = ""): Value {
+    suspend fun requestRaw(
+        path: String,
+        method: String = "GET",
+        params: Map<String, String> = emptyMap(),
+        body: ByteArray? = null,
+        contentType: String = "application/json",
+        timeoutSec: Long? = null,
+    ): ByteArray = guardedCall { grant ->
+        api.requestRaw(grant, path, method, params, body, contentType, timeoutSec)
+    }
+
+    suspend fun requestJson(
+        path: String,
+        method: String = "GET",
+        params: Map<String, String> = emptyMap(),
+        body: Obj? = null,
+        timeoutSec: Long? = null,
+    ): Value = guardedCall { grant ->
+        api.requestJson(grant, path, method, params, body, timeoutSec)
+    }
+
+    suspend fun read(
+        path: String,
+        params: Map<String, String>,
+        timeoutSec: Long? = null,
+    ): Value = guardedCall { grant -> api.read(grant, path, params, timeoutSec) }
+
+    suspend fun read(path: String, vararg params: Pair<String, String>): Value =
+        read(path, params.toMap(), timeoutSec = null)
+
+    suspend fun library(
+        kind: String,
+        thread: String = "",
+        extra: Map<String, String> = emptyMap(),
+        timeoutSec: Long? = null,
+    ): Value {
         if (!access.full) fail(Fault.DENIED)
-        return read("library", "kind" to kind, "thread" to thread)
+        val params =
+            buildMap<String, String> {
+                put("kind", kind)
+                put("thread", thread)
+                putAll(extra)
+            }
+        return read("library", params, timeoutSec = timeoutSec)
+    }
+
+    /**
+     * Executes a gateway mutation directly without acquiring the global `Session.busy` lock.
+     * Supports custom timeouts (e.g. 45s for Cockpit `switchAccount`) and seamlessly adopts any
+     * returned `grantVersion` on account switch without tearing down open sheets.
+     */
+    suspend fun postDirect(change: Obj, timeoutSec: Long? = null): Obj {
+        if (!active || access.scope.isBlank() || !access.permits(change.str("thread"))) {
+            fail(Fault.DENIED)
+        }
+        val result =
+            guardedCall { grant -> api.write(grant, change, timeoutSec = timeoutSec) }
+        if (change.str("kind") == "switchAccount") {
+            result.grantVersion?.let { applyGrantVersion(it) }
+        }
+        revision++
+        return result
     }
 
     fun updateLibrary(force: Boolean) {
@@ -474,6 +938,9 @@ class Session(
             try {
                 val result = api.write(access.version, change)
                 if (active) {
+                    if (change.str("kind") == "switchAccount") {
+                        result.grantVersion?.let { applyGrantVersion(it) }
+                    }
                     revision++
                     finished(result)
                     mobile.refreshNow()

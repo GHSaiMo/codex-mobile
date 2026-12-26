@@ -1,5 +1,6 @@
 package page.modex.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -17,8 +18,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.unit.dp
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 class MainActivity : ComponentActivity() {
     private val mobile: Mobile by viewModels()
@@ -30,6 +31,7 @@ class MainActivity : ComponentActivity() {
             .listFiles()
             ?.filter { it.lastModified() < expiration }
             ?.forEach { it.delete() }
+        handleNotificationIntent(intent)
         setContent {
             val dark =
                 when (mobile.prefs.text("theme")) {
@@ -37,17 +39,37 @@ class MainActivity : ComponentActivity() {
                     "浅色" -> false
                     else -> isSystemInDarkTheme()
                 }
+            val fontScale = mobile.prefs.fontScaleMultiplier
+            val activeLanguage by L10n.currentLangFlow.collectAsState()
             DisposableEffect(dark) {
                 val style = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
                 enableEdgeToEdge(style, style)
                 onDispose {}
             }
-            ModexStyle(dark) {
-                Box(Modifier.fillMaxSize().background(paint.canvas).safeDrawingPadding()) {
-                    ExportHost(mobile) { MobileRoot(mobile) }
+            ModexStyle(dark = dark, fontScale = fontScale) {
+                CompositionLocalProvider(LocalAppLanguage provides activeLanguage) {
+                    Box(Modifier.fillMaxSize().background(paint.canvas).safeDrawingPadding()) {
+                        ExportHost(mobile) { MobileRoot(mobile) }
+                    }
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val threadId = intent.getStringExtra(EXTRA_THREAD_ID)?.trim().orEmpty()
+        if (threadId.isEmpty()) return
+        val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)?.trim()?.ifBlank { null }
+        intent.removeExtra(EXTRA_THREAD_ID)
+        intent.removeExtra(EXTRA_DEVICE_ID)
+        mobile.openThreadFromNotification(threadId = threadId, deviceId = deviceId)
     }
 
     override fun onStart() {
@@ -57,7 +79,53 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         mobile.visible(false)
+        ModexCache.flushPendingWrites()
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        ModexCache.onTrimMemory(level)
+        trimMemoryHooks.forEach { hook -> runCatching { hook(level) } }
+    }
+
+    override fun onDestroy() {
+        destroyHooks.forEach { hook -> runCatching { hook() } }
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_THREAD_ID = "extra_thread_id"
+        const val EXTRA_DEVICE_ID = "extra_device_id"
+
+        private val trimMemoryHooks = CopyOnWriteArrayList<(Int) -> Unit>()
+        private val destroyHooks = CopyOnWriteArrayList<() -> Unit>()
+
+        /**
+         * Registers a callback invoked from `MainActivity.onTrimMemory(level)` (e.g. for
+         * KaTeX/Mermaid offscreen WebView memory trimming). Returns an unregister handle.
+         */
+        fun registerTrimMemoryHook(hook: (Int) -> Unit): () -> Unit {
+            if (!trimMemoryHooks.contains(hook)) trimMemoryHooks.add(hook)
+            return { trimMemoryHooks.remove(hook) }
+        }
+
+        /**
+         * Registers a callback invoked from `MainActivity.onDestroy()` (e.g. for releasing
+         * KaTeX/Mermaid offscreen WebView instances cleanly). Returns an unregister handle.
+         */
+        fun registerDestroyHook(hook: () -> Unit): () -> Unit {
+            if (!destroyHooks.contains(hook)) destroyHooks.add(hook)
+            return { destroyHooks.remove(hook) }
+        }
+
+        fun unregisterTrimMemoryHook(hook: (Int) -> Unit) {
+            trimMemoryHooks.remove(hook)
+        }
+
+        fun unregisterDestroyHook(hook: () -> Unit) {
+            destroyHooks.remove(hook)
+        }
     }
 }
 

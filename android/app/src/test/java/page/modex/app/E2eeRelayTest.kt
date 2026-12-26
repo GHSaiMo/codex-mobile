@@ -85,4 +85,164 @@ class E2eeRelayTest {
         assertEquals(dev.e2eeKey, decoded.current?.e2eeKey)
         assertEquals("a1b2c3d4", RelayPoolResolver.extractSid(host.relayUrl))
     }
+
+    @Test
+    fun gatewayMultiSegmentPathsNeverEncodeSlashesToPercent2F() {
+        val host = Host(listOf("192.168.1.10"), 47357, fp)
+        val dev = Device("dev1", host, code, "Mac")
+        val gw = Gateway(dev)
+
+        val cases =
+            listOf(
+                "e2ee/upgrade" to "/v1/e2ee/upgrade",
+                "push/register" to "/v1/push/register",
+                "push/channels/test" to "/v1/push/channels/test",
+                "voice/settings" to "/v1/voice/settings",
+                "audio/dictate" to "/v1/audio/dictate",
+                "realtime/events" to "/v1/realtime/events",
+                "/v1/realtime/voices" to "/v1/realtime/voices",
+            )
+        for ((rawPath, expectedPath) in cases) {
+            val lanUrl = gw.buildLanUrl("192.168.1.10", rawPath, mapOf("session" to "s1"))
+            assertFalse("LAN URL must not contain %2F: $lanUrl", lanUrl.toString().contains("%2F", true))
+            assertEquals(expectedPath, lanUrl.encodedPath)
+            assertEquals("s1", lanUrl.queryParameter("session"))
+
+            val inner = gw.buildInnerPath(rawPath, mapOf("session" to "s1"))
+            assertFalse("Inner path must not contain %2F: $inner", inner.contains("%2F", true))
+            assertEquals("$expectedPath?session=s1", inner)
+        }
+    }
+
+    @Test
+    fun e2eeRpcSupportsCustomBinaryContentTypeAndRealtimeStreamOpen() {
+        val devKey = ByteArray(32) { (it + 1).toByte() }
+        val pcm = byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x7F, -128)
+        val relay = "https://r-a1b2c3d4.hk1.modex.page"
+
+        // Binary PCM RPC request preserves custom Content-Type and raw body bytes
+        val encRpc =
+            ModexE2EE.encryptRpcRequest(
+                relayBaseUrl = relay,
+                deviceId = "dev1",
+                key = devKey,
+                token = code,
+                innerPath = "/v1/audio/dictate",
+                method = "POST",
+                grant = "gv1",
+                body = pcm,
+                contentType = "audio/pcm;rate=16000",
+            )
+        val plainRpc = ModexE2EE.decrypt(devKey, encRpc, ModexE2EE.frameAad("dev1", "c2s"))
+        assertEquals(ModexE2EE.FRAME_BIN_RAW, plainRpc[0])
+        val metaLen =
+            ((plainRpc[1].toInt() and 0xFF) shl 24) or
+                ((plainRpc[2].toInt() and 0xFF) shl 16) or
+                ((plainRpc[3].toInt() and 0xFF) shl 8) or
+                (plainRpc[4].toInt() and 0xFF)
+        val meta =
+            kotlinx.serialization.json.Json.parseToJsonElement(
+                    plainRpc.copyOfRange(5, 5 + metaLen).decodeToString()
+                )
+                .obj()
+        assertEquals("POST", meta.str("m"))
+        assertEquals("/v1/audio/dictate", meta.str("p"))
+        assertEquals("audio/pcm;rate=16000", meta["h"].obj().str("Content-Type"))
+        assertEquals("Bearer $code", meta["h"].obj().str("Authorization"))
+        assertEquals("gv1", meta["h"].obj().str("X-Modex-Grant"))
+        assertArrayEquals(pcm, plainRpc.copyOfRange(5 + metaLen, plainRpc.size))
+
+        // Realtime stream-open encodes session & /v1/realtime/events without thread
+        val encRt =
+            ModexE2EE.encryptStreamOpen(
+                relayBaseUrl = relay,
+                deviceId = "dev1",
+                key = devKey,
+                token = code,
+                thread = "",
+                grant = "gv1",
+                session = "rt-sess-42",
+                path = "/v1/realtime/events",
+            )
+        val rtPayload =
+            kotlinx.serialization.json.Json.parseToJsonElement(
+                    ModexE2EE.decrypt(devKey, encRt, ModexE2EE.frameAad("dev1", "stream-open"))
+                        .decodeToString()
+                )
+                .obj()
+        assertEquals("rt-sess-42", rtPayload.str("session"))
+        assertEquals("/v1/realtime/events", rtPayload.str("path"))
+        assertFalse("thread" in rtPayload)
+        assertEquals("gv1", rtPayload.str("grant"))
+        assertEquals("Bearer $code", rtPayload.str("auth"))
+
+        // Chat stream-open preserves thread without session/path
+        val encChat =
+            ModexE2EE.encryptStreamOpen(
+                relayBaseUrl = relay,
+                deviceId = "dev1",
+                key = devKey,
+                token = code,
+                thread = "thr-9",
+                grant = "gv1",
+            )
+        val chatPayload =
+            kotlinx.serialization.json.Json.parseToJsonElement(
+                    ModexE2EE.decrypt(devKey, encChat, ModexE2EE.frameAad("dev1", "stream-open"))
+                        .decodeToString()
+                )
+                .obj()
+        assertEquals("thr-9", chatPayload.str("thread"))
+        assertFalse("session" in chatPayload)
+        assertFalse("path" in chatPayload)
+    }
+
+    @Test
+    fun lanRouteCacheEnforcesReadWriteAndNegativeTtls() {
+        val host = Host(listOf("192.168.1.50"), 47357, "de".repeat(32))
+        ModexRouteCache.invalidatePin(host.pin)
+        assertEquals(ModexRouteCache.Lookup.Miss, ModexRouteCache.lookupLan(host, writing = false, nowMonoMs = 1_000L))
+
+        ModexRouteCache.recordLan(host, "192.168.1.50", nowMonoMs = 1_000L)
+        assertEquals(
+            ModexRouteCache.Lookup.Hit("192.168.1.50"),
+            ModexRouteCache.lookupLan(host, writing = true, nowMonoMs = 5_500L),
+        )
+        // Positive write TTL (5s) expires before positive read TTL (15s)
+        assertEquals(
+            ModexRouteCache.Lookup.Miss,
+            ModexRouteCache.lookupLan(host, writing = true, nowMonoMs = 6_500L),
+        )
+        ModexRouteCache.recordLan(host, "192.168.1.50", nowMonoMs = 10_000L)
+        assertEquals(
+            ModexRouteCache.Lookup.Hit("192.168.1.50"),
+            ModexRouteCache.lookupLan(host, writing = false, nowMonoMs = 24_000L),
+        )
+        assertEquals(
+            ModexRouteCache.Lookup.Miss,
+            ModexRouteCache.lookupLan(host, writing = false, nowMonoMs = 26_000L),
+        )
+
+        // Negative TTL (6s)
+        ModexRouteCache.recordLan(host, null, nowMonoMs = 30_000L)
+        assertEquals(
+            ModexRouteCache.Lookup.Unreachable,
+            ModexRouteCache.lookupLan(host, writing = false, nowMonoMs = 35_000L),
+        )
+        assertEquals(
+            ModexRouteCache.Lookup.Miss,
+            ModexRouteCache.lookupLan(host, writing = false, nowMonoMs = 37_000L),
+        )
+
+        // ActiveTransport recording and clearRouteCache
+        ModexRouteCache.recordTransport(host, ActiveTransport.Kind.RELAY, "https://r-1.hk1.modex.page", 42)
+        val gw = Gateway(Device("dev1", host, code, "Mac"))
+        val transport = gw.lastActiveTransport()
+        assertNotNull(transport)
+        assertTrue(transport!!.isRelay)
+        assertEquals("r-1.hk1.modex.page", transport.displayEndpoint)
+        assertEquals(42, transport.rttMs)
+        gw.clearRouteCache()
+        ModexRouteCache.invalidatePin(host.pin)
+    }
 }
