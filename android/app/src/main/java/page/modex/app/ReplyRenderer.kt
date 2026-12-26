@@ -14,15 +14,17 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withTranslation
 import page.modex.app.markdown.MarkdownBlock as Block
 
-// Measure the message first. No screenshots, device chrome, account labels,
-// project or other conversation data enter this export.
+/**
+ * Fallback Canvas renderer retained for non-Compose headless export utilities.
+ * Uses strictly zero-magenta palette tokens (Indigo/Slate).
+ */
 internal class ReplyRenderer(private val dark: Boolean) {
-    private val paper = if (dark) 0xff15151a.toInt() else 0xffffffff.toInt()
-    private val ink = if (dark) 0xfff4f4fa.toInt() else 0xff1c1c21.toInt()
-    private val muted = if (dark) 0xffbdbece.toInt() else 0xff636574.toInt()
-    private val accent = if (dark) 0xffa2a4ff.toInt() else 0xff4f52d9.toInt()
-    private val panel = if (dark) 0xff24242d.toInt() else 0xfff3f4f9.toInt()
-    private val edge = if (dark) 0xff393a48.toInt() else 0xffe6e7f1.toInt()
+    private val paper = if (dark) 0xff15171e.toInt() else 0xffffffff.toInt()
+    private val ink = if (dark) 0xfff4f5fa.toInt() else 0xff1c1c21.toInt()
+    private val muted = if (dark) 0xffa6abb8.toInt() else 0xff636674.toInt()
+    private val accent = if (dark) 0xff959aff.toInt() else 0xff5151df.toInt()
+    private val panel = if (dark) 0xff222530.toInt() else 0xfff3f4f9.toInt()
+    private val edge = if (dark) 0xff363a49.toInt() else 0xffe6e7f1.toInt()
     private val width = 1080
     private val left = 64
     private val span = width - left * 2

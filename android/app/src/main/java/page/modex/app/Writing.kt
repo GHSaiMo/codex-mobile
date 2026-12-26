@@ -1,5 +1,6 @@
 package page.modex.app
 
+import android.content.Context
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -22,14 +23,172 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.*
+import androidx.core.content.edit
 import java.text.BreakIterator
 import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * Leading Markdown quote block extraction for user messages, matching Modex iOS `ComposerQuote.swift`.
+ * Fixes trailing blank lines and splits leading `> ` quote paragraphs from the user body cleanly.
+ */
+data class ParsedUserPrompt(
+    val quotes: List<String>,
+    val body: String,
+)
+
+object QuotedText {
+    fun extractLeadingQuotes(raw: String): ParsedUserPrompt {
+        val normalized =
+            raw.replace("\r\n", "\n").replace("\r", "\n").trim()
+        if (!normalized.startsWith(">")) return ParsedUserPrompt(emptyList(), normalized)
+
+        val paragraphs = normalized.split("\n\n")
+        val extracted = mutableListOf<String>()
+        var bodyStartIndex = 0
+        for ((idx, para) in paragraphs.withIndex()) {
+            val lines = para.split("\n")
+            val allQuoted =
+                lines.isNotEmpty() &&
+                    lines.all { line ->
+                        val t = line.trim()
+                        t == ">" || t.startsWith("> ")
+                    }
+            if (allQuoted) {
+                val cleaned =
+                    lines
+                        .joinToString("\n") { line ->
+                            val t = line.trim()
+                            when {
+                                t.startsWith("> ") -> t.drop(2)
+                                t == ">" -> ""
+                                else -> t
+                            }
+                        }
+                        .trim()
+                if (cleaned.isNotEmpty()) extracted.add(cleaned)
+                bodyStartIndex = idx + 1
+            } else {
+                break
+            }
+        }
+        if (extracted.isEmpty()) return ParsedUserPrompt(emptyList(), normalized)
+        val remaining = paragraphs.drop(bodyStartIndex).joinToString("\n\n").trim()
+        return ParsedUserPrompt(extracted, remaining)
+    }
+}
+
+/**
+ * Disk-backed unsent draft persistence keyed by `SHA-256(deviceId|threadId)` (24-char hex),
+ * bounded to 60 LRU entries so unsent drafts survive app restarts.
+ */
+object ModexDraftStore {
+    private const val PREF_NAME = "modex_drafts_v1"
+    private const val INDEX_KEY = "draft_lru_keys"
+    private const val KEY_PREFIX = "d_"
+    private const val MAX_STORED = 60
+
+    internal fun storageKey(deviceId: String, threadId: String): String =
+        KEY_PREFIX + ModexCache.stableHash("$deviceId|$threadId")
+
+    fun load(context: Context, deviceId: String, threadId: String): String {
+        if (deviceId.isBlank() || threadId.isBlank()) return ""
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(storageKey(deviceId, threadId), "").orEmpty()
+    }
+
+    fun save(context: Context, deviceId: String, threadId: String, text: String) {
+        if (deviceId.isBlank() || threadId.isBlank()) return
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val key = storageKey(deviceId, threadId)
+        val existingKeys =
+            prefs.getString(INDEX_KEY, "")
+                .orEmpty()
+                .split('\u001e')
+                .filter { it.isNotBlank() }
+                .toMutableList()
+        existingKeys.remove(key)
+        if (text.trim().isEmpty()) {
+            prefs.edit {
+                remove(key)
+                putString(INDEX_KEY, existingKeys.joinToString("\u001e"))
+            }
+            return
+        }
+        existingKeys.add(key)
+        val evicted = mutableListOf<String>()
+        while (existingKeys.size > MAX_STORED) {
+            evicted.add(existingKeys.removeAt(0))
+        }
+        prefs.edit {
+            evicted.forEach { remove(it) }
+            putString(key, text)
+            putString(INDEX_KEY, existingKeys.joinToString("\u001e"))
+        }
+    }
+
+    fun clear(context: Context, deviceId: String, threadId: String) {
+        save(context, deviceId, threadId, "")
+    }
+}
+
+@Composable
+fun UserBubbleQuotedTextCard(
+    text: String,
+    scale: Float,
+    colors: UserBubbleColors,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                colors.foreground.copy(alpha = if (colors.isLightSurface) 0.08f else 0.14f)
+            )
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            Modifier.width(2.5.dp)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(colors.foreground.copy(alpha = 0.55f))
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Glyph(
+                    RI.FormatQuote,
+                    colors.foreground.copy(alpha = 0.72f),
+                    (12f * scale).roundToInt().coerceIn(11, 16),
+                )
+                Text(
+                    "引用".loc,
+                    color = colors.foreground.copy(alpha = 0.72f),
+                    fontSize = (10.5f * scale).sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text,
+                color = colors.foreground.copy(alpha = 0.88f),
+                fontSize = (13f * scale).sp,
+                lineHeight = (18f * scale).sp,
+                maxLines = 4,
+            )
+        }
+    }
+}
 
 @Composable
 fun QuoteStrip(room: Room) {
     var preview by remember { mutableStateOf<String?>(null) }
+    val scale = LocalFontScale.current
     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         itemsIndexed(room.quotes) { index, quote ->
             Row(
@@ -51,7 +210,7 @@ fun QuoteStrip(room: Room) {
                 Glyph(
                     RI.Cancel,
                     paint.muted,
-                    desc = "移除第 ${index+1} 段引用",
+                    desc = "移除第 %d 段引用".loc(index + 1),
                     modifier =
                         Modifier.clickable { room.quotes = room.quotes - quote }.padding(3.dp),
                 )
@@ -59,8 +218,12 @@ fun QuoteStrip(room: Room) {
         }
     }
     preview?.let { value ->
-        Sheet("引用回复", { preview = null }) {
-            ScrollBody { SelectionContainer { Label(value, room.s.prefs.bodySize()) } }
+        Sheet("引用回复".loc, { preview = null }) {
+            ScrollBody {
+                SelectionContainer {
+                    Label(value, (16f * scale).roundToInt())
+                }
+            }
         }
     }
 }
@@ -74,18 +237,18 @@ fun ExpandedComposer(room: Room, mode: String, expected: String) {
         remember(room.draft, room.quotes) {
             composeMessage(room.draft, room.quotes).toByteArray().size
         }
-    val font = room.s.prefs.bodySize()
+    val font = (16f * LocalFontScale.current).roundToInt()
     val busy = room.s.busy
     val live = room.timeline.live
     var queue by remember(expected, live) { mutableStateOf(mode == "enqueue") }
-    val canQueue = live && room.queue.isNotEmpty() && room.photos.isEmpty()
+    val canQueue = live && room.queue.isNotEmpty()
     val action =
         when {
             !live -> "start"
             queue && canQueue -> "enqueue"
             else -> "steer"
         }
-    Sheet("长文本编辑", { room.expanded = false }, immersive = true) {
+    Sheet("长文本编辑".loc, { room.expanded = false }, immersive = true) {
         val short = shortWindow()
         Column(
             Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 7.dp),
@@ -99,8 +262,8 @@ fun ExpandedComposer(room: Room, mode: String, expected: String) {
             val meta =
                 listOfNotNull(
                     room.inputModel?.label,
-                    room.photos.size.takeIf { it > 0 }?.let { "$it 张图片" },
-                    room.skills.size.takeIf { it > 0 }?.let { "$it 项技能" },
+                    room.photos.size.takeIf { it > 0 }?.let { "%d 张图片".loc(it) },
+                    room.skills.size.takeIf { it > 0 }?.let { "%d 项技能".loc(it) },
                 )
             if (!short && meta.isNotEmpty())
                 Label(
@@ -133,14 +296,16 @@ fun ExpandedComposer(room: Room, mode: String, expected: String) {
                     readOnly = busy,
                     decorationBox = { field ->
                         Box(Modifier.fillMaxSize()) {
-                            if (room.draft.isEmpty()) Label("给 Codex 发消息…", font, paint.muted)
+                            if (room.draft.isEmpty()) Label("给 Codex 发消息…".loc, font, paint.muted)
                             field()
                         }
                     },
                 )
                 if (short)
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton({ focus.clearFocus() }) { Glyph(RI.KeyboardHide, desc = "收起键盘") }
+                        IconButton({ focus.clearFocus() }) {
+                            Glyph(RI.KeyboardHide, desc = "收起键盘".loc)
+                        }
                         key(expected, action) {
                             IconButton(
                                 {
@@ -154,17 +319,24 @@ fun ExpandedComposer(room: Room, mode: String, expected: String) {
                                     if (room.canSend && size <= 64000) paint.accent
                                     else paint.muted,
                                     desc =
-                                        if (action == "enqueue") "排队" else if (live) "追加" else "发送",
+                                        when (action) {
+                                            "enqueue" -> "排队".loc
+                                            "steer" -> "追加".loc
+                                            else -> "发送".loc
+                                        },
                                 )
                             }
                         }
                     }
             }
             if (!short && canQueue)
-                Segment(listOf("追加到本轮", "排队等待"), if (queue) "排队等待" else "追加到本轮") {
-                    queue = it == "排队等待"
+                Segment(
+                    listOf("追加到本轮".loc, "排队等待".loc),
+                    if (queue) "排队等待".loc else "追加到本轮".loc,
+                ) {
+                    queue = it == "排队等待".loc
                 }
-            if (size > 64000) Label("消息和引用合计超过 64,000 字节，请缩短后发送。", 13, paint.red)
+            if (size > 64000) Label("消息和引用合计超过 64,000 字节，请缩短后发送。".loc, 13, paint.red)
             if (!short)
                 Row(
                     Modifier.fillMaxWidth(),
@@ -172,22 +344,24 @@ fun ExpandedComposer(room: Room, mode: String, expected: String) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Label(
-                        "${room.draft.codePointCount(0,room.draft.length)} 字",
+                        "%d 字".loc(room.draft.codePointCount(0, room.draft.length)),
                         13,
                         paint.sub,
                         modifier = Modifier.weight(1f),
                     )
                     if (room.draft.isNotBlank())
                         IconButton({ ctx.copyText(room.draft) }) {
-                            Glyph(RI.ContentCopy, desc = "复制草稿")
+                            Glyph(RI.ContentCopy, desc = "复制草稿".loc)
                         }
-                    IconButton({ focus.clearFocus() }) { Glyph(RI.KeyboardHide, desc = "收起键盘") }
+                    IconButton({ focus.clearFocus() }) {
+                        Glyph(RI.KeyboardHide, desc = "收起键盘".loc)
+                    }
                     key(expected, action) {
                         Solid(
                             when (action) {
-                                "steer" -> "追加"
-                                "enqueue" -> "排队"
-                                else -> "发送"
+                                "steer" -> "追加".loc
+                                "enqueue" -> "排队".loc
+                                else -> "发送".loc
                             },
                             icon = RI.ArrowUpward,
                             enabled = room.canSend && size <= 64000,
@@ -248,16 +422,16 @@ fun SelectWords(room: Room, source: String, user: Boolean, close: () -> Unit) {
         if (pieces) joinedWords(content, words, selected)
         else value.text.substring(value.selection.min, value.selection.max)
     val result = if (!pieces && selection.isEmpty()) content else selection
-    val font = room.s.prefs.bodySize()
+    val font = (16f * LocalFontScale.current).roundToInt()
     Sheet(
-        "选择文本",
+        "选择文本".loc,
         close,
         trailing = {
             if (!user)
                 IconButton({ raw = !raw }) {
                     Glyph(
                         if (raw) Icons.AutoMirrored.Rounded.Article else RI.Code,
-                        desc = if (raw) "切换纯文本" else "切换 Markdown",
+                        desc = if (raw) "切换纯文本".loc else "切换 Markdown".loc,
                     )
                 }
         },
@@ -266,7 +440,13 @@ fun SelectWords(room: Room, source: String, user: Boolean, close: () -> Unit) {
             Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            if (words.isNotEmpty()) Segment(listOf("文本", "分词"), mode) { mode = it }
+            if (words.isNotEmpty())
+                Segment(
+                    listOf("文本".loc, "分词".loc),
+                    if (pieces) "分词".loc else "文本".loc,
+                ) {
+                    mode = if (it == "分词".loc) "分词" else "文本"
+                }
             Box(
                 Modifier.weight(1f)
                     .fillMaxWidth()
@@ -322,8 +502,8 @@ fun SelectWords(room: Room, source: String, user: Boolean, close: () -> Unit) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Label(
                     if (selection.isBlank()) {
-                        if (pieces) "点选词语" else "长按并拖动手柄选取文本"
-                    } else "已选 ${selection.codePointCount(0,selection.length)} 字",
+                        if (pieces) "点选词语".loc else "长按并拖动手柄选取文本".loc
+                    } else "已选 %d 字".loc(selection.codePointCount(0, selection.length)),
                     13,
                     paint.sub,
                     modifier = Modifier.weight(1f),
@@ -338,12 +518,12 @@ fun SelectWords(room: Room, source: String, user: Boolean, close: () -> Unit) {
                                     if (clear) TextRange.Zero else TextRange(0, content.length)
                             )
                 }) {
-                    Text(if (clear) "取消选择" else "全选")
+                    Text(if (clear) "取消选择".loc else "全选".loc)
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Solid(
-                    if (selection.isEmpty()) "复制全文" else "复制",
+                    if (selection.isEmpty()) "复制全文".loc else "复制".loc,
                     Modifier.weight(1f),
                     RI.ContentCopy,
                     result.isNotBlank(),
@@ -351,15 +531,16 @@ fun SelectWords(room: Room, source: String, user: Boolean, close: () -> Unit) {
                 ) {
                     ctx.copyText(result)
                 }
-                Solid(
-                    if (selection.isEmpty()) "引用全文" else "引用",
-                    Modifier.weight(1f),
-                    RI.FormatQuote,
-                    result.isNotBlank(),
-                ) {
-                    room.quote(result)
-                    close()
-                }
+                if (!room.archived)
+                    Solid(
+                        if (selection.isEmpty()) "引用全文".loc else "引用".loc,
+                        Modifier.weight(1f),
+                        RI.FormatQuote,
+                        result.isNotBlank(),
+                    ) {
+                        room.quote(result)
+                        close()
+                    }
             }
         }
     }

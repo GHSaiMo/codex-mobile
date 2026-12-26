@@ -5,7 +5,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -52,7 +51,7 @@ internal fun pickerLeft(chipLeft: Float, window: Float, menuWidth: Float, dp: Fl
 
 @Composable
 fun ModelChip(room: Room) {
-    val label = room.selected?.label ?: "默认模型"
+    val label = room.selected?.label ?: "默认模型".loc
     val rows = room.s.models
     val available = room.ready && room.full
     val density = LocalDensity.current
@@ -92,25 +91,25 @@ fun ModelChip(room: Room) {
         if (available) {
             pulse()
             room.cycleModel()
-        } else if (!room.full) room.s.notify("选择模型需要「对话控制 · 全部」权限。")
+        } else if (!room.full) room.s.notify("选择模型需要「对话控制 · 全部」权限。".loc)
     }
     val chip = if (room.full) paint.accent else paint.sub
     Box(
         Modifier.widthIn(max = 188.dp)
-            .height(35.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .height(32.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(chip.copy(.09f))
-            .border(.7.dp, chip.copy(.25f), RoundedCornerShape(11.dp))
+            .border(.7.dp, chip.copy(.25f), RoundedCornerShape(10.dp))
             .onGloballyPositioned { origin = it.positionInWindow() }
             .semantics {
-                contentDescription = "模型 $label"
+                contentDescription = "模型 %s".loc(label)
                 role = Role.Button
-                onClick("切换常用模型") {
+                onClick("切换常用模型".loc) {
                     quick()
                     true
                 }
                 if (available)
-                    onLongClick("选择模型与强度") {
+                    onLongClick("选择模型与强度".loc) {
                         room.page = "模型"
                         true
                     }
@@ -178,10 +177,10 @@ fun ModelChip(room: Room) {
                     }
                 }
             }
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Label(label, 13, if (available) chip else paint.sub, true, lines = 1)
+        Label(label, 12, if (available) chip else paint.sub, true, lines = 1)
         if (showing) {
             val provider =
                 remember(density, popupLeft) {

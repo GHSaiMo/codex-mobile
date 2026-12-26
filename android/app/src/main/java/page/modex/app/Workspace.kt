@@ -3,13 +3,13 @@ package page.modex.app
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.*
@@ -32,13 +32,17 @@ private fun ProjectFiles(room: Room, changes: Boolean, close: () -> Unit) {
                 modes.firstOrNull { changes || it != "本会话改动" } ?: modes.firstOrNull().orEmpty()
             )
         }
-    Sheet("工作区改动与搜索", close) {
+    Sheet("工作区改动与搜索".loc, close) {
         if (modes.size > 1)
-            Segment(modes, mode, Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                mode = it
+            Segment(
+                modes.map { it.loc },
+                mode.loc,
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            ) { picked ->
+                mode = modes.firstOrNull { it.loc == picked } ?: mode
             }
         when (mode) {
-            "" -> EmptyView("暂时无法查看", "请检查对话权限与连接。", RI.Lock)
+            "" -> EmptyView("暂时无法查看".loc, "请检查对话权限与连接。".loc, RI.Lock)
             "本会话改动" -> ChangeIndex(room)
             else -> key(mode) { WorkspaceSearch(room, mode == "搜索代码", close) }
         }
@@ -71,12 +75,12 @@ private fun WorkspaceSearch(room: Room, code: Boolean, close: () -> Unit) {
                     q = it
                     request = null
                 },
-                if (code) "搜索代码" else "文件名或路径",
+                if (code) "搜索代码".loc else "文件名或路径".loc,
                 Modifier.weight(1f),
                 search = true,
                 background = paint.card,
             )
-            RoundButton(RI.Search, "搜索", enabled = valid) {
+            RoundButton(RI.Search, "搜索".loc, enabled = valid) {
                 focus.clearFocus()
                 request = SearchRequest(term, regex, matchCase)
             }
@@ -86,11 +90,11 @@ private fun WorkspaceSearch(room: Room, code: Boolean, close: () -> Unit) {
                 Modifier.padding(bottom = 7.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Pill("Aa  区分大小写", matchCase) {
+                Pill("Aa  " + "区分大小写".loc, matchCase) {
                     matchCase = !matchCase
                     request = null
                 }
-                Pill(".*  正则表达式", regex) {
+                Pill(".*  " + "正则表达式".loc, regex) {
                     regex = !regex
                     request = null
                 }
@@ -98,12 +102,12 @@ private fun WorkspaceSearch(room: Room, code: Boolean, close: () -> Unit) {
         val req = request
         if (req == null)
             EmptyView(
-                if (code) "在项目中查找代码" else "在项目中查找文件",
+                if (code) "在项目中查找代码".loc else "在项目中查找文件".loc,
                 when {
-                    term.toByteArray().size > 128 -> "搜索内容最多 128 字节。"
-                    code -> "支持区分大小写和正则表达式。"
-                    full -> "留空搜索可浏览项目文件。"
-                    else -> "当前授权仅允许检索文件名，可将路径添加到输入框。"
+                    term.toByteArray().size > 128 -> "搜索内容最多 128 字节。".loc
+                    code -> "支持区分大小写和正则表达式。".loc
+                    full -> "留空搜索可浏览项目文件。".loc
+                    else -> "当前授权仅允许检索文件名，可将路径添加到输入框。".loc
                 },
                 if (code) RI.Code else RI.FolderOpen,
             )
@@ -130,7 +134,7 @@ private fun WorkspaceSearch(room: Room, code: Boolean, close: () -> Unit) {
                 val matches =
                     if (full) data["items"].rows()
                     else data.strings("names").map { fields("relativePath" to it) }
-                if (matches.isEmpty()) EmptyView("没有匹配结果", "换一个关键词再试。", RI.SearchOff)
+                if (matches.isEmpty()) EmptyView("没有匹配结果".loc, "换一个关键词再试。".loc, RI.SearchOff)
                 else
                     LazyColumn(
                         Modifier.fillMaxSize(),
@@ -139,12 +143,13 @@ private fun WorkspaceSearch(room: Room, code: Boolean, close: () -> Unit) {
                     ) {
                         item {
                             Foot(
-                                "${matches.size} 项" + if (data.flag("partial")) " · 仅显示部分结果" else ""
+                                if (data.flag("partial")) "%d 项 · 仅显示部分结果".loc(matches.size)
+                                else "%d 项".loc(matches.size)
                             )
                         }
                         items(matches) { hit ->
                             val path = hit.str("relativePath")
-                            val no = hit.int("lineNumber")?.let { " · 第 $it 行" }.orEmpty()
+                            val no = hit.int("lineNumber")?.let { " · " + "第 %d 行".loc(it) }.orEmpty()
                             Panel {
                                 Line(
                                     path.substringAfterLast('/') + no,
@@ -165,14 +170,15 @@ private fun WorkspaceSearch(room: Room, code: Boolean, close: () -> Unit) {
                                     Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Pill("复制路径", icon = RI.ContentCopy) { ctx.copyText(path) }
-                                    Pill("添加到输入框", icon = RI.AlternateEmail) {
-                                        room.draft =
-                                            room.draft.trimEnd().let {
-                                                if (it.isEmpty()) "" else "$it "
-                                            } + "@$path "
-                                        close()
-                                    }
+                                    Pill("复制路径".loc, icon = RI.ContentCopy) { ctx.copyText(path) }
+                                    if (!room.archived)
+                                        Pill("添加到输入框".loc, icon = RI.AlternateEmail) {
+                                            room.draft =
+                                                room.draft.trimEnd().let {
+                                                    if (it.isEmpty()) "" else "$it "
+                                                } + fileMention(path)
+                                            close()
+                                        }
                                 }
                             }
                         }
@@ -228,15 +234,15 @@ private fun ChangeIndex(room: Room) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (partial) item { Foot("仅展示已加载的部分改动。") }
+        if (partial) item { Foot("仅展示已加载的部分改动。".loc) }
         if (rows.isEmpty() && !busy && error.isBlank())
-            item { EmptyView("暂无改动", "这里显示 Codex 在本会话内完成的文件修改。", RI.Difference) }
+            item { EmptyView("暂无改动".loc, "这里显示 Codex 在本会话内完成的文件修改。".loc, RI.Difference) }
         items(rows) { row ->
             Panel {
                 Line(
                     row.changeTitle,
                     icon = RI.Difference,
-                    sub = if (row.flag("truncated")) "内容已截短" else "",
+                    sub = if (row.flag("truncated")) "内容已截短".loc else "",
                     end = {
                         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Label("+${row.str("added")}", 13, paint.green, true)
@@ -251,9 +257,9 @@ private fun ChangeIndex(room: Room) {
         item {
             when {
                 busy -> Busy()
-                error.isNotEmpty() -> EmptyView("无法读取改动", error, RI.CloudOff) { serial++ }
+                error.isNotEmpty() -> EmptyView("无法读取改动".loc, error, RI.CloudOff) { serial++ }
                 cursor.isNotBlank() ->
-                    Solid("加载更多", Modifier.fillMaxWidth(), filled = false) { serial++ }
+                    Solid("加载更多".loc, Modifier.fillMaxWidth(), filled = false) { serial++ }
             }
         }
     }
@@ -270,8 +276,8 @@ fun ChangeDetail(
     fileKey: String? = null,
     dismiss: () -> Unit,
 ) {
-    Sheet("文件改动", dismiss) {
-        if (!room.feature("canReadChanges")) EmptyView("此时无法查看改动", icon = RI.Lock)
+    Sheet("文件改动".loc, dismiss) {
+        if (!room.feature("canReadChanges")) EmptyView("此时无法查看改动".loc, icon = RI.Lock)
         else
             Fetch(
                 Triple(turn, item, fileKey),
@@ -290,7 +296,7 @@ fun ChangeDetail(
                 },
             ) { data ->
                 val change = data.obj()
-                if ((change.int("omitted") ?: 0) > 0) Foot("还有 ${change.str("omitted")} 个文件未显示。")
+                if ((change.int("omitted") ?: 0) > 0) Foot("还有 %s 个文件未显示。".loc(change.str("omitted")))
                 DiffBody(
                     change["files"].rows().filter { fileKey == null || it.str("key") == fileKey }
                 )
@@ -339,7 +345,7 @@ fun DiffBody(files: List<Obj>) {
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        if (files.isEmpty()) item { EmptyView("没有可展示的改动", icon = RI.Difference) }
+        if (files.isEmpty()) item { EmptyView("没有可展示的改动".loc, icon = RI.Difference) }
         grouped.forEach { (file, lines) ->
             item {
                 Panel(Modifier.padding(vertical = 7.dp)) {
@@ -348,19 +354,19 @@ fun DiffBody(files: List<Obj>) {
                         sub =
                             listOf(
                                     when (file.str("kind")) {
-                                        "add" -> "新增"
-                                        "delete" -> "删除"
-                                        else -> "修改"
+                                        "add" -> "新增".loc
+                                        "delete" -> "删除".loc
+                                        else -> "修改".loc
                                     },
                                     "+${lines.count { it.type == '+' }}",
                                     "−${lines.count { it.type == '-' }}",
                                 )
                                 .joinToString("  "),
                         end = {
-                            Pill("复制", icon = RI.ContentCopy) { ctx.copyText(file.str("diff")) }
+                            Pill("复制".loc, icon = RI.ContentCopy) { ctx.copyText(file.str("diff")) }
                         },
                     )
-                    if (file.flag("truncated")) Foot("改动仅显示部分内容，请在电脑查看完整版本。")
+                    if (file.flag("truncated")) Foot("改动仅显示部分内容，请在电脑查看完整版本。".loc)
                 }
             }
             items(lines) { line ->
