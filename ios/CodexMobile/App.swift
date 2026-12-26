@@ -156,224 +156,248 @@ struct MainView: View {
     }
   }
   @Environment(\.scenePhase) var phase
-  var body: some View {
+  @ViewBuilder
+  private var rootContent: some View {
+    if isDemoMode, let peer {
+      HomeView(
+        device: peer, snapshot: snapshot, error: message,
+        open: { chat in
+          guard self.peer?.id == peer.id else { return }
+          if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+            markThreadRead(chat.id, for: peer, force: true)
+          }
+          path.append(route(chat, on: peer))
+        },
+        onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
+        onCommitRename: { id in commitOptimisticRename(id) },
+        onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
+        refresh: refresh,
+        onExitDemo: { exitDemoMode() })
+    } else if catalog == nil {
+      ContentUnavailableView {
+        Label("无法读取已配对主机", systemImage: "lock")
+      } description: {
+        Text("请解锁此设备再试，原有配对不会被覆盖。")
+      } actions: {
+        Button("重试") { catalog = try? Keychain.read() }
+      }
+    } else if let peer {
+      HomeView(
+        device: peer, snapshot: snapshot, error: message,
+        open: { chat in
+          guard self.peer?.id == peer.id else { return }
+          if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+            markThreadRead(chat.id, for: peer, force: true)
+          }
+          path.append(route(chat, on: peer))
+        },
+        onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
+        onCommitRename: { id in commitOptimisticRename(id) },
+        onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
+        refresh: refresh)
+    } else {
+      welcome
+    }
+  }
+
+  @ViewBuilder
+  private func routeDestination(_ destination: Route) -> some View {
+    if let peer, peer.id == destination.owner, accessEpoch == destination.epoch {
+      let chat = destination.chat
+      if chat.localDraft {
+        DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
+          created in
+          guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
+          else {
+            return
+          }
+          path[path.count - 1] = route(created, on: peer)
+          Task { await refresh() }
+        }
+      } else if snapshot?.permits(chat) == true {
+        let archived = chat.isArchived == true
+        ChatScreen(
+          peer, chat, full: snapshot?.full == true,
+          isArchived: archived,
+          isCurrent: {
+            self.peer?.id == destination.owner && accessEpoch == destination.epoch
+              && snapshot?.permits(chat) == true && path.last == destination
+          },
+          showSettings: { settings = true },
+          openTask: { item in
+            guard self.peer?.id == peer.id, snapshot?.full == true, path.last == destination
+            else { return }
+            var target = item
+            if target.localDraft && !target.project.isEmpty,
+              let matched = snapshot?.projects.first(where: { $0.id == target.project })
+            {
+              target.title = matched.name
+            }
+            if !target.localDraft && target.isArchived != true && target.unread == true {
+              markThreadRead(target.id, for: peer, force: true)
+            }
+            path.append(route(target, on: peer))
+          },
+          onMarkRead: {
+            guard !archived else { return }
+            markThreadRead(chat.id, for: peer)
+          }
+        ) { branch in
+          guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
+          else {
+            return
+          }
+          BranchHints.record(peer, branch.id)
+          path.append(route(branch, on: peer))
+          Task { await refresh() }
+        }
+      }
+    }
+  }
+
+  private var rootNavigationStack: some View {
     NavigationStack(path: $path) {
-      Group {
-        if isDemoMode, let peer {
-          HomeView(
-            device: peer, snapshot: snapshot, error: message,
-            open: { chat in
-              guard self.peer?.id == peer.id else { return }
-              if !chat.localDraft && chat.isArchived != true && chat.unread == true {
-                markThreadRead(chat.id, for: peer, force: true)
-              }
-              path.append(route(chat, on: peer))
-            },
-            onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
-            onCommitRename: { id in commitOptimisticRename(id) },
-            onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
-            refresh: refresh,
-            onExitDemo: { exitDemoMode() })
-        } else if catalog == nil {
-          ContentUnavailableView {
-            Label("无法读取已配对主机", systemImage: "lock")
-          } description: {
-            Text("请解锁此设备再试，原有配对不会被覆盖。")
-          } actions: {
-            Button("重试") { catalog = try? Keychain.read() }
-          }
-        } else if let peer {
-          HomeView(
-            device: peer, snapshot: snapshot, error: message,
-            open: { chat in
-              guard self.peer?.id == peer.id else { return }
-              if !chat.localDraft && chat.isArchived != true && chat.unread == true {
-                markThreadRead(chat.id, for: peer, force: true)
-              }
-              path.append(route(chat, on: peer))
-            },
-            onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
-            onCommitRename: { id in commitOptimisticRename(id) },
-            onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
-            refresh: refresh)
-        } else {
-          welcome
-        }
-      }
-      .navigationTitle(rootTitle)
-      .navigationBarTitleDisplayMode(hasPairedHost ? .large : .automatic)
-      .navigationDestination(for: Route.self) { destination in
-        if let peer, peer.id == destination.owner, accessEpoch == destination.epoch {
-          let chat = destination.chat
-          if chat.localDraft {
-            DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
-              created in
-              guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
-              else {
-                return
-              }
-              path[path.count - 1] = route(created, on: peer)
-              Task { await refresh() }
+      rootContent
+        .navigationTitle(rootTitle)
+        .navigationBarTitleDisplayMode(hasPairedHost ? .large : .automatic)
+        .navigationDestination(for: Route.self, destination: routeDestination)
+        .toolbar {
+          if let activeCatalog = effectiveCatalog, hasPairedHost && path.isEmpty {
+            ToolbarItem(placement: .principal) {
+              HostTitle(hosts: activeCatalog, title: collapsedTitle, state: picker, actions: hostActions)
+                .environment(navTitleCollapse)
             }
-          } else if snapshot?.permits(chat) == true {
-            let archived = chat.isArchived == true
-            ChatScreen(
-              peer, chat, full: snapshot?.full == true,
-              isArchived: archived,
-              isCurrent: {
-                self.peer?.id == destination.owner && accessEpoch == destination.epoch
-                  && snapshot?.permits(chat) == true && path.last == destination
-              },
-              showSettings: { settings = true },
-              openTask: { item in
-                guard self.peer?.id == peer.id, snapshot?.full == true, path.last == destination
-                else { return }
-                var target = item
-                if target.localDraft && !target.project.isEmpty,
-                  let matched = snapshot?.projects.first(where: { $0.id == target.project })
-                {
-                  target.title = matched.name
-                }
-                if !target.localDraft && target.isArchived != true && target.unread == true {
-                  markThreadRead(target.id, for: peer, force: true)
-                }
-                path.append(route(target, on: peer))
-              },
-              onMarkRead: {
-                guard !archived else { return }
-                markThreadRead(chat.id, for: peer)
-              }
-            ) { branch in
-              guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
-              else {
-                return
-              }
-              BranchHints.record(peer, branch.id)
-              path.append(route(branch, on: peer))
-              Task { await refresh() }
+          }
+          if peer != nil {
+            ToolbarItem(placement: .topBarLeading) {
+              Button {
+                settings = true
+              } label: {
+                Image(systemName: "gearshape").foregroundStyle(Color.indigo)
+              }.accessibilityLabel("设置").accessibilityIdentifier("home.settings")
             }
           }
         }
-      }
-      .toolbar {
-        if let activeCatalog = effectiveCatalog, hasPairedHost && path.isEmpty {
-          ToolbarItem(placement: .principal) {
-            HostTitle(hosts: activeCatalog, title: collapsedTitle, state: picker, actions: hostActions)
-              .environment(navTitleCollapse)
-          }
-        }
-        if peer != nil {
-          ToolbarItem(placement: .topBarLeading) {
-            Button {
-              settings = true
-            } label: {
-              Image(systemName: "gearshape").foregroundStyle(Color.indigo)
-            }.accessibilityLabel("设置").accessibilityIdentifier("home.settings")
-          }
-        }
-      }
     }
     .id(accessEpoch)
     .preferredColorScheme(theme.scheme)
-    .task(id: phase == .active ? (peer?.id ?? "welcome") : nil) {
-      ModexE2EE.shared.setPersistHandler { updated in
-        Task { @MainActor in persistRelayUpdate(updated) }
+  }
+
+  private func applyRootPresentation<V: View>(to content: V) -> some View {
+    content
+      .task(id: phase == .active ? (peer?.id ?? "welcome") : nil) {
+        ModexE2EE.shared.setPersistHandler { updated in
+          Task { @MainActor in persistRelayUpdate(updated) }
+        }
+        guard phase == .active else { return }
+        ModexConnectionPool.shared.clearRouteCache()
+        if !isDemoMode && catalog == nil { catalog = try? Keychain.read() }
+        if isDemoMode { ModexDemoGateway.shared.ensureSeeded() }
+        guard peer != nil else { return }
+        while !Task.isCancelled {
+          await refresh()
+          // Slow down home-list background polling while actively inside a chat so
+          // root snapshot updates don't compete with chat scrolling or streaming.
+          let interval: Int = path.isEmpty ? 6 : 20
+          try? await Task.sleep(for: .seconds(interval))
+        }
       }
-      guard phase == .active else { return }
-      ModexConnectionPool.shared.clearRouteCache()
-      if !isDemoMode && catalog == nil { catalog = try? Keychain.read() }
-      if isDemoMode { ModexDemoGateway.shared.ensureSeeded() }
-      guard peer != nil else { return }
-      while !Task.isCancelled {
-        await refresh()
-        // Slow down home-list background polling while actively inside a chat so
-        // root snapshot updates don't compete with chat scrolling or streaming.
-        let interval: Int = path.isEmpty ? 6 : 20
-        try? await Task.sleep(for: .seconds(interval))
+      .sheet(isPresented: $settings, onDismiss: finishHostSheet) {
+        if let peer, let activeCatalog = effectiveCatalog {
+          MobileSettings(
+            device: peer, snapshot: snapshot, hosts: activeCatalog,
+            actions: (!isDemoMode && path.isEmpty) ? hostActions : nil,
+            openTask: { item in
+              guard self.peer?.id == peer.id, snapshot?.full == true else { return }
+              settings = false
+              if path.last?.chat.id != item.id { path.append(route(item, on: peer)) }
+            },
+            onExitDemo: isDemoMode ? { exitDemoMode() } : nil
+          ).modexPage()
+        }
       }
-    }
-    .sheet(isPresented: $settings, onDismiss: finishHostSheet) {
-      if let peer, let activeCatalog = effectiveCatalog {
-        MobileSettings(
-          device: peer, snapshot: snapshot, hosts: activeCatalog,
-          actions: (!isDemoMode && path.isEmpty) ? hostActions : nil,
-          openTask: { item in
-            guard self.peer?.id == peer.id, snapshot?.full == true else { return }
-            settings = false
-            if path.last?.chat.id != item.id { path.append(route(item, on: peer)) }
-          },
-          onExitDemo: isDemoMode ? { exitDemoMode() } : nil
-        ).modexPage()
+      .overlay {
+        if let activeCatalog = effectiveCatalog, hasPairedHost, path.isEmpty, !isDemoMode {
+          HostSlidePicker(
+            state: picker, hosts: activeCatalog, actions: hostActions,
+            current: message == nil ? snapshot : nil)
+        }
       }
-    }
-    .overlay {
-      if let activeCatalog = effectiveCatalog, hasPairedHost, path.isEmpty, !isDemoMode {
-        HostSlidePicker(
-          state: picker, hosts: activeCatalog, actions: hostActions,
-          current: message == nil ? snapshot : nil)
+      .sheet(isPresented: $addingHost, onDismiss: { pairingMessage = nil }) {
+        AddHostPage(pairing: pairing, error: pairingMessage) { text in
+          Task { await pair(text) }
+        }
       }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: .modexRequestReconnect)) { _ in
-      ModexConnectionPool.shared.clearRouteCache()
-      Task { await refresh() }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: .modexUpdateGrantVersion)) { note in
-      let version =
-        (note.userInfo?["grantVersion"] as? String)
-        ?? (note.object as? String)
-      let targetDeviceID = (note.userInfo?["deviceId"] as? String) ?? peer?.id
-      if let version, !version.isEmpty, let targetDeviceID {
-        overrideGrantVersion = (deviceID: targetDeviceID, version: version)
+      .alert(
+        "主机配对",
+        isPresented: Binding(
+          get: { hostError != nil }, set: { if !$0 { hostError = nil } })
+      ) {
+        Button("知道了", role: .cancel) {}
+      } message: {
+        Text(hostError ?? "")
       }
-      Task { await refresh() }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: .modexOpenThread)) { note in
-      let threadID =
-        (note.userInfo?["threadId"] as? String)
-        ?? (note.object as? String)
-        ?? ""
-      let deviceID = note.userInfo?["deviceId"] as? String
-      handleOpenThread(threadID: threadID, deviceID: deviceID)
-    }
-    .onChange(of: phase) { _, value in
-      if value != .active { picker.dismiss() }
-    }
-    .onChange(of: path.isEmpty) { wasEmpty, isEmpty in
-      if !wasEmpty && isEmpty {
+  }
+
+  private func applyRootEvents<V: View>(to content: V) -> some View {
+    content
+      .onReceive(NotificationCenter.default.publisher(for: .modexRequestReconnect)) { _ in
+        ModexConnectionPool.shared.clearRouteCache()
         Task { await refresh() }
       }
-    }
-    .sheet(isPresented: $addingHost, onDismiss: { pairingMessage = nil }) {
-      AddHostPage(pairing: pairing, error: pairingMessage) { text in
-        Task { await pair(text) }
+      .onReceive(NotificationCenter.default.publisher(for: .modexUpdateGrantVersion)) { note in
+        let version =
+          (note.userInfo?["grantVersion"] as? String)
+          ?? (note.object as? String)
+        let targetDeviceID = (note.userInfo?["deviceId"] as? String) ?? peer?.id
+        if let version, !version.isEmpty, let targetDeviceID {
+          overrideGrantVersion = (deviceID: targetDeviceID, version: version)
+        }
+        Task { await refresh() }
       }
-    }
-    .alert(
-      "主机配对",
-      isPresented: Binding(
-        get: { hostError != nil }, set: { if !$0 { hostError = nil } })
-    ) {
-      Button("知道了", role: .cancel) {}
-    } message: {
-      Text(hostError ?? "")
-    }
-    .environment(navTitleCollapse)
-    .environmentObject(models)
-    .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
-    .task(id: snapshot?.full == true ? peer : nil) {
-      await models.load(snapshot?.full == true ? peer : nil)
-    }
-    .environment(
-      \.pluginPermissions,
-      PluginPermissions(
-        admin: snapshot?.pluginAdmin == true, packages: snapshot?.pluginLifecycle == true)
-    )
-    .environment(\.mcpAdmin, snapshot?.mcpAdmin == true)
-    .environment(\.memoryAdmin, snapshot?.memoryAdmin == true)
-    .environment(
-      \.scheduleAccess,
-      ScheduleAccess(read: snapshot?.schedules == true, manage: snapshot?.scheduleAdmin == true)
-    )
+      .onReceive(NotificationCenter.default.publisher(for: .modexOpenThread)) { note in
+        let threadID =
+          (note.userInfo?["threadId"] as? String)
+          ?? (note.object as? String)
+          ?? ""
+        let deviceID = note.userInfo?["deviceId"] as? String
+        handleOpenThread(threadID: threadID, deviceID: deviceID)
+      }
+      .onChange(of: phase) { _, value in
+        if value != .active { picker.dismiss() }
+      }
+      .onChange(of: path.isEmpty) { wasEmpty, isEmpty in
+        if !wasEmpty && isEmpty {
+          Task { await refresh() }
+        }
+      }
+  }
+
+  private func applyRootEnvironment<V: View>(to content: V) -> some View {
+    content
+      .environment(navTitleCollapse)
+      .environmentObject(models)
+      .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
+      .task(id: snapshot?.full == true ? peer : nil) {
+        await models.load(snapshot?.full == true ? peer : nil)
+      }
+      .environment(
+        \.pluginPermissions,
+        PluginPermissions(
+          admin: snapshot?.pluginAdmin == true, packages: snapshot?.pluginLifecycle == true)
+      )
+      .environment(\.mcpAdmin, snapshot?.mcpAdmin == true)
+      .environment(\.memoryAdmin, snapshot?.memoryAdmin == true)
+      .environment(
+        \.scheduleAccess,
+        ScheduleAccess(read: snapshot?.schedules == true, manage: snapshot?.scheduleAdmin == true)
+      )
+  }
+
+  var body: some View {
+    let presented = applyRootPresentation(to: rootNavigationStack)
+    let wired = applyRootEvents(to: presented)
+    return applyRootEnvironment(to: wired)
   }
   private var hostActions: HostActions {
     .init(
