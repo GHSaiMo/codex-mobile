@@ -215,7 +215,7 @@ struct QuotaSheet: View {
                 if canSwitchAccount && hasActiveThreads && hasSwitchableEntry {
                   activeThreadsSwitchNotice
                 } else if !canSwitchAccount && hasOtherAccounts {
-                  note("如需在手机端一键切换账号，请在电脑的 Modex 网关中为这台设备开启「账号切换」授权。")
+                  note("请更新至最新版 Modex 网关以自动启用手机端一键切号。")
                 }
                 if !showBackups || store.cockpit?.status != "available"
                   || store.cockpit?.backups.isEmpty == true
@@ -418,14 +418,8 @@ struct QuotaSheet: View {
     DisclosureGroup(isExpanded: $guideExpanded) {
       VStack(alignment: .leading, spacing: 9) {
         Text("在电脑上安装并打开 Cockpit Tools，在 Codex 分区添加备用账号。")
-        if snapshot?.cockpitQuotas == nil {
-          Text("请先更新电脑上的 Modex 网关。")
-        }
-        if !showBackups {
-          Text("在网关的「已配对设备」中，给这台设备单独开启 Cockpit Tools 备用账号配额。")
-        }
-        if !canSwitchAccount {
-          Text("如需在手机端直接切换备用账号，可在网关中额外开启「账号切换」授权。")
+        if snapshot?.cockpitQuotas == nil || !showBackups || !canSwitchAccount {
+          Text("请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。")
         }
         Link(destination: URL(string: "https://github.com/jlcodes99/cockpit-tools/releases")!) {
           Label("查看 Cockpit Tools 发布页", systemImage: "arrow.up.right.square").foregroundStyle(
@@ -1066,6 +1060,7 @@ private struct QuotaAccountCard: View {
 
   private var badge: Color {
     switch data.plan {
+    case "api": return .teal
     case "pro", "promax", "prolite": return .blue
     case "plus", "go": return .indigo
     case "team", "business", "enterprise": return .orange
@@ -1154,7 +1149,11 @@ private struct QuotaAccountCard: View {
       metrics(data.primary, data.secondary)
 
       if current && data.firstWindow == nil && (data.additional ?? []).isEmpty {
-        Text("Codex 没有返回当前账号的配额窗口。").font(.footnote).foregroundStyle(.secondary)
+        Text(
+          data.plan == "api"
+            ? "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。"
+            : "Codex 没有返回当前账号的配额窗口。"
+        ).font(.footnote).foregroundStyle(.secondary)
       }
 
       ForEach(data.additional ?? []) { pool in
@@ -1286,7 +1285,7 @@ private struct QuotaAccountCard: View {
           }
         }
         if current && !canRedeemReset {
-          Text("在电脑端 Modex 网关开启「领取重置额度」授权后可一键静默核销。")
+          Text("请更新至最新版 Modex 网关以启用一键静默核销。")
             .font(.caption2)
             .foregroundStyle(.secondary)
         }

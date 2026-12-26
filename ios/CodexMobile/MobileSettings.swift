@@ -70,14 +70,6 @@ struct MobileSettings: View {
   @State private var localCacheBytes: Int64?
   @State private var activeTransport: ModexConnectionPool.ActiveTransport?
 
-  private var scope: String {
-    guard let snapshot else { return String(localized: "等待连接") }
-    if snapshot.accountChanged == true { return String(localized: "授权已暂停") }
-    return snapshot.full
-      ? String(localized: "全部对话")
-      : (snapshot.scope ?? "").isEmpty ? String(localized: "仅概览") : String(localized: "指定对话")
-  }
-
   private var version: String {
     let info = Bundle.main.infoDictionary ?? [:]
     let name = info["CFBundleShortVersionString"] as? String ?? "—"
@@ -379,13 +371,6 @@ struct MobileSettings: View {
         }
       }
       .accessibilityIdentifier("settings.network")
-
-      NavigationLink {
-        connectionPermissionsView
-      } label: {
-        LabeledContent("连接与权限", value: scope)
-      }
-      .accessibilityIdentifier("settings.host")
     } header: {
       Text("网络")
     } footer: {
@@ -902,11 +887,7 @@ struct MobileSettings: View {
     list.append(
       SearchEntry(
         id: "network", title: String(localized: "连接状态与网络诊断"), section: String(localized: "网络"),
-        keywords: "network status ping rtt lan tls e2ee relay vpn wifi cellular diagnostics probe reconnect export 网络 诊断 连接 局域网 中继 延迟 测速 重连 导出"))
-    list.append(
-      SearchEntry(
-        id: "permissions", title: String(localized: "连接与权限"), section: String(localized: "网络"),
-        keywords: "permissions grants scope fingerprint cert pin tls account switch reset credit 权限 授权 证书 指纹 访问范围 账号切换 重置额度"))
+        keywords: "network status ping rtt lan tls e2ee relay vpn wifi cellular diagnostics probe reconnect export fingerprint cert pin 网络 诊断 连接 局域网 中继 延迟 测速 重连 导出 证书 指纹"))
     if snapshot?.full == true {
       list.append(
         SearchEntry(
@@ -1037,12 +1018,6 @@ struct MobileSettings: View {
       NavigationLink {
         NetworkDiagnosticsView(
           device: device, snapshot: snapshot, onTransportUpdated: { refreshTransportState() })
-      } label: {
-        searchRowLabel(item)
-      }
-    case "permissions":
-      NavigationLink {
-        connectionPermissionsView
       } label: {
         searchRowLabel(item)
       }
@@ -1201,86 +1176,6 @@ struct MobileSettings: View {
     guard let pendingTask else { return }
     self.pendingTask = nil
     openTask(pendingTask)
-  }
-
-  // MARK: - 连接与权限（20 项只读能力授权）
-
-  private func access(
-    _ label: LocalizedStringKey, _ value: Bool?, _ fallback: LocalizedStringKey = "仅电脑端"
-  ) -> some View {
-    LabeledContent(label) {
-      Text(value == true ? "已授权" : fallback)
-        .foregroundStyle(value == true ? Color.green : .secondary)
-    }
-  }
-
-  private var connectionPermissionsView: some View {
-    let latest = ModexE2EE.shared.latestDevice(device)
-    return Form {
-      Section("已配对的电脑") {
-        LabeledContent("主机", value: latest.name)
-        if !latest.host.displayEndpoint.isEmpty {
-          LabeledContent("地址") {
-            Text(latest.host.displayEndpoint)
-              .font(.caption.monospaced())
-              .foregroundStyle(.secondary)
-          }
-        }
-        LabeledContent("访问范围", value: scope)
-        if snapshot?.documents == true {
-          LabeledContent("对话文档与图片", value: String(localized: "随对话开放"))
-        }
-        DisclosureGroup("证书指纹") {
-          Text(latest.host.pin).font(.caption.monospaced()).textSelection(.enabled)
-        }
-      }
-      Section {
-        DisclosureGroup("对话与后台任务") {
-          access("管理会话目标", snapshot?.goals)
-          access("命令审批与回答", snapshot?.review)
-          access("压缩上下文", snapshot?.compact)
-          access("单轮速度选择", snapshot?.turnSpeed)
-          access("查看后台命令", snapshot?.terminalCommands)
-          access("停止后台任务", snapshot?.terminalStop)
-          access("账号 Token 历史", snapshot?.usageHistory)
-          access("Cockpit Tools 备用账号配额", snapshot?.cockpitQuotas)
-          access("账号切换", snapshot?.accountSwitch)
-          access("领取重置额度", snapshot?.resetCredit)
-        }
-        DisclosureGroup("文件与工作区") {
-          access("搜索项目文件名", snapshot?.files)
-          access("搜索代码和预览项目文件", snapshot?.workspace)
-          access("文件改动预览", snapshot?.changes)
-          access("一次性文件审批", snapshot?.patchApproval)
-        }
-        DisclosureGroup("工具与配置") {
-          access("启停个人 MCP 服务", snapshot?.mcpAdmin)
-          access("MCP 工具详情", snapshot?.mcpDetails, "仅名称")
-          access("管理个人技能", snapshot?.skillAdmin)
-          access("启停已安装插件", snapshot?.pluginAdmin)
-          access("安装与卸载插件", snapshot?.pluginLifecycle)
-          access("修改全局记忆", snapshot?.memoryAdmin)
-          access("查看会话定时任务", snapshot?.schedules)
-          access("管理定时任务", snapshot?.scheduleAdmin)
-        }
-      } header: {
-        Text("设备权限")
-      } footer: {
-        Text("所有桌面能力权限由电脑端权威管控，请在 Modex 网关的「已配对设备」中按需修改。")
-      }
-      if actions != nil {
-        Section {
-          Button("解除配对", role: .destructive) {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            showUnpairAlert = true
-          }
-        } footer: {
-          Text("移除本机凭据，并尝试撤销电脑上的访问权限。若电脑离线，请稍后在网关中撤销该设备。")
-        }
-      }
-    }
-    .navigationTitle("连接与权限")
-    .navigationBarTitleDisplayMode(.inline)
   }
 
   static func formatByteCount(_ bytes: Int64) -> String {

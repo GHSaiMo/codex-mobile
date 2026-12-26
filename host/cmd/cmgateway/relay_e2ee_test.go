@@ -25,7 +25,7 @@ func TestGatewayRelayE2EEFullFlow(t *testing.T) {
 		t.Fatalf("load gateway: %v", err)
 	}
 	g.updated = time.Now()
-	g.cached = Overview{Host: "TestMac", Connected: true, Projects: []Project{}, Chats: []Chat{}}
+	g.cached = Overview{Host: "TestMac", Connected: true, desktop: true, account: desktopAccount{Type: "apiKey"}.key(), Projects: []Project{}, Chats: []Chat{}}
 
 	// 1. Without relay URL, uri() emits v=1 (strict v0.3.0 compatibility)
 	g.issue()

@@ -91,11 +91,12 @@ func (g *gateway) pairWithE2EE(code, name, clientPub string) (tok, id, saltB64 s
 	id = random(12)
 	devKey := e2ee.DeriveDeviceKey(shared, salt, id)
 	peer := device{
-		ID:      id,
-		Name:    name,
-		Digest:  digest([]byte(tok)),
-		E2EEKey: base64.RawURLEncoding.EncodeToString(devKey),
-		Created: time.Now(),
+		ID:         id,
+		Name:       name,
+		Digest:     digest([]byte(tok)),
+		E2EEKey:    base64.RawURLEncoding.EncodeToString(devKey),
+		FullAccess: true,
+		Created:    time.Now(),
 	}
 	if err = g.persist(append(g.peers, peer)); err != nil {
 		return "", "", "", err

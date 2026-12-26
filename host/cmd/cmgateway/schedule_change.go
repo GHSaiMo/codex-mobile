@@ -223,7 +223,7 @@ func (g *gateway) updateSchedule(c *rpc, device string, grant access, req action
 	if err != nil {
 		return none, err
 	}
-	if g.access(device) != grant {
+	if g.accessFor(device, grant.Account) != grant {
 		return none, errDenied
 	}
 	var reply struct {
@@ -239,7 +239,7 @@ func (g *gateway) updateSchedule(c *rpc, device string, grant access, req action
 		if i > 0 {
 			time.Sleep(140 * time.Millisecond)
 		}
-		if g.access(device) != grant {
+		if g.accessFor(device, grant.Account) != grant {
 			return none, errDenied
 		}
 		next, _, err := localHeartbeats(home)

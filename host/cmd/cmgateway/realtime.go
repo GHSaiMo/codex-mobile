@@ -453,7 +453,15 @@ func (g *gateway) handleRealtimeVoices(w http.ResponseWriter, r *http.Request, d
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	a := g.access(deviceID)
+	a, err := g.resolveAccess(deviceID)
+	if err != nil {
+		if err == errDesktopUnavailable {
+			jsonOut(w, realtimeVoicesResponse{Supported: false, Voice: "", Voices: []realtimeVoiceItem{}})
+			return
+		}
+		fail(w, err)
+		return
+	}
 	if version := r.Header.Get("X-Modex-Grant"); version != "" && version != a.version() {
 		fail(w, errChanged)
 		return
@@ -556,7 +564,11 @@ func (g *gateway) handleRealtimeVoiceUpdate(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	a := g.access(deviceID)
+	a, err := g.resolveAccess(deviceID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	if version := r.Header.Get("X-Modex-Grant"); version != "" && version != a.version() {
 		fail(w, errChanged)
 		return
@@ -601,7 +613,11 @@ func (g *gateway) handleRealtimeStart(w http.ResponseWriter, r *http.Request, de
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	a := g.access(deviceID)
+	a, err := g.resolveAccess(deviceID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	if version := r.Header.Get("X-Modex-Grant"); version != "" && version != a.version() {
 		fail(w, errChanged)
 		return
@@ -738,7 +754,7 @@ func (g *gateway) handleRealtimeEvents(w http.ResponseWriter, r *http.Request, d
 		fail(w, errChanged)
 		return
 	}
-	if g.access(deviceID) != sess.grant {
+	if g.accessFor(deviceID, sess.grant.Account) != sess.grant {
 		fail(w, errDenied)
 		return
 	}
@@ -762,7 +778,7 @@ func (g *gateway) handleRealtimeEvents(w http.ResponseWriter, r *http.Request, d
 	w.Header().Set("Cache-Control", "no-store")
 	controller := http.NewResponseController(w)
 	send := func(evt wire) bool {
-		if g.access(deviceID) != sess.grant || !g.routeAllowsReq(r, deviceID) {
+		if g.accessFor(deviceID, sess.grant.Account) != sess.grant || !g.routeAllowsReq(r, deviceID) {
 			return false
 		}
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))
@@ -834,7 +850,7 @@ func (g *gateway) handleRealtimeAudio(w http.ResponseWriter, r *http.Request, de
 		w.WriteHeader(status)
 		return
 	}
-	if g.access(deviceID) != sess.grant {
+	if g.accessFor(deviceID, sess.grant.Account) != sess.grant {
 		fail(w, errDenied)
 		return
 	}
@@ -900,7 +916,7 @@ func (g *gateway) handleRealtimeText(w http.ResponseWriter, r *http.Request, dev
 		w.WriteHeader(status)
 		return
 	}
-	if g.access(deviceID) != sess.grant {
+	if g.accessFor(deviceID, sess.grant.Account) != sess.grant {
 		fail(w, errDenied)
 		return
 	}

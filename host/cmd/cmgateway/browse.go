@@ -432,7 +432,7 @@ func (g *gateway) organizeChatWithRPC(c *rpc, device string, grant access, a act
 			return r, err
 		}
 	}
-	if !found || g.access(device) != grant {
+	if !found || g.accessFor(device, grant.Account) != grant {
 		return r, errDenied
 	}
 	if (a.Kind == "archive" || a.Kind == "delete") && t.Status.Type == "active" {

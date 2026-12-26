@@ -129,7 +129,7 @@ func (g *gateway) updateMCP(c *rpc, device string, grant access, req action) (re
 		if version == "" || enabled == before {
 			return receipt, errChanged
 		}
-		if c.accountKey() != grant.Account || req.Thread != "" && !c.visible(req.Thread) || g.access(device) != grant {
+		if c.accountKey() != grant.Account || req.Thread != "" && !c.visible(req.Thread) || g.accessFor(device, grant.Account) != grant {
 			return receipt, errDenied
 		}
 		saved, err := c.writePreference(`mcp_servers."`+item.Name+`".enabled`, &enabled, version)

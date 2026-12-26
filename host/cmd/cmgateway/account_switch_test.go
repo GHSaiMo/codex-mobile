@@ -97,7 +97,7 @@ func TestAccessGrantsAccountSwitchAndResetCredit(t *testing.T) {
 		t.Fatalf("access.version() did not distinguish AccountSwitch/ResetCredit: base=%q switch=%q reset=%q both=%q", vBase, vSwitch, vReset, vBoth)
 	}
 
-	// panel.html renders cleanly with new opt-in checkboxes.
+	// panel.html renders cleanly without legacy per-capability permission checkboxes.
 	var htmlBuf bytes.Buffer
 	if err := panel.Execute(&htmlBuf, map[string]any{
 		"Host":    "test-mac",
@@ -112,8 +112,11 @@ func TestAccessGrantsAccountSwitchAndResetCredit(t *testing.T) {
 		t.Fatalf("panel.html render failed: %v", err)
 	}
 	rendered := htmlBuf.String()
-	if !strings.Contains(rendered, `name=accountSwitch value=allow`) || !strings.Contains(rendered, `name=resetCredit value=allow`) {
-		t.Fatal("panel.html missing accountSwitch or resetCredit checkboxes")
+	if !strings.Contains(rendered, `name=action value=drop`) {
+		t.Fatal("panel.html missing device revoke button")
+	}
+	if strings.Contains(rendered, `name=accountSwitch`) || strings.Contains(rendered, `name=scope`) {
+		t.Fatal("panel.html should not render complex permission selectors")
 	}
 }
 

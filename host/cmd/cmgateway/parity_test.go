@@ -102,11 +102,23 @@ func TestOverviewMetadataAndScoping(t *testing.T) {
 		return ov, raw
 	}
 
-	// Overview-only (empty scope): strips archivedCount, activeTerminals, pendingAttention, queuedCount, runningCommand.
+	// Default after pairing: full access immediately without manual checkbox grants.
 	ov, raw := fetchState()
 	if ov.Platform != runtime.GOOS || ov.GatewayVersion != gatewayVersion {
 		t.Fatalf("missing host metadata: platform=%q ver=%q", ov.Platform, ov.GatewayVersion)
 	}
+	if ov.Scope != "*" || !ov.Review || !ov.Changes || !ov.PatchApproval || !ov.Workspace || !ov.AccountSwitch || !ov.ResetCredit {
+		t.Fatalf("newly paired device did not receive default full access: %+v", ov)
+	}
+	if ov.ArchivedCount == nil || *ov.ArchivedCount != 7 || ov.ActiveTerminals != 3 || ov.PendingAttention != 2 {
+		t.Fatalf("default full access missing metadata: archived=%v terms=%d attn=%d", ov.ArchivedCount, ov.ActiveTerminals, ov.PendingAttention)
+	}
+
+	// Explicit overview-only restriction (empty scope): strips archivedCount, activeTerminals, pendingAttention, queuedCount, runningCommand.
+	if err := g.setAccess(id, ""); err != nil {
+		t.Fatal(err)
+	}
+	ov, raw = fetchState()
 	if ov.ArchivedCount != nil || ov.ActiveTerminals != 0 || ov.PendingAttention != 0 {
 		t.Fatalf("overview-only leaked metadata: %+v", ov)
 	}

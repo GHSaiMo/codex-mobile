@@ -185,6 +185,7 @@ struct Quotas: Decodable {
   var planLabel: String? {
     guard let plan, !plan.isEmpty else { return nil }
     switch plan {
+    case "api": return "API"
     case "prolite": return "Pro Lite"
     case "promax": return "Pro Max"
     case "hc_consumption": return "HC"

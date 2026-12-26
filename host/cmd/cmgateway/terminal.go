@@ -80,7 +80,7 @@ func requestInvitation(panel string) (invitation, error) {
 }
 
 func runModex(dir string, args []string) error {
-	const usage = "modex         扫码配对并打开设备授权页\nmodex open    打开本机管理页\nmodex link    仅在当前终端显示一次性配对链接\nmodex status  检查共享启动设置"
+	const usage = "modex         扫码配对并打开设备管理页\nmodex open    打开本机管理页\nmodex link    仅在当前终端显示一次性配对链接\nmodex status  检查共享启动设置"
 	action := ""
 	if len(args) > 0 {
 		action = args[0]
@@ -126,9 +126,9 @@ func runModex(dir string, args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Modex · 在 iPhone 上扫码配对  ·  %s 到期，请勿分享\n\033[30;107m%s\033[0m\n", t.Expires.Format("15:04:05"), code.ToSmallString(true))
+			fmt.Printf("Modex · 在手机上扫码配对  ·  %s 到期，请勿分享\n\033[30;107m%s\033[0m\n", t.Expires.Format("15:04:05"), code.ToSmallString(true))
 		}
-		fmt.Println("请在本机管理页的「已配对设备」中选择对话并保存权限。")
+		fmt.Println("配对后即可在手机上直接使用，管理页可用于查看或撤销已配对设备。")
 	}
 	if openPanel(panel) != nil {
 		return errors.New("请从应用程序打开 Modex 网关")

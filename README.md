@@ -115,24 +115,14 @@ Set `DEVELOPMENT_TEAM` and a unique `PRODUCT_BUNDLE_IDENTIFIER` in `ios/Local.xc
 
 For remote updates on a registered iPhone, see [Private installation over Tailscale](docs/IOS_OTA.md#english). The optional installer serves one signed build for up to 30 minutes. You confirm the update in Safari.
 
-### 4. Pair and choose access
+### 4. Pair and start using immediately
 
 1. On the Mac, run `modex` or click **生成配对码** (generate pairing code) on the panel. Use `modex open` for the panel alone and `modex status` to check the default launch setting.
 2. On the phone, tap **扫描电脑端配对二维码** (scan to pair). Allow network access when prompted. Scan with the camera or pick a QR image from your gallery. For manual pairing, tap **粘贴配对链接或手动输入** and choose your computer's platform. Run `~/.local/bin/modex link` in Terminal on macOS or `& "$HOME\.codex-mobile\bin\modex.exe" link` in Windows PowerShell. Paste the single-use link on your phone. Keep both the link and the QR code private.
-3. In **已配对设备** (paired devices), choose what this phone can do, click **保存权限** (save permissions) and pull down to refresh on the phone.
-
-| Gateway setting | What the phone can access |
-| --- | --- |
-| **仅概览** · Overview, the default | Project names, conversation titles or short previews, and activity status |
-| **仅控制 · …** · One chat | History, linked document and image previews, sharing, sending, steering and interruption in the selected chat |
-| **对话控制 · 全部** · All chats | Visible conversations for the signed-in account, new chats, search, organization, models and the tools board |
-
-One-chat and all-chat access both include [linked document and image previews](docs/GUIDE.md#from-a-prompt-to-a-shared-file) by default. Existing pairings pick this up when you update the gateway and app. No need to pair again.
-
-**For a first test, grant control of one disposable chat.** Start a task on the computer, open the same chat on your phone and watch the reply stream. While it is running, use the curved arrow to add a short instruction. The new instruction should appear in the same turn on both screens.
+3. **Once paired, full mobile control is enabled automatically** (conversations, approvals, workspace search, models, tools/skills/plugins/memory/schedules, and quotas — matching Multigravity's zero-friction flow) with no per-feature permission checklist. Works with ChatGPT accounts, OpenAI API keys, and custom model providers. Click **撤销访问** on the panel anytime to revoke a device.
 
 > [!IMPORTANT]
-> A message can cause Codex to run tools and change files with the desktop conversation’s permissions. Limiting the phone to one chat does not limit those tools. Command approvals, project search, source previews, file approvals and management controls still require separate grants.
+> Messages and approvals from your phone inherit the desktop Codex session's tool and sandbox policies. Pair only trusted personal devices.
 
 ### Away from home with Tailscale
 
@@ -179,7 +169,7 @@ The official desktop and the gateway connect to the same App Server through a pr
 - A pairing QR code carries a one-time invitation and the gateway certificate fingerprint. It expires after five minutes or one successful use. Keep it, the local panel URL and `~/.codex-mobile` private.
 - The phone pins the certificate and connects over TLS on TCP `47357`. iOS stores the device credential in Keychain. Android uses a private, backup-excluded file encrypted with an Android Keystore key. The gateway stores a hash of the device credential. The raw App Server endpoint stays on the Mac.
 - Modex provides no public relay. Keep the port off the public internet. Codex and its tools can still contact their usual external services.
-- Choose **仅概览** to withdraw chat control or **撤销访问** to revoke the device. Review the [optional permissions](docs/GUIDE.md#optional-permissions) before granting access to sensitive projects.
+- Click **撤销访问** anytime to revoke a device. Pair only trusted personal devices.
 
 ## Troubleshooting
 
@@ -188,7 +178,7 @@ The official desktop and the gateway connect to the same App Server through a pr
 | The gateway is online but the desktop is missing | Check **共享桌面**. If macOS restored the desktop before the agent, choose **重新应用** if offered, then quit and reopen after work finishes. For a custom CLI or WebSocket configuration, try **单次启动共享桌面** and quit within 15 minutes. |
 | The camera works but pairing fails | Generate a fresh code. Check Local Network permission, the Mac firewall and Wi-Fi client isolation. Both devices need the same private IPv4 subnet. |
 | Modex works at home but fails over Tailscale | Check the [subnet route and phone address binding](#away-from-home-with-tailscale). If the Wi-Fi subnet overlaps your home network, try cellular with Tailscale connected. |
-| Titles appear but a chat will not open | Check the selected conversation, account and permission on the Mac. Overview access only shows metadata. Save and refresh. |
+| Titles appear but chats will not open, or API-key login is blocked | Update Modex Gateway to the latest version: paired devices now get full access by default, and API-key / custom-provider logins are supported. |
 | A reply stopped updating | Bring Modex to the foreground. The list refreshes about every six seconds. The transcript uses a separate event stream and reloads recent turns after reconnecting. |
 | A send or approval has no receipt | Check the latest desktop activity first. Retrying an uncertain write could repeat an action. |
 

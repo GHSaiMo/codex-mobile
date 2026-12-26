@@ -52725,6 +52725,151 @@
           }
         }
       }
+    },
+    "同一局域网扫码直连 · 配对即可完整使用": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一局域网扫码直连 · 配对即可完整使用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一區網掃碼直連 · 配對即可完整使用"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan on LAN for direct link · Ready with full access once paired"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LAN で QR スキャン直結・ペアリング後すぐ全機能利用可能"
+          }
+        }
+      }
+    },
+    "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前以 API 模式連線，不適用 ChatGPT 訂閱配額視窗。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected in API mode. ChatGPT subscription quota windows do not apply."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "API モードで接続中のため、ChatGPT サブスクリプションのクォータ枠は対象外です。"
+          }
+        }
+      }
+    },
+    "请更新至最新版 Modex 网关以自动启用手机端一键切号。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以自动启用手机端一键切号。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以自動啟用手機端一鍵切換帳號。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Modex Gateway to the latest version to enable one-tap mobile account switching automatically."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モバイルでのワンタップアカウント切替を利用するには、Modex ゲートウェイを最新版に更新してください。"
+          }
+        }
+      }
+    },
+    "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以自動啟用備用帳號配額與一鍵切換。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Modex Gateway to the latest version to automatically enable backup quotas and one-tap switching."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予備アカウントのクォータ表示とワンタップ切替を有効にするには、Modex ゲートウェイを最新版に更新してください。"
+          }
+        }
+      }
+    },
+    "请更新至最新版 Modex 网关以启用一键静默核销。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新至最新版 Modex 网关以启用一键静默核销。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新至最新版 Modex 閘道器以啟用一鍵靜默核銷。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Modex Gateway to the latest version to enable one-tap silent credit redemption."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ワンタップのサイレントリセット利用を有効にするには、Modex ゲートウェイを最新版に更新してください。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

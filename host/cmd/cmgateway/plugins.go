@@ -246,7 +246,7 @@ func (g *gateway) updatePlugin(c *rpc, device string, grant access, req action) 
 	if req.Version == "" || req.Version != r.Version {
 		return receipt, errChanged
 	}
-	if c.accountKey() != grant.Account || g.access(device) != grant {
+	if c.accountKey() != grant.Account || g.accessFor(device, grant.Account) != grant {
 		return receipt, errDenied
 	}
 	enable := req.Kind == "enablePlugin"
@@ -279,7 +279,7 @@ func (g *gateway) updatePlugin(c *rpc, device string, grant access, req action) 
 	if e != nil || after.Path != p.Path || after.Market != p.Market || after.Installed == uninstall || (!install && !uninstall && after.Enabled != enable) {
 		return receipt, errors.New("plugin state not confirmed")
 	}
-	if g.access(device) != grant {
+	if g.accessFor(device, grant.Account) != grant {
 		return response{}, errDenied
 	}
 	return receipt, nil

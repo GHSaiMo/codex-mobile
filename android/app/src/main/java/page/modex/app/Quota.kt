@@ -292,6 +292,7 @@ internal fun hasQuotaToSpare(row: Obj): Boolean {
 
 private fun Obj.tier(): String =
     when (val plan = str("plan")) {
+        "api" -> "API"
         "prolite" -> "Pro Lite"
         "promax" -> "Pro Max"
         "hc_consumption" -> "HC"
@@ -704,6 +705,7 @@ private fun QuotaAccount(
             if (tier.isNotBlank()) {
                 val tint =
                     when (tier) {
+                        "API" -> paint.teal
                         "Free" -> paint.sub
                         "Pro",
                         "Pro Max",
@@ -846,7 +848,7 @@ private fun QuotaAccount(
                     }
                     if (current && !canRedeemReset) {
                         Label(
-                            "在电脑端 Modex 网关开启「领取重置额度」授权后可一键静默核销。".loc,
+                            "请更新至最新版 Modex 网关以启用一键静默核销。".loc,
                             11,
                             paint.sub,
                         )
@@ -858,9 +860,11 @@ private fun QuotaAccount(
         val updated = clock(row.int("updated"), "MM-dd HH:mm")
         if (row["primary"].obj().isEmpty() && row["secondary"].obj().isEmpty()) {
             Label(
-                when (status) {
-                    "failed" -> "读取失败".loc
-                    "unavailable" -> "暂无缓存".loc
+                when {
+                    current && row.str("plan") == "api" ->
+                        "当前以 API 模式连接，不适用 ChatGPT 订阅配额窗口。".loc
+                    status == "failed" -> "读取失败".loc
+                    status == "unavailable" -> "暂无缓存".loc
                     else -> "暂无周期配额数据".loc
                 },
                 13,
@@ -1593,7 +1597,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                                 )
                             }
                         } else if (!canSwitchAccount && hasOtherAccounts) {
-                            Foot("如需在手机端一键切换账号，请在电脑的 Modex 网关中为这台设备开启「账号切换」授权。".loc)
+                            Foot("请更新至最新版 Modex 网关以自动启用手机端一键切号。".loc)
                         }
 
                         // Collapsible Cockpit Tools Guide
@@ -1622,16 +1626,9 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                                             13,
                                             paint.sub,
                                         )
-                                        if (!allowBackups) {
+                                        if (!allowBackups || !canSwitchAccount) {
                                             Label(
-                                                "在网关的「已配对设备」中，给这台设备单独开启 Cockpit Tools 备用账号配额。".loc,
-                                                13,
-                                                paint.sub,
-                                            )
-                                        }
-                                        if (!canSwitchAccount) {
-                                            Label(
-                                                "如需在手机端直接切换备用账号，可在网关中额外开启「账号切换」授权。".loc,
+                                                "请更新至最新版 Modex 网关以自动启用备用账号配额与一键切换。".loc,
                                                 13,
                                                 paint.sub,
                                             )

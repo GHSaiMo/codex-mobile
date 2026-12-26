@@ -291,7 +291,7 @@ struct OnboardingGuide: View {
         Image(systemName: "checkmark.shield.fill")
           .font(.system(size: 11, weight: .semibold))
           .foregroundStyle(.teal)
-        Text("同一局域网扫码直连 · 在电脑上授权对话")
+        Text("同一局域网扫码直连 · 配对即可完整使用")
           .font(.system(size: 12))
           .foregroundStyle(.secondary)
           .lineLimit(1)

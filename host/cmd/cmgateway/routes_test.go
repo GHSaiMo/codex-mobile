@@ -51,6 +51,8 @@ func TestTailscaleBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.peers[0].Access = access{Account: "owner", Scope: "one"}
+	g.peers[0].FullAccess = false
+	g.peers[0].Restricted = true
 	original := g.peers[0]
 	const ip = "100.90.1.5"
 	if g.tailscalePeer(netip.MustParseAddr(ip)) != "" {

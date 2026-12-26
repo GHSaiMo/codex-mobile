@@ -87,7 +87,7 @@ func (g *gateway) stopTerminal(c *rpc, device string, a access, req action) (res
 	if err != nil {
 		return reply, err
 	}
-	if g.access(device) != a {
+	if g.accessFor(device, a.Account) != a {
 		return reply, errDenied
 	}
 	if !g.claim("stopTerminal:" + req.Version) {

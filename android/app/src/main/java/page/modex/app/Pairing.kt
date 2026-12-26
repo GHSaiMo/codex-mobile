@@ -410,7 +410,7 @@ fun Pairing(m: Mobile, dismiss: (() -> Unit)? = null, start: String = "") {
                         ) {
                             Glyph(RI.VerifiedUser, OnboardingTeal, 13)
                             Text(
-                                text = "同一局域网扫码直连 · 在电脑上授权对话".loc,
+                                text = "同一局域网扫码直连 · 配对即可完整使用".loc,
                                 fontSize = 12.sp,
                                 color = c.sub,
                                 maxLines = 1,

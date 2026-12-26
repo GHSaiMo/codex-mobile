@@ -221,7 +221,7 @@ func (g *gateway) answerAsync(c *rpc, device string, a access, req action) (resp
 	if err != nil {
 		return reply, err
 	}
-	if c.accountKey() != a.Account || g.access(device) != a {
+	if c.accountKey() != a.Account || g.accessFor(device, a.Account) != a {
 		return reply, errDenied
 	}
 	if !g.claim("question:" + req.Reply.Version) {

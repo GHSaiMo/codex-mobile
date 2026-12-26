@@ -44,7 +44,7 @@ func (g *gateway) fork(c *rpc, device string, grant access, a action) (response,
 	if err := c.call("thread/turns/list", wire{"threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}, &latest); err != nil {
 		return none, err
 	}
-	if len(latest.Data) != 1 || latest.Data[0].ID != a.Turn || latest.Data[0].Status != "completed" || !c.visible(id) || g.access(device) != grant {
+	if len(latest.Data) != 1 || latest.Data[0].ID != a.Turn || latest.Data[0].Status != "completed" || !c.visible(id) || g.accessFor(device, grant.Account) != grant {
 		return none, incomplete
 	}
 	g.rememberThread(id, grant.Account)

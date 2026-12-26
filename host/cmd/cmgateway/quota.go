@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -195,6 +196,9 @@ func resetCreditTypeName(raw string) string {
 func (c *rpc) currentQuota() (quotaSummary, error) {
 	var out rateResponse
 	if err := c.call("account/rateLimits/read", wire{}, &out); err != nil {
+		if errors.Is(err, errRPC) && c.identity().isNonChatGPT() {
+			return quotaSummary{Plan: "api", Updated: time.Now().Unix()}, nil
+		}
 		return quotaSummary{}, err
 	}
 	s := out.summary()

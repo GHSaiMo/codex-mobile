@@ -249,7 +249,7 @@ func (g *gateway) answer(c *rpc, device string, a access, req action) (response,
 	if err != nil {
 		return next, err
 	}
-	if g.access(device) != a {
+	if g.accessFor(device, a.Account) != a {
 		return next, errDenied
 	}
 	// Block repeated taps and two mobile clients racing on the same prompt.

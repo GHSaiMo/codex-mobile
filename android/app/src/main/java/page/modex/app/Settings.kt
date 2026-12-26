@@ -5,7 +5,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -21,15 +20,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-private val Access.localizedCaption: String
-    get() =
-        when {
-            changed -> "授权已暂停".loc
-            full -> "全部对话".loc
-            scope.isBlank() -> "仅概览".loc
-            else -> "指定对话".loc
-        }
 
 private data class SettingsSearchEntry(
     val id: String,
@@ -189,15 +179,7 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                         "network",
                         "连接状态与网络诊断".loc,
                         "网络".loc,
-                        "network status ping rtt lan tls e2ee relay vpn wifi cellular diagnostics probe reconnect export 网络 诊断 连接 局域网 中继 延迟 测速 重连 导出",
-                    )
-                )
-                add(
-                    SettingsSearchEntry(
-                        "permissions",
-                        "连接与权限".loc,
-                        "网络".loc,
-                        "permissions grants scope fingerprint cert pin tls account switch reset credit 权限 授权 证书 指纹 访问范围 账号切换 重置额度",
+                        "network status ping rtt lan tls e2ee relay vpn wifi cellular diagnostics probe reconnect export fingerprint cert pin 网络 诊断 连接 局域网 中继 延迟 测速 重连 导出 证书 指纹",
                     )
                 )
                 if (s.access.full) {
@@ -496,7 +478,6 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                                             "hosts" -> page = "主机"
                                             "unpair" -> showUnpairDialog = true
                                             "network" -> page = "网络诊断"
-                                            "permissions" -> page = "连接与权限"
                                             "models" -> page = "可用模型"
                                             "board" -> page = "工具"
                                             "memory" -> page = "记忆"
@@ -615,8 +596,6 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                     ) {
                         page = "网络诊断"
                     }
-                    DividerLine(15)
-                    Line("连接与权限".loc, s.access.localizedCaption) { page = "连接与权限" }
                 }
                 Foot("同局域网优先走 TLS 证书锁定直连，离开局域网自动切换至端到端加密（E2EE）中继；进入「连接状态」可查看链路详情、测速重连与导出脱敏诊断报告。".loc)
 
@@ -924,7 +903,6 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                     onTransportUpdated = { activeTransport = s.api.lastActiveTransport() },
                     close = close,
                 )
-            "连接与权限" -> AccessSheet(s, close)
             "配额" -> QuotaSheet(s, close)
             "首选模型",
             "次选模型",
@@ -1390,157 +1368,6 @@ private fun UnpairDeviceDialog(
             TextButton(onClick = dismiss) { Label("取消".loc, 15, paint.sub) }
         },
     )
-}
-
-// --- Connection & Permissions Sheet (All 23 Read-Only Grants Grouped Cleanly) ---
-
-private data class GrantDescriptor(
-    val key: String,
-    val title: String,
-    val fallbackLabel: String = "仅电脑端",
-)
-
-private fun groupedGrants(): List<Pair<String, List<GrantDescriptor>>> =
-    listOf(
-        "对话与后台任务".loc to
-            listOf(
-                GrantDescriptor("documents", "对话文档与图片".loc, "随对话开放"),
-                GrantDescriptor("goals", "管理会话目标".loc),
-                GrantDescriptor("review", "命令审批与回答".loc),
-                GrantDescriptor("compact", "压缩上下文".loc),
-                GrantDescriptor("turnSpeed", "单轮速度选择".loc),
-                GrantDescriptor("terminalCommands", "查看后台命令".loc),
-                GrantDescriptor("terminalStop", "停止后台任务".loc),
-                GrantDescriptor("usageHistory", "账号 Token 历史".loc),
-                GrantDescriptor("cockpitQuotas", "Cockpit Tools 备用账号配额".loc),
-                GrantDescriptor("accountSwitch", "账号切换".loc),
-                GrantDescriptor("resetCredit", "领取重置额度".loc),
-            ),
-        "文件与工作区".loc to
-            listOf(
-                GrantDescriptor("files", "搜索项目文件名".loc),
-                GrantDescriptor("workspace", "搜索代码和预览项目文件".loc),
-                GrantDescriptor("changes", "文件改动预览".loc),
-                GrantDescriptor("patchApproval", "一次性文件审批".loc),
-            ),
-        "工具与配置".loc to
-            listOf(
-                GrantDescriptor("mcpAdmin", "启停个人 MCP 服务".loc),
-                GrantDescriptor("mcpDetails", "MCP 工具详情".loc, "仅名称"),
-                GrantDescriptor("skillAdmin", "管理个人技能".loc),
-                GrantDescriptor("pluginAdmin", "启停已安装插件".loc),
-                GrantDescriptor("pluginLifecycle", "安装与卸载插件".loc),
-                GrantDescriptor("memoryAdmin", "修改全局记忆".loc),
-                GrantDescriptor("schedules", "查看会话定时任务".loc),
-                GrantDescriptor("scheduleAdmin", "管理定时任务".loc),
-            ),
-    )
-
-@Composable
-fun AccessSheet(s: Session, close: () -> Unit) {
-    @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
-    val latest = latestDeviceFor(s.device)
-    var showPin by remember { mutableStateOf(false) }
-    var showUnpair by remember { mutableStateOf(false) }
-    val groups = remember(activeLang) { groupedGrants() }
-
-    Sheet("连接与权限".loc, close) {
-        ScrollBody {
-            Heading("已配对的电脑".loc)
-            Panel {
-                Line("主机".loc, latest.name)
-                if (latest.host.displayEndpoint.isNotBlank()) {
-                    DividerLine(16)
-                    Line(
-                        "地址".loc,
-                        end = { Label(latest.host.displayEndpoint, 12, paint.sub, mono = true) },
-                    )
-                }
-                DividerLine(16)
-                Line("共享桌面".loc, s.mobile.issue ?: "已连接".loc)
-                DividerLine(16)
-                Line("访问范围".loc, s.access.localizedCaption)
-                if (s.access.scope.isNotEmpty() && !s.access.full) {
-                    val row = s.snapshot.chats.find { it.id == s.access.scope }
-                    if (row != null) {
-                        DividerLine(16)
-                        Line("指定对话".loc, row.title)
-                    }
-                }
-                DividerLine(16)
-                Column(Modifier.fillMaxWidth()) {
-                    Line(
-                        "证书指纹".loc,
-                        end = {
-                            Glyph(if (showPin) RI.ExpandLess else RI.ExpandMore, paint.muted, 18)
-                        },
-                    ) {
-                        showPin = !showPin
-                    }
-                    if (showPin) {
-                        SelectionContainer {
-                            Label(
-                                latest.host.pin,
-                                12,
-                                paint.sub,
-                                mono = true,
-                                modifier =
-                                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                            )
-                        }
-                    }
-                }
-            }
-            Foot("在这台电脑的 Modex 网关打开「已配对设备」，选中本机并保存权限。手机不能自行提高权限。".loc)
-
-            Solid(
-                "刷新连接状态".loc,
-                Modifier.fillMaxWidth(),
-                RI.Refresh,
-                !s.mobile.loading,
-                filled = false,
-            ) {
-                s.mobile.refreshNow()
-            }
-
-            groups.forEach { (groupTitle, items) ->
-                Heading(groupTitle)
-                Panel {
-                    items.forEachIndexed { idx, item ->
-                        if (idx > 0) DividerLine(16)
-                        val allowed = s.access.allows(item.key)
-                        Line(
-                            item.title,
-                            if (allowed) "已授权".loc else item.fallbackLabel.loc,
-                            detailTint = if (allowed) paint.green else paint.sub,
-                            end = {
-                                if (allowed) Glyph(RI.CheckCircle, paint.green, 17, "已授权".loc)
-                                else Glyph(RI.Lock, paint.muted, 16, "未授权".loc)
-                            },
-                        )
-                    }
-                }
-            }
-            Foot("所有桌面能力权限由电脑端权威管控，请在 Modex 网关的「已配对设备」中按需修改。".loc)
-
-            Panel {
-                Line("解除配对".loc, tint = paint.red, end = {}) { showUnpair = true }
-            }
-        }
-
-        if (showUnpair) {
-            UnpairDeviceDialog(
-                device = s.device,
-                isMultiHost = s.mobile.hosts.devices.size > 1,
-                dismiss = { showUnpair = false },
-                onRemove = { remote ->
-                    showUnpair = false
-                    close()
-                    s.mobile.remove(s.device, remote)
-                },
-            )
-        }
-    }
 }
 
 // --- Sub-Page 1: 首页界面 ---

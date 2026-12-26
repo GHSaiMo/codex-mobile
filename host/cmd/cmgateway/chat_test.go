@@ -154,6 +154,14 @@ func TestConversationPermissions(t *testing.T) {
 			t.Fatalf("%s: got %d, want %d", path, w.Code, want)
 		}
 	}
+	// Newly paired devices default to full access (Multigravity parity).
+	if def := g.access(id); def.Scope != "*" || !def.Review || !def.Workspace || !def.AccountSwitch {
+		t.Fatalf("expected default full access after pair, got %+v", def)
+	}
+	// Explicitly restricting to overview-only blocks conversation endpoints with 403.
+	if err := g.setAccess(id, ""); err != nil {
+		t.Fatal(err)
+	}
 	check("history?thread=one", 403)
 	check("outline?thread=one", 403)
 	if g.setAccess(id, "missing") == nil {

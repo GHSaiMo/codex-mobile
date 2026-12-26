@@ -348,7 +348,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	controller := http.NewResponseController(w)
 	send := func(event wire) bool {
-		if g.access(device) != a || !g.routeAllowsReq(r, device) {
+		if g.accessFor(device, a.Account) != a || !g.routeAllowsReq(r, device) {
 			return false
 		}
 		_ = controller.SetWriteDeadline(time.Now().Add(20 * time.Second))

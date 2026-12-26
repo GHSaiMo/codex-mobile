@@ -1204,11 +1204,11 @@ func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc
 	reconcile := func() (bool, error) {
 		rCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		defer cancel()
-		var acctReply struct{ Account desktopAccount }
+		var acctReply accountReadReply
 		if err := conn.call(rCtx, "account/read", map[string]bool{"refreshToken": false}, &acctReply); err != nil {
 			return false, err
 		}
-		acctKey := acctReply.Account.key()
+		acctKey := acctReply.identity().key()
 		if acctKey == "" {
 			return false, nil
 		}

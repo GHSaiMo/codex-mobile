@@ -1340,10 +1340,8 @@ func TestPushAndVoiceAuthZEnforcementAndErrorSanitization(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pair %s: %v", name, err)
 		}
-		if scope != "" {
-			if err := g.grantAccess(id, access{Scope: scope}); err != nil {
-				t.Fatalf("grant %s: %v", name, err)
-			}
+		if err := g.grantAccess(id, access{Scope: scope}); err != nil {
+			t.Fatalf("grant %s: %v", name, err)
 		}
 		return tok, id
 	}

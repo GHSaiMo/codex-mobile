@@ -1163,7 +1163,7 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	if err := req.validate(); err != nil {
 		return reply, err
 	}
-	if g.access(device) != a || !a.permits(req.Thread) {
+	if g.accessFor(device, a.Account) != a || !a.permits(req.Thread) {
 		return reply, errDenied
 	}
 	if req.Speed != nil && (a.Scope != "*" || !a.TurnSpeed) {
@@ -1352,7 +1352,7 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 			return reply, err
 		}
 	}
-	if g.access(device) != a {
+	if g.accessFor(device, a.Account) != a {
 		return reply, errDenied
 	}
 	reply.Thread = req.Thread
@@ -1403,7 +1403,11 @@ func (g *gateway) mutate(device string, a access, req action) (response, error) 
 	return reply, nil
 }
 func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device string) {
-	a := g.access(device)
+	a, accessErr := g.resolveAccess(device)
+	if accessErr != nil {
+		fail(w, accessErr)
+		return
+	}
 	// Older clients do not send a precondition. Validate all privileges
 	// separately in either case. Never replay a stale draft as a new owner.
 	if version := r.Header.Get("X-Modex-Grant"); version != "" && version != a.version() {
@@ -1484,7 +1488,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	defer c.ws.Close()
-	if g.access(device) != a || !g.routeAllowsReq(r, device) {
+	if g.accessFor(device, a.Account) != a || !g.routeAllowsReq(r, device) {
 		fail(w, errDenied)
 		return
 	}
@@ -1584,7 +1588,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		fail(w, errDenied)
 		return
 	}
-	if g.access(device) != a || !g.routeAllowsReq(r, device) {
+	if g.accessFor(device, a.Account) != a || !g.routeAllowsReq(r, device) {
 		fail(w, errDenied)
 		return
 	}

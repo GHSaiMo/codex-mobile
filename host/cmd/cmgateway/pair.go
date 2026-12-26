@@ -38,6 +38,8 @@ type device struct {
 	TailscaleIP      string `json:",omitempty"`
 	E2EEKey          string `json:",omitempty"`
 	Access           access
+	FullAccess       bool `json:",omitempty"`
+	Restricted       bool `json:",omitempty"`
 	Created          time.Time
 }
 type grant struct {
@@ -195,7 +197,7 @@ func (g *gateway) pair(code, name string) (string, string, error) {
 		return "", "", errors.New("invalid name")
 	}
 	tok := random(32)
-	peer := device{ID: random(12), Name: name, Digest: digest([]byte(tok)), Created: time.Now()}
+	peer := device{ID: random(12), Name: name, Digest: digest([]byte(tok)), FullAccess: true, Created: time.Now()}
 	if e := g.persist(append(g.peers, peer)); e != nil {
 		return "", "", e
 	}
@@ -372,19 +374,33 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set(e2ee.HeaderCloudURL, relayURL)
 			}
 		}
-		a := g.access(id)
-		// An empty scope resets the client navigation stack. A restarting
-		// desktop cannot confirm a grant yet. Withhold all data until it can.
-		if a.Scope != "" && a.Account != "" && (!ov.desktop || ov.account == "") {
-			fail(w, errDesktopUnavailable)
+		peer, ok := g.peerEntry(id)
+		if !ok {
+			w.WriteHeader(401)
 			return
 		}
-		// A grant for account A is not permission to see account B's
-		// project names or first lines. Return an empty state so old clients
-		// clear protected navigation too. Keep the original grant intact.
-		if a.Scope != "" && (a.Account == "" || a.Account != ov.account) {
-			jsonOut(w, Overview{Host: ov.Host, Projects: []Project{}, Chats: []Chat{}, AccountChanged: true})
-			return
+		var a access
+		if peer.FullAccess {
+			if !ov.desktop || ov.account == "" {
+				fail(w, errDesktopUnavailable)
+				return
+			}
+			a = fullAccess(ov.account)
+		} else {
+			a = peer.Access
+			// An empty scope resets the client navigation stack. A restarting
+			// desktop cannot confirm a grant yet. Withhold all data until it can.
+			if a.Scope != "" && a.Account != "" && (!ov.desktop || ov.account == "") {
+				fail(w, errDesktopUnavailable)
+				return
+			}
+			// A grant for account A is not permission to see account B's
+			// project names or first lines. Return an empty state so old clients
+			// clear protected navigation too. Keep the original grant intact.
+			if a.Scope != "" && (a.Account == "" || a.Account != ov.account) {
+				jsonOut(w, Overview{Host: ov.Host, Projects: []Project{}, Chats: []Chat{}, AccountChanged: true})
+				return
+			}
 		}
 		if ov.desktop && ov.account == a.Account {
 			ov.Scope = a.Scope
@@ -499,6 +515,11 @@ func load(dir string) (*gateway, tls.Certificate, error) {
 	}
 	if e != nil {
 		return nil, pair, fmt.Errorf("device store: %w", e)
+	}
+	for i := range g.peers {
+		if !g.peers[i].Restricted {
+			g.peers[i].FullAccess = true
+		}
 	}
 	return g, pair, nil
 }

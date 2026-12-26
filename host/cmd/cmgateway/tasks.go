@@ -189,7 +189,7 @@ func (g *gateway) changeQueue(c *rpc, device string, grant access, a action, inp
 			if err != nil {
 				return r, err
 			}
-			if g.access(device) != grant {
+			if g.accessFor(device, grant.Account) != grant {
 				return r, errDenied
 			}
 			params["queuedSubmissionIds"] = ids
@@ -211,7 +211,7 @@ func (g *gateway) changeQueue(c *rpc, device string, grant access, a action, inp
 		}
 		params["queuedSubmissionId"] = a.Entry
 	}
-	if g.access(device) != grant {
+	if g.accessFor(device, grant.Account) != grant {
 		return r, errDenied
 	}
 	switch a.Kind {

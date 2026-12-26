@@ -16,48 +16,17 @@ select,.route input[type=text]{max-width:255px;padding:9px;border-radius:9px;bor
 @media(max-width:650px){.top{grid-template-columns:1fr;padding:22px}main{margin:22px auto;padding:0 12px}h1{font-size:24px}}
 </style></head><body><main>
 <header><div class=brand><i aria-hidden=true></i>Modex 网关</div><strong>● 网关在线</strong></header>
-<section class=top><div><small>{{.Host}}　/　{{if .RelayURL}}局域网 · E2EE 中继在线{{else}}局域网{{end}}</small><h1>连接你的 iPhone</h1>
-<p>在手机上打开 Modex，轻点「扫码配对」，扫描右侧二维码。请允许相机和本地网络访问。</p>
-<p>配对后可读取项目名称、对话标题或首行摘要及运行状态。默认只读概览。要使用聊天功能，请在下方按设备授权。</p>
+<section class=top><div><small>{{.Host}}　/　{{if .RelayURL}}局域网 · E2EE 中继在线{{else}}局域网{{end}}</small><h1>连接你的手机</h1>
+<p>在手机上打开 Modex，轻点「扫码配对」，扫描右侧二维码。配对后即可在手机上完整操控当前电脑的 Codex，无需逐项勾选权限。</p>
+<p>支持 ChatGPT 订阅账号、OpenAI API Key 及自定义模型提供方登录。</p>
 <form method=post><button name=action value=offer>{{if .Code}}换一张二维码{{else}}生成配对码{{end}}</button>
 {{if .Code}}<button class=alt name=action value=stop>收起</button>{{end}}</form></div>
 <div class=q>{{if .Code}}<img alt="一次性配对码" src="{{.Code}}"><small>单次有效 · {{.Expires}} 到期</small>{{else if or .IPs .RelayURL}}<h2>{{if .Peers}}已配对 {{len .Peers}} 台设备{{else}}等待生成配对码{{end}}</h2><p>配对码有效期为 5 分钟，请勿分享。</p>{{else}}请连接局域网{{end}}</div></section>
-<section><div class=row><h2>已配对设备</h2><small>{{.IPs}}</small></div><p>「对话控制」允许阅读正文、提交任务、追加和中断。对话内默认可预览和分享 Codex 回复中链接的项目文档与图片，原件可能包含敏感信息。搜索整个工作区仍需另行开启。任务沿用电脑的权限，可能操作本机文件或调用工具。请只授权可信设备。启用手机审批后，设备能看到完整的待审命令和工作目录，可允许命令在沙箱外执行。允许查看改动后，手机可查看文件名和补丁内容，其中可能包含敏感代码。允许管理会话目标后，手机可启动持续执行并消耗用量。允许文件名搜索后，手机可查询已登记项目中当前工作目录下的相对路径，文件名也可能涉及隐私。允许管理个人技能后，手机可更改主机上的技能启用配置，影响其他会话。允许查看 MCP 工具详情后，手机能看到工具说明和输入参数定义，其中可能含有私密信息。压缩上下文会改变模型后续参考的内容，可能消耗用量和丢失细节。启停已安装插件会修改此账号的主机配置，可能影响其他对话。安装或卸载插件会更改主机环境。插件可能执行代码或接入外部服务。只给可信设备授权。每日 Token 用量和连续活跃天数会反映账号使用习惯。允许切换 Codex 账号后，手机可在桌面无运行中任务时静默切换已登录会话，或经 Cockpit Tools 切换备用账号（可能重启 Codex 桌面），并仅将该设备的授权自动重绑到新账号，其他已配对设备保持暂停。允许领取额度重置次数后，手机可消耗当前账号的可用重置次数。以上权限默认关闭。选择「全部」还可搜索正文、新建、重命名和归档对话，管理置顶、分区和项目顺序，查看插件和记忆摘要，选择技能以及向电脑提交定时任务草稿。</p>{{range .Peers}}<hr><div class=row><span>{{.Name}} · <small>{{.Created.Format "01-02 15:04"}} 配对{{with index $.Last .ID}}{{if not .IsZero}} · 最近同步 {{.Format "15:04:05"}} · {{if .Relay}}E2EE 中继{{else if .Tailscale}}Tailscale 子网{{else}}局域网来源{{end}}{{end}}{{end}}</small></span>
-{{$scope:=.Access.Scope}}
-{{if and $scope (ne .Access.Account $.Account)}}<small>原授权绑定了其他账号或当前桌面不可用，该授权暂停生效。</small>{{$scope = ""}}{{end}}
-<form method=post><input type=hidden name=id value="{{.ID}}">
-<select name=scope aria-label="设备访问权限">
-<option value="">仅概览</option>
-{{if $.Shared}}<option value="*" {{if eq $scope "*"}}selected{{end}}>对话控制 · 全部</option>
-{{range $.Chats}}<option value="{{.ID}}" {{if eq $scope .ID}}selected{{end}}>仅控制 · {{.Title}}</option>{{end}}{{end}}
-</select>
-{{if $.Shared}}<label><input type=checkbox name=review value=once {{if and $scope .Access.Review}}checked{{end}}>允许一次性命令审批及回答问题</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=changes value=read {{if and $scope .Access.Changes}}checked{{end}}>允许只读预览文件改动</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=patch value=once {{if and $scope .Access.Changes .Access.PatchApproval}}checked{{end}}>允许一次性文件审批（需同时允许预览，显示完整路径，可批准新增、修改、移动及删除文件）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=goals value=manage {{if and $scope .Access.Goals}}checked{{end}}>允许管理会话目标与预算</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=files value=search {{if and $scope .Access.Files}}checked{{end}}>允许搜索项目文件名</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=workspace value=read {{if and $scope .Access.Files .Access.Workspace}}checked{{end}}>允许搜索代码和预览项目文件内容（需文件名搜索，含未提交的代码和文档，可能包含敏感信息）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=skills value=manage {{if and (eq $scope "*") .Access.SkillAdmin}}checked{{end}}>允许管理个人技能（仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=mcpAdmin value=manage {{if and (eq $scope "*") .Access.MCPAdmin}}checked{{end}}>允许启停个人 MCP 服务（启用后可能运行程序或访问网络，仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=mcp value=details {{if and (eq $scope "*") .Access.MCPDetails}}checked{{end}}>允许查看 MCP 工具详情（仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=compact value=allow {{if and $scope .Access.Compact}}checked{{end}}>允许压缩会话上下文</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=plugins value=manage {{if and (eq $scope "*") .Access.PluginAdmin}}checked{{end}}>允许启停已安装插件（仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=packages value=manage {{if and (eq $scope "*") .Access.PluginLifecycle}}checked{{end}}>允许安装或卸载插件（仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=speed value=turn {{if and (eq $scope "*") .Access.TurnSpeed}}checked{{end}}>允许为单轮消息选择速度（仅全部对话，快速和超快速会增加额度或点数消耗，默认沿用桌面设置）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=cockpit value=quota {{if and (eq $scope "*") .Access.CockpitQuotas}}checked{{end}}>允许只读查看 Cockpit Tools 的 Codex 备用账号（脱敏标识、套餐和缓存配额，仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=accountSwitch value=allow {{if and (eq $scope "*") .Access.AccountSwitch}}checked{{end}}>允许切换 Codex 账号（仅全部对话，无活动任务时可静默切换已登录会话或经 Cockpit Tools 切换并重启桌面，并自动重绑本设备权限）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=resetCredit value=allow {{if and (eq $scope "*") .Access.ResetCredit}}checked{{end}}>允许领取额度重置次数（仅全部对话，可消耗当前账号的可用重置次数）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=usage value=history {{if and (eq $scope "*") .Access.UsageHistory}}checked{{end}}>允许查看账号 Token 历史（仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=terminals value=commands {{if and $scope .Access.TerminalCommands}}checked{{end}}>允许查看后台命令（参数可能含敏感信息）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=terminate value=allow {{if and $scope .Access.TerminalCommands .Access.TerminalStop}}checked{{end}}>允许停止单个后台任务（需同时允许查看后台命令）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=memory value=manage {{if and (eq $scope "*") .Access.MemoryAdmin}}checked{{end}}>允许修改全局记忆设置（影响此电脑的 Codex 用户配置，仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=schedules value=read {{if and (eq $scope "*") .Access.Schedules}}checked{{end}}>允许查看会话定时任务及提示词（仅全部对话）</label>{{end}}
-{{if $.Shared}}<label><input type=checkbox name=scheduleAdmin value=manage {{if and (eq $scope "*") .Access.Schedules .Access.ScheduleAdmin}}checked{{end}}>允许管理定时任务（需同时允许查看，启用后会自动执行并消耗用量）</label>{{end}}
-<button name=action value=access>保存权限</button></form>
+<section><div class=row><h2>已配对设备</h2><small>{{.IPs}}</small></div><p>已配对设备默认拥有当前电脑 Codex 的完整访问权限（对话控制、命令与文件审批、工作区检索、工具/插件/技能/记忆/定时任务及账号配额）。任务沿用电脑端的工具与沙箱规则，请仅配对本人可信设备，如需收回访问可随时撤销。</p>{{range .Peers}}<hr><div class=row><span>{{.Name}} · <small>{{.Created.Format "01-02 15:04"}} 配对{{with index $.Last .ID}}{{if not .IsZero}} · 最近同步 {{.Format "15:04:05"}} · {{if .Relay}}E2EE 中继{{else if .Tailscale}}Tailscale 子网{{else}}局域网来源{{end}}{{end}}{{end}}</small></span>
 <form method=post><input type=hidden name=id value="{{.ID}}"><button name=action value=drop class=alt>撤销访问</button></form>
 <details class=route><summary>Tailscale 子网路由 · {{if .TailscaleIP}}{{.TailscaleIP}}{{else}}未绑定{{end}}</summary>
 <form method=post><input type=hidden name=id value="{{.ID}}">
-<label>iPhone 的 Tailscale IPv4 地址 <input type=text name=ip maxlength=15 autocomplete=off placeholder="100.x.x.x" value="{{.TailscaleIP}}"></label>
+<label>手机的 Tailscale IPv4 地址 <input type=text name=ip maxlength=15 autocomplete=off placeholder="100.x.x.x" value="{{.TailscaleIP}}"></label>
 <button class=alt name=action value=tailscale>保存地址</button></form>
 <small>仅当子网路由器保留手机源地址时需要。手机仍连接主机的局域网地址并使用原配对。清空地址并保存即可关闭。</small>
 </details></div>{{else}}<p>还没有设备。二维码被使用后，此页会自动更新。</p>{{end}}</section>
