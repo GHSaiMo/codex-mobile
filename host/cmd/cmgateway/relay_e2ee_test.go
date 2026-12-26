@@ -269,3 +269,36 @@ func TestGatewayRelayE2EEFullFlow(t *testing.T) {
 		t.Fatalf("smuggled /v1/e2ee/upgrade got %d, want 400", badResp.StatusCode)
 	}
 }
+
+func TestStartRelay_InvalidNodesDoesNotLeavePoolOrServerHanging(t *testing.T) {
+	dir := t.TempDir()
+	g, _, err := load(dir)
+	if err != nil {
+		t.Fatalf("load gateway: %v", err)
+	}
+
+	disp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"relay_nodes":[{"id":"broken","url":"","endpoint":"","token":""}]}`)
+	}))
+	defer disp.Close()
+
+	t.Setenv("MODEX_RELAY_DISABLE", "")
+	t.Setenv("MODEX_RELAY_DISPATCHER", disp.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	g.startRelay(ctx)
+
+	g.relayMu.RLock()
+	pool := g.relayPool
+	g.relayMu.RUnlock()
+	if pool != nil {
+		t.Fatalf("expected nil relayPool when NewPoolProvider fails, got %v", pool)
+	}
+	if got := g.activeRelayURL(); got != "" {
+		t.Fatalf("expected empty activeRelayURL, got %q", got)
+	}
+}
+

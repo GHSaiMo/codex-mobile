@@ -241,19 +241,6 @@ func (g *gateway) startRelay(ctx context.Context) {
 		return
 	}
 
-	listener := relay.NewStreamListener()
-	srv := g.newRelayHTTPServer()
-	go func() {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-			log.Printf("relay http server stopped: %v", err)
-		}
-	}()
-	go func() {
-		<-ctx.Done()
-		_ = srv.Close()
-		_ = listener.Close()
-	}()
-
 	backoff := 3 * time.Second
 	for {
 		if ctx.Err() != nil {
@@ -280,6 +267,7 @@ func (g *gateway) startRelay(ctx context.Context) {
 			continue
 		}
 
+		listener := relay.NewStreamListener()
 		pool, err := relay.NewPoolProvider(relay.PoolConfig{
 			Nodes:    nodes,
 			Listener: listener,
@@ -294,14 +282,35 @@ func (g *gateway) startRelay(ctx context.Context) {
 			},
 		})
 		if err != nil {
+			_ = listener.Close()
 			log.Printf("relay: init pool failed: %v", err)
 			return
 		}
+
+		srv := g.newRelayHTTPServer()
+		cleanup := func() {
+			_ = srv.Close()
+			_ = listener.Close()
+		}
+		stopWatch := context.AfterFunc(ctx, cleanup)
+		go func() {
+			if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				log.Printf("relay http server stopped: %v", err)
+			}
+		}()
+
 		g.relayMu.Lock()
 		g.relayPool = pool
 		g.relayMu.Unlock()
 		if err := pool.Start(ctx); err != nil {
 			log.Printf("relay: start pool failed: %v", err)
+			g.relayMu.Lock()
+			if g.relayPool == pool {
+				g.relayPool = nil
+			}
+			g.relayMu.Unlock()
+			stopWatch()
+			cleanup()
 		}
 		return
 	}
