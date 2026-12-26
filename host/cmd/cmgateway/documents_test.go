@@ -3,10 +3,12 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -74,6 +76,8 @@ func TestLinkedTextDocuments(t *testing.T) {
 	}{
 		{"行程.MD", "# 周末\r\n", true}, {"ready.txt", "ok", true}, {"a.csv", "id,label\n1,hello", true},
 		{"a.tsv", "a\tb", true}, {"notes.rst", "notes", true}, {"report.html", "<body>report</body>", true},
+		{"gallery.html", "<!doctype html><img src=\"data:image/png;base64," + strings.Repeat("A", 140000) + "\">", true},
+		{"bad.html", "<body>bad\x00</body>", false}, {"empty.html", "", false},
 		{"bad.md", "bad\x00", false}, {"override.txt", "a\u202e", false}, {"oversize.md", strings.Repeat("hello\n", 24000), false},
 		{"verylong.md", strings.Repeat("a", 8193), false}, {"many.md", strings.Repeat("\n", 3001), false},
 		{"source.swift", "import Foundation", false}, {"config.json", "{}", false}, {"credentials.md", "private", false},
@@ -335,13 +339,67 @@ func TestReadDocumentStandaloneVerifiedImage(t *testing.T) {
 			t.Fatalf("expected errDenied for %s, got %v", blocked, err)
 		}
 	}
-	// 4. Oversized text/HTML document returns errChanged (409) instead of masquerading as errDenied (403).
+	// 4. Large single-line self-contained HTML (>128 KiB, >8 KiB line) succeeds via App Server RPC.
 	bigHTML := filepath.Join(dir, "preview.html")
-	if err := os.WriteFile(bigHTML, bytes.Repeat([]byte("<div>hello</div>\n"), 12000), 0600); err != nil {
+	bigHTMLPayload := append([]byte("<!doctype html><img src=\"data:image/jpeg;base64,"), bytes.Repeat([]byte("A"), 256*1024)...)
+	bigHTMLPayload = append(bigHTMLPayload, []byte("\">")...)
+	if err := os.WriteFile(bigHTML, bigHTMLPayload, 0600); err != nil {
 		t.Fatal(err)
 	}
 	replyText += "\n[预览](" + filepath.ToSlash(bigHTML) + ")"
-	if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(bigHTML)}}); err != errChanged {
-		t.Fatalf("expected errChanged for oversized html document, got %v", err)
+	if doc, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(bigHTML)}}); err != nil || doc.Name != "preview.html" || !bytes.Equal(doc.Data, bigHTMLPayload) {
+		t.Fatalf("expected large self-contained html document to succeed, got err=%v len=%d", err, len(doc.Data))
+	}
+	// 5. Oversized Markdown (>128 KiB) and NUL-byte HTML still return errChanged (409), never errDenied (403).
+	bigMD := filepath.Join(dir, "huge.md")
+	if err := os.WriteFile(bigMD, bytes.Repeat([]byte("hello world\n"), 14000), 0600); err != nil {
+		t.Fatal(err)
+	}
+	nulHTML := filepath.Join(dir, "broken.html")
+	if err := os.WriteFile(nulHTML, []byte("<html>\x00</html>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	replyText += "\n[长文档](" + filepath.ToSlash(bigMD) + ")\n[损坏](" + filepath.ToSlash(nulHTML) + ")"
+	if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(bigMD)}}); err != errChanged {
+		t.Fatalf("expected errChanged for oversized md document, got %v", err)
+	}
+	if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(nulHTML)}}); err != errChanged {
+		t.Fatalf("expected errChanged for NUL-byte html document, got %v", err)
+	}
+}
+
+func TestRawDocumentOutReq(t *testing.T) {
+	payload := append([]byte("<!doctype html><body>"), bytes.Repeat([]byte("hello modex html preview "), 200)...)
+	payload = append(payload, []byte("</body>")...)
+	doc := documentFile{Name: "阶段总览_XHC1.html", Data: payload}
+
+	// LAN client with Accept-Encoding: gzip receives gzipped raw bytes and escaped filename header.
+	reqGzip := httptest.NewRequest("GET", "https://gateway/v1/workspace?kind=document&raw=1", nil)
+	reqGzip.Header.Set("Accept-Encoding", "gzip")
+	recGzip := httptest.NewRecorder()
+	rawDocumentOutReq(recGzip, reqGzip, doc)
+	if recGzip.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip Content-Encoding, got %q", recGzip.Header().Get("Content-Encoding"))
+	}
+	gotName, err := url.PathUnescape(recGzip.Header().Get("X-Modex-Document-Name"))
+	if err != nil || gotName != doc.Name {
+		t.Fatalf("unexpected X-Modex-Document-Name: %q (%v)", recGzip.Header().Get("X-Modex-Document-Name"), err)
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(recGzip.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inflated, err := io.ReadAll(gr)
+	_ = gr.Close()
+	if err != nil || !bytes.Equal(inflated, payload) {
+		t.Fatalf("gzip roundtrip mismatch: err=%v len=%d", err, len(inflated))
+	}
+
+	// Plain client without gzip receives raw bytes directly.
+	reqPlain := httptest.NewRequest("GET", "https://gateway/v1/workspace?kind=document&raw=1", nil)
+	recPlain := httptest.NewRecorder()
+	rawDocumentOutReq(recPlain, reqPlain, doc)
+	if recPlain.Header().Get("Content-Encoding") != "" || !bytes.Equal(recPlain.Body.Bytes(), payload) {
+		t.Fatalf("plain raw output mismatch: enc=%q len=%d", recPlain.Header().Get("Content-Encoding"), recPlain.Body.Len())
 	}
 }

@@ -10,9 +10,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
-const documentLimit = 10 << 20
+const (
+	documentLimit     = 10 << 20
+	htmlDocumentLimit = 64 << 20
+)
 
 type documentFile struct {
 	Name string `json:"name"`
@@ -20,13 +24,27 @@ type documentFile struct {
 }
 
 // Keep the reply attachment surface narrower than project code search.
-// HTML is returned as UTF-8 source and never opened in a web view.
 func textDocument(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".md", ".mdx", ".markdown", ".rmd", ".rst", ".txt", ".csv", ".tsv", ".htm", ".html":
+	case ".md", ".mdx", ".markdown", ".rmd", ".rst", ".txt", ".csv", ".tsv":
 		return true
 	}
 	return false
+}
+
+func htmlDocument(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".htm", ".html":
+		return true
+	}
+	return false
+}
+
+// Self-contained HTML reports/galleries can embed megabytes of inline base64 images
+// on a single line, so validate UTF-8 + non-empty + no NUL bytes up to htmlDocumentLimit
+// instead of enforcing the 128 KiB / 8 KiB-per-line source-code ceiling.
+func validHTMLDocumentBytes(data []byte) bool {
+	return len(data) > 0 && len(data) <= htmlDocumentLimit && utf8.Valid(data) && bytes.IndexByte(data, 0) < 0
 }
 
 func isDocumentExt(ext string) bool {
@@ -137,9 +155,12 @@ func (c *rpc) readVerifiedDocumentViaRPC(rawPath, cwd string) (documentFile, err
 		return none, err
 	}
 	isText := textDocument(bestRel)
+	isHTML := htmlDocument(bestRel)
 	maxBytes := int64(documentLimit)
 	if isText {
 		maxBytes = 128 << 10
+	} else if isHTML {
+		maxBytes = int64(htmlDocumentLimit)
 	}
 	var meta struct {
 		IsDirectory bool   `json:"isDirectory"`
@@ -172,6 +193,10 @@ func (c *rpc) readVerifiedDocumentViaRPC(rawPath, cwd string) (documentFile, err
 	}
 	if isText {
 		if !validTextDocumentBytes(data) {
+			return none, errChanged
+		}
+	} else if isHTML {
+		if !validHTMLDocumentBytes(data) {
 			return none, errChanged
 		}
 	} else if !documentFormat(bestRel, data) {
@@ -263,6 +288,9 @@ func loadDocument(ctx context.Context, dir, ref string) (documentFile, error) {
 		var ok bool
 		if textDocument(name) {
 			data, ok = indexedText(root, name)
+		} else if htmlDocument(name) {
+			data, ok = indexedData(root, name, htmlDocumentLimit)
+			ok = ok && validHTMLDocumentBytes(data)
 		} else {
 			data, ok = indexedData(root, name, documentLimit)
 			ok = ok && documentFormat(name, data)

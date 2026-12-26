@@ -292,6 +292,34 @@ func jsonOutReq(w http.ResponseWriter, r *http.Request, msg any) {
 	w.Header().Set("Vary", "Accept-Encoding")
 	_, _ = w.Write(buf.Bytes())
 }
+
+// rawDocumentOutReq streams verified document bytes directly (without JSON/base64 bloat)
+// when requested with raw=1, applying gzip on direct LAN links while letting E2EE bin2,flate
+// compress once on relay paths.
+func rawDocumentOutReq(w http.ResponseWriter, r *http.Request, doc documentFile) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Modex-Document-Name", url.PathEscape(doc.Name))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if !acceptsGzip(r) || len(doc.Data) < 1024 {
+		_, _ = w.Write(doc.Data)
+		return
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(doc.Data)/3 + 32)
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	gw.Reset(&buf)
+	_, wErr := gw.Write(doc.Data)
+	cErr := gw.Close()
+	gw.Reset(io.Discard)
+	gzipWriterPool.Put(gw)
+	if wErr != nil || cErr != nil || buf.Len() >= len(doc.Data) {
+		_, _ = w.Write(doc.Data)
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Vary", "Accept-Encoding")
+	_, _ = w.Write(buf.Bytes())
+}
 func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	decDevID := e2ee.DecryptedDeviceID(r.Context())

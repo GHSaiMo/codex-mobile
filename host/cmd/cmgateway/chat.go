@@ -1585,6 +1585,10 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	} else if r.URL.Path == "/v1/item" {
 		value, err = c.readSingleItem(id, query.Get("turn"), query.Get("item"), a)
 	} else if r.URL.Path == "/v1/workspace" {
+		if query.Get("kind") == "document" {
+			rc := http.NewResponseController(w)
+			_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Minute))
+		}
 		value, err = g.workspaceRead(r.Context(), c, id, query)
 	} else if r.URL.Path == "/v1/files" {
 		value, err = c.searchFiles(id, r.URL.Query().Get("q"))
@@ -1617,6 +1621,12 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	if g.accessFor(device, a.Account) != a || !g.routeAllowsReq(r, device) {
 		fail(w, errDenied)
 		return
+	}
+	if r.URL.Path == "/v1/workspace" && query.Get("kind") == "document" && query.Get("raw") == "1" {
+		if doc, ok := value.(documentFile); ok {
+			rawDocumentOutReq(w, r, doc)
+			return
+		}
 	}
 	jsonOutReq(w, r, value)
 }

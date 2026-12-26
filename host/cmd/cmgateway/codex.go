@@ -135,6 +135,10 @@ func (c *rpc) call(method string, params, result any) error {
 		c.ws.SetReadLimit(128 << 20)
 		deadline = time.Now().Add(15 * time.Second)
 	}
+	if method == "fs/readFile" {
+		c.ws.SetReadLimit(128 << 20)
+		deadline = time.Now().Add(25 * time.Second)
+	}
 	c.ws.SetWriteDeadline(deadline)
 	c.ws.SetReadDeadline(deadline)
 	if err := c.ws.WriteJSON(map[string]any{"id": c.n, "method": method, "params": params}); err != nil {

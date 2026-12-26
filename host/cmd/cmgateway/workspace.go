@@ -308,7 +308,7 @@ func (g *gateway) workspaceRead(ctx context.Context, c *rpc, thread string, q ur
 		case <-ctx.Done():
 			return nil, errChanged
 		}
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		// Verified document & image links read directly through Codex App Server RPC
 		// (fs/getMetadata + fs/readFile) first, avoiding LaunchAgent TCC hangs on ~/Documents.

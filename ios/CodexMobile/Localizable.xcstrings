@@ -48307,6 +48307,62 @@
         }
       }
     },
+    "请核对原始回复和文件位置。仅支持不超过 64 MiB 的 UTF-8 HTML 文档。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the original reply and file path. Only UTF-8 HTML documents up to 64 MiB are supported."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元の返信とファイルの場所を確認してください。64 MiB 以下の UTF-8 HTML ドキュメントのみ対応しています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请核对原始回复和文件位置。仅支持不超过 64 MiB 的 UTF-8 HTML 文档。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請核對原始回覆與檔案位置。僅支援不超過 64 MiB 的 UTF-8 HTML 文件。"
+          }
+        }
+      }
+    },
+    "网页内容提示": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Web Content Notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Web コンテンツの通知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页内容提示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "網頁內容提示"
+          }
+        }
+      }
+    },
     "请核对原始回复和文件位置。仅支持不超过 128 KiB 的 UTF-8 文档。": {
       "localizations": {
         "en": {

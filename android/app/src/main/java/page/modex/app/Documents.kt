@@ -5,6 +5,14 @@ import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.Base64
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -37,12 +45,16 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.createBitmap
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.net.URLDecoder
 import java.nio.ByteBuffer
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -51,11 +63,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 
 private val drive = Regex("^/?[A-Za-z]:[/\\\\]")
 private val markdownExt = setOf("md", "mdx", "markdown", "rmd")
-private val textExt = markdownExt + setOf("rst", "txt", "csv", "tsv", "htm", "html")
+private val htmlExt = setOf("htm", "html")
+private val textExt = markdownExt + setOf("rst", "txt", "csv", "tsv")
 private val imageExt = setOf("png", "jpg", "jpeg", "gif", "webp")
+private const val HTML_DOCUMENT_LIMIT = 64 * 1024 * 1024
+private const val HTML_STRICT_CSP =
+    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob: https:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';"
 private val binaryTypes =
     mapOf(
         "jpg" to "image/jpeg",
@@ -126,6 +144,7 @@ private data class Payload(val name: String, val bytes: ByteArray, val literal: 
             binaryTypes[ext]
                 ?: when (ext) {
                     in markdownExt -> "text/markdown"
+                    in htmlExt -> "text/html"
                     "csv" -> "text/csv"
                     else -> "text/plain"
                 }
@@ -138,8 +157,45 @@ private suspend fun Room.payload(target: Document, hit: Obj?, size: String? = nu
     val name = target.path.substringAfterLast('/')
     if (
         source != null ||
-            (hit == null && feature("canReadDocuments") && (ext in binaryTypes || ext in textExt))
+            (hit == null &&
+                feature("canReadDocuments") &&
+                (ext in binaryTypes || ext in textExt || ext in htmlExt))
     ) {
+        if (source == null && ext in htmlExt) {
+            val params =
+                buildMap {
+                    put("thread", id)
+                    put("kind", "document")
+                    put("q", target.path)
+                    put("turn", target.turn)
+                    put("item", target.item)
+                    put("raw", "1")
+                }
+            val raw = s.requestRaw("workspace", method = "GET", params = params, timeoutSec = 120L)
+            val bytes =
+                if (raw.firstOrNull() == '{'.code.toByte()) {
+                    val unwrapped =
+                        withContext(Dispatchers.Default) {
+                            runCatching {
+                                    val obj = Json.parseToJsonElement(raw.decodeToString()).jsonObject
+                                    if (
+                                        obj.str("name").equals(name, ignoreCase = true) &&
+                                            "data" in obj
+                                    ) {
+                                        Base64.decode(obj.str("data"), Base64.NO_WRAP)
+                                    } else {
+                                        null
+                                    }
+                                }
+                                .getOrNull()
+                        }
+                    unwrapped ?: raw
+                } else {
+                    raw
+                }
+            if (bytes.isEmpty() || bytes.size > HTML_DOCUMENT_LIMIT) fail(Fault.INVALID)
+            return Payload(name, bytes)
+        }
         val data =
             if (source != null) {
                 val args =
@@ -163,7 +219,8 @@ private suspend fun Room.payload(target: Document, hit: Obj?, size: String? = nu
                         if (!size.isNullOrEmpty()) add("size" to size)
                     }
                 val file = s.read("workspace", *args.toTypedArray()).obj()
-                if (file.str("name") != name || "data" !in file) fail(Fault.CHANGED)
+                if (!file.str("name").equals(name, ignoreCase = true) || "data" !in file)
+                    fail(Fault.CHANGED)
                 file.str("data")
             }
         val text = source == null && ext in textExt
@@ -883,6 +940,7 @@ fun DocumentSheet(room: Room, target: Document, hit: Obj? = null, dismiss: () ->
                         when {
                             file.mime.startsWith("image/") -> PhotoPage(file)
                             file.ext == "pdf" && !file.literal -> PdfPage(file)
+                            file.ext in htmlExt && !file.literal -> HtmlPage(file)
                             file.mime.startsWith("text/") ->
                                 TextPage(
                                     file,
@@ -1079,5 +1137,217 @@ private fun PdfPage(file: Payload) {
                 Label("${index + 1} / $count", 14, paint.sub)
                 RoundButton(RI.ChevronRight, "下一页".loc, enabled = index < count - 1) { index++ }
             }
+    }
+}
+
+/**
+ * Streams self-contained HTML previews (including large base64 galleries up to 64 MiB) from an
+ * isolated temp file via `WebViewClient.shouldInterceptRequest` on a synthetic origin, avoiding
+ * `loadDataWithBaseURL` Binder/JNI size limits while keeping file/content access disabled and
+ * enforcing a strict CSP header.
+ */
+@Composable
+private fun HtmlPage(file: Payload) {
+    val ctx = LocalContext.current
+    val token = remember(file) { UUID.randomUUID().toString().lowercase() }
+    val previewHost = "modex-preview.invalid"
+    val previewPath = "/$token/index.html"
+    val previewUrl = "https://$previewHost$previewPath"
+    var tempFile by remember(file) { mutableStateOf<File?>(null) }
+    var failed by remember(file) { mutableStateOf(false) }
+    var renderCrashed by remember(file) { mutableStateOf(false) }
+    var reloadGen by remember(file) { mutableIntStateOf(0) }
+    var pendingUrl by remember(file) { mutableStateOf("") }
+
+    LaunchedEffect(file) {
+        try {
+            val out =
+                withContext(Dispatchers.IO) {
+                    val f = File.createTempFile("html-preview-", ".html", ctx.cacheDir)
+                    f.writeBytes(file.bytes)
+                    f
+                }
+            tempFile = out
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            failed = true
+        }
+    }
+    DisposableEffect(tempFile) {
+        val toDelete = tempFile
+        onDispose { runCatching { toDelete?.delete() } }
+    }
+
+    val readyFile = tempFile
+    when {
+        failed -> EmptyView("无法读取此文件".loc, "可通过分享菜单选取支持该格式的应用。".loc, RI.Description)
+        renderCrashed ->
+            EmptyView("网页渲染已重置，点击重新加载".loc, icon = RI.Description) {
+                renderCrashed = false
+                reloadGen++
+            }
+        readyFile == null -> Busy()
+        else -> {
+            key(reloadGen) {
+                var webViewRef by remember { mutableStateOf<WebView?>(null) }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        val wv = webViewRef
+                        webViewRef = null
+                        if (wv != null) {
+                            runCatching {
+                                wv.stopLoading()
+                                wv.webViewClient = WebViewClient()
+                                wv.webChromeClient = null
+                                wv.loadUrl("about:blank")
+                                wv.clearHistory()
+                                wv.removeAllViews()
+                                wv.destroy()
+                            }
+                        }
+                    }
+                }
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewCtx ->
+                        runCatching {
+                            WebView(viewCtx).apply {
+                                webViewRef = this
+                                layoutParams =
+                                    ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    )
+                                @Suppress("ClickableViewAccessibility")
+                                setOnTouchListener { v, event ->
+                                    when (event?.actionMasked) {
+                                        MotionEvent.ACTION_DOWN,
+                                        MotionEvent.ACTION_MOVE ->
+                                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                                        MotionEvent.ACTION_UP,
+                                        MotionEvent.ACTION_CANCEL ->
+                                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                                    }
+                                    false
+                                }
+                                webChromeClient = WebChromeClient()
+                                webViewClient =
+                                    object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                        ): Boolean {
+                                            val uri = request?.url ?: return true
+                                            val scheme = uri.scheme?.lowercase().orEmpty()
+                                            if (
+                                                scheme == "https" &&
+                                                    uri.host.equals(previewHost, ignoreCase = true) &&
+                                                    uri.path == previewPath
+                                            ) {
+                                                return false
+                                            }
+                                            if (uri.toString() == "about:blank" || scheme == "about") {
+                                                return false
+                                            }
+                                            if (
+                                                request.isForMainFrame &&
+                                                    request.hasGesture() &&
+                                                    (scheme == "http" || scheme == "https")
+                                            ) {
+                                                pendingUrl = uri.toString()
+                                            }
+                                            return true
+                                        }
+
+                                        override fun shouldInterceptRequest(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                        ): WebResourceResponse? {
+                                            val uri = request?.url ?: return null
+                                            val scheme = uri.scheme?.lowercase().orEmpty()
+                                            if (
+                                                scheme == "https" &&
+                                                    uri.host.equals(previewHost, ignoreCase = true) &&
+                                                    uri.path == previewPath
+                                            ) {
+                                                return try {
+                                                    WebResourceResponse(
+                                                        "text/html",
+                                                        "UTF-8",
+                                                        200,
+                                                        "OK",
+                                                        mapOf(
+                                                            "Cache-Control" to "no-store",
+                                                            "Content-Security-Policy" to HTML_STRICT_CSP,
+                                                        ),
+                                                        FileInputStream(readyFile),
+                                                    )
+                                                } catch (_: Throwable) {
+                                                    WebResourceResponse(
+                                                        "text/plain",
+                                                        "UTF-8",
+                                                        404,
+                                                        "Not Found",
+                                                        emptyMap(),
+                                                        ByteArrayInputStream(ByteArray(0)),
+                                                    )
+                                                }
+                                            }
+                                            if (scheme == "data" || scheme == "blob") {
+                                                return super.shouldInterceptRequest(view, request)
+                                            }
+                                            if (
+                                                scheme == "https" &&
+                                                    !uri.host.equals(previewHost, ignoreCase = true)
+                                            ) {
+                                                return super.shouldInterceptRequest(view, request)
+                                            }
+                                            return WebResourceResponse(
+                                                "text/plain",
+                                                "UTF-8",
+                                                403,
+                                                "Forbidden",
+                                                emptyMap(),
+                                                ByteArrayInputStream(ByteArray(0)),
+                                            )
+                                        }
+
+                                        override fun onRenderProcessGone(
+                                            view: WebView?,
+                                            detail: RenderProcessGoneDetail?,
+                                        ): Boolean {
+                                            renderCrashed = true
+                                            return true
+                                        }
+                                    }
+                                settings.apply {
+                                    @Suppress("SetJavaScriptEnabled")
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = false
+                                    databaseEnabled = false
+                                    allowFileAccess = false
+                                    allowContentAccess = false
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = true
+                                    builtInZoomControls = true
+                                    displayZoomControls = false
+                                }
+                                loadUrl(previewUrl)
+                            }
+                        }.getOrElse {
+                            failed = true
+                            android.widget.FrameLayout(viewCtx)
+                        }
+                    },
+                )
+            }
+        }
+    }
+    if (pendingUrl.isNotBlank()) {
+        Confirm("在浏览器中打开链接？".loc, pendingUrl, "打开".loc, { pendingUrl = "" }) {
+            ctx.openSite(pendingUrl)
+            pendingUrl = ""
+        }
     }
 }

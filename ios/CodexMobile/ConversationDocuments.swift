@@ -11,13 +11,14 @@ struct DocumentReference: Identifiable, Hashable {
   var title: String { (path as NSString).lastPathComponent }
   var ext: String { (title as NSString).pathExtension.lowercased() }
   var isImage: Bool { ["jpg", "jpeg", "png", "gif", "webp"].contains(ext) }
+  var isHTML: Bool { ["htm", "html"].contains(ext) }
   var binary: Bool { ["pdf", "docx", "pptx", "xlsx", "jpg", "jpeg", "png", "gif", "webp"].contains(ext) }
   var textDocument: Bool {
-    ["md", "mdx", "markdown", "rmd", "rst", "txt", "csv", "tsv", "htm", "html"].contains(ext)
+    ["md", "mdx", "markdown", "rmd", "rst", "txt", "csv", "tsv"].contains(ext)
   }
 
   func canPreview(documents: Bool, workspace: Bool) -> Bool {
-    if binary { return documents }
+    if binary || isHTML { return documents }
     return workspace || (textDocument && documents)
   }
 
@@ -27,6 +28,7 @@ struct DocumentReference: Identifiable, Hashable {
     case "xlsx", "csv", "tsv": return "tablecells"
     case "pdf": return "doc.richtext"
     case "pptx": return "rectangle.on.rectangle"
+    case "htm", "html": return "globe"
     default: return "doc.text"
     }
   }
@@ -205,7 +207,7 @@ struct ArtifactPreviewCard: View {
           Text(
             canRead
               ? "预览并分享原件"
-              : (reference.binary || reference.textDocument
+              : (reference.binary || reference.isHTML || reference.textDocument
                 ? "请更新电脑上的 Modex 网关" : "需在电脑上开启项目内容预览")
           )
           .font(.system(size: 12)).foregroundStyle(.secondary)
