@@ -350,6 +350,7 @@ private struct CenterToolbarTitleIfAvailable: ViewModifier {
 struct ChatScreen: View {
   @StateObject private var chat: Conversation
   @State private var scrollHUD = ModexScrollHUD()
+  @State private var realtimeVoice = ModexRealtimeVoiceManager()
   let full: Bool
   let isArchived: Bool
   let isCurrent: () -> Bool
@@ -636,7 +637,24 @@ struct ChatScreen: View {
             .frame(maxWidth: 820)
             .frame(maxWidth: .infinity)
         }
-        ChatComposer(chat: chat, full: full, expanded: $expanded, follow: followBinding) { action in
+        if !expanded {
+          ModexRealtimeVoiceCard(
+            voice: realtimeVoice,
+            isAgentRunning: chat.live,
+            onStopAgentTask: {
+              let expected = chat.current
+              Task { await chat.submit("interrupt", expected: expected) }
+            }
+          )
+          .frame(maxWidth: 820)
+          .frame(maxWidth: .infinity)
+          .animation(.spring(response: 0.28, dampingFraction: 0.86), value: realtimeVoice.isInCall)
+          .animation(.easeOut(duration: 0.2), value: realtimeVoice.callState)
+        }
+        ChatComposer(
+          chat: chat, full: full, expanded: $expanded, follow: followBinding,
+          realtimeVoice: realtimeVoice
+        ) { action in
           switch action {
           case .changes: showWorkspace = true
           case .model: chooseModel = true
@@ -725,6 +743,7 @@ struct ChatScreen: View {
       Text("将回退该轮及之后的对话状态，此操作同步影响电脑端会话且无法恢复。")
     }
     .onDisappear {
+      realtimeVoice.endCall()
       scrollHUD.gestureFreeze.setActive(false)
       scrollHUD.pinner?.stopChaseAnimation()
       chat.flushDraftNow()
@@ -732,6 +751,7 @@ struct ChatScreen: View {
     }
     .onChange(of: chat.denied) { _, denied in
       if denied {
+        realtimeVoice.endCall()
         jump = false
         chooseModel = false
         showContext = false

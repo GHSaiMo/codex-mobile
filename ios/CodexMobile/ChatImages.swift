@@ -368,6 +368,7 @@ struct DocumentScannerView: UIViewControllerRepresentable {
 
 struct QuickImageEditorSheet: View {
   let image: UIImage
+  var confirmTitle: String = "完成"
   let onCancel: () -> Void
   let onComplete: (UIImage) -> Void
 
@@ -520,7 +521,7 @@ struct QuickImageEditorSheet: View {
         let rendered = renderFinalImage()
         onComplete(rendered)
       } label: {
-        Text("完成")
+        Text(confirmTitle)
           .font(.system(size: 14.5, weight: .semibold))
           .foregroundStyle(.white)
           .padding(.horizontal, 14)

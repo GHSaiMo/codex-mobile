@@ -88,6 +88,7 @@ struct ComposerText: UIViewRepresentable {
   let expanded: Bool
   let multiline: Bool
   let placeholder: String
+  var trailingInset: CGFloat? = nil
   var onPasteImages: (([UIImage]) -> Void)? = nil
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeUIView(context: Context) -> ModexComposerTextView {
@@ -122,7 +123,8 @@ struct ComposerText: UIViewRepresentable {
       let size: CGFloat = expanded ? 16.5 : 16
       if view.font?.pointSize != size { view.font = .systemFont(ofSize: size) }
       view.textContainerInset = UIEdgeInsets(
-        top: 12, left: 16, bottom: expanded ? 16 : 12, right: !expanded && multiline ? 36 : 16)
+        top: 12, left: 16, bottom: expanded ? 16 : 12,
+        right: trailingInset ?? (!expanded && multiline ? 36 : 16))
       if view.text != text { view.text = text }
       if view.selectedRange != selection.range, Range(selection.range, in: text) != nil {
         view.selectedRange = selection.range

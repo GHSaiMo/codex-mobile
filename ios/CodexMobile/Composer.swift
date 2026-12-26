@@ -413,10 +413,13 @@ struct ChatComposer: View {
   let full: Bool
   @Binding var expanded: Bool
   @Binding var follow: Bool
+  var realtimeVoice: ModexRealtimeVoiceManager? = nil
   let open: (ComposerAction) -> Void
+  @State private var dictationManager = ModexAudioDictationManager()
   @State private var selection = DraftSelection()
   @State private var writing = false
   @State private var more = false
+  @State private var showAttachmentSheet = false
   @State private var plusAnchorRect: CGRect = .zero
   @State private var importText = false
   @State private var showPhotosPicker = false
@@ -429,13 +432,76 @@ struct ChatComposer: View {
   @AppStorage("composer.floating") private var floating = false
   @AppStorage("composer.autofocus") private var autofocus = true
   @AppStorage("composer.slash") private var slash = true
+  @AppStorage("composer.glassAttachmentPopover") private var useGlassAttachmentPopover = false
   @AppStorage("chat.confirmBeforeStop") private var confirmBeforeStop = false
+  @AppStorage("voice.enabled") private var voiceEnabled = false
+  @AppStorage("voice.wechatHoldToTalk") private var wechatHoldToTalk = false
+  @AppStorage("voice.autoSendOnRelease") private var autoSendOnRelease = false
+  @AppStorage("voice.codexRealtimeEnabled") private var codexRealtimeEnabled = false
+  @AppStorage("voice.wechatBarActive") private var wechatVoiceBarActive = true
   @State private var stopGuard = false
+  @State private var stopGuardToken = 0
+  @State private var suppressDraftTextBox = false
+  @State private var stayInTextEditor = false
   @State private var previewQuote: QuotedText?
   @State private var dismissed: DraftSelection.Trigger?
   @State private var multiline = false
   @State private var lastLongPress: Date = .distantPast
   @Environment(\.scenePhase) private var phase
+
+  private var isInRealtimeCall: Bool {
+    realtimeVoice?.isInCall == true
+  }
+
+  private var hasSendableDraft: Bool {
+    !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chat.photos.isEmpty
+  }
+
+  private var isSendDisabled: Bool {
+    !chat.streaming || chat.busy || chat.importing || selection.marked || !hasSendableDraft
+      || (!chat.photos.isEmpty && !allowsImages)
+  }
+
+  private var isWeChatFeatureEnabled: Bool {
+    voiceEnabled && wechatHoldToTalk && !expanded
+  }
+
+  private var isWeChatVoiceBarVisible: Bool {
+    guard isWeChatFeatureEnabled, !isInRealtimeCall, wechatVoiceBarActive else { return false }
+    if dictationManager.isDictating && dictationManager.triggerSource == .inputBox {
+      return true
+    }
+    if autoSendOnRelease && dictationManager.isFinalizing {
+      return true
+    }
+    if suppressDraftTextBox {
+      return true
+    }
+    if stayInTextEditor {
+      return false
+    }
+    if !autoSendOnRelease && dictationManager.isFinalizing {
+      return false
+    }
+    return chat.draft.isEmpty
+  }
+
+  private var showInlineMicButton: Bool {
+    let isHoldingInputBox =
+      dictationManager.isDictating && dictationManager.triggerSource == .inputBox
+    let isHoldingVoiceBtn =
+      dictationManager.isDictating && dictationManager.triggerSource == .voiceButton
+    return voiceEnabled
+      && !isWeChatFeatureEnabled
+      && !isInRealtimeCall
+      && !isHoldingInputBox
+      && !isHoldingVoiceBtn
+      && (writing || hasSendableDraft || dictationManager.triggerSource == .inlineMic)
+  }
+
+  private var canStartRealtimeVoice: Bool {
+    codexRealtimeEnabled && realtimeVoice != nil && !chat.chat.localDraft
+  }
 
   private var activeRow: ModelPickerRow? {
     let choice = deck.active(chat)
@@ -504,6 +570,129 @@ struct ChatComposer: View {
     withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
       more = false
       popoverBridge?.presentation = nil
+    }
+  }
+
+  private func handlePlusTap() {
+    if Date().timeIntervalSince(lastLongPress) < 0.35 { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    if useGlassAttachmentPopover {
+      withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+        more.toggle()
+      }
+    } else {
+      writing = false
+      UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+      more = false
+      popoverBridge?.presentation = nil
+      showAttachmentSheet = true
+    }
+  }
+
+  private func armStopGuard() {
+    stopGuard = true
+    stopGuardToken &+= 1
+  }
+
+  private func sendPrimaryDraft(forceImmediate: Bool = false) {
+    guard !isSendDisabled else { return }
+    if dictationManager.isDictating {
+      dictationManager.stop()
+    }
+    stayInTextEditor = false
+    suppressDraftTextBox = false
+    writing = false
+    expanded = false
+    follow = true
+    armStopGuard()
+    let expected = chat.current
+    if !chat.live {
+      Task { await chat.submit("start", expected: expected) }
+      return
+    }
+    if forceImmediate || delivery == .immediate || chat.queue == nil {
+      Task { await chat.submit("steer", expected: expected) }
+    } else {
+      let draft = chat.draft
+      Task { await chat.changeQueue("enqueue", expected: expected, text: draft) }
+    }
+  }
+
+  private func startDictation(source: ModexDictationTriggerSource, isHoldToTalk: Bool) {
+    guard !chat.denied else { return }
+    chat.error = nil
+    dictationManager.start(
+      device: chat.device,
+      initialText: chat.draft,
+      triggerSource: source,
+      isHoldToTalk: isHoldToTalk,
+      readCurrentText: { chat.draft },
+      onTranscriptUpdate: { updated in
+        chat.draft = updated
+      },
+      onError: { message in
+        chat.error = message
+      }
+    )
+  }
+
+  private func finishHoldToTalkDictation(cancelled: Bool) {
+    if cancelled {
+      dictationManager.cancel()
+      return
+    }
+    if autoSendOnRelease {
+      Task { @MainActor in
+        let result = await dictationManager.stopAndFlushResult(timeoutSeconds: 45.0)
+        let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if result.canAutoSend {
+          chat.draft = trimmed
+          suppressDraftTextBox = false
+          stayInTextEditor = false
+          sendPrimaryDraft(forceImmediate: false)
+        } else if !trimmed.isEmpty {
+          suppressDraftTextBox = false
+          stayInTextEditor = true
+        }
+      }
+    } else {
+      suppressDraftTextBox = false
+      stayInTextEditor = true
+      dictationManager.stop()
+    }
+  }
+
+  private func startRealtimeVoiceCall() {
+    guard !chat.denied else { return }
+    guard !chat.chat.localDraft else {
+      chat.error = "请先发送首条消息创建会话，再开启实时语音。"
+      return
+    }
+    guard let rv = realtimeVoice else { return }
+    writing = false
+    UIApplication.shared.sendAction(
+      #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    if dictationManager.isDictating {
+      dictationManager.cancel()
+    }
+    rv.startCall(device: chat.device, threadID: chat.chat.id)
+  }
+
+  private func toggleWeChatVoiceBar() {
+    guard !isInRealtimeCall else { return }
+    if isWeChatVoiceBarVisible {
+      suppressDraftTextBox = false
+      stayInTextEditor = false
+      wechatVoiceBarActive = false
+      writing = true
+    } else {
+      writing = false
+      UIApplication.shared.sendAction(
+        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+      stayInTextEditor = false
+      wechatVoiceBarActive = true
+      suppressDraftTextBox = !chat.draft.isEmpty
     }
   }
 
@@ -610,6 +799,16 @@ struct ChatComposer: View {
         quotesScrollBar
       }
 
+      if dictationManager.isDictating || dictationManager.isFinalizing {
+        ModexDictationActiveBar(
+          dictationManager: dictationManager,
+          autoSendOnRelease: autoSendOnRelease,
+          horizontalInset: floating && !expanded ? 12 : 16,
+          onStop: { dictationManager.stop() }
+        )
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+      }
+
       if expanded {
         expandedComposerBody
       } else if floating {
@@ -665,19 +864,43 @@ struct ChatComposer: View {
 
   private var composerWithLifecycle: some View {
     composerMainStack
-      .onAppear { if chat.chat.localDraft && autofocus { writing = true } }
+      .onAppear {
+        if chat.chat.localDraft && autofocus { writing = true }
+        if voiceEnabled {
+          dictationManager.syncTrailingPunctuationPreference(device: chat.device)
+        }
+      }
       .onDisappear {
         chat.flushDraftNow()
+        dictationManager.cancel()
         if more {
           more = false
           popoverBridge?.presentation = nil
+        }
+      }
+      .onChange(of: voiceEnabled) { _, enabled in
+        if enabled {
+          dictationManager.syncTrailingPunctuationPreference(device: chat.device)
+        } else if dictationManager.isDictating {
+          dictationManager.cancel()
+        }
+      }
+      .onChange(of: useGlassAttachmentPopover) { _, useGlass in
+        if !useGlass && more {
+          closeMore()
         }
       }
       .onChange(of: more) { _, _ in syncAttachmentPopover() }
       .onChange(of: plusAnchorRect) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: expanded) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: chat.photos.count) { _, _ in if more { syncAttachmentPopover() } }
-      .onChange(of: chat.busy) { _, _ in if more { syncAttachmentPopover() } }
+      .onChange(of: chat.busy) { _, busy in
+        if busy {
+          stayInTextEditor = false
+          suppressDraftTextBox = false
+        }
+        if more { syncAttachmentPopover() }
+      }
       .onChange(of: chat.importing) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: speedRow?.id) { _, model in
         if chat.nextSpeed?.model != model { chat.nextSpeed = nil }
@@ -698,17 +921,20 @@ struct ChatComposer: View {
         if more && !text.isEmpty { closeMore() }
         if text.isEmpty {
           selection = DraftSelection()
+          if suppressDraftTextBox { suppressDraftTextBox = false }
         } else if Range(selection.range, in: text) == nil {
           selection = DraftSelection(range: NSRange(location: text.utf16.count, length: 0))
         }
       }
       .onChange(of: chat.denied) { _, denied in
         if denied {
+          dictationManager.cancel()
           previewQuote = nil
           writing = false
           expanded = false
           importText = false
           more = false
+          showAttachmentSheet = false
           popoverBridge?.presentation = nil
           showCamera = false
           showDocumentScanner = false
@@ -723,7 +949,7 @@ struct ChatComposer: View {
           popoverBridge?.presentation = nil
         }
       }
-      .task(id: stopGuard) {
+      .task(id: stopGuardToken) {
         guard stopGuard else { return }
         try? await Task.sleep(for: .milliseconds(650))
         if !Task.isCancelled { stopGuard = false }
@@ -758,6 +984,48 @@ struct ChatComposer: View {
           selectedPhotoItems = []
           Task { await chat.addPhotos(items) }
         }
+      }
+      .sheet(isPresented: $showAttachmentSheet) {
+        AttachmentPickerSheet(
+          allowsImages: allowsImages,
+          remainingImageSlots: remainingImageSlots,
+          canSearchFiles: chat.canSearchFiles,
+          onPhotosPicked: { assets in
+            Task {
+              let images = await PhotoAssetLoader.loadImages(assets)
+              if !images.isEmpty {
+                await chat.addImages(images)
+              }
+            }
+          },
+          onEditedImagesPicked: { images in
+            Task { await chat.addImages(images) }
+          },
+          onImportFile: {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+              importText = true
+            }
+          },
+          onMentionOrClipboard: {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+              if chat.canSearchFiles {
+                show("@")
+              } else {
+                handlePasteFromClipboard()
+              }
+            }
+          },
+          onOpenDocumentScanner: {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+              openDocumentScanner()
+            }
+          },
+          onOpenCamera: {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+              openCamera()
+            }
+          }
+        )
       }
       .sheet(isPresented: $showTemplatesSheet) {
         PromptTemplatesSheet(store: templateStore) { template in
@@ -816,13 +1084,46 @@ struct ChatComposer: View {
         PhotoStrip(chat: chat, compactStyle: true)
       }
 
-      // 2. Borderless Multiline Text Area
-      editor
-        .padding(.top, (!chat.photos.isEmpty || chat.importing) ? 0 : 2)
+      // 2. Borderless Multiline Text Area (or WeChat Hold-to-Talk Bar)
+      ZStack {
+        editor
+          .padding(.top, (!chat.photos.isEmpty || chat.importing) ? 0 : 2)
+          .opacity(isWeChatVoiceBarVisible ? 0 : 1)
+          .allowsHitTesting(!isWeChatVoiceBarVisible)
+          .accessibilityHidden(isWeChatVoiceBarVisible)
+          .frame(maxHeight: isWeChatVoiceBarVisible ? 44 : nil)
 
-      // 3. Integrated Bottom Control Bar (32pt Circular +, Scrollable Chips, Compact 36×36 Send/Stop)
+        if isWeChatFeatureEnabled {
+          WeChatHoldToTalkBar(
+            dictationManager: dictationManager,
+            autoSendOnRelease: autoSendOnRelease,
+            barHeight: 42,
+            cornerRadius: 16,
+            isVisible: isWeChatVoiceBarVisible,
+            onStartDictation: {
+              writing = false
+              startDictation(source: .inputBox, isHoldToTalk: true)
+            },
+            onFinishDictation: finishHoldToTalkDictation
+          )
+          .padding(.horizontal, 10)
+          .padding(.top, (!chat.photos.isEmpty || chat.importing) ? 2 : 8)
+          .padding(.bottom, 2)
+        }
+      }
+
+      // 3. Integrated Bottom Control Bar (32pt Circular +, optional WeChat toggle, Scrollable Chips, inline mic + Compact 36×36 Send/Stop)
       HStack(alignment: .center, spacing: 8) {
         floatingPlusButton
+
+        if isWeChatFeatureEnabled {
+          WeChatVoiceToggleButton(
+            isVoiceBarActive: isWeChatVoiceBarVisible,
+            size: 32,
+            isDisabled: isInRealtimeCall,
+            onToggle: toggleWeChatVoiceBar
+          )
+        }
 
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(alignment: .center, spacing: 6) {
@@ -838,6 +1139,14 @@ struct ChatComposer: View {
           .padding(.vertical, 2)
         }
         .frame(height: 36)
+
+        if showInlineMicButton {
+          InlineMicDictationButton(
+            dictationManager: dictationManager,
+            onStartDictation: startDictation,
+            onFinishHold: finishHoldToTalkDictation
+          )
+        }
 
         sendActions(compact: true)
       }
@@ -864,14 +1173,59 @@ struct ChatComposer: View {
   private var classicComposerBody: some View {
     VStack(spacing: 8) {
       toolbar
-      HStack(alignment: .bottom, spacing: 9) {
-        editor
-          .background(
-            Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22)
+      HStack(alignment: .bottom, spacing: isWeChatFeatureEnabled ? 8 : 9) {
+        if isWeChatFeatureEnabled {
+          WeChatVoiceToggleButton(
+            isVoiceBarActive: isWeChatVoiceBarVisible,
+            size: 38,
+            isDisabled: isInRealtimeCall,
+            onToggle: toggleWeChatVoiceBar
           )
-          .overlay(
-            RoundedRectangle(cornerRadius: 22).stroke(
-              Color.secondary.opacity(0.14), lineWidth: 0.8))
+          .padding(.bottom, 3)
+        }
+
+        ZStack {
+          editor
+            .overlay(alignment: .bottomTrailing) {
+              if showInlineMicButton {
+                InlineMicDictationButton(
+                  dictationManager: dictationManager,
+                  onStartDictation: startDictation,
+                  onFinishHold: finishHoldToTalkDictation
+                )
+                .padding(.bottom, 7)
+                .padding(.trailing, 7)
+                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+              }
+            }
+            .frame(minHeight: 44, maxHeight: isWeChatVoiceBarVisible ? 44 : nil)
+            .background(
+              Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22)
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 22).stroke(
+                Color.secondary.opacity(0.14), lineWidth: 0.8))
+            .opacity(isWeChatVoiceBarVisible ? 0 : 1)
+            .allowsHitTesting(!isWeChatVoiceBarVisible)
+            .accessibilityHidden(isWeChatVoiceBarVisible)
+
+          if isWeChatFeatureEnabled {
+            WeChatHoldToTalkBar(
+              dictationManager: dictationManager,
+              autoSendOnRelease: autoSendOnRelease,
+              barHeight: 44,
+              cornerRadius: 22,
+              isVisible: isWeChatVoiceBarVisible,
+              onStartDictation: {
+                writing = false
+                startDictation(source: .inputBox, isHoldToTalk: true)
+              },
+              onFinishDictation: finishHoldToTalkDictation
+            )
+          }
+        }
+        .frame(maxWidth: .infinity)
+
         sendActions(compact: false)
       }.padding(.horizontal, 16)
     }
@@ -979,6 +1333,7 @@ struct ChatComposer: View {
       chat.editingQueueItem != nil
       ? "编辑队列消息…"
       : chat.live ? "向本轮追加指令…" : "发送给 Agent 的指令…"
+    let reserveTrailing = (!expanded && multiline) || (!expanded && !floating && showInlineMicButton)
     return ComposerText(
       text: $chat.draft,
       selection: $selection,
@@ -986,6 +1341,7 @@ struct ChatComposer: View {
       expanded: expanded,
       multiline: multiline,
       placeholder: hint,
+      trailingInset: reserveTrailing ? 40 : nil,
       onPasteImages: allowsImages
         ? { images in
           Task { await chat.addImages(images) }
@@ -1053,21 +1409,16 @@ struct ChatComposer: View {
   }
 
   private var floatingPlusButton: some View {
-    Button {
-      if Date().timeIntervalSince(lastLongPress) < 0.35 { return }
-      UIImpactFeedbackGenerator(style: .light).impactOccurred()
-      withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-        more.toggle()
-      }
-    } label: {
+    let rotated = useGlassAttachmentPopover && more
+    return Button(action: handlePlusTap) {
       ZStack {
         Circle()
-          .fill(Color.primary.opacity(more ? 0.14 : 0.08))
+          .fill(Color.primary.opacity(rotated ? 0.14 : 0.08))
           .frame(width: 32, height: 32)
         Image(systemName: "plus")
           .font(.system(size: 15.5, weight: .semibold))
-          .foregroundStyle(more ? Color.primary : .indigo)
-          .rotationEffect(.degrees(more ? 45 : 0))
+          .foregroundStyle(rotated ? Color.primary : .indigo)
+          .rotationEffect(.degrees(rotated ? 45 : 0))
       }
       .contentShape(Circle())
     }
@@ -1093,17 +1444,12 @@ struct ChatComposer: View {
   }
 
   private var plus: some View {
-    Button {
-      if Date().timeIntervalSince(lastLongPress) < 0.35 { return }
-      UIImpactFeedbackGenerator(style: .light).impactOccurred()
-      withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
-        more.toggle()
-      }
-    } label: {
+    let rotated = useGlassAttachmentPopover && more
+    return Button(action: handlePlusTap) {
       Image(systemName: "plus")
         .font(.system(size: expanded ? 14.5 : 13.5, weight: .semibold))
-        .foregroundStyle(expanded || more ? Color.primary : .indigo)
-        .rotationEffect(.degrees(more ? 45 : 0))
+        .foregroundStyle(expanded || rotated ? Color.primary : .indigo)
+        .rotationEffect(.degrees(rotated ? 45 : 0))
         .frame(width: expanded ? 28 : 34, height: expanded ? 28 : 32)
         .background(
           Color(uiColor: expanded ? .tertiarySystemFill : .secondarySystemBackground),
@@ -1332,6 +1678,13 @@ struct ChatComposer: View {
           Color(uiColor: .tertiarySystemFill).opacity(0.75), in: Circle())
       }.buttonStyle(.plain).accessibilityLabel("收起键盘").accessibilityIdentifier("composer.hide")
     }
+    if expanded && voiceEnabled && !isInRealtimeCall {
+      InlineMicDictationButton(
+        dictationManager: dictationManager,
+        onStartDictation: startDictation,
+        onFinishHold: finishHoldToTalkDictation
+      )
+    }
   }
 
   private var toolbar: some View {
@@ -1379,22 +1732,19 @@ struct ChatComposer: View {
   @ViewBuilder private var notices: some View {
     if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
     floatingAboveNotices
-    if chat.live && (!chat.draft.isEmpty || !chat.photos.isEmpty) && chat.queue != nil
-      && chat.editingQueueItem == nil
-    {
-      HStack(spacing: 14) {
-        Label("排队至下一轮", systemImage: "text.badge.plus")
-        Label("追加到本轮", systemImage: "arrow.turn.up.right")
-      }.font(.caption2).foregroundStyle(.secondary).frame(
-        maxWidth: .infinity, alignment: .trailing
-      ).padding(.horizontal, 18)
-    }
   }
 
   @ViewBuilder private func sendActions(compact: Bool) -> some View {
-    let size: CGFloat = compact ? 36 : 44
-    let iconFont: Font = compact ? .system(size: 15, weight: .bold) : .title3.bold()
+    let diameter: CGFloat = compact ? 36 : 44
+    let arrowSize: CGFloat = compact ? 15.5 : 18
+    let stopSize: CGFloat = compact ? 13 : 15
     let expected = chat.current
+
+    let isDictatingFromVoiceButton =
+      dictationManager.isDictating && dictationManager.triggerSource == .voiceButton
+    let showVoiceSlot =
+      isDictatingFromVoiceButton
+      || (!isInRealtimeCall && !hasSendableDraft && !chat.busy && !chat.live && voiceEnabled)
 
     if chat.editingQueueItem != nil {
       let trimmed = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1405,108 +1755,1436 @@ struct ChatComposer: View {
         Task { await chat.commitEditingQueueItem() }
       } label: {
         Image(systemName: "checkmark")
-          .font(iconFont)
+          .font(compact ? .system(size: 15, weight: .bold) : .title3.bold())
           .foregroundStyle(canSave ? Color.white : Color.secondary.opacity(0.45))
-          .frame(width: size, height: size)
+          .frame(width: diameter, height: diameter)
           .background(
             canSave ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Circle())
       }
       .disabled(!canSave)
       .accessibilityLabel("保存队列消息")
-    } else {
-      let hasDraft =
-        !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        || !chat.photos.isEmpty
-      let canQueue =
-        chat.live && chat.queue != nil && !chat.importing
-        && (chat.photos.isEmpty || allowsImages)
-        && hasDraft
-      let primaryQueue = canQueue && delivery == .queue
-
-      if canQueue {
-        let draft = chat.draft
-        Button {
-          writing = false
-          expanded = false
-          stopGuard = true
-          Task { await chat.changeQueue("enqueue", expected: expected, text: draft) }
-        } label: {
-          Image(systemName: "text.badge.plus")
-            .font(compact ? .system(size: 15, weight: .semibold) : .title3)
-            .foregroundStyle(primaryQueue ? Color.white : .indigo)
-            .frame(width: size, height: size)
-            .background(
-              primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground),
-              in: Circle()
-            )
-            .overlay {
-              if !primaryQueue {
-                Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8)
-              }
+    } else if showVoiceSlot {
+      if canStartRealtimeVoice {
+        ModexVoiceModeButton(
+          diameter: diameter,
+          isDictating: isDictatingFromVoiceButton,
+          onStartVoiceCall: startRealtimeVoiceCall,
+          onStartDictation: { startDictation(source: .voiceButton, isHoldToTalk: true) },
+          onStopDictation: {
+            if dictationManager.isDictating {
+              finishHoldToTalkDictation(cancelled: dictationManager.isCancellingHold)
             }
-        }
-        .disabled(!chat.streaming || chat.busy || selection.marked)
-        .accessibilityLabel("加入队列")
-        .accessibilityHint("由 Codex 在后续轮次处理")
-        .accessibilityIdentifier("chat.enqueue")
-      }
-
-      if !chat.live || !chat.draft.isEmpty || !chat.photos.isEmpty {
-        let kind = chat.live ? "steer" : "start"
-        let ready =
-          chat.streaming && !chat.busy && !chat.importing && !selection.marked
-          && (chat.photos.isEmpty || allowsImages)
-          && (!chat.photos.isEmpty
-            || !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        Button {
-          writing = false
-          expanded = false
-          follow = true
-          stopGuard = true
-          Task { await chat.submit(kind, expected: expected) }
-        } label: {
-          Image(systemName: chat.live ? "arrow.turn.up.right" : "arrow.up")
-            .font(iconFont)
-            .foregroundStyle(
-              ready ? (primaryQueue ? Color.indigo : .white) : Color.secondary.opacity(0.45)
-            )
-            .frame(width: size, height: size)
-            .background(
-              ready && !primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground),
-              in: Circle()
-            )
-            .overlay {
-              if !(ready && !primaryQueue) {
-                Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8)
-              }
-            }
-        }
-        .disabled(!ready)
-        .accessibilityLabel(chat.live ? "追加到本轮" : "发送")
-        .accessibilityIdentifier(chat.live ? "chat.steer" : "chat.send")
-      }
-
-      if chat.live {
-        Button {
-          if confirmBeforeStop {
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            showStopConfirm = true
-          } else {
-            Task { await chat.submit("interrupt", expected: expected) }
           }
-        } label: {
-          Image(systemName: "stop.fill")
-            .font(compact ? .system(size: 13.5, weight: .bold) : .body)
-            .foregroundStyle(.red)
-            .frame(width: size, height: size)
-            .background(Color(uiColor: .secondarySystemBackground), in: Circle())
-            .overlay(Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8))
+        )
+        .transition(.scale.combined(with: .opacity))
+      } else {
+        ModexVoiceMicSlotButton(
+          diameter: diameter,
+          dictationManager: dictationManager,
+          onStartDictation: { isHold in
+            startDictation(source: .voiceButton, isHoldToTalk: isHold)
+          },
+          onFinishHold: finishHoldToTalkDictation
+        )
+        .transition(.scale.combined(with: .opacity))
+      }
+    } else if isInRealtimeCall && !hasSendableDraft {
+      Button {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        realtimeVoice?.endCall()
+      } label: {
+        ZStack {
+          Circle()
+            .fill(Color.red)
+            .frame(width: diameter, height: diameter)
+            .shadow(color: Color.red.opacity(0.28), radius: 4, x: 0, y: 2)
+          Image(systemName: "phone.down.fill")
+            .font(.system(size: compact ? 14 : 16, weight: .bold))
+            .foregroundColor(.white)
         }
-        .accessibilityLabel("停止")
-        .accessibilityIdentifier("chat.stop")
-        .disabled(!chat.streaming || chat.busy || stopGuard)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("挂断实时语音通话")
+      .transition(.scale.combined(with: .opacity))
+    } else if hasSendableDraft {
+      let willQueueOnTap = chat.live && delivery == .queue && chat.queue != nil
+      SendHoldActionButton(
+        diameter: diameter,
+        arrowSize: arrowSize,
+        isDisabled: isSendDisabled,
+        canImmediateHold: !isSendDisabled,
+        willQueueOnTap: willQueueOnTap,
+        isLive: chat.live,
+        onTapSend: { sendPrimaryDraft(forceImmediate: false) },
+        onImmediateSend: {
+          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+          sendPrimaryDraft(forceImmediate: true)
+        }
+      )
+      .accessibilityIdentifier(chat.live ? (willQueueOnTap ? "chat.enqueue" : "chat.steer") : "chat.send")
+      .transition(.scale.combined(with: .opacity))
+    } else if chat.live && (chat.busy || stopGuard) {
+      // 0.65s anti-accidental-stop guard immediately after sending
+      Button(action: {}) {
+        ZStack {
+          Circle()
+            .fill(Color(uiColor: compact ? .tertiarySystemFill : .secondarySystemBackground))
+            .frame(width: diameter, height: diameter)
+            .overlay(Circle().stroke(Color.secondary.opacity(0.18), lineWidth: 0.8))
+
+          if chat.busy {
+            ProgressView()
+              .controlSize(.small)
+              .tint(.indigo)
+          } else {
+            Image(systemName: "stop.fill")
+              .font(.system(size: stopSize, weight: .bold))
+              .foregroundColor(.secondary.opacity(0.38))
+          }
+        }
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("消息发送中")
+      .transition(.scale.combined(with: .opacity))
+    } else if chat.live {
+      Button {
+        if confirmBeforeStop {
+          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+          showStopConfirm = true
+        } else {
+          Task { await chat.submit("interrupt", expected: expected) }
+        }
+      } label: {
+        ZStack {
+          Circle()
+            .fill(Color(uiColor: compact ? .tertiarySystemFill : .secondarySystemBackground))
+            .frame(width: diameter, height: diameter)
+            .overlay(Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 0.8))
+          Image(systemName: "stop.fill")
+            .font(.system(size: stopSize, weight: .bold))
+            .foregroundColor(.red)
+        }
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("停止")
+      .accessibilityIdentifier("chat.stop")
+      .disabled(!chat.streaming || chat.busy)
+      .transition(.scale.combined(with: .opacity))
+    } else {
+      Button(action: {}) {
+        ZStack {
+          Circle()
+            .fill(Color(uiColor: .tertiarySystemFill))
+            .frame(width: diameter, height: diameter)
+            .overlay(Circle().stroke(Color.secondary.opacity(0.22), lineWidth: 0.8))
+          Image(systemName: "arrow.up")
+            .font(.system(size: arrowSize, weight: .semibold))
+            .foregroundColor(Color(uiColor: .tertiaryLabel))
+        }
+      }
+      .disabled(true)
+      .buttonStyle(.plain)
+      .accessibilityLabel("发送")
+      .accessibilityIdentifier("chat.send")
+      .transition(.scale.combined(with: .opacity))
+    }
+  }
+}
+
+// MARK: - Single-Slot Hold-to-Send Button (MGY Parity: 0.38s Amber Immediate Charge Ring)
+
+private struct SendHoldActionButton: View {
+  @Environment(\.colorScheme) private var colorScheme
+  let diameter: CGFloat
+  let arrowSize: CGFloat
+  let isDisabled: Bool
+  let canImmediateHold: Bool
+  let willQueueOnTap: Bool
+  let isLive: Bool
+  let onTapSend: () -> Void
+  let onImmediateSend: () -> Void
+
+  @State private var isPressing = false
+  @State private var isCharging = false
+  @State private var chargeProgress: CGFloat = 0
+  @State private var didFireImmediate = false
+  @State private var didDragOut = false
+  @State private var chargeTask: Task<Void, Never>? = nil
+
+  private var amberFill: Color {
+    colorScheme == .dark
+      ? Color(red: 0.96, green: 0.62, blue: 0.08)
+      : Color(red: 0.88, green: 0.50, blue: 0.02)
+  }
+
+  private var activeFillColor: Color {
+    if isDisabled {
+      return Color(uiColor: .tertiarySystemFill)
+    }
+    if isCharging {
+      return amberFill
+    }
+    return Color.indigo
+  }
+
+  private var activeIconName: String {
+    if isCharging {
+      return "bolt.fill"
+    }
+    return "arrow.up"
+  }
+
+  private var accessibilityTitle: String {
+    if isLive {
+      return willQueueOnTap ? "加入队列，长按立即追加到本轮" : "追加到本轮，长按立即发送"
+    }
+    return "发送，长按立即发送"
+  }
+
+  private func cancelHoldState() {
+    chargeTask?.cancel()
+    chargeTask = nil
+    isPressing = false
+    withAnimation(.easeOut(duration: 0.12)) {
+      isCharging = false
+      chargeProgress = 0
+    }
+  }
+
+  var body: some View {
+    ZStack {
+      if isCharging {
+        Circle()
+          .trim(from: 0, to: chargeProgress)
+          .stroke(
+            amberFill,
+            style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
+          )
+          .rotationEffect(.degrees(-90))
+          .frame(width: diameter + 6, height: diameter + 6)
+          .allowsHitTesting(false)
+      }
+
+      ZStack {
+        Circle()
+          .fill(activeFillColor)
+          .frame(width: diameter, height: diameter)
+          .overlay(
+            Circle()
+              .stroke(Color.secondary.opacity(isDisabled ? 0.22 : 0), lineWidth: 0.8)
+          )
+
+        Image(systemName: activeIconName)
+          .font(.system(size: isCharging ? max(13, arrowSize - 1) : arrowSize, weight: .semibold))
+          .foregroundColor(isDisabled ? Color(uiColor: .tertiaryLabel) : .white)
+      }
+      .scaleEffect(isCharging ? 0.92 : (isPressing ? 0.96 : 1.0))
+      .animation(.easeOut(duration: 0.12), value: isPressing)
+      .animation(.easeOut(duration: 0.14), value: isCharging)
+    }
+    .frame(width: diameter, height: diameter)
+    .contentShape(Circle())
+    .background {
+      // Preserve iPad / hardware keyboard shortcuts without visible chrome
+      Group {
+        Button {
+          guard !isDisabled else { return }
+          onTapSend()
+        } label: {
+          EmptyView()
+        }
+        .keyboardShortcut(.return, modifiers: .command)
+
+        Button {
+          guard !isDisabled else { return }
+          onImmediateSend()
+        } label: {
+          EmptyView()
+        }
+        .keyboardShortcut(.return, modifiers: .control)
+      }
+      .frame(width: 0, height: 0)
+      .opacity(0)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+    }
+    .highPriorityGesture(
+      DragGesture(minimumDistance: 0)
+        .onChanged { value in
+          guard !isDisabled else { return }
+          let hitBox = CGRect(x: -18, y: -18, width: diameter + 36, height: diameter + 36)
+          if !isPressing && !didFireImmediate && !didDragOut {
+            isPressing = true
+            didFireImmediate = false
+            didDragOut = false
+            guard canImmediateHold else { return }
+            chargeTask?.cancel()
+            chargeTask = Task { @MainActor in
+              try? await Task.sleep(nanoseconds: 110_000_000)
+              guard !Task.isCancelled, isPressing, !didDragOut, !isDisabled, canImmediateHold else {
+                return
+              }
+              withAnimation(.easeOut(duration: 0.12)) {
+                isCharging = true
+              }
+              withAnimation(.linear(duration: 0.27)) {
+                chargeProgress = 1.0
+              }
+              try? await Task.sleep(nanoseconds: 270_000_000)
+              guard !Task.isCancelled, isPressing, !didDragOut, !isDisabled, canImmediateHold else {
+                return
+              }
+              didFireImmediate = true
+              isPressing = false
+              isCharging = false
+              chargeProgress = 0
+              chargeTask = nil
+              onImmediateSend()
+            }
+          } else if isPressing && !didFireImmediate && !hitBox.contains(value.location) {
+            didDragOut = true
+            cancelHoldState()
+          }
+        }
+        .onEnded { value in
+          let hitBox = CGRect(x: -18, y: -18, width: diameter + 36, height: diameter + 36)
+          let shouldTap =
+            !isDisabled && !didFireImmediate && !didDragOut && hitBox.contains(value.location)
+          cancelHoldState()
+          didFireImmediate = false
+          didDragOut = false
+          if shouldTap {
+            onTapSend()
+          }
+        }
+    )
+    .onChange(of: canImmediateHold) { _, allowed in
+      if !allowed { cancelHoldState() }
+    }
+    .onDisappear {
+      cancelHoldState()
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityAddTraits(.isButton)
+    .accessibilityLabel(accessibilityTitle)
+    .accessibilityAction {
+      guard !isDisabled else { return }
+      onTapSend()
+    }
+    .accessibilityAction(named: isLive ? "立即追加到本轮" : "立即发送") {
+      guard !isDisabled else { return }
+      onImmediateSend()
+    }
+  }
+}
+
+// MARK: - Composer Voice Controls (BYOK STT + WeChat Hold-to-Talk + Experimental Realtime Voice)
+
+private struct ModexVoiceShape: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    let w = rect.width
+    let h = rect.height
+    let ox = rect.minX
+    let oy = rect.minY
+
+    let bar1 = CGRect(
+      x: ox + w * 0.21021, y: oy + h * 0.35083, width: w * 0.08542, height: h * 0.36458)
+    let r1 = w * 0.04271
+    path.addRoundedRect(in: bar1, cornerSize: CGSize(width: r1, height: r1))
+
+    let bar2 = CGRect(
+      x: ox + w * 0.41021, y: oy + h * 0.25969, width: w * 0.08542, height: h * 0.54688)
+    path.addRoundedRect(in: bar2, cornerSize: CGSize(width: r1, height: r1))
+
+    let bar3 = CGRect(
+      x: ox + w * 0.61021, y: oy + h * 0.41594, width: w * 0.08542, height: h * 0.23438)
+    path.addRoundedRect(in: bar3, cornerSize: CGSize(width: r1, height: r1))
+
+    path.move(to: CGPoint(x: ox + w * 0.78958, y: oy + h * 0.37400))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.78158, y: oy + h * 0.36800),
+      control: CGPoint(x: ox + w * 0.78358, y: oy + h * 0.37400))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.72416, y: oy + h * 0.26750),
+      control: CGPoint(x: ox + w * 0.76635, y: oy + h * 0.30969))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.62366, y: oy + h * 0.21008),
+      control: CGPoint(x: ox + w * 0.68197, y: oy + h * 0.22531))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.61766, y: oy + h * 0.20208),
+      control: CGPoint(x: ox + w * 0.61766, y: oy + h * 0.20808))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.62366, y: oy + h * 0.19408),
+      control: CGPoint(x: ox + w * 0.61766, y: oy + h * 0.19508))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.72416, y: oy + h * 0.13666),
+      control: CGPoint(x: ox + w * 0.68197, y: oy + h * 0.17885))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.78158, y: oy + h * 0.03616),
+      control: CGPoint(x: ox + w * 0.76635, y: oy + h * 0.09447))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.78958, y: oy + h * 0.03016),
+      control: CGPoint(x: ox + w * 0.78358, y: oy + h * 0.03016))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.79758, y: oy + h * 0.03616),
+      control: CGPoint(x: ox + w * 0.79658, y: oy + h * 0.03016))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.85538, y: oy + h * 0.13669),
+      control: CGPoint(x: ox + w * 0.81343, y: oy + h * 0.09447))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.95550, y: oy + h * 0.19409),
+      control: CGPoint(x: ox + w * 0.89733, y: oy + h * 0.17891))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.96150, y: oy + h * 0.20209),
+      control: CGPoint(x: ox + w * 0.96150, y: oy + h * 0.19509))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.95550, y: oy + h * 0.21009),
+      control: CGPoint(x: ox + w * 0.96150, y: oy + h * 0.20809))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.85500, y: oy + h * 0.26751),
+      control: CGPoint(x: ox + w * 0.89719, y: oy + h * 0.22532))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.79758, y: oy + h * 0.36801),
+      control: CGPoint(x: ox + w * 0.81281, y: oy + h * 0.30970))
+    path.addQuadCurve(
+      to: CGPoint(x: ox + w * 0.78958, y: oy + h * 0.37401),
+      control: CGPoint(x: ox + w * 0.79658, y: oy + h * 0.37401))
+    path.closeSubpath()
+    return path
+  }
+}
+
+/// Right empty-idle slot when `voice.codexRealtimeEnabled == true`:
+/// tap <350ms starts Codex Realtime Voice call, hold >=350ms runs BYOK STT dictation.
+private struct ModexVoiceModeButton: View {
+  var diameter: CGFloat = 44
+  let isDictating: Bool
+  let onStartVoiceCall: () -> Void
+  let onStartDictation: () -> Void
+  let onStopDictation: () -> Void
+
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var isPressing = false
+  @State private var hasTriggeredDictation = false
+  @State private var didStopDictationInCurrentPress = false
+  @State private var holdTask: Task<Void, Never>? = nil
+  @GestureState private var isGestureActive = false
+
+  private var buttonFillColor: Color {
+    if isDictating { return Color.indigo }
+    if isPressing { return Color.indigo.opacity(colorScheme == .dark ? 0.32 : 0.22) }
+    return Color.indigo.opacity(colorScheme == .dark ? 0.20 : 0.12)
+  }
+
+  private var buttonBorderColor: Color {
+    if isDictating { return Color.white.opacity(0.35) }
+    if isPressing { return Color.indigo.opacity(colorScheme == .dark ? 0.45 : 0.30) }
+    return Color.indigo.opacity(colorScheme == .dark ? 0.30 : 0.18)
+  }
+
+  private var iconForegroundColor: Color {
+    if isDictating { return .white }
+    if colorScheme == .dark {
+      return isPressing
+        ? .white : Color(red: 165 / 255.0, green: 166 / 255.0, blue: 246 / 255.0)
+    }
+    return Color.indigo
+  }
+
+  var body: some View {
+    ZStack {
+      Circle()
+        .fill(buttonFillColor)
+        .frame(width: diameter, height: diameter)
+        .overlay(Circle().stroke(buttonBorderColor, lineWidth: isDictating ? 1.5 : 0.8))
+        .shadow(
+          color: isDictating ? Color.indigo.opacity(0.4) : .clear, radius: isDictating ? 6 : 0,
+          x: 0, y: isDictating ? 2 : 0
+        )
+        .scaleEffect(isDictating ? 1.08 : (isPressing ? 0.94 : 1.0))
+        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: isDictating)
+        .animation(.spring(response: 0.2, dampingFraction: 0.7), value: isPressing)
+
+      ModexVoiceShape()
+        .fill(iconForegroundColor)
+        .frame(width: round(diameter * 0.5), height: round(diameter * 0.5))
+        .scaleEffect(isDictating ? 1.1 : 1.0)
+    }
+    .contentShape(Circle())
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 0, coordinateSpace: .global)
+        .updating($isGestureActive) { _, state, _ in state = true }
+        .onChanged { _ in
+          if !isPressing {
+            isPressing = true
+            hasTriggeredDictation = false
+            didStopDictationInCurrentPress = false
+            holdTask?.cancel()
+            holdTask = Task { @MainActor in
+              try? await Task.sleep(nanoseconds: 350_000_000)
+              if !Task.isCancelled && isPressing {
+                hasTriggeredDictation = true
+                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                onStartDictation()
+              }
+            }
+          }
+        }
+        .onEnded { _ in
+          holdTask?.cancel()
+          holdTask = nil
+          let wasDictating = isDictating || hasTriggeredDictation
+          let alreadyStopped = didStopDictationInCurrentPress
+          isPressing = false
+          hasTriggeredDictation = false
+          didStopDictationInCurrentPress = false
+          if wasDictating {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onStopDictation()
+          } else if !alreadyStopped {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onStartVoiceCall()
+          }
+        }
+    )
+    .onChange(of: isGestureActive) { wasActive, nowActive in
+      if wasActive && !nowActive {
+        holdTask?.cancel()
+        holdTask = nil
+        if isPressing {
+          let wasDictating = isDictating || hasTriggeredDictation
+          isPressing = false
+          hasTriggeredDictation = false
+          if wasDictating {
+            didStopDictationInCurrentPress = true
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onStopDictation()
+          }
+        }
       }
     }
+    .onDisappear {
+      holdTask?.cancel()
+      holdTask = nil
+      if isPressing && (isDictating || hasTriggeredDictation) {
+        onStopDictation()
+      }
+      isPressing = false
+      hasTriggeredDictation = false
+      didStopDictationInCurrentPress = false
+    }
+    .accessibilityLabel(isDictating ? "正在听写，松开结束" : "实时语音对话，按住语音听写")
+    .accessibilityHint("短按开始 Codex 实时语音对话，按住说话进行语音转文字")
+    .accessibilityAction(named: "实时语音对话") { onStartVoiceCall() }
+    .accessibilityAction(named: isDictating ? "停止语音听写" : "开始语音听写") {
+      if isDictating { onStopDictation() } else { onStartDictation() }
+    }
+  }
+}
+
+/// Right empty-idle slot when `voice.enabled == true` and `voice.codexRealtimeEnabled == false`:
+/// tap toggles BYOK STT dictation, hold >=280ms does hold-to-talk with slide-up `-44pt` cancel.
+private struct ModexVoiceMicSlotButton: View {
+  let diameter: CGFloat
+  let dictationManager: ModexAudioDictationManager
+  let onStartDictation: (Bool) -> Void
+  let onFinishHold: (Bool) -> Void
+
+  @Environment(\.colorScheme) private var colorScheme
+  @State private var isPressing = false
+  @State private var hasTriggeredHold = false
+  @State private var holdTask: Task<Void, Never>? = nil
+  @GestureState private var isGestureActive = false
+
+  private let cancelDragThreshold: CGFloat = -44
+
+  private var isActiveHere: Bool {
+    dictationManager.isDictating && dictationManager.triggerSource == .voiceButton
+  }
+
+  private var fillColor: Color {
+    if isActiveHere && dictationManager.isCancellingHold { return .red }
+    if isActiveHere { return .indigo }
+    if isPressing { return Color.indigo.opacity(colorScheme == .dark ? 0.30 : 0.20) }
+    return Color.indigo.opacity(colorScheme == .dark ? 0.20 : 0.12)
+  }
+
+  private var iconColor: Color {
+    if isActiveHere { return .white }
+    if colorScheme == .dark {
+      return isPressing
+        ? .white : Color(red: 165 / 255.0, green: 166 / 255.0, blue: 246 / 255.0)
+    }
+    return .indigo
+  }
+
+  var body: some View {
+    let cancelling = isActiveHere && dictationManager.isCancellingHold
+    ZStack {
+      Circle()
+        .fill(fillColor)
+        .frame(width: diameter, height: diameter)
+        .overlay(
+          Circle().stroke(
+            isActiveHere ? Color.white.opacity(0.32) : Color.indigo.opacity(0.24),
+            lineWidth: isActiveHere ? 1.4 : 0.8))
+        .scaleEffect(isActiveHere ? 1.06 : (isPressing ? 0.94 : 1.0))
+        .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isActiveHere)
+        .animation(.spring(response: 0.18, dampingFraction: 0.75), value: isPressing)
+
+      Image(systemName: cancelling ? "xmark" : (isActiveHere ? "mic.fill" : "mic"))
+        .font(.system(size: diameter >= 42 ? 17 : 15, weight: .semibold))
+        .foregroundStyle(iconColor)
+    }
+    .frame(width: diameter, height: diameter)
+    .contentShape(Circle())
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 0, coordinateSpace: .global)
+        .updating($isGestureActive) { _, state, _ in state = true }
+        .onChanged { value in
+          if !isPressing {
+            isPressing = true
+            hasTriggeredHold = false
+            holdTask?.cancel()
+            if !dictationManager.isDictating {
+              holdTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 280_000_000)
+                if !Task.isCancelled && isPressing {
+                  hasTriggeredHold = true
+                  UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                  onStartDictation(true)
+                }
+              }
+            }
+          } else if hasTriggeredHold {
+            let shouldCancel = value.translation.height < cancelDragThreshold
+            if dictationManager.isCancellingHold != shouldCancel {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              dictationManager.isCancellingHold = shouldCancel
+            }
+          }
+        }
+        .onEnded { _ in
+          holdTask?.cancel()
+          holdTask = nil
+          let wasHold = hasTriggeredHold
+          let shouldCancel = dictationManager.isCancellingHold
+          isPressing = false
+          hasTriggeredHold = false
+          if wasHold {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onFinishHold(shouldCancel)
+          } else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if dictationManager.isDictating {
+              dictationManager.stop()
+            } else {
+              onStartDictation(false)
+            }
+          }
+        }
+    )
+    .onChange(of: isGestureActive) { wasActive, nowActive in
+      if wasActive && !nowActive {
+        holdTask?.cancel()
+        holdTask = nil
+        if isPressing {
+          let wasHold = hasTriggeredHold
+          let shouldCancel = dictationManager.isCancellingHold
+          isPressing = false
+          hasTriggeredHold = false
+          if wasHold && dictationManager.isDictating {
+            onFinishHold(shouldCancel)
+          }
+        }
+      }
+    }
+    .onDisappear {
+      holdTask?.cancel()
+      holdTask = nil
+      if isPressing && hasTriggeredHold && dictationManager.isDictating {
+        dictationManager.stop()
+      }
+      isPressing = false
+      hasTriggeredHold = false
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityAddTraits(.isButton)
+    .accessibilityLabel(isActiveHere ? "正在语音输入" : "语音输入")
+    .accessibilityHint("轻点开始或停止语音转文字，按住说话松手结束")
+    .accessibilityAction {
+      if dictationManager.isDictating {
+        dictationManager.stop()
+      } else {
+        onStartDictation(false)
+      }
+    }
+  }
+}
+
+private struct InlineMicDictationButton: View {
+  let dictationManager: ModexAudioDictationManager
+  let onStartDictation: (ModexDictationTriggerSource, Bool) -> Void
+  let onFinishHold: (Bool) -> Void
+
+  @State private var isPressing = false
+  @State private var hasTriggeredHold = false
+  @State private var holdTask: Task<Void, Never>? = nil
+  @GestureState private var isGestureActive = false
+
+  private let cancelDragThreshold: CGFloat = -44
+
+  private var isActiveHere: Bool {
+    dictationManager.isDictating && dictationManager.triggerSource == .inlineMic
+  }
+
+  var body: some View {
+    let cancelling = isActiveHere && dictationManager.isCancellingHold
+    ZStack {
+      Circle()
+        .fill(
+          cancelling
+            ? Color.red
+            : (isActiveHere
+              ? Color.indigo : (isPressing ? Color.primary.opacity(0.08) : Color.clear))
+        )
+        .frame(width: 30, height: 30)
+        .scaleEffect(isActiveHere ? 1.08 : (isPressing ? 0.92 : 1.0))
+        .animation(.spring(response: 0.22, dampingFraction: 0.72), value: isActiveHere)
+        .animation(.spring(response: 0.18, dampingFraction: 0.75), value: isPressing)
+
+      Image(systemName: cancelling ? "xmark" : (isActiveHere ? "mic.fill" : "mic"))
+        .font(.system(size: isActiveHere ? 14 : 16, weight: .medium))
+        .foregroundStyle(isActiveHere ? Color.white : Color.secondary)
+    }
+    .frame(width: 30, height: 30)
+    .contentShape(Circle())
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 0, coordinateSpace: .global)
+        .updating($isGestureActive) { _, state, _ in state = true }
+        .onChanged { value in
+          if !isPressing {
+            isPressing = true
+            hasTriggeredHold = false
+            holdTask?.cancel()
+            if !dictationManager.isDictating {
+              holdTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 280_000_000)
+                if !Task.isCancelled && isPressing {
+                  hasTriggeredHold = true
+                  UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                  onStartDictation(.inlineMic, true)
+                }
+              }
+            }
+          } else if hasTriggeredHold {
+            let shouldCancel = value.translation.height < cancelDragThreshold
+            if dictationManager.isCancellingHold != shouldCancel {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              dictationManager.isCancellingHold = shouldCancel
+            }
+          }
+        }
+        .onEnded { _ in
+          holdTask?.cancel()
+          holdTask = nil
+          let wasHold = hasTriggeredHold
+          let shouldCancel = dictationManager.isCancellingHold
+          isPressing = false
+          hasTriggeredHold = false
+
+          if wasHold {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            onFinishHold(shouldCancel)
+          } else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if dictationManager.isDictating {
+              dictationManager.stop()
+            } else {
+              onStartDictation(.inlineMic, false)
+            }
+          }
+        }
+    )
+    .onChange(of: isGestureActive) { wasActive, nowActive in
+      if wasActive && !nowActive {
+        holdTask?.cancel()
+        holdTask = nil
+        if isPressing {
+          let wasHold = hasTriggeredHold
+          let shouldCancel = dictationManager.isCancellingHold
+          isPressing = false
+          hasTriggeredHold = false
+          if wasHold && dictationManager.isDictating {
+            onFinishHold(shouldCancel)
+          }
+        }
+      }
+    }
+    .onDisappear {
+      holdTask?.cancel()
+      holdTask = nil
+      if isPressing && hasTriggeredHold && dictationManager.isDictating {
+        dictationManager.stop()
+      }
+      isPressing = false
+      hasTriggeredHold = false
+    }
+    .accessibilityLabel("语音输入")
+    .accessibilityAddTraits(.isButton)
+    .accessibilityAction {
+      if dictationManager.isDictating {
+        dictationManager.stop()
+      } else {
+        onStartDictation(.inlineMic, false)
+      }
+    }
+  }
+}
+
+private struct WeChatVoiceToggleButton: View {
+  let isVoiceBarActive: Bool
+  var size: CGFloat = 34
+  var isDisabled: Bool = false
+  let onToggle: () -> Void
+
+  var body: some View {
+    WeChatVoiceToggleButtonRepresentable(
+      isVoiceBarActive: isVoiceBarActive,
+      size: size,
+      isDisabled: isDisabled,
+      onToggle: onToggle
+    )
+    .frame(width: size, height: size)
+  }
+}
+
+private struct WeChatVoiceToggleButtonRepresentable: UIViewRepresentable {
+  let isVoiceBarActive: Bool
+  let size: CGFloat
+  let isDisabled: Bool
+  let onToggle: () -> Void
+
+  func makeUIView(context: Context) -> WeChatVoiceToggleControlView {
+    let view = WeChatVoiceToggleControlView()
+    view.configure(
+      isVoiceBarActive: isVoiceBarActive, size: size, isDisabled: isDisabled, onToggle: onToggle)
+    return view
+  }
+
+  func updateUIView(_ uiView: WeChatVoiceToggleControlView, context: Context) {
+    uiView.configure(
+      isVoiceBarActive: isVoiceBarActive, size: size, isDisabled: isDisabled, onToggle: onToggle)
+  }
+
+  func sizeThatFits(
+    _ proposal: ProposedViewSize, uiView: WeChatVoiceToggleControlView, context: Context
+  ) -> CGSize? {
+    CGSize(width: size, height: size)
+  }
+}
+
+private final class WeChatVoiceToggleControlView: UIControl {
+  private let iconView = UIImageView()
+  private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+  private var isVoiceBarActive = false
+  private var controlSize: CGFloat = 34
+  private var isToggleDisabled = false
+  private var onToggle: (() -> Void)?
+  private var cachedSymbolPointSize: CGFloat = 0
+  private var cachedMicImage: UIImage?
+  private var cachedKeyboardImage: UIImage?
+
+  override var isHighlighted: Bool {
+    didSet {
+      guard oldValue != isHighlighted else { return }
+      applyHighlightState()
+    }
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    setupView()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  private func setupView() {
+    isMultipleTouchEnabled = false
+    isExclusiveTouch = true
+    isAccessibilityElement = true
+    clipsToBounds = true
+    layer.cornerCurve = .circular
+
+    iconView.contentMode = .center
+    iconView.isUserInteractionEnabled = false
+    iconView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(iconView)
+
+    NSLayoutConstraint.activate([
+      iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      iconView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      iconView.topAnchor.constraint(equalTo: topAnchor),
+      iconView.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+
+    addTarget(self, action: #selector(handleTouchUpInside), for: .touchUpInside)
+
+    registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+      (self: WeChatVoiceToggleControlView, _) in
+      self.applyAppearance()
+    }
+    applyAppearance()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let radius = min(bounds.width, bounds.height) * 0.5
+    if abs(layer.cornerRadius - radius) > 0.25 {
+      layer.cornerRadius = radius
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil {
+      haptic.prepare()
+      applyAppearance()
+    }
+  }
+
+  func configure(
+    isVoiceBarActive: Bool, size: CGFloat, isDisabled: Bool, onToggle: @escaping () -> Void
+  ) {
+    self.isVoiceBarActive = isVoiceBarActive
+    self.controlSize = size
+    self.isToggleDisabled = isDisabled
+    self.onToggle = onToggle
+    self.isEnabled = !isDisabled
+    if isDisabled && isHighlighted { isHighlighted = false }
+    applyAppearance()
+  }
+
+  @objc private func handleTouchUpInside() {
+    guard !isToggleDisabled else { return }
+    haptic.impactOccurred()
+    haptic.prepare()
+    onToggle?()
+  }
+
+  private func ensureSymbolImages(pointSize: CGFloat) {
+    guard
+      abs(cachedSymbolPointSize - pointSize) > 0.1 || cachedMicImage == nil
+        || cachedKeyboardImage == nil
+    else { return }
+    cachedSymbolPointSize = pointSize
+    let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+    cachedMicImage = UIImage(systemName: "mic", withConfiguration: config)?.withRenderingMode(
+      .alwaysTemplate)
+    cachedKeyboardImage = UIImage(systemName: "keyboard", withConfiguration: config)?
+      .withRenderingMode(.alwaysTemplate)
+  }
+
+  private func applyHighlightState() {
+    UIView.performWithoutAnimation {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      iconView.alpha = (isHighlighted && !isToggleDisabled) ? 0.55 : 1.0
+      CATransaction.commit()
+    }
+  }
+
+  private func applyAppearance() {
+    let isDark = traitCollection.userInterfaceStyle == .dark
+    let pointSize = controlSize * 0.44
+    ensureSymbolImages(pointSize: pointSize)
+
+    let bg: UIColor = isDark ? .tertiarySystemBackground : .secondarySystemBackground
+    let border = UIColor.label.withAlphaComponent(isDark ? 0.12 : 0.08)
+    let fg: UIColor = isToggleDisabled ? .tertiaryLabel : .label
+    let image = isVoiceBarActive ? cachedKeyboardImage : cachedMicImage
+
+    UIView.performWithoutAnimation {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      backgroundColor = bg
+      layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
+      layer.borderWidth = 0.8
+      layer.cornerRadius = controlSize * 0.5
+      iconView.layer.removeAllAnimations()
+      if iconView.image !== image { iconView.image = image }
+      iconView.tintColor = fg
+      iconView.alpha = (isHighlighted && !isToggleDisabled) ? 0.55 : 1.0
+      CATransaction.commit()
+    }
+
+    accessibilityTraits = isToggleDisabled ? [.button, .notEnabled] : .button
+    accessibilityLabel =
+      isToggleDisabled ? "语音通话中" : (isVoiceBarActive ? "切换为键盘输入" : "切换为按住说话")
+  }
+}
+
+/// Pure UIKit `touchesBegan` 0ms-latency hold-to-talk bar with `-44pt` slide-up cancel.
+private struct WeChatHoldToTalkBar: View {
+  let dictationManager: ModexAudioDictationManager
+  let autoSendOnRelease: Bool
+  var barHeight: CGFloat = 44
+  var cornerRadius: CGFloat = 22
+  var isVisible: Bool = true
+  let onStartDictation: () -> Void
+  let onFinishDictation: (_ cancelled: Bool) -> Void
+
+  var body: some View {
+    WeChatHoldToTalkBarRepresentable(
+      isExternalDictating: dictationManager.isDictating
+        && dictationManager.triggerSource == .inputBox,
+      isExternalCancelling: dictationManager.isCancellingHold,
+      isFinalizing: dictationManager.isFinalizing,
+      autoSendOnRelease: autoSendOnRelease,
+      barHeight: barHeight,
+      cornerRadius: cornerRadius,
+      isVisible: isVisible,
+      onStartDictation: {
+        dictationManager.isCancellingHold = false
+        onStartDictation()
+      },
+      onCancelStateChanged: { cancelling in
+        dictationManager.isCancellingHold = cancelling
+      },
+      onFinishDictation: { cancelled in
+        dictationManager.isCancellingHold = false
+        onFinishDictation(cancelled)
+      }
+    )
+    .frame(maxWidth: .infinity)
+    .frame(height: barHeight)
+    .allowsHitTesting(isVisible)
+    .accessibilityHidden(!isVisible)
+  }
+}
+
+private struct WeChatHoldToTalkBarRepresentable: UIViewRepresentable {
+  let isExternalDictating: Bool
+  let isExternalCancelling: Bool
+  let isFinalizing: Bool
+  let autoSendOnRelease: Bool
+  let barHeight: CGFloat
+  let cornerRadius: CGFloat
+  let isVisible: Bool
+  let onStartDictation: () -> Void
+  let onCancelStateChanged: (Bool) -> Void
+  let onFinishDictation: (_ cancelled: Bool) -> Void
+
+  func makeUIView(context: Context) -> WeChatHoldToTalkControlView {
+    let view = WeChatHoldToTalkControlView()
+    view.configure(
+      cornerRadius: cornerRadius,
+      autoSendOnRelease: autoSendOnRelease,
+      externalDictating: isExternalDictating,
+      externalCancelling: isExternalCancelling,
+      isFinalizing: isFinalizing,
+      isVisible: isVisible,
+      onStartDictation: onStartDictation,
+      onCancelStateChanged: onCancelStateChanged,
+      onFinishDictation: onFinishDictation
+    )
+    return view
+  }
+
+  func updateUIView(_ uiView: WeChatHoldToTalkControlView, context: Context) {
+    uiView.configure(
+      cornerRadius: cornerRadius,
+      autoSendOnRelease: autoSendOnRelease,
+      externalDictating: isExternalDictating,
+      externalCancelling: isExternalCancelling,
+      isFinalizing: isFinalizing,
+      isVisible: isVisible,
+      onStartDictation: onStartDictation,
+      onCancelStateChanged: onCancelStateChanged,
+      onFinishDictation: onFinishDictation
+    )
+  }
+
+  func sizeThatFits(
+    _ proposal: ProposedViewSize, uiView: WeChatHoldToTalkControlView, context: Context
+  ) -> CGSize? {
+    CGSize(width: proposal.width ?? UIView.noIntrinsicMetric, height: barHeight)
+  }
+}
+
+private final class WeChatHoldToTalkControlView: UIView {
+  private enum PressState: Equatable {
+    case idle
+    case recording
+    case cancelling
+    case finalizing
+  }
+
+  private let cancelDragThreshold: CGFloat = -44
+  private let contentStack = UIStackView()
+  private let iconView = UIImageView()
+  private let spinner = UIActivityIndicatorView(style: .medium)
+  private let titleLabel = UILabel()
+
+  private let startHaptic = UIImpactFeedbackGenerator(style: .medium)
+  private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+  private let cancelHaptic = UINotificationFeedbackGenerator()
+
+  private var pressState: PressState = .idle
+  private weak var activeTouch: UITouch?
+  private var startGlobalY: CGFloat = 0
+
+  private var autoSendOnRelease = false
+  private var externalDictating = false
+  private var externalCancelling = false
+  private var isFinalizing = false
+  private var onStartDictation: (() -> Void)?
+  private var onCancelStateChanged: ((Bool) -> Void)?
+  private var onFinishDictation: ((Bool) -> Void)?
+
+  private static let iconConfig = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+  private static let micImage = UIImage(systemName: "mic.fill", withConfiguration: iconConfig)
+  private static let waveformImage = UIImage(systemName: "waveform", withConfiguration: iconConfig)
+  private static let cancelImage = UIImage(
+    systemName: "xmark.circle.fill", withConfiguration: iconConfig)
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    setupView()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  private func setupView() {
+    isMultipleTouchEnabled = false
+    isExclusiveTouch = true
+    isAccessibilityElement = true
+    accessibilityTraits = .button
+    accessibilityHint = "按住说话，松开完成语音转文字，向上滑动取消"
+
+    layer.cornerCurve = .continuous
+    clipsToBounds = true
+
+    contentStack.axis = .horizontal
+    contentStack.alignment = .center
+    contentStack.spacing = 7
+    contentStack.isUserInteractionEnabled = false
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+    iconView.contentMode = .scaleAspectFit
+    iconView.isUserInteractionEnabled = false
+    iconView.setContentHuggingPriority(.required, for: .horizontal)
+
+    spinner.hidesWhenStopped = true
+    spinner.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+    spinner.isUserInteractionEnabled = false
+
+    titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+    titleLabel.numberOfLines = 1
+    titleLabel.adjustsFontSizeToFitWidth = true
+    titleLabel.minimumScaleFactor = 0.68
+    titleLabel.isUserInteractionEnabled = false
+
+    contentStack.addArrangedSubview(spinner)
+    contentStack.addArrangedSubview(iconView)
+    contentStack.addArrangedSubview(titleLabel)
+    addSubview(contentStack)
+
+    NSLayoutConstraint.activate([
+      contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+      contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+      contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
+      contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+    ])
+
+    registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+      (self: WeChatHoldToTalkControlView, _) in
+      self.applyAppearance()
+    }
+    applyAppearance()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil {
+      startHaptic.prepare()
+      lightHaptic.prepare()
+      cancelHaptic.prepare()
+      applyAppearance()
+    }
+  }
+
+  func configure(
+    cornerRadius: CGFloat,
+    autoSendOnRelease: Bool,
+    externalDictating: Bool,
+    externalCancelling: Bool,
+    isFinalizing: Bool,
+    isVisible: Bool,
+    onStartDictation: @escaping () -> Void,
+    onCancelStateChanged: @escaping (Bool) -> Void,
+    onFinishDictation: @escaping (Bool) -> Void
+  ) {
+    self.autoSendOnRelease = autoSendOnRelease
+    self.externalDictating = externalDictating
+    self.externalCancelling = externalCancelling
+    self.isFinalizing = isFinalizing
+    self.onStartDictation = onStartDictation
+    self.onCancelStateChanged = onCancelStateChanged
+    self.onFinishDictation = onFinishDictation
+    UIView.performWithoutAnimation {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      layer.cornerRadius = cornerRadius
+      isHidden = !isVisible
+      isUserInteractionEnabled = isVisible
+      CATransaction.commit()
+    }
+    applyAppearance()
+  }
+
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    pressState == .idle && !isFinalizing
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard !isFinalizing, activeTouch == nil, let touch = touches.first else { return }
+    activeTouch = touch
+    startGlobalY = touch.location(in: nil).y
+    pressState = .recording
+    applyAppearance()
+    startHaptic.impactOccurred()
+    startHaptic.prepare()
+    onStartDictation?()
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard let activeTouch, touches.contains(activeTouch), pressState != .idle else { return }
+    let deltaY = activeTouch.location(in: nil).y - startGlobalY
+    let nextState: PressState = deltaY < cancelDragThreshold ? .cancelling : .recording
+    guard nextState != pressState else { return }
+    pressState = nextState
+    applyAppearance()
+    let cancelling = (nextState == .cancelling)
+    if cancelling {
+      cancelHaptic.notificationOccurred(.warning)
+      cancelHaptic.prepare()
+    } else {
+      lightHaptic.impactOccurred()
+      lightHaptic.prepare()
+    }
+    onCancelStateChanged?(cancelling)
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard let activeTouch, touches.contains(activeTouch) else { return }
+    let deltaY = activeTouch.location(in: nil).y - startGlobalY
+    let shouldCancel = (pressState == .cancelling) || (deltaY < cancelDragThreshold)
+    finishCurrentPress(cancelled: shouldCancel, fireReleaseHaptic: !shouldCancel)
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard let activeTouch, touches.contains(activeTouch) else { return }
+    finishCurrentPress(cancelled: true, fireReleaseHaptic: false)
+  }
+
+  private func finishCurrentPress(cancelled: Bool, fireReleaseHaptic: Bool) {
+    let wasActive = (pressState != .idle) || externalDictating
+    activeTouch = nil
+    pressState = .idle
+    applyAppearance()
+    guard wasActive else { return }
+    if fireReleaseHaptic {
+      startHaptic.impactOccurred()
+      startHaptic.prepare()
+    }
+    onFinishDictation?(cancelled)
+  }
+
+  private var effectiveState: PressState {
+    if pressState != .idle { return pressState }
+    if externalDictating { return externalCancelling ? .cancelling : .recording }
+    if isFinalizing { return .finalizing }
+    return .idle
+  }
+
+  private func applyAppearance() {
+    let isDark = traitCollection.userInterfaceStyle == .dark
+    let state = effectiveState
+
+    let bg: UIColor
+    let border: UIColor
+    let fg: UIColor
+    let icon: UIImage?
+    let title: String
+    let showSpinner: Bool
+
+    switch state {
+    case .cancelling:
+      bg = Self.opaqueTinted(.systemRed, alpha: isDark ? 0.26 : 0.14, traits: traitCollection)
+      border = UIColor.systemRed.withAlphaComponent(0.55)
+      fg = .systemRed
+      icon = Self.cancelImage
+      title = "松开手指，取消发送"
+      showSpinner = false
+    case .recording:
+      bg = Self.opaqueTinted(.systemIndigo, alpha: isDark ? 0.28 : 0.14, traits: traitCollection)
+      border = UIColor.systemIndigo.withAlphaComponent(0.45)
+      fg = .systemIndigo
+      icon = Self.waveformImage
+      title = autoSendOnRelease ? "松开 发送 · 上滑取消" : "松开 转文字 · 上滑取消"
+      showSpinner = false
+    case .finalizing:
+      bg = Self.opaqueTinted(.systemIndigo, alpha: isDark ? 0.16 : 0.08, traits: traitCollection)
+      border = UIColor.systemIndigo.withAlphaComponent(0.32)
+      fg = .systemIndigo
+      icon = nil
+      title = "正在识别语音…"
+      showSpinner = true
+    case .idle:
+      bg = isDark ? .tertiarySystemBackground : .secondarySystemBackground
+      border = UIColor.label.withAlphaComponent(isDark ? 0.12 : 0.08)
+      fg = .label
+      icon = Self.micImage
+      title = "按住 说话"
+      showSpinner = false
+    }
+
+    backgroundColor = bg
+    layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
+    layer.borderWidth = (state == .idle) ? 0.8 : 1.2
+    if showSpinner {
+      iconView.isHidden = true
+      spinner.color = fg
+      if !spinner.isAnimating { spinner.startAnimating() }
+    } else {
+      if spinner.isAnimating { spinner.stopAnimating() }
+      iconView.isHidden = false
+      iconView.image = icon
+      iconView.tintColor = fg
+    }
+    titleLabel.text = title
+    titleLabel.textColor = fg
+    accessibilityLabel = title
+  }
+
+  private static func opaqueTinted(
+    _ tint: UIColor, alpha: CGFloat, traits: UITraitCollection
+  ) -> UIColor {
+    let base = UIColor.systemBackground.resolvedColor(with: traits)
+    let fg = tint.resolvedColor(with: traits)
+    var br: CGFloat = 0
+    var bg: CGFloat = 0
+    var bb: CGFloat = 0
+    var ba: CGFloat = 1
+    var fr: CGFloat = 0
+    var fgG: CGFloat = 0
+    var fb: CGFloat = 0
+    var fa: CGFloat = 1
+    base.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+    fg.getRed(&fr, green: &fgG, blue: &fb, alpha: &fa)
+    let inv = 1 - alpha
+    return UIColor(
+      red: br * inv + fr * alpha, green: bg * inv + fgG * alpha, blue: bb * inv + fb * alpha,
+      alpha: 1.0)
+  }
+}
+
+private struct ModexDictationActiveBar: View {
+  let dictationManager: ModexAudioDictationManager
+  let autoSendOnRelease: Bool
+  var horizontalInset: CGFloat = 16
+  let onStop: () -> Void
+
+  var body: some View {
+    let isCancelling = dictationManager.isCancellingHold
+    let isFinalizingOnly = !dictationManager.isDictating && dictationManager.isFinalizing
+    let isHold = dictationManager.isHoldToTalkActive
+
+    HStack(spacing: 10) {
+      if isCancelling {
+        Image(systemName: "xmark.circle.fill")
+          .font(.system(size: 13.5, weight: .semibold))
+          .foregroundStyle(.red)
+        Text("松手取消本次语音")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(.red)
+          .lineLimit(1)
+        Spacer(minLength: 0)
+      } else if isFinalizingOnly {
+        ProgressView()
+          .controlSize(.mini)
+          .tint(.indigo)
+        Text(autoSendOnRelease ? "正在识别并发送…" : "正在识别语音…")
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        Spacer(minLength: 0)
+      } else if isHold {
+        waveformBars(
+          levels: Array(dictationManager.soundLevels.suffix(10)),
+          barWidth: 2.5, spacing: 2, maxHeight: 16)
+        Text(autoSendOnRelease ? "松手发送 · 上滑取消" : "正在录音，松手转文字 · 上滑取消")
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+          .minimumScaleFactor(0.78)
+        Spacer(minLength: 0)
+      } else {
+        Text("语音输入")
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        waveformBars(
+          levels: dictationManager.soundLevels, barWidth: 3, spacing: 2.5, maxHeight: 18
+        )
+        .frame(maxWidth: .infinity)
+        Button("完成") {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          onStop()
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .foregroundStyle(.indigo)
+        .buttonStyle(.plain)
+      }
+    }
+    .frame(height: 20)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 6)
+    .background(isCancelling ? Color.red.opacity(0.14) : Color.indigo.opacity(0.09))
+    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 11, style: .continuous)
+        .stroke(
+          isCancelling ? Color.red.opacity(0.30) : Color.indigo.opacity(0.20), lineWidth: 0.75)
+    )
+    .padding(.horizontal, horizontalInset)
+    .animation(.easeOut(duration: 0.14), value: isCancelling)
+  }
+
+  private func waveformBars(
+    levels: [CGFloat], barWidth: CGFloat, spacing: CGFloat, maxHeight: CGFloat
+  ) -> some View {
+    let minHeight: CGFloat = 3.5
+    return HStack(spacing: spacing) {
+      ForEach(0..<levels.count, id: \.self) { index in
+        let level = min(1.0, max(0.0, levels[index]))
+        let barHeight = minHeight + level * (maxHeight - minHeight)
+        RoundedRectangle(cornerRadius: barWidth / 2, style: .continuous)
+          .fill(Color.indigo)
+          .frame(width: barWidth, height: barHeight)
+          .animation(.easeOut(duration: 0.065), value: level)
+      }
+    }
+    .frame(height: maxHeight)
   }
 }
 
