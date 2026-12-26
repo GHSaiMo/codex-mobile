@@ -94,25 +94,25 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect to paired computers on your local network to view projects and conversations and control authorized sessions."
+            "value": "Connect to paired computers on your local network to view projects and conversations and control Codex sessions."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ローカルネットワーク上のペアリング済みパソコンに接続し、プロジェクトや会話の表示、許可されたセッションの操作を行います。"
+            "value": "ローカルネットワーク上のペアリング済みパソコンに接続し、プロジェクトや会話の表示、Codex セッションの操作を行います。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "通过局域网连接已配对的电脑，查看项目和对话，并操作已授权的会话。"
+            "value": "通过局域网连接已配对的电脑，查看项目和对话并实时操控 Codex 会话。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "透過區域網路連線已配對的電腦，檢視專案和對話，並操作已授權的工作階段。"
+            "value": "透過區域網路連線已配對的電腦，檢視專案和對話並即時操控 Codex 工作階段。"
           }
         }
       }

@@ -124,7 +124,7 @@ struct MobileSettings: View {
     let latest = ModexE2EE.shared.latestDevice(device)
     let transport = activeTransport ?? ModexConnectionPool.shared.lastActiveTransport(for: latest.host)
     if snapshot?.accountChanged == true {
-      return (.orange, String(localized: "授权已暂停"), .orange)
+      return (.orange, String(localized: "账号已切换"), .orange)
     }
     if let snapshot, !snapshot.connected {
       return (.orange, String(localized: "桌面未就绪"), .orange)
@@ -203,9 +203,9 @@ struct MobileSettings: View {
       }
     } message: {
       if hosts.devices.count > 1 {
-        Text("解除与「\(device.displayName)」的配对将移除本机凭据并尝试撤销网关授权，随后自动切换至其他已配对主机。")
+        Text("解除与「\(device.displayName)」的配对将移除本机凭据并尝试从电脑网关移除该设备，随后自动切换至其他已配对主机。")
       } else {
-        Text("移除本机凭据，并尝试撤销电脑上的访问权限。若电脑离线，请稍后在网关中撤销该设备。")
+        Text("移除本机凭据，并尝试从电脑网关移除该设备。若电脑离线，请稍后在网关管理页手动移除。")
       }
     }
     .alert("确定清空本地缓存？", isPresented: $showClearCacheAlert) {
@@ -1313,7 +1313,7 @@ struct NetworkDiagnosticsView: View {
         probeError != nil ? .red : .secondary
       )
     }
-    if snap.accountChanged == true { return (String(localized: "授权已暂停"), .orange) }
+    if snap.accountChanged == true { return (String(localized: "账号已切换"), .orange) }
     return snap.connected
       ? (String(localized: "已就绪"), .green)
       : (String(localized: "未就绪（请确认桌面端 Codex 已打开）"), .orange)
@@ -1603,7 +1603,7 @@ struct NetworkDiagnosticsView: View {
 
   private var statusHeadline: String {
     if device.isDemo { return String(localized: "离线演示已就绪") }
-    if effectiveSnapshot?.accountChanged == true { return String(localized: "授权已暂停") }
+    if effectiveSnapshot?.accountChanged == true { return String(localized: "账号已切换") }
     if effectiveSnapshot?.connected == true { return String(localized: "已连接电脑网关") }
     if probeError != nil { return String(localized: "连接异常") }
     return String(localized: "等待连接")
@@ -1933,7 +1933,7 @@ private struct ModexLifecycleHooksSheet: View {
     } catch LinkFailure.denied {
       guard !Task.isCancelled else { return }
       hooks = nil
-      unavailableMessage = String(localized: "需要完整账号访问权限才能查看生命周期 Hooks。")
+      unavailableMessage = String(localized: "请更新电脑上的 Modex 网关以查看生命周期 Hooks。")
     } catch {
       guard !Task.isCancelled else { return }
       hooks = nil

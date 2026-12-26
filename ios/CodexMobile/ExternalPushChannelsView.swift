@@ -947,7 +947,7 @@ final class ModexExternalPushChannelsStore {
       return fallback
     }
     if case LinkFailure.denied = error {
-      return String(localized: "当前连接无权修改外部推送渠道，请检查电脑端网关授权")
+      return String(localized: "暂时无法修改外部推送渠道，请更新电脑端 Modex 网关后重试。")
     }
     return error.localizedDescription
   }

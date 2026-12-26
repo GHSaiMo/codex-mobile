@@ -187,7 +187,7 @@ struct PluginBoard: View {
       warning = true
       switch error as? LinkFailure {
       case .changed: notice = String(localized: "主机上的插件或配置已变化。请核对刷新后的状态。")
-      case .denied: notice = String(localized: "请在 Modex 网关核对这台设备的插件权限。")
+      case .denied: notice = String(localized: "当前无法修改插件状态，请更新电脑端 Modex 网关后重试。")
       default: notice = String(localized: "无法确认更改结果。请先核对电脑上的插件状态，避免重复操作。")
       }
     }

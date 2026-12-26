@@ -387,7 +387,7 @@ object ModexVoiceSettingsStore {
         } catch (e: GatewayException) {
             val msg =
                 when (e.fault) {
-                    Fault.DENIED -> "需要完整账号访问权限才能修改语音识别引擎配置".loc
+                    Fault.DENIED -> "请更新电脑上的 Modex 网关以修改语音识别引擎配置".loc
                     Fault.REJECTED ->
                         e.detail?.takeIf { it.isNotBlank() }
                             ?: if (testConnection) {
@@ -482,7 +482,7 @@ object ModexVoiceSettingsStore {
                 Fault.DENIED -> {
                     realtimeVoicesSupported = false
                     realtimeVoiceNoticeIsError = true
-                    realtimeVoiceNotice = "需要完整账号访问权限才能读取 Codex 实时语音音色".loc
+                    realtimeVoiceNotice = "请更新电脑上的 Modex 网关以读取 Codex 实时语音音色".loc
                 }
                 else -> {
                     realtimeVoiceNoticeIsError = true
@@ -529,7 +529,7 @@ object ModexVoiceSettingsStore {
             realtimeVoiceNoticeIsError = true
             realtimeVoiceNotice =
                 when (e.fault) {
-                    Fault.DENIED -> "需要完整账号访问权限才能修改实时语音音色".loc
+                    Fault.DENIED -> "请更新电脑上的 Modex 网关以修改实时语音音色".loc
                     Fault.REJECTED -> "当前电脑端网关或 Codex 暂不支持修改实时语音音色".loc
                     else -> e.notice().loc
                 }

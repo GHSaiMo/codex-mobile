@@ -582,7 +582,7 @@ fun GoalSheet(room: Room, close: () -> Unit) {
                         }
                     }
                 }
-                if (!canWrite) Foot("当前仅可查看，调整目标需要在电脑网关中单独授权。".loc)
+                if (!canWrite) Foot("当前仅可查看，更新电脑端网关后可调整目标。".loc)
                 else if (editing) {
                     Heading("目标与预算".loc)
                     Input(

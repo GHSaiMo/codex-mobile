@@ -321,7 +321,7 @@ private struct PairedHostRow: View {
   @ViewBuilder private var inactiveStatusBadge: some View {
     if let summary = probed {
       if summary.paused {
-        pill("授权已暂停", .orange)
+        pill("账号已切换", .orange)
       } else if !summary.connected {
         offlinePill
       } else if summary.actionCount > 0 {
@@ -402,7 +402,7 @@ struct HostDialogs: ViewModifier {
         Button("移除主机", role: .destructive) { actions.remove(device) }
         Button("取消", role: .cancel) {}
       } message: { device in
-        Text("将清除「\(device.displayName)」的本机配对信息，并尝试通知网关撤销授权。若电脑离线，请稍后在网关手动撤销。")
+        Text("将清除「\(device.displayName)」的本机配对信息，并尝试通知电脑网关移除该设备。若电脑离线，请稍后在网关管理页手动移除。")
       }
   }
 }

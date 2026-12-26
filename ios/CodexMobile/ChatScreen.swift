@@ -1085,7 +1085,7 @@ private struct ChatToolbarPrincipal: View {
                 }
                 Text(
                   chat.denied
-                    ? "未授权"
+                    ? "不可用"
                     : !chat.streaming
                       ? (chat.isShowingCached ? "同步中" : "连接中")
                       : !chat.reviews.isEmpty ? "等待确认" : transcript.isLive ? "运行中" : "已连接")

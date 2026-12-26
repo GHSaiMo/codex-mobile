@@ -227,13 +227,19 @@ func (c *rpc) readDocumentScoped(ctx context.Context, thread, dir string, q url.
 		}
 		return none, false, errDenied
 	}
-	if file, err := c.readVerifiedDocumentViaRPC(ref, cwd); err == nil {
+	file, rpcErr := c.readVerifiedDocumentViaRPC(ref, cwd)
+	if rpcErr == nil {
 		return file, false, nil
 	}
 	if dir != "" {
 		if file, err := loadDocument(ctx, dir, ref); err == nil {
 			return file, true, nil
+		} else if err == errChanged {
+			return none, false, errChanged
 		}
+	}
+	if rpcErr == errChanged {
+		return none, false, errChanged
 	}
 	return none, false, errDenied
 }

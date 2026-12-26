@@ -112,7 +112,7 @@ struct ReviewCard: View {
       }
       if !collapsed {
         if desktop {
-          Text("此请求需要桌面确认。请检查电脑上的待处理内容或设备审批权限。").font(.footnote).foregroundStyle(.secondary)
+          Text("此请求需要桌面确认，请在电脑端 Codex 中处理。").font(.footnote).foregroundStyle(.secondary)
         } else if patch {
           Text("查看本次改动的完整路径和差异后，再决定是否允许写入。")
             .font(.footnote).foregroundStyle(.secondary)

@@ -102,64 +102,31 @@ func TestOverviewMetadataAndScoping(t *testing.T) {
 		return ov, raw
 	}
 
-	// Default after pairing: full access immediately without manual checkbox grants.
-	ov, raw := fetchState()
+	// Paired devices unconditionally receive full access and full overview metadata.
+	ov, _ := fetchState()
 	if ov.Platform != runtime.GOOS || ov.GatewayVersion != gatewayVersion {
 		t.Fatalf("missing host metadata: platform=%q ver=%q", ov.Platform, ov.GatewayVersion)
 	}
 	if ov.Scope != "*" || !ov.Review || !ov.Changes || !ov.PatchApproval || !ov.Workspace || !ov.AccountSwitch || !ov.ResetCredit {
-		t.Fatalf("newly paired device did not receive default full access: %+v", ov)
+		t.Fatalf("newly paired device did not receive full access: %+v", ov)
 	}
 	if ov.ArchivedCount == nil || *ov.ArchivedCount != 7 || ov.ActiveTerminals != 3 || ov.PendingAttention != 2 {
-		t.Fatalf("default full access missing metadata: archived=%v terms=%d attn=%d", ov.ArchivedCount, ov.ActiveTerminals, ov.PendingAttention)
-	}
-
-	// Explicit overview-only restriction (empty scope): strips archivedCount, activeTerminals, pendingAttention, queuedCount, runningCommand.
-	if err := g.setAccess(id, ""); err != nil {
-		t.Fatal(err)
-	}
-	ov, raw = fetchState()
-	if ov.ArchivedCount != nil || ov.ActiveTerminals != 0 || ov.PendingAttention != 0 {
-		t.Fatalf("overview-only leaked metadata: %+v", ov)
-	}
-	if _, has := raw["archivedCount"]; has {
-		t.Fatal("archivedCount should be omitted when scope is empty")
-	}
-	for _, ch := range ov.Chats {
-		if ch.QueuedCount != 0 || ch.RunningCommand || ch.State != "" {
-			t.Fatalf("overview-only leaked chat metadata: %+v", ch)
-		}
-		if ch.Created == 0 {
-			t.Fatalf("created timestamp missing on chat %s", ch.ID)
-		}
-	}
-
-	// Single-thread scope: only sees t1's attention/terminals/queue/runningCommand; never t2 or archivedCount.
-	if err := g.setAccess(id, "t1"); err != nil {
-		t.Fatal(err)
-	}
-	ov, _ = fetchState()
-	if ov.ArchivedCount != nil || ov.ActiveTerminals != 1 || ov.PendingAttention != 1 {
-		t.Fatalf("single-thread scope mismatch: archived=%v terms=%d attn=%d", ov.ArchivedCount, ov.ActiveTerminals, ov.PendingAttention)
+		t.Fatalf("full access missing metadata: archived=%v terms=%d attn=%d", ov.ArchivedCount, ov.ActiveTerminals, ov.PendingAttention)
 	}
 	if ov.Chats[0].QueuedCount != 2 || !ov.Chats[0].RunningCommand || ov.Chats[0].State != "approval" {
-		t.Fatalf("single-thread permitted chat stripped: %+v", ov.Chats[0])
+		t.Fatalf("full access missing chat 0 runtime flags: %+v", ov.Chats[0])
 	}
-	if ov.Chats[1].QueuedCount != 0 || ov.Chats[1].RunningCommand || ov.Chats[1].State != "" {
-		t.Fatalf("single-thread leaked sibling chat: %+v", ov.Chats[1])
+	if ov.Chats[1].QueuedCount != 1 || !ov.Chats[1].RunningCommand || ov.Chats[1].Created == 0 {
+		t.Fatalf("full access missing chat 1 runtime flags: %+v", ov.Chats[1])
 	}
-
-	// Full scope: receives all metadata including archivedCount, total activeTerminals, pendingAttention=2.
-	if err := g.setAccess(id, "*"); err != nil {
-		t.Fatal(err)
+	// Unit-level card scrubbing helper still strips unpermitted cards when passed empty/limited access.
+	scrubbed := visibleCards(ov.Chats, access{})
+	for _, ch := range scrubbed {
+		if ch.QueuedCount != 0 || ch.RunningCommand || ch.State != "" {
+			t.Fatalf("visibleCards failed to scrub restricted view: %+v", ch)
+		}
 	}
-	ov, _ = fetchState()
-	if ov.ArchivedCount == nil || *ov.ArchivedCount != 7 || ov.ActiveTerminals != 3 || ov.PendingAttention != 2 {
-		t.Fatalf("full scope mismatch: archived=%v terms=%d attn=%d", ov.ArchivedCount, ov.ActiveTerminals, ov.PendingAttention)
-	}
-	if ov.Chats[1].QueuedCount != 1 || !ov.Chats[1].RunningCommand {
-		t.Fatalf("full scope missing chat runtime flags: %+v", ov.Chats[1])
-	}
+	_ = id
 }
 
 func TestBrowseSortArchivedAndEnrichOverview(t *testing.T) {
@@ -301,7 +268,8 @@ func TestArchivedHistoryPreviewAndWriteBlocks(t *testing.T) {
 	})
 	defer cleanup()
 
-	g := &gateway{peers: []device{{ID: "dev", Access: fullGrant}}}
+	fullGrant = fullAccess(acct.key())
+	g := &gateway{peers: []device{{ID: "dev"}}}
 
 	// Archived read-only preview check succeeds ONLY for Scope:"*", matching account, archived thread.
 	if err := g.checkArchivedThreadVisible(c, fullGrant, "arch-1"); err != nil {
@@ -332,8 +300,7 @@ func TestArchivedHistoryPreviewAndWriteBlocks(t *testing.T) {
 		t.Fatalf("archived history mismatch: h=%+v err=%v", h, err)
 	}
 
-	// HTTP-level check: GET /v1/history?thread=arch-1&archived=1 rejected for non-full scope;
-	// GET /v1/threads?sort=bad rejected with 400 before dialing.
+	// HTTP-level check: GET /v1/threads?sort=bad rejected with 400 before dialing.
 	gw := gateway{
 		last:    make(map[string]lastSync),
 		dir:     t.TempDir(),
@@ -341,28 +308,14 @@ func TestArchivedHistoryPreviewAndWriteBlocks(t *testing.T) {
 		cached:  Overview{Connected: true, desktop: true, account: acct.key(), Chats: []Chat{{ID: "live-1"}}},
 	}
 	gw.issue()
-	tok, devID, err := gw.pair(gw.offer.Code, "iphone")
+	tok, _, err := gw.pair(gw.offer.Code, "iphone")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := gw.setAccess(devID, "live-1"); err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest("GET", "https://gateway/v1/history?thread=arch-1&archived=1", nil)
-	req.RemoteAddr = "127.0.0.1:10002"
-	req.Header.Set("Authorization", "Bearer "+tok)
-	rec := httptest.NewRecorder()
-	gw.mobile(rec, req)
-	if rec.Code != 403 {
-		t.Fatalf("expected 403 for single-thread archived history preview, got %d", rec.Code)
-	}
-	if err := gw.setAccess(devID, "*"); err != nil {
 		t.Fatal(err)
 	}
 	badSort := httptest.NewRequest("GET", "https://gateway/v1/threads?sort=bad", nil)
 	badSort.RemoteAddr = "127.0.0.1:10002"
 	badSort.Header.Set("Authorization", "Bearer "+tok)
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	gw.mobile(rec, badSort)
 	if rec.Code != 400 {
 		t.Fatalf("expected 400 for invalid sort query param, got %d", rec.Code)
@@ -603,7 +556,8 @@ func TestEventsTitleChangedAndForkParentID(t *testing.T) {
 	})
 	defer cleanup()
 
-	g := &gateway{peers: []device{{ID: "dev", Access: full}}}
+	full = fullAccess(acct.key())
+	g := &gateway{peers: []device{{ID: "dev"}}}
 	req := httptest.NewRequest("GET", "https://gateway/v1/events?thread=child-1", nil)
 	req.RemoteAddr = "127.0.0.1:12345"
 	rec := httptest.NewRecorder()
@@ -617,44 +571,7 @@ func TestEventsTitleChangedAndForkParentID(t *testing.T) {
 		t.Fatalf("snapshot missing forkParentId: %+v", snap)
 	}
 
-	// 3. Limited single-thread grant must NOT receive forkParentId on snapshot.
-	single := access{Scope: "child-1", Account: acct.key()}
-	cLim, cleanupLim := dialTestWS(t, func(ws *websocket.Conn) {
-		for {
-			var req struct {
-				ID     int
-				Method string
-			}
-			if ws.ReadJSON(&req) != nil {
-				return
-			}
-			switch req.Method {
-			case "collaborationMode/list":
-				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{}}})
-			case "thread/resume":
-				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"thread": wire{"id": "child-1", "forkedFromId": "parent-99"}}})
-			case "account/read":
-				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": acct}})
-			case "thread/turns/list":
-				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{}}})
-				return
-			}
-		}
-	})
-	defer cleanupLim()
-	gLim := &gateway{peers: []device{{ID: "dev", Access: single}}}
-	recLim := httptest.NewRecorder()
-	gLim.events(recLim, req, cLim, "dev", single, "child-1")
-	lineLim := strings.Split(strings.TrimSpace(recLim.Body.String()), "\n")[0]
-	var snapLim map[string]any
-	if err := json.Unmarshal([]byte(lineLim), &snapLim); err != nil {
-		t.Fatalf("invalid limited snapshot JSON: %v", err)
-	}
-	if _, has := snapLim["forkParentId"]; has {
-		t.Fatalf("limited grant leaked forkParentId: %+v", snapLim)
-	}
-
-	// 4. pendingText merges unpersisted reasoning deltas on initial connect.
+	// 3. pendingText merges unpersisted reasoning deltas on initial connect.
 	var pending pendingText
 	pending.observe("live", entry{ID: "r1", Role: "reasoning", Text: "Step 1 "}, true)
 	pending.observe("live", entry{ID: "r1", Role: "reasoning", Text: "Step 2"}, true)
@@ -667,7 +584,7 @@ func TestEventsTitleChangedAndForkParentID(t *testing.T) {
 
 func TestRevertAction(t *testing.T) {
 	acct := desktopAccount{Type: "chatgpt", Email: "owner@example.test"}
-	full := access{Scope: "*", Account: acct.key()}
+	full := fullAccess(acct.key())
 	limited := access{Scope: "t-idle", Account: acct.key()}
 
 	// Validation rules.
@@ -693,10 +610,10 @@ func TestRevertAction(t *testing.T) {
 		}
 	}
 
-	// Single-thread scope denied at mutate().
-	gLim := gateway{peers: []device{{ID: "dev", Access: limited}}}
+	// Non-full or mismatched grant denied at mutate().
+	gLim := gateway{peers: []device{{ID: "dev"}}}
 	if _, err := gLim.mutate("dev", limited, valid); err != errDenied {
-		t.Fatalf("expected errDenied for single-thread revert, got %v", err)
+		t.Fatalf("expected errDenied for mismatched/limited revert, got %v", err)
 	}
 
 	var reverted []string
@@ -738,7 +655,7 @@ func TestRevertAction(t *testing.T) {
 	})
 	defer cleanup()
 
-	g := &gateway{peers: []device{{ID: "dev", Access: full}}, updated: time.Now()}
+	g := &gateway{peers: []device{{ID: "dev"}}, updated: time.Now()}
 	// Active thread must be rejected with errChanged.
 	if _, err := g.revert(c, "dev", full, action{Kind: "revert", Thread: "t-active", Turn: "turn-2"}); err != errChanged {
 		t.Fatalf("expected errChanged on active thread revert, got %v", err)
@@ -758,7 +675,7 @@ func TestRevertAction(t *testing.T) {
 
 func TestReloadMCPAction(t *testing.T) {
 	acct := desktopAccount{Type: "chatgpt", Email: "owner@example.test"}
-	adminGrant := access{Scope: "*", MCPAdmin: true, Account: acct.key()}
+	adminGrant := fullAccess(acct.key())
 	noAdminGrant := access{Scope: "*", MCPDetails: true, Account: acct.key()}
 	scopedGrant := access{Scope: "t1", MCPAdmin: true, Account: acct.key()}
 
@@ -781,7 +698,7 @@ func TestReloadMCPAction(t *testing.T) {
 	}
 
 	for _, denied := range []access{noAdminGrant, scopedGrant} {
-		g := gateway{peers: []device{{ID: "dev", Access: denied}}}
+		g := gateway{peers: []device{{ID: "dev"}}}
 		if _, err := g.mutate("dev", denied, valid); err != errDenied {
 			t.Fatalf("expected errDenied for grant %+v, got %v", denied, err)
 		}
@@ -812,7 +729,7 @@ func TestReloadMCPAction(t *testing.T) {
 	})
 	defer cleanup()
 
-	g := &gateway{peers: []device{{ID: "dev", Access: adminGrant}}}
+	g := &gateway{peers: []device{{ID: "dev"}}}
 	if _, err := g.reloadMCP(c, "dev", adminGrant, valid); err != nil || reloaded != 1 {
 		t.Fatalf("reloadMCP failed: err=%v count=%d", err, reloaded)
 	}
@@ -909,7 +826,7 @@ func TestHooksLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gw.setAccess(devID, "t1"); err != nil {
+	if err := gw.revoke(devID); err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest("GET", "https://gateway/v1/library?kind=hooks", nil)
@@ -917,14 +834,14 @@ func TestHooksLibrary(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+tok)
 	rec := httptest.NewRecorder()
 	gw.mobile(rec, req)
-	if rec.Code != 403 {
-		t.Fatalf("expected 403 for single-thread hooks library, got %d", rec.Code)
+	if rec.Code != 401 {
+		t.Fatalf("expected 401 for revoked device hooks library, got %d", rec.Code)
 	}
 }
 
 func TestEnqueueWithImagesRPC(t *testing.T) {
 	acct := desktopAccount{Type: "chatgpt", Email: "owner@example.test"}
-	grant := access{Scope: "*", Account: acct.key()}
+	grant := fullAccess(acct.key())
 	img := makeTestJPEG(t)
 	req := action{
 		Kind:      "enqueue",
@@ -960,7 +877,7 @@ func TestEnqueueWithImagesRPC(t *testing.T) {
 	})
 	defer cleanup()
 
-	g := &gateway{peers: []device{{ID: "dev", Access: grant}}}
+	g := &gateway{peers: []device{{ID: "dev"}}}
 	if _, err := g.changeQueue(c, "dev", grant, req, input); err != nil || receivedInputLen != 6 {
 		t.Fatalf("enqueue 6 images RPC failed: err=%v len=%d", err, receivedInputLen)
 	}
@@ -1082,11 +999,8 @@ func TestActionSixImagesOver7MiBHTTPBody(t *testing.T) {
 		},
 	}
 	gw.issue()
-	tok, devID, err := gw.pair(gw.offer.Code, "iphone")
+	tok, _, err := gw.pair(gw.offer.Code, "iphone")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := gw.setAccess(devID, "other-thread"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1117,12 +1031,14 @@ func TestActionSixImagesOver7MiBHTTPBody(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+tok)
 	rec := httptest.NewRecorder()
 	gw.mobile(rec, req)
-	// Must pass MaxBytesReader + JSON decode + action.validate() (all 6 images) and reach scope authorization (403, not 400).
-	if rec.Code != 403 {
-		t.Fatalf("expected 6-image >7 MiB payload to pass HTTP decode & validation (reach 403 scope check), got %d", rec.Code)
+	// Must pass MaxBytesReader + JSON decode + action.validate() (all 6 images) and reach desktop dial (503, not 400).
+	if rec.Code != 503 {
+		t.Fatalf("expected 6-image >7 MiB payload to pass HTTP decode & validation (reach 503 desktop dial), got %d", rec.Code)
 	}
 
-	// Verify payloads exceeding 16 MiB are still rejected with 400.
+	// Restore cached desktop state (invalidated by failed dial above) and verify payloads exceeding 16 MiB are rejected with 400.
+	gw.updated = time.Now()
+	gw.cached = Overview{Connected: true, desktop: true, account: acct.key(), Chats: []Chat{{ID: "t1"}, {ID: "other-thread"}}}
 	oversized := append([]byte(`{"kind":"start","thread":"t1","text":"`), bytes.Repeat([]byte("a"), 16<<20)...)
 	oversized = append(oversized, []byte(`"}`)...)
 	overReq := httptest.NewRequest("POST", "https://gateway/v1/action", bytes.NewReader(oversized))

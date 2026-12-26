@@ -80,7 +80,7 @@ func TestScheduleWriteScope(t *testing.T) {
 		t.Fatal("normal request")
 	}
 	for _, a := range []access{{Scope: "*", Account: "x", Schedules: true}, {Scope: "*", Account: "x", ScheduleAdmin: true}, {Scope: "one", Account: "x", Schedules: true, ScheduleAdmin: true}} {
-		g := gateway{peers: []device{{ID: "p", Access: a}}}
+		g := gateway{peers: []device{{ID: "p"}}}
 		if _, err := g.mutate("p", a, req); err != errDenied {
 			t.Fatal("missing grant")
 		}

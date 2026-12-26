@@ -21,7 +21,7 @@ func TestGoalMutations(t *testing.T) {
 		t.Fatal("save")
 	}
 	grant := access{Account: "a", Scope: "*"}
-	g := gateway{peers: []device{{ID: "test", Access: grant}}}
+	g := gateway{peers: []device{{ID: "test"}}}
 	if _, err = g.mutate("test", grant, req); err != errDenied {
 		t.Fatal("goal permission missing")
 	}
@@ -112,9 +112,10 @@ func TestGoalDetailsDoNotResubscribe(t *testing.T) {
 	if err != nil || out["goalVersion"] != goalVersion(nil) {
 		t.Fatal("version")
 	}
-	g := gateway{peers: []device{{ID: "phone", Access: a}}}
+	full := fullAccess(a.Account)
+	g := gateway{peers: []device{{ID: "phone"}}}
 	req := action{Thread: "t", RequestID: random(16), Kind: "goal", Goal: &goalChange{Version: goalVersion(nil), Operation: "save", Objective: "saved"}}
-	if _, err = g.updateObjective(&c, "phone", a, req); err != nil {
+	if _, err = g.updateObjective(&c, "phone", full, req); err != nil {
 		t.Fatal(err)
 	}
 }

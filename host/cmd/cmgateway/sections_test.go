@@ -212,8 +212,8 @@ func TestListSectionsAndApplySectionOrder(t *testing.T) {
 
 func TestPinUnpinAndMoveSectionWithDesktopTwoStepQuirk(t *testing.T) {
 	acct := desktopAccount{Email: "user@example.test", ID: "ws-1"}
-	grant := access{Scope: "*", Account: acct.key()}
-	g := gateway{peers: []device{{ID: "phone", Access: grant}}, updated: time.Now()}
+	grant := fullAccess(acct.key())
+	g := gateway{peers: []device{{ID: "phone"}}, updated: time.Now()}
 
 	// Validation checks.
 	reqID := random(16)
@@ -365,8 +365,8 @@ func TestPinUnpinAndMoveSectionWithDesktopTwoStepQuirk(t *testing.T) {
 
 func TestSectionAndProjectAdminActions(t *testing.T) {
 	acct := desktopAccount{Email: "user@example.test", ID: "ws-1"}
-	grant := access{Scope: "*", Account: acct.key()}
-	g := gateway{peers: []device{{ID: "phone", Access: grant}}, updated: time.Now()}
+	grant := fullAccess(acct.key())
+	g := gateway{peers: []device{{ID: "phone"}}, updated: time.Now()}
 	reqID := random(16)
 
 	// Built-in pinned section MUST NOT be deleted or renamed.
@@ -497,11 +497,11 @@ func TestSectionAndProjectAdminActions(t *testing.T) {
 
 func TestEventsInvalidateOnSectionAndProjectNotifications(t *testing.T) {
 	acct := desktopAccount{Email: "user@example.test", ID: "ws-1"}
-	grant := access{Scope: "*", Account: acct.key()}
+	grant := fullAccess(acct.key())
 
 	for _, method := range []string{"thread/section/changed", "project/changed", "thread/project/updated"} {
 		t.Run(method, func(t *testing.T) {
-			g := gateway{peers: []device{{ID: "phone", Access: grant}}, updated: time.Now()}
+			g := gateway{peers: []device{{ID: "phone"}}, updated: time.Now()}
 			sent := make(chan struct{})
 			c, cleanup := dialTestWS(t, func(ws *websocket.Conn) {
 				for {

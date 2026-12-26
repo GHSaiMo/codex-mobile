@@ -212,8 +212,8 @@ fun Schedules(
     @Suppress("UNUSED_VARIABLE") val activeLang = LocalAppLanguage.current
     if (!s.access.full || (chat == null && !s.access.allows("schedules"))) {
         EmptyView(
-            "定时任务未授权".loc,
-            "查看任务和提示词需要单独授权，也可以在对话内拟定任务。".loc,
+            "暂无法读取定时任务".loc,
+            "请更新电脑上的 Modex 网关后重试，也可以在对话内拟定任务。".loc,
             RI.Schedule,
         )
         return
@@ -285,8 +285,8 @@ fun Schedules(
         when {
             !info.flag("read") || !s.access.allows("schedules") ->
                 EmptyView(
-                    if (create) "查看任务需单独授权".loc else "此时无法查看定时任务".loc,
-                    "请在电脑网关检查定时任务权限。".loc,
+                    if (create) "暂无法读取定时任务".loc else "此时无法查看定时任务".loc,
+                    "请更新电脑上的 Modex 网关后重试。".loc,
                     RI.Lock,
                 )
             rows.isEmpty() ->

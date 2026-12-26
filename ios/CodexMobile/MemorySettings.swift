@@ -208,7 +208,7 @@ struct MemorySettings: View {
       VStack(alignment: .leading, spacing: 6) {
         if p.effective?.feature == false { Text("当前记忆功能已关闭。使用和生成偏好会保留。") }
         if !manage {
-          Text("如需修改，请在电脑端网关中允许修改全局记忆设置。")
+          Text("当前网关暂不支持修改全局记忆设置，请更新电脑端网关。")
         } else if r.version == nil {
           Text("未能核实配置版本或记忆支持，当前仅可查看。")
         }
@@ -246,7 +246,7 @@ struct MemorySettings: View {
     } catch LinkFailure.changed {
       feedback = String(localized: "电脑上的配置已变化，请核对最新设置后再修改。")
     } catch LinkFailure.denied {
-      feedback = String(localized: "请在电脑端确认记忆设置权限。")
+      feedback = String(localized: "当前无法修改记忆设置，请更新电脑端 Modex 网关后重试。")
     } catch {
       feedback = String(localized: "无法确认修改结果，请先核对电脑上的配置。")
     }

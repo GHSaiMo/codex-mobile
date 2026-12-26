@@ -149,7 +149,7 @@ private fun DockedReviewCard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     isDesktop -> {
-                        Label("此请求需要桌面确认。请检查电脑上的待处理内容或设备审批权限。".loc, 12, paint.sub)
+                        Label("此请求需要桌面确认，请在电脑端 Codex 中处理。".loc, 12, paint.sub)
                     }
                     isPatch -> {
                         Label("查看本次改动的完整路径和差异后，再决定是否允许写入。".loc, 12, paint.sub)

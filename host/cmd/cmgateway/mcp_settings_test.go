@@ -98,7 +98,7 @@ func TestMCPConfigurationGrants(t *testing.T) {
 			t.Fatal("invalid configuration action")
 		}
 		for _, grant := range []access{{Scope: "*", MCPDetails: true, Account: "a"}, {Scope: "thread", MCPAdmin: true, Account: "a"}} {
-			g := gateway{peers: []device{{ID: "one", Access: grant}}}
+			g := gateway{peers: []device{{ID: "one"}}}
 			req.Thread = "thread"
 			if _, err := g.mutate("one", grant, req); err != errDenied {
 				t.Fatal("incorrect access", err)

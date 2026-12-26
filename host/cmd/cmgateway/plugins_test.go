@@ -29,7 +29,7 @@ func TestPluginGrantsAndSelector(t *testing.T) {
 		if req.validate() != nil {
 			t.Fatal(kind)
 		}
-		g := gateway{peers: []device{{ID: "phone", Access: a}}}
+		g := gateway{peers: []device{{ID: "phone"}}}
 		if _, err := g.mutate("phone", a, req); err != errDenied {
 			t.Errorf("%s without grant: %v", kind, err)
 		}

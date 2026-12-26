@@ -59,16 +59,13 @@ func makeAttachmentTestGateway(t *testing.T) (*gateway, string, string, string) 
 		Name:    "Test iPhone",
 		Digest:  digest([]byte(tok)),
 		E2EEKey: base64.RawURLEncoding.EncodeToString(devKey),
-		Access: access{
-			Scope:   "*",
-			Account: "acct-1",
-			Binding: "bind-1",
-		},
 		Created: time.Now(),
 	}
 	if err := g.persist([]device{peer}); err != nil {
 		t.Fatalf("persist peer: %v", err)
 	}
+	g.updated = time.Now()
+	g.cached = Overview{Connected: true, desktop: true, account: "acct-1"}
 	return g, devID, tok, inbox
 }
 
@@ -86,10 +83,11 @@ func newLANMobileReq(method, target string, body []byte, token, grant string) *h
 }
 
 func TestAttachmentUploadDedupDownloadAndCleanup(t *testing.T) {
-	g, _, tok, inbox := makeAttachmentTestGateway(t)
+	g, devID, tok, inbox := makeAttachmentTestGateway(t)
+	grantVer := g.access(devID).version()
 
 	payload := []byte("hello modex attachment payload 12345")
-	req := newLANMobileReq(http.MethodPost, "/v1/attachments", payload, tok, "bind-1")
+	req := newLANMobileReq(http.MethodPost, "/v1/attachments", payload, tok, grantVer)
 	req.Header.Set("X-File-Name", url.PathEscape("../../evil/\u202e聊天记录.zip"))
 	rec := httptest.NewRecorder()
 	g.mobile(rec, req)
@@ -114,7 +112,7 @@ func TestAttachmentUploadDedupDownloadAndCleanup(t *testing.T) {
 	}
 
 	// Re-upload identical payload -> deduplicated same ID & path.
-	req2 := newLANMobileReq(http.MethodPost, "/v1/attachments", payload, tok, "bind-1")
+	req2 := newLANMobileReq(http.MethodPost, "/v1/attachments", payload, tok, grantVer)
 	req2.Header.Set("X-File-Name", url.PathEscape("copy.zip"))
 	rec2 := httptest.NewRecorder()
 	g.mobile(rec2, req2)
@@ -130,7 +128,7 @@ func TestAttachmentUploadDedupDownloadAndCleanup(t *testing.T) {
 	}
 
 	// Download via GET /v1/attachments/{id}
-	dlReq := newLANMobileReq(http.MethodGet, "/v1/attachments/"+att.ID, nil, tok, "bind-1")
+	dlReq := newLANMobileReq(http.MethodGet, "/v1/attachments/"+att.ID, nil, tok, grantVer)
 	dlRec := httptest.NewRecorder()
 	g.mobile(dlRec, dlReq)
 	if dlRec.Code != http.StatusOK {
@@ -144,7 +142,7 @@ func TestAttachmentUploadDedupDownloadAndCleanup(t *testing.T) {
 	}
 
 	// Empty file rejected with 400
-	emptyReq := newLANMobileReq(http.MethodPost, "/v1/attachments", nil, tok, "bind-1")
+	emptyReq := newLANMobileReq(http.MethodPost, "/v1/attachments", nil, tok, grantVer)
 	emptyReq.Header.Set("X-File-Name", "empty.txt")
 	emptyRec := httptest.NewRecorder()
 	g.mobile(emptyRec, emptyReq)
@@ -176,20 +174,20 @@ func TestAttachmentUploadDedupDownloadAndCleanup(t *testing.T) {
 
 func TestAttachmentSingleThreadScopeIsolation(t *testing.T) {
 	g, dev1, tok1, _ := makeAttachmentTestGateway(t)
+	grantVer := g.access(dev1).version()
 
 	tok2 := random(32)
 	dev2 := "dev-att-2"
 	g.mu.Lock()
 	g.peers = append(g.peers, device{
 		ID:     dev2,
-		Name:   "Scoped Phone",
+		Name:   "Second Paired Phone",
 		Digest: digest([]byte(tok2)),
-		Access: access{Scope: "thread-only", Account: "acct-1", Binding: "bind-2"},
 	})
 	g.mu.Unlock()
 
 	// dev1 uploads a file
-	req := newLANMobileReq(http.MethodPost, "/v1/attachments", []byte("secret-from-dev1"), tok1, "bind-1")
+	req := newLANMobileReq(http.MethodPost, "/v1/attachments", []byte("secret-from-dev1"), tok1, grantVer)
 	req.Header.Set("X-File-Name", "secret.pdf")
 	rec := httptest.NewRecorder()
 	g.mobile(rec, req)
@@ -199,13 +197,14 @@ func TestAttachmentSingleThreadScopeIsolation(t *testing.T) {
 	var att Attachment
 	_ = json.Unmarshal(rec.Body.Bytes(), &att)
 
-	// Scoped dev2 cannot download or reference dev1's upload
-	dlReq := newLANMobileReq(http.MethodGet, "/v1/attachments/"+att.ID, nil, tok2, "bind-2")
+	// Paired dev2 has full access and can download & resolve attachments on the shared host
+	dlReq := newLANMobileReq(http.MethodGet, "/v1/attachments/"+att.ID, nil, tok2, grantVer)
 	dlRec := httptest.NewRecorder()
 	g.mobile(dlRec, dlReq)
-	if dlRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for cross-device scoped download, got %d", dlRec.Code)
+	if dlRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for paired full-access device download, got %d", dlRec.Code)
 	}
+	// Unit-level isolation guard still denies non-full callers for other devices' uploads
 	if _, err := resolveAttachmentRefsForDevice([]string{att.ID}, dev2, false); err != errDenied {
 		t.Fatalf("expected errDenied for scoped ref, got %v", err)
 	}
@@ -217,7 +216,8 @@ func TestAttachmentSingleThreadScopeIsolation(t *testing.T) {
 }
 
 func TestWeChatZipArchiveParseAndEntryServe(t *testing.T) {
-	g, _, tok, _ := makeAttachmentTestGateway(t)
+	g, devID, tok, _ := makeAttachmentTestGateway(t)
+	grantVer := g.access(devID).version()
 
 	chatLog := strings.Join([]string{
 		"·[聊天记录]",
@@ -239,7 +239,7 @@ func TestWeChatZipArchiveParseAndEntryServe(t *testing.T) {
 		"docs/spec.pdf": pdfBytes,
 	})
 
-	upReq := newLANMobileReq(http.MethodPost, "/v1/attachments", zipData, tok, "bind-1")
+	upReq := newLANMobileReq(http.MethodPost, "/v1/attachments", zipData, tok, grantVer)
 	upReq.Header.Set("X-File-Name", url.PathEscape("聊天记录.zip"))
 	upRec := httptest.NewRecorder()
 	g.mobile(upRec, upReq)
@@ -250,7 +250,7 @@ func TestWeChatZipArchiveParseAndEntryServe(t *testing.T) {
 	_ = json.Unmarshal(upRec.Body.Bytes(), &att)
 
 	// Parse archive via GET /v1/attachments/{id}/wechat-archive
-	parseReq := newLANMobileReq(http.MethodGet, "/v1/attachments/"+att.ID+"/wechat-archive", nil, tok, "bind-1")
+	parseReq := newLANMobileReq(http.MethodGet, "/v1/attachments/"+att.ID+"/wechat-archive", nil, tok, grantVer)
 	parseRec := httptest.NewRecorder()
 	g.mobile(parseRec, parseReq)
 	if parseRec.Code != http.StatusOK {
@@ -277,7 +277,7 @@ func TestWeChatZipArchiveParseAndEntryServe(t *testing.T) {
 	entryReq := newLANMobileReq(
 		http.MethodGet,
 		"/v1/attachments/"+att.ID+"/wechat-archive/entry?entry="+url.QueryEscape("img/photo.png"),
-		nil, tok, "bind-1",
+		nil, tok, grantVer,
 	)
 	entryRec := httptest.NewRecorder()
 	g.mobile(entryRec, entryReq)
@@ -292,7 +292,7 @@ func TestWeChatZipArchiveParseAndEntryServe(t *testing.T) {
 	badEntryReq := newLANMobileReq(
 		http.MethodGet,
 		"/v1/attachments/"+att.ID+"/wechat-archive/entry?entry="+url.QueryEscape("../../etc/passwd"),
-		nil, tok, "bind-1",
+		nil, tok, grantVer,
 	)
 	badEntryRec := httptest.NewRecorder()
 	g.mobile(badEntryRec, badEntryReq)
@@ -348,6 +348,7 @@ func TestActionAttachmentValidationAndLocalization(t *testing.T) {
 
 func TestAttachmentUploadViaE2EERelay(t *testing.T) {
 	g, devID, tok, _ := makeAttachmentTestGateway(t)
+	grantVer := g.access(devID).version()
 	key, ok := g.e2eeKeyByDevice(devID)
 	if !ok {
 		t.Fatal("missing device key")
@@ -360,7 +361,7 @@ func TestAttachmentUploadViaE2EERelay(t *testing.T) {
 		Path:   "/v1/attachments",
 		Headers: map[string]string{
 			"Authorization": "Bearer " + tok,
-			"X-Modex-Grant": "bind-1",
+			"X-Modex-Grant": grantVer,
 			"X-File-Name":   url.PathEscape("聊天记录.zip"),
 			"Content-Type":  "application/octet-stream",
 		},

@@ -110,7 +110,7 @@ struct TokenHistoryPage: View {
     } catch {
       if !Task.isCancelled {
         report = nil
-        self.error = String(localized: "无法读取账号用量，请检查桌面登录状态和网关授权。")
+        self.error = String(localized: "无法读取账号用量，请检查电脑端 Codex 登录状态与 Modex 网关。")
       }
     }
   }

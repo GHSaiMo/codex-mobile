@@ -208,7 +208,7 @@ fun NotificationSettingsSheet(s: Session, close: () -> Unit) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Label("仅作用于本机提醒".loc, 14, bold = true)
                             Label(
-                                "当前设备未获得全部对话授权，已跳过主机端推送规则同步；可在电脑网关扩大权限后同步外部渠道与免打扰规则。".loc,
+                                "当前网关版本暂不支持主机端推送规则同步；更新电脑端 Modex 网关后可自动同步外部渠道与免打扰规则。".loc,
                                 12,
                                 paint.sub,
                             )

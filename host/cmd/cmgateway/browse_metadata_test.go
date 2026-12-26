@@ -68,8 +68,8 @@ func TestChatStatusProjection(t *testing.T) {
 
 func TestOrganizeChatDeleteMoveAndReadState(t *testing.T) {
 	acct := desktopAccount{Email: "user@example.test"}
-	grant := access{Scope: "*", Account: acct.key()}
-	g := gateway{peers: []device{{ID: "phone", Access: grant}}}
+	grant := fullAccess(acct.key())
+	g := gateway{peers: []device{{ID: "phone"}}}
 
 	// Validate action rules
 	if err := (action{Kind: "delete", Thread: "t1", RequestID: random(16)}).validate(); err != nil {
@@ -213,8 +213,8 @@ func TestOrganizeChatDeleteMoveAndReadState(t *testing.T) {
 
 func TestOrganizeChatRename(t *testing.T) {
 	acct := desktopAccount{Email: "user@example.test"}
-	grant := access{Scope: "*", Account: acct.key()}
-	g := gateway{peers: []device{{ID: "phone", Access: grant}}}
+	grant := fullAccess(acct.key())
+	g := gateway{peers: []device{{ID: "phone"}}}
 
 	if err := (action{Kind: "rename", Thread: "t1", Text: "  New Title  ", RequestID: random(16)}).validate(); err != nil {
 		t.Fatalf("valid rename rejected: %v", err)

@@ -9,8 +9,10 @@ import (
 	"codex-mobile/host/internal/e2ee"
 )
 
-// Paired devices default to full access (Multigravity parity). Fine-grained
-// restrictions remain supported when explicitly persisted via grantAccess.
+// Every paired device unconditionally receives full access to the active
+// desktop account (Multigravity parity). The gateway has no per-device
+// permission checklist or scope-restriction model; access is controlled solely
+// by pairing and removing devices.
 type access struct {
 	TurnSpeed                                             bool
 	Workspace                                             bool
@@ -116,29 +118,21 @@ func (g *gateway) peerEntry(id string) (device, bool) {
 	return device{}, false
 }
 
-// accessFor resolves a device's effective access against a known desktop account
-// without triggering overview discovery I/O.
+// accessFor resolves a paired device's full access against a known desktop
+// account without triggering overview discovery I/O.
 func (g *gateway) accessFor(id, account string) access {
-	p, ok := g.peerEntry(id)
-	if !ok {
+	if _, ok := g.peerEntry(id); !ok {
 		return access{}
 	}
-	if p.FullAccess {
-		return fullAccess(account)
-	}
-	return p.Access
+	return fullAccess(account)
 }
 
-// resolveAccess resolves the effective grant for an incoming mobile request.
-// Default full-access devices return errDesktopUnavailable (503) when the
-// desktop is offline/restarting so mobile preserves navigation state.
+// resolveAccess resolves full access for an incoming mobile request.
+// Returns errDesktopUnavailable (503) when the desktop is offline/restarting so
+// mobile preserves navigation state.
 func (g *gateway) resolveAccess(id string) (access, error) {
-	p, ok := g.peerEntry(id)
-	if !ok {
+	if _, ok := g.peerEntry(id); !ok {
 		return access{}, errDenied
-	}
-	if !p.FullAccess {
-		return p.Access, nil
 	}
 	ov := g.overview()
 	if !ov.desktop || ov.account == "" {
@@ -148,100 +142,14 @@ func (g *gateway) resolveAccess(id string) (access, error) {
 }
 
 func (g *gateway) access(id string) access {
-	p, ok := g.peerEntry(id)
-	if !ok {
+	if _, ok := g.peerEntry(id); !ok {
 		return access{}
 	}
-	if p.FullAccess {
-		ov := g.overview()
-		if !ov.desktop || ov.account == "" {
-			return access{}
-		}
-		return fullAccess(ov.account)
+	ov := g.overview()
+	if !ov.desktop || ov.account == "" {
+		return access{}
 	}
-	return p.Access
-}
-func (g *gateway) setAccess(id, scope string) error { return g.grantAccess(id, access{Scope: scope}) }
-func (g *gateway) grantAccess(id string, a access) error {
-	scope := a.Scope
-	if !a.Files {
-		a.Workspace = false
-	}
-	if !a.Changes {
-		a.PatchApproval = false
-	}
-	if !a.TerminalCommands {
-		a.TerminalStop = false
-	}
-	if !a.Schedules {
-		a.ScheduleAdmin = false
-	}
-	if scope != "*" {
-		a.MemoryAdmin = false
-		a.Schedules = false
-		a.ScheduleAdmin = false
-		a.SkillAdmin = false
-		a.MCPAdmin = false
-		a.MCPDetails = false
-		a.UsageHistory = false
-		a.CockpitQuotas = false
-		a.TurnSpeed = false
-		a.PluginLifecycle = false
-		a.PluginAdmin = false
-		a.AccountSwitch = false
-		a.ResetCredit = false
-	}
-	if scope == "" {
-		a = access{}
-	} else {
-		ov := g.overview()
-		if !ov.desktop || ov.account == "" {
-			return errors.New("no shared desktop")
-		}
-		if scope != "*" {
-			ok := false
-			for _, chat := range ov.Chats {
-				if chat.ID == scope {
-					ok = true
-				}
-			}
-			if !ok {
-				return errors.New("unknown thread")
-			}
-		}
-		a.Account = ov.account
-	}
-	g.mu.Lock()
-	var updated access
-	var err error
-	next := append([]device(nil), g.peers...)
-	found := false
-	for i, p := range next {
-		if p.ID == id {
-			found = true
-			if a.Account != "" {
-				a.Binding = p.Access.Binding
-				if p.Access.Account != a.Account || a.Binding == "" {
-					a.Binding = random(16)
-				}
-			}
-			next[i].Access = a
-			next[i].FullAccess = false
-			next[i].Restricted = true
-			updated = a
-			err = g.persist(next)
-			break
-		}
-	}
-	g.mu.Unlock()
-	if !found {
-		return errors.New("unknown device")
-	}
-	if err != nil {
-		return err
-	}
-	g.stopRealtimeIfGrantRevoked(id, updated)
-	return nil
+	return fullAccess(ov.account)
 }
 
 // authorizeActiveGrant verifies X-Modex-Grant (409 on mismatch), active desktop
@@ -277,40 +185,19 @@ func (g *gateway) authorizeActiveGrant(w http.ResponseWriter, r *http.Request, d
 	return a, true
 }
 
-// Atomically re-bind ONLY the requesting device's grant after an authorized
-// mobile account switch. Restricted pairings stay bound to their prior account
-// until explicitly re-authorized; default full-access pairings seamlessly
-// follow the active desktop account with an updated grant version.
+// Confirm the requesting device is still paired after a mobile account switch
+// and return the updated full-access revision for the new desktop account.
 func (g *gateway) rebindDeviceAccount(id string, expected access, newAccount string) (access, error) {
 	if id == "" || newAccount == "" || expected.Scope != "*" || !expected.AccountSwitch {
 		return access{}, errDenied
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	next := append([]device(nil), g.peers...)
-	for i, p := range next {
-		if p.ID != id {
-			continue
-		}
-		if p.FullAccess {
-			if fullAccess(expected.Account) != expected {
-				return access{}, errDenied
-			}
-			return fullAccess(newAccount), nil
-		}
-		if p.Access != expected {
-			return access{}, errDenied
-		}
-		updated := p.Access
-		updated.Account = newAccount
-		updated.Binding = random(16)
-		next[i].Access = updated
-		if err := g.persist(next); err != nil {
-			return access{}, err
-		}
-		return updated, nil
+	if _, ok := g.peerEntry(id); !ok {
+		return access{}, errDenied
 	}
-	return access{}, errDenied
+	if fullAccess(expected.Account) != expected {
+		return access{}, errDenied
+	}
+	return fullAccess(newAccount), nil
 }
 
 // Project extended full-scope flags and strip private section metadata for

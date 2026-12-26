@@ -122,7 +122,7 @@ fun Settings(s: Session, dismiss: () -> Unit) {
     val (netDotColor, netStatusText, netTextColor) =
         when {
             s.isDemo -> Triple(paint.accent, "离线演示".loc, paint.accent)
-            s.snapshot.access.changed -> Triple(paint.orange, "授权已暂停".loc, paint.orange)
+            s.snapshot.access.changed -> Triple(paint.orange, "账号已切换".loc, paint.orange)
             !s.snapshot.connected -> Triple(paint.orange, "桌面未就绪".loc, paint.orange)
             effectiveTransport != null -> {
                 val kindLabel =
@@ -1255,7 +1255,7 @@ private fun PairedHostCardRow(
                 summary != null -> {
                     val more = if (summary.partial) "+" else ""
                     when {
-                        summary.paused -> HostStatusPill("授权已暂停".loc, paint.orange)
+                        summary.paused -> HostStatusPill("账号已切换".loc, paint.orange)
                         !summary.connected -> HostStatusPill("离线".loc, paint.sub)
                         summary.actionCount > 0 ->
                             HostStatusPill("${summary.actionCount}$more ${"待确认".loc}", paint.orange)
@@ -1343,11 +1343,11 @@ private fun UnpairDeviceDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Label(
                     if (isMultiHost) {
-                        "解除与「%s」的配对将移除本机凭据并尝试撤销网关授权，随后自动切换至其他已配对主机。".loc(
+                        "解除与「%s」的配对将移除本机凭据并尝试从电脑网关移除该设备，随后自动切换至其他已配对主机。".loc(
                             device.label
                         )
                     } else {
-                        "移除「%s」的本机凭据，并尝试撤销电脑上的访问权限。若电脑离线，可选择仅从手机移除并稍后在网关撤销。".loc(
+                        "移除「%s」的本机凭据，并尝试从电脑网关移除该设备。若电脑离线，可选择仅从手机移除并稍后在网关管理页手动移除。".loc(
                             device.label
                         )
                     },
@@ -2048,7 +2048,7 @@ private fun GuideSheet(full: Boolean, multiple: Boolean, close: () -> Unit) {
                             } else {
                                 add(
                                     "长按会话卡片".loc to
-                                        "在本机置顶或复制标题。需要更多权限时可在电脑端网关调整。".loc
+                                        "在本机置顶或复制标题。更新电脑端网关后可解锁更多会话操作。".loc
                                 )
                             }
                             add(
@@ -2081,7 +2081,7 @@ private fun GuideSheet(full: Boolean, multiple: Boolean, close: () -> Unit) {
                             )
                             add(
                                 "输入 / 与 @".loc to
-                                    "输入 / 调出内置斜杠命令与本地快捷模板；已授权文件搜索时输入 @ 引用项目文件。".loc
+                                    "输入 / 调出内置斜杠命令与本地快捷模板；输入 @ 快速引用项目文件。".loc
                             )
                             add(
                                 "追加或排队".loc to

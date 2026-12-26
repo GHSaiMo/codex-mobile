@@ -228,16 +228,16 @@ struct QuotaSheet: View {
             LazyVStack(alignment: .leading, spacing: 12) {
               if snapshot?.accountChanged == true {
                 ContentUnavailableView(
-                  "授权已暂停", systemImage: "person.crop.circle.badge.exclamationmark",
-                  description: Text("请在电脑切回原 Codex 账号，或为当前账号重新授权。"))
+                  "账号已切换", systemImage: "person.crop.circle.badge.exclamationmark",
+                  description: Text("请下拉刷新以同步新账号，或更新电脑上的 Modex 网关。"))
               } else if !online {
                 ContentUnavailableView(
                   "未连接共享桌面", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
                   description: Text("请检查电脑上的 Codex 和 Modex 网关。"))
               } else if !permitted {
                 ContentUnavailableView(
-                  "已连接 \(device.displayName)", systemImage: "lock",
-                  description: Text("账号配额需要在电脑的 Modex 网关授权全部对话。"))
+                  "已连接 \(device.displayName)", systemImage: "desktopcomputer",
+                  description: Text("请更新电脑上的 Modex 网关以查看账号配额。"))
               } else {
                 if let banner = statusBanner {
                   feedbackBanner(banner)
@@ -371,7 +371,7 @@ struct QuotaSheet: View {
           )
         } else {
           Text(
-            "将通过 Cockpit Tools 切换至 \(target.displayName) 并重启电脑上的 Codex 桌面端（预计 5–15 秒）。完成后将自动重新绑定授权并刷新配额。"
+            "将通过 Cockpit Tools 切换至 \(target.displayName) 并重启电脑上的 Codex 桌面端（预计 5–15 秒）。完成后将自动刷新配额。"
           )
         }
       }
@@ -761,7 +761,7 @@ struct QuotaSheet: View {
         note("无法连接 Cockpit Tools，请在电脑上打开它，再下拉刷新。")
       }
     } else if store.cockpitFailed {
-      note("未能读取备用账号。请检查电脑上的网关权限和 Cockpit Tools。")
+      note("未能读取备用账号。请检查电脑上的 Cockpit Tools 与 Modex 网关。")
     } else {
       ProgressView().frame(maxWidth: .infinity).padding()
     }

@@ -400,7 +400,7 @@ fun TerminalTask(
                 SelectionContainer { Label(command, 12, mono = true) }
             }
         } else {
-            Label("未授权查看命令内容".loc, 13, paint.sub)
+            Label("暂无法查看命令内容".loc, 13, paint.sub)
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {

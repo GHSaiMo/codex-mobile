@@ -184,17 +184,27 @@ func TestDefaultFullAccessMigrationAndSeamlessAccountSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Simulate a legacy peers.json written by an older version with empty Access (overview-only)
-	// and neither FullAccess nor Restricted fields.
+	// Simulate legacy peers.json entries written by older versions:
+	// 1. overview-only Access with no Restricted field
+	// 2. explicitly Restricted: true with single-thread Access
 	tok := random(32)
-	legacyID := "legacy-phone-1"
+	tokRestricted := random(32)
 	legacyPeers := []map[string]any{
 		{
-			"ID":      legacyID,
+			"ID":      "legacy-phone-1",
 			"Name":    "Old iPhone",
 			"Digest":  digest([]byte(tok)),
 			"Access":  map[string]any{},
 			"Created": time.Now().UTC().Format(time.RFC3339),
+		},
+		{
+			"ID":         "legacy-restricted-2",
+			"Name":       "Old Restricted Phone",
+			"Digest":     digest([]byte(tokRestricted)),
+			"Access":     map[string]any{"Scope": "t1", "Account": "old-acct"},
+			"Restricted": true,
+			"FullAccess": false,
+			"Created":    time.Now().UTC().Format(time.RFC3339),
 		},
 	}
 	raw, _ := json.Marshal(legacyPeers)
@@ -202,7 +212,7 @@ func TestDefaultFullAccessMigrationAndSeamlessAccountSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reloading upgrades legacy unrestricted pairings to default full access.
+	// Reloading unconditionally gives EVERY paired device full access (even previously Restricted ones).
 	g, _, err = load(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -219,10 +229,10 @@ func TestDefaultFullAccessMigrationAndSeamlessAccountSwitch(t *testing.T) {
 		Chats:     []Chat{{ID: "t1", Title: "API Chat"}},
 	}
 
-	fetchState := func() (int, Overview) {
+	fetchStateWith := func(bearer string) (int, Overview) {
 		r := httptest.NewRequest(http.MethodGet, "https://gateway/v1/state", nil)
 		r.RemoteAddr = "127.0.0.1:41234"
-		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Authorization", "Bearer "+bearer)
 		w := httptest.NewRecorder()
 		g.mobile(w, r)
 		var ov Overview
@@ -232,6 +242,30 @@ func TestDefaultFullAccessMigrationAndSeamlessAccountSwitch(t *testing.T) {
 			}
 		}
 		return w.Code, ov
+	}
+	fetchState := func() (int, Overview) { return fetchStateWith(tok) }
+
+	// Previously Restricted legacy peer also receives unconditional full access.
+	if rCode, rOv := fetchStateWith(tokRestricted); rCode != 200 || rOv.AccountChanged || rOv.Scope != "*" || !rOv.Workspace || !rOv.AccountSwitch {
+		t.Fatalf("legacy restricted device did not receive unconditional full access: code=%d ov=%+v", rCode, rOv)
+	}
+
+	// Legacy panel POST action=access is removed and cannot downgrade any paired device.
+	panelSrv := httptest.NewServer(http.HandlerFunc(g.control))
+	defer panelSrv.Close()
+	panelClient := panelSrv.Client()
+	panelClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	postAccess, _ := http.NewRequest(http.MethodPost, panelSrv.URL+"/"+g.admin, nil)
+	postAccess.URL.RawQuery = ""
+	postAccess = httptest.NewRequest(http.MethodPost, panelSrv.URL+"/"+g.admin, nil)
+	_ = postAccess
+	if resp, err := panelClient.PostForm(panelSrv.URL+"/"+g.admin, map[string][]string{"action": {"access"}, "id": {"legacy-phone-1"}, "scope": {""}}); err != nil {
+		t.Fatalf("panel post: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+	if aCode, aOv := fetchState(); aCode != 200 || aOv.Scope != "*" || !aOv.Workspace {
+		t.Fatalf("legacy action=access downgraded device: code=%d ov=%+v", aCode, aOv)
 	}
 
 	code, ov := fetchState()

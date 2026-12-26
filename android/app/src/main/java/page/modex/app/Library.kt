@@ -78,7 +78,7 @@ fun LibrarySheet(s: Session, chat: Obj?, close: () -> Unit, room: Room? = null) 
             } catch (e: GatewayException) {
                 val msg =
                     when (e.fault) {
-                        Fault.DENIED -> "请在电脑端 Modex 网关确认已开启「启停个人 MCP 服务」权限。".loc
+                        Fault.DENIED -> "当前无法重载 MCP 服务，请更新电脑端 Modex 网关后重试。".loc
                         Fault.REJECTED ->
                             "当前桌面网关暂不支持远程重载 MCP 服务，请更新网关或在电脑端刷新。".loc
                         else -> e.notice().loc
@@ -127,7 +127,7 @@ fun LibrarySheet(s: Session, chat: Obj?, close: () -> Unit, room: Room? = null) 
         },
     ) {
         if (!s.access.full) {
-            EmptyView("此设备没有看板权限".loc, icon = RI.Lock)
+            EmptyView("请更新电脑上的 Modex 网关以查看看板".loc, icon = RI.Lock)
             return@Sheet
         }
         val labels = tabKeys.map(::tabLabel)
@@ -606,7 +606,7 @@ private fun ResourceDetail(
                 }
             if (kind == "mcp") {
                 if ("tools" !in server)
-                    item { Foot("电脑未返回工具明细。请在网关核对 MCP 详情权限。".loc) }
+                    item { Foot("电脑未返回工具明细，请更新电脑端网关或刷新重试。".loc) }
                 else {
                     val tools =
                         server["tools"].rows().filter {

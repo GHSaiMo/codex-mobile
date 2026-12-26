@@ -654,7 +654,7 @@ object ModexExternalPushChannelsStore {
         val ge = error as? GatewayException
         return when (ge?.fault) {
             Fault.REJECTED -> ge.detail?.takeIf { it.isNotBlank() } ?: fallback
-            Fault.DENIED -> "当前连接无权修改外部推送渠道，请检查电脑端网关授权".loc
+            Fault.DENIED -> "暂时无法修改外部推送渠道，请更新电脑端 Modex 网关后重试。".loc
             else -> error.notice().loc
         }
     }
@@ -932,8 +932,8 @@ fun ExternalPushChannelsSheet(s: Session, close: () -> Unit) {
                 when {
                     !isFullScope -> {
                         EmptyView(
-                            "需要完整账号权限".loc,
-                            "管理外部推送渠道需要在电脑端 Modex 网关授予全部对话权限。".loc,
+                            "需要更新网关".loc,
+                            "请更新电脑上的 Modex 网关以管理外部推送渠道。".loc,
                             RI.Lock,
                         )
                     }

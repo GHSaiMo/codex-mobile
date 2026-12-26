@@ -742,7 +742,7 @@ fun QuotaStrip(s: Session, open: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 val stateHint =
                     when {
-                        s.access.changed -> "授权已暂停".loc
+                        s.access.changed -> "账号已切换".loc
                         online -> "已连接共享服务".loc
                         s.mobile.issue != null -> "网关离线".loc
                         else -> "等待共享桌面".loc
@@ -1790,7 +1790,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                         when {
                             !allowBackups ->
                                 Foot(
-                                    "在电脑的 Modex 网关为本设备开启「Cockpit Tools 备用账号配额」，即可查看脱敏标识和缓存配额。".loc
+                                    "请更新电脑上的 Modex 网关，即可查看 Cockpit Tools 备用账号配额。".loc
                                 )
                             backups.str("status") == "available" -> {
                                 deduplicated.cockpitBackups.forEach { entry ->
@@ -1922,7 +1922,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                             }
                         }
 
-                        if (!allowHistory) Foot("查看 Token 历史需在网关单独授权。".loc)
+                        if (!allowHistory) Foot("请更新电脑上的 Modex 网关以查看 Token 历史。".loc)
                         if (s.limits.int("updated") != null) {
                             Foot(
                                 "当前配额更新于 %s".loc(
@@ -2070,7 +2070,7 @@ fun QuotaSheet(s: Session, close: () -> Unit) {
                         wsSuffix,
                     )
                 } else {
-                    "将通过 Cockpit Tools 切换至 %s 并重启电脑上的 Codex 桌面端（预计 5–15 秒）。完成后将自动重新绑定授权并刷新配额。".loc(
+                    "将通过 Cockpit Tools 切换至 %s 并重启电脑上的 Codex 桌面端（预计 5–15 秒）。完成后将自动刷新配额。".loc(
                         target.displayName
                     )
                 },

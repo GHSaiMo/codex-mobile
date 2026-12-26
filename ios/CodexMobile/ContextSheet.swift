@@ -96,7 +96,7 @@ struct ContextMeter: View {
 extension Conversation {
   var compactUnavailable: String? {
     if !streaming || denied { return String(localized: "请先连接共享桌面。") }
-    if !canCompact { return String(localized: "如需压缩，请在 Modex 网关允许这台设备压缩会话上下文。") }
+    if !canCompact { return String(localized: "当前网关暂不支持压缩会话上下文，请更新电脑端网关。") }
     if busy || live { return String(localized: "请等待当前任务结束。") }
     guard let latest = turns.last else { return String(localized: "发送第一条消息后可以压缩上下文。") }
     if latest.status == "completed" && latest.items.contains(where: { $0.role == "compaction" }) {

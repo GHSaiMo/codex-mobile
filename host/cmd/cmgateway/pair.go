@@ -37,9 +37,6 @@ type device struct {
 	ID, Name, Digest string
 	TailscaleIP      string `json:",omitempty"`
 	E2EEKey          string `json:",omitempty"`
-	Access           access
-	FullAccess       bool `json:",omitempty"`
-	Restricted       bool `json:",omitempty"`
 	Created          time.Time
 }
 type grant struct {
@@ -197,7 +194,7 @@ func (g *gateway) pair(code, name string) (string, string, error) {
 		return "", "", errors.New("invalid name")
 	}
 	tok := random(32)
-	peer := device{ID: random(12), Name: name, Digest: digest([]byte(tok)), FullAccess: true, Created: time.Now()}
+	peer := device{ID: random(12), Name: name, Digest: digest([]byte(tok)), Created: time.Now()}
 	if e := g.persist(append(g.peers, peer)); e != nil {
 		return "", "", e
 	}
@@ -374,64 +371,41 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set(e2ee.HeaderCloudURL, relayURL)
 			}
 		}
-		peer, ok := g.peerEntry(id)
-		if !ok {
+		if _, ok := g.peerEntry(id); !ok {
 			w.WriteHeader(401)
 			return
 		}
-		var a access
-		if peer.FullAccess {
-			if !ov.desktop || ov.account == "" {
-				fail(w, errDesktopUnavailable)
-				return
-			}
-			a = fullAccess(ov.account)
-		} else {
-			a = peer.Access
-			// An empty scope resets the client navigation stack. A restarting
-			// desktop cannot confirm a grant yet. Withhold all data until it can.
-			if a.Scope != "" && a.Account != "" && (!ov.desktop || ov.account == "") {
-				fail(w, errDesktopUnavailable)
-				return
-			}
-			// A grant for account A is not permission to see account B's
-			// project names or first lines. Return an empty state so old clients
-			// clear protected navigation too. Keep the original grant intact.
-			if a.Scope != "" && (a.Account == "" || a.Account != ov.account) {
-				jsonOut(w, Overview{Host: ov.Host, Projects: []Project{}, Chats: []Chat{}, AccountChanged: true})
-				return
-			}
+		if !ov.desktop || ov.account == "" {
+			fail(w, errDesktopUnavailable)
+			return
 		}
-		if ov.desktop && ov.account == a.Account {
-			ov.Scope = a.Scope
-			ov.GrantVersion = a.version()
-			ov.Review = a.Review
-			ov.Changes = a.Changes
-			ov.PatchApproval = a.canApproveFiles()
-			ov.Goals = a.Goals
-			ov.Files = a.Files
-			ov.Workspace = a.Files && a.Workspace
-			ov.Documents = a.Scope != "" && a.Account != ""
-			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin
-			ov.MCPAdmin = a.Scope == "*" && a.MCPAdmin
-			ov.MCPDetails = a.Scope == "*" && a.MCPDetails
-			ov.TurnSpeed = a.Scope == "*" && a.TurnSpeed
-			ov.CockpitQuotas = a.Scope == "*" && a.CockpitQuotas
-			ov.UsageHistory = a.Scope == "*" && a.UsageHistory
-			ov.PluginLifecycle = a.Scope == "*" && a.PluginLifecycle
-			ov.PluginAdmin = a.Scope == "*" && a.PluginAdmin
-			ov.Compact = a.Compact
-			ov.MemoryAdmin = a.Scope == "*" && a.MemoryAdmin
-			ov.Schedules = a.Scope == "*" && a.Schedules
-			ov.ScheduleAdmin = ov.Schedules && a.ScheduleAdmin
-			ov.TerminalCommands = a.TerminalCommands
-			ov.TerminalStop = a.TerminalCommands && a.TerminalStop
-			if a.Scope != "" {
-				ov.Attachments = true
-				ov.MaxUploadMB = EffectiveMaxUploadMB()
-				ov.RelayMaxUploadMB = defaultRelayMaxUploadMB
-			}
-		}
+		a := fullAccess(ov.account)
+		ov.Scope = a.Scope
+		ov.GrantVersion = a.version()
+		ov.Review = a.Review
+		ov.Changes = a.Changes
+		ov.PatchApproval = a.canApproveFiles()
+		ov.Goals = a.Goals
+		ov.Files = a.Files
+		ov.Workspace = a.Files && a.Workspace
+		ov.Documents = true
+		ov.SkillAdmin = a.SkillAdmin
+		ov.MCPAdmin = a.MCPAdmin
+		ov.MCPDetails = a.MCPDetails
+		ov.TurnSpeed = a.TurnSpeed
+		ov.CockpitQuotas = a.CockpitQuotas
+		ov.UsageHistory = a.UsageHistory
+		ov.PluginLifecycle = a.PluginLifecycle
+		ov.PluginAdmin = a.PluginAdmin
+		ov.Compact = a.Compact
+		ov.MemoryAdmin = a.MemoryAdmin
+		ov.Schedules = a.Schedules
+		ov.ScheduleAdmin = a.ScheduleAdmin
+		ov.TerminalCommands = a.TerminalCommands
+		ov.TerminalStop = a.TerminalStop
+		ov.Attachments = true
+		ov.MaxUploadMB = EffectiveMaxUploadMB()
+		ov.RelayMaxUploadMB = defaultRelayMaxUploadMB
 		ov.applyExtendedAccess(a)
 		if ov.Platform == "" {
 			ov.Platform = runtime.GOOS
@@ -439,19 +413,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		if ov.GatewayVersion == "" {
 			ov.GatewayVersion = gatewayVersion
 		}
-		if ov.Scope != "*" {
-			ov.Cursor = ""
-			ov.ArchivedCount = nil
-		}
-		if ov.Scope == "" {
-			ov.Chats = visibleCards(ov.Chats, access{})
-			ov.ActiveTerminals = 0
-		} else {
-			ov.Chats = visibleCards(ov.Chats, a)
-			if ov.Scope != "*" {
-				ov.ActiveTerminals = ov.threadTerminals[ov.Scope]
-			}
-		}
+		ov.Chats = visibleCards(ov.Chats, a)
 		ov.PendingAttention = countPendingAttention(ov.Chats)
 		jsonOutReq(w, r, ov)
 		g.stamp(id, r)
@@ -526,11 +488,6 @@ func load(dir string) (*gateway, tls.Certificate, error) {
 	}
 	if e != nil {
 		return nil, pair, fmt.Errorf("device store: %w", e)
-	}
-	for i := range g.peers {
-		if !g.peers[i].Restricted {
-			g.peers[i].FullAccess = true
-		}
 	}
 	return g, pair, nil
 }

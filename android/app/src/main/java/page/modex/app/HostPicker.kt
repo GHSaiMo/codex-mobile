@@ -219,7 +219,7 @@ internal fun shouldShowInactiveHostPendingDot(
 ): Boolean = hostCount > 1 && collapsed && hasInactivePending
 
 internal fun Snapshot.hostStatus(): String {
-    if (access.changed) return "授权已暂停".loc
+    if (access.changed) return "账号已切换".loc
     if (!connected) return "未连接".loc
     val partial = if (cursor.isEmpty()) "" else "+"
     val pending = maxOf(chats.count { it.category() == "待处理" }, pendingAttention)
@@ -275,7 +275,7 @@ private fun HostStatusCapsules(m: Mobile, d: Device, selected: Boolean) {
 
     val offlineSelected = selected && m.issue != null && m.session?.access?.changed != true
     when {
-        entry?.paused == true -> HostStatusPill("授权已暂停".loc, paint.orange)
+        entry?.paused == true -> HostStatusPill("账号已切换".loc, paint.orange)
         offlineSelected -> HostStatusPill("未连接".loc, paint.slate)
         entry != null && entry.connected -> {
             if (entry.action > 0 || entry.running > 0 || entry.unread > 0) {
@@ -790,7 +790,7 @@ fun HostTitle(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Label(
-                        "通知电脑会同时撤销网关权限。如果只从手机移除，仍需在电脑端手动撤销权限。".loc,
+                        "通知电脑会同时从网关移除该设备。如果只从手机移除，仍需在电脑端管理页手动移除。".loc,
                         14,
                         paint.sub,
                     )

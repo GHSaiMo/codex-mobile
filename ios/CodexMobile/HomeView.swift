@@ -62,7 +62,6 @@ struct HomeView: View {
   @State private var showArchive = false
   @State private var showRunning = false
   @State private var pendingTask: Snapshot.Chat?
-  @State private var accessHint = false
   @StateObject private var quotas = QuotaStore()
   @State private var limits = false
   @FocusState private var focused: Bool
@@ -76,7 +75,7 @@ struct HomeView: View {
 
   private func start(_ target: Snapshot.Project) {
     guard snapshot?.full == true else {
-      accessHint = true
+      browser.error = String(localized: "请更新电脑上的 Modex 网关后重试。")
       return
     }
     guard target.unavailable != true else {
@@ -95,7 +94,7 @@ struct HomeView: View {
 
   private func newConversation() {
     guard snapshot?.full == true else {
-      accessHint = true
+      browser.error = String(localized: "请更新电脑上的 Modex 网关后重试。")
       return
     }
     focused = false
@@ -829,7 +828,11 @@ struct HomeView: View {
         onDismiss: {
           guard let task = pendingTask else { return }
           pendingTask = nil
-          if snapshot?.permits(task) == true { openChat(task) } else { accessHint = true }
+          if snapshot?.permits(task) == true {
+            openChat(task)
+          } else {
+            browser.error = String(localized: "请更新电脑上的 Modex 网关后重试。")
+          }
         }
       ) {
         NavigationStack {
@@ -906,11 +909,6 @@ struct HomeView: View {
               refresh: refresh)
           }
         }
-      }
-      .alert("需要电脑端授权", isPresented: $accessHint) {
-        Button("知道了", role: .cancel) {}
-      } message: {
-        Text("在 Modex 网关的「已配对设备」中，选择允许控制的对话，保存权限后下拉刷新。")
       }
       .alert(
         "操作失败",
@@ -1066,21 +1064,8 @@ struct HomeView: View {
       if snapshot?.accountChanged == true {
         ContentUnavailableView(
           "电脑已切换 Codex 账号", systemImage: "person.crop.circle.badge.exclamationmark",
-          description: Text("对话访问已暂停。请在电脑切回原账号，或在 Modex 网关重新选择当前账号允许访问的对话。"))
+          description: Text("请下拉刷新以同步新账号，或更新电脑上的 Modex 网关。"))
       } else if let snapshot {
-        if online && (snapshot.scope ?? "").isEmpty {
-          Button {
-            accessHint = true
-          } label: {
-            HStack(spacing: 8) {
-              Image(systemName: "lock").foregroundStyle(.indigo)
-              Text("仅概览 · 在电脑上授权后即可操作对话")
-              Spacer()
-              Image(systemName: "chevron.right").font(.caption2)
-            }.font(.caption.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 36)
-              .background(.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-          }.buttonStyle(.plain)
-        }
         if let error {
           homeErrorBanner(error)
         }
@@ -1349,7 +1334,11 @@ struct HomeView: View {
 
   private func card(_ chat: Snapshot.Chat, _ snapshot: Snapshot, hideProjectTag: Bool) -> some View {
     let show = {
-      if snapshot.permits(chat) { openChat(chat) } else { accessHint = true }
+      if snapshot.permits(chat) {
+        openChat(chat)
+      } else {
+        browser.error = String(localized: "请更新电脑上的 Modex 网关后重试。")
+      }
     }
     let serverSections = snapshot.sections != nil
     let isPinned = browser.isPinned(chat, serverBacked: serverSections)
@@ -1708,7 +1697,7 @@ struct HomeView: View {
             Spacer(minLength: 4)
             Text(
               snapshot?.accountChanged == true
-                ? "授权已暂停"
+                ? "账号已切换"
                 : device.isDemo
                   ? "离线演示已就绪"
                   : online ? "已连接共享服务" : (error != nil ? "网关离线" : "等待共享桌面")

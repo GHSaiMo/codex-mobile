@@ -60,8 +60,8 @@ struct LibraryScreen: View {
       }
       if kind == "schedule", thread == nil && !scheduleAccess.read {
         ContentUnavailableView(
-          "定时任务未授权", systemImage: "clock.badge.exclamationmark",
-          description: Text("在电脑的 Modex 网关为此设备开启「允许查看会话定时任务及提示词」。也可以进入对话，在「技能 → 定时」中拟定任务。"))
+          "暂无法读取定时任务", systemImage: "clock.badge.exclamationmark",
+          description: Text("请更新电脑上的 Modex 网关后重试。也可以进入对话，在「技能 → 定时」中拟定任务。"))
       } else if kind == "schedule" {
         ScheduleBoard(
           device: device, thread: thread, search: search, revision: scheduleRevision,
@@ -242,7 +242,7 @@ struct LibraryScreen: View {
     } catch LinkFailure.changed {
       mcpNotice = String(localized: "电脑上的配置已变化，请核对后再操作。")
     } catch LinkFailure.denied {
-      mcpNotice = String(localized: "请在电脑端确认 MCP 服务管理权限。")
+      mcpNotice = String(localized: "当前无法修改 MCP 配置，请更新电脑端 Modex 网关后重试。")
     } catch {
       mcpNotice = String(localized: "暂时无法确认修改结果，请先在电脑上核对配置。")
     }
@@ -344,7 +344,7 @@ private struct ModelInformation: View {
           value: ([SpeedTier.standard] + row.speeds).map(\.title).joined(
             separator: String(localized: "、")))
         if !canChooseSpeed {
-          Text("如需为下一轮选择速度，请在电脑的 Modex 网关为此设备单独开启。")
+          Text("请更新电脑上的 Modex 网关以启用单轮速度选择。")
             .font(.footnote).foregroundStyle(.secondary)
         }
       }

@@ -540,7 +540,7 @@ final class ModexVoiceSettingsStore {
     } catch LinkFailure.denied {
       realtimeVoicesSupported = false
       realtimeVoiceNoticeIsError = true
-      realtimeVoiceNotice = String(localized: "需要完整账号访问权限才能读取 Codex 实时语音音色")
+      realtimeVoiceNotice = String(localized: "请更新电脑上的 Modex 网关以读取 Codex 实时语音音色")
     } catch {
       realtimeVoiceNoticeIsError = true
       realtimeVoiceNotice = error.localizedDescription
@@ -579,7 +579,7 @@ final class ModexVoiceSettingsStore {
       currentRealtimeVoice = previous
       realtimeVoiceNoticeIsError = true
       if case LinkFailure.denied = error {
-        realtimeVoiceNotice = String(localized: "需要完整账号访问权限才能修改实时语音音色")
+        realtimeVoiceNotice = String(localized: "请更新电脑上的 Modex 网关以修改实时语音音色")
       } else if case LinkFailure.rejected = error {
         realtimeVoiceNotice = String(localized: "当前电脑端网关或 Codex 暂不支持修改实时语音音色")
       } else {

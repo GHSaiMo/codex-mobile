@@ -912,7 +912,11 @@ func (g *gateway) watchAttachmentsInbox(ctx context.Context) {
 }
 
 func (g *gateway) checkAttachmentGrant(w http.ResponseWriter, r *http.Request, device string) (access, bool) {
-	a := g.access(device)
+	a, err := g.resolveAccess(device)
+	if err != nil {
+		fail(w, err)
+		return access{}, false
+	}
 	if version := r.Header.Get("X-Modex-Grant"); version != "" && version != a.version() {
 		fail(w, errChanged)
 		return access{}, false

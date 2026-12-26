@@ -128,7 +128,7 @@ func runModex(dir string, args []string) error {
 			}
 			fmt.Printf("Modex · 在手机上扫码配对  ·  %s 到期，请勿分享\n\033[30;107m%s\033[0m\n", t.Expires.Format("15:04:05"), code.ToSmallString(true))
 		}
-		fmt.Println("配对后即可在手机上直接使用，管理页可用于查看或撤销已配对设备。")
+		fmt.Println("配对后即可在手机上直接使用，管理页可用于查看或移除已配对设备。")
 	}
 	if openPanel(panel) != nil {
 		return errors.New("请从应用程序打开 Modex 网关")

@@ -767,7 +767,7 @@ private fun HomePage(
     fun triggerNewChat() {
         focus.clearFocus()
         if (!s.access.full) {
-            s.notify("新建会话需要电脑端授权「对话控制 · 全部」。".loc)
+            s.notify("请更新电脑上的 Modex 网关后重试。".loc)
             return
         }
         val target = resolveDefaultNewChatTarget(snap, project, p.defaultNewTarget, p.lastProjectId)
@@ -1070,9 +1070,8 @@ private fun HomePage(
                         nextIdx()
                         item("access") {
                             Line(
-                                if (s.access.changed) "对话访问已暂停".loc
-                                else if (s.access.scope.isEmpty()) "仅概览 · 在电脑上授权后即可操作对话".loc
-                                else "仅控制指定会话".loc,
+                                if (s.access.changed) "账号已切换，请下拉刷新".loc
+                                else "请更新电脑上的 Modex 网关以解锁完整控制".loc,
                                 icon = RI.VerifiedUser,
                                 tint = paint.sub,
                             ) {

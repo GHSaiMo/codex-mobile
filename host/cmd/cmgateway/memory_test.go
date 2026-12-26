@@ -41,7 +41,7 @@ func TestMemoryInputAndGrants(t *testing.T) {
 		}
 	}
 	for _, a := range []access{{Scope: "*", Account: "test"}, {Scope: "one", Account: "test", MemoryAdmin: true}, {Scope: "*", MemoryAdmin: true}} {
-		g := gateway{peers: []device{{ID: "p", Access: a}}}
+		g := gateway{peers: []device{{ID: "p"}}}
 		if _, err := g.mutate("p", a, req); err != errDenied {
 			t.Fatal("missing grant")
 		}
@@ -174,10 +174,11 @@ func TestMemoryConfigRoundTrip(t *testing.T) {
 			if variant == "changed" {
 				req.Version = digest([]byte("old"))
 			}
-			g := gateway{peers: []device{{ID: "p", Access: a}}}
+			g := gateway{peers: []device{{ID: "p"}}}
 			if variant == "revoke" {
-				g.peers[0].Access.MemoryAdmin = false
+				g.peers = nil
 			}
+			a = fullAccess(a.Account)
 			_, err = g.updateMemory(&c, "p", a, req)
 			wantWrites := 1
 			switch variant {

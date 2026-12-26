@@ -3277,6 +3277,34 @@
         }
       }
     },
+    "Codex 暂时无法完成操作，请检查电脑端服务状态。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codex couldn't complete this action right now. Check the service status on your computer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codex は現在この操作を完了できません。パソコンのサービス状態を確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codex 暂时无法完成操作，请检查电脑端服务状态。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codex 暫時無法完成操作，請檢查電腦端服務狀態。"
+          }
+        }
+      }
+    },
     "Codex 暂时无法完成操作，请检查电脑端的服务和权限。": {
       "localizations": {
         "en": {
@@ -6106,6 +6134,34 @@
         }
       }
     },
+    "不可用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用不可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法使用"
+          }
+        }
+      }
+    },
     "不支持 16kHz PCM 音频格式": {
       "localizations": {
         "en": {
@@ -7222,6 +7278,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "僅統計已載入的修補，同一檔案可能重複計入，與 Git 淨變更可能不同。"
+          }
+        }
+      }
+    },
+    "仅能搜索文件名。可长按选择路径，更新电脑端网关后可预览正文。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filename search only. Long-press to copy a path; update the desktop gateway to preview file contents."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイル名検索のみ利用可能です。パスを長押しで選択でき、パソコン側のゲートウェイを更新すると本文プレビューに対応します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅能搜索文件名。可长按选择路径，更新电脑端网关后可预览正文。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "僅能搜尋檔名。可長按選擇路徑，更新電腦端閘道後即可預覽內容。"
           }
         }
       }
@@ -15319,6 +15403,34 @@
         }
       }
     },
+    "在本机置顶或复制标题。更新电脑端网关后可解锁更多会话操作。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pin locally or copy titles. Update the desktop gateway to unlock full conversation management."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末内でピン留めやタイトルのコピーができます。パソコン側のゲートウェイを更新すると全機能が利用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在本机置顶或复制标题。更新电脑端网关后可解锁更多会话操作。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在本機置頂或複製標題。更新電腦端閘道後可解鎖更多對話操作。"
+          }
+        }
+      }
+    },
     "在本机置顶或复制标题。需要更多权限时可在电脑端网关调整。": {
       "localizations": {
         "en": {
@@ -18735,6 +18847,34 @@
         }
       }
     },
+    "将清除「%@」的本机配对信息，并尝试通知电脑网关移除该设备。若电脑离线，请稍后在网关管理页手动移除。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clears local pairing data for \"%@\" and attempts to remove this device from the computer's gateway. If offline, remove it later in the gateway panel."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」のローカルペアリング情報を消去し、パソコンのゲートウェイへ削除を通知します。オフラインの場合は後ほど管理ページから手動で削除してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将清除「%@」的本机配对信息，并尝试通知电脑网关移除该设备。若电脑离线，请稍后在网关管理页手动移除。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將清除「%@」的本機配對資訊，並嘗試通知電腦閘道移除該裝置。若電腦離線，請稍後在閘道管理頁手動移除。"
+          }
+        }
+      }
+    },
     "将清除「%@」的本机配对信息，并尝试通知网关撤销授权。若电脑离线，请稍后在网关手动撤销。": {
       "localizations": {
         "en": {
@@ -18843,6 +18983,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "將逐一停止目前列出的 %lld 個背景終端機指令，未儲存的執行結果可能會遺失。"
+          }
+        }
+      }
+    },
+    "将通过 Cockpit Tools 切换至 %@ 并重启电脑上的 Codex 桌面端（预计 5–15 秒）。完成后将自动刷新配额。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cockpit Tools will switch to %@ and restart Codex Desktop on your computer (about 5–15s). Quotas will refresh automatically."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cockpit Tools で %@ に切り替え、パソコンの Codex デスクトップを再起動します（約 5〜15 秒）。完了後にクォータを自動更新します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将通过 Cockpit Tools 切换至 %@ 并重启电脑上的 Codex 桌面端（预计 5–15 秒）。完成后将自动刷新配额。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "將透過 Cockpit Tools 切換至 %@ 並重啟電腦上的 Codex 桌面端（預計 5–15 秒）。完成後將自動重新整理配額。"
           }
         }
       }
@@ -23916,6 +24084,62 @@
         }
       }
     },
+    "当前对话已不可用": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation Unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この会話は利用できません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前对话已不可用"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前對話已無法使用"
+          }
+        }
+      }
+    },
+    "当前对话已不可用，请返回列表刷新。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This conversation is currently unavailable. Return to the list and refresh."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この会話は現在利用できません。一覧に戻って更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前对话已不可用，请返回列表刷新。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前對話已無法使用，請返回清單重新整理。"
+          }
+        }
+      }
+    },
     "当前对话未设置目标": {
       "localizations": {
         "en": {
@@ -23972,6 +24196,34 @@
         }
       }
     },
+    "当前操作或文件无法访问，请确认电脑端 Codex 正常运行后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This action or file is currently unavailable. Make sure Codex is running on your computer and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この操作またはファイルには現在アクセスできません。パソコンの Codex が正常に動作しているか確認してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前操作或文件无法访问，请确认电脑端 Codex 正常运行后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前無法存取此操作或檔案，請確認電腦端 Codex 正常運作後重試。"
+          }
+        }
+      }
+    },
     "当前无法使用套餐内额度": {
       "localizations": {
         "en": {
@@ -23996,6 +24248,118 @@
           "stringUnit": {
             "state": "translated",
             "value": "目前無法使用方案內配額"
+          }
+        }
+      }
+    },
+    "当前无法修改 MCP 配置，请更新电脑端 Modex 网关后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to update MCP settings right now. Update the desktop Modex gateway and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP 設定を変更できません。パソコンの Modex ゲートウェイを更新してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前无法修改 MCP 配置，请更新电脑端 Modex 网关后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前無法修改 MCP 設定，請更新電腦端 Modex 閘道後重試。"
+          }
+        }
+      }
+    },
+    "当前无法修改插件状态，请更新电脑端 Modex 网关后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to update plugin state right now. Update the desktop Modex gateway and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プラグイン状態を変更できません。パソコンの Modex ゲートウェイを更新してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前无法修改插件状态，请更新电脑端 Modex 网关后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前無法修改外掛狀態，請更新電腦端 Modex 閘道後重試。"
+          }
+        }
+      }
+    },
+    "当前无法修改记忆设置，请更新电脑端 Modex 网关后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to update memory settings right now. Update the desktop Modex gateway and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "記憶設定を変更できません。パソコンの Modex ゲートウェイを更新してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前无法修改记忆设置，请更新电脑端 Modex 网关后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前無法修改記憶設定，請更新電腦端 Modex 閘道後重試。"
+          }
+        }
+      }
+    },
+    "当前无法重载 MCP 服务，请更新电脑端 Modex 网关后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to reload MCP servers right now. Update the desktop Modex gateway and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MCP サーバーを再読み込みできません。パソコンの Modex ゲートウェイを更新してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前无法重载 MCP 服务，请更新电脑端 Modex 网关后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前無法重新載入 MCP 服務，請更新電腦端 Modex 閘道後重試。"
           }
         }
       }
@@ -24584,6 +24948,62 @@
           "stringUnit": {
             "state": "translated",
             "value": "目前電腦端閘道版本暫不支援自訂 STT 設定介面（/v1/voice/settings），請升級 cmgateway 後再試。"
+          }
+        }
+      }
+    },
+    "当前网关暂不支持修改全局记忆设置，请更新电脑端网关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your current gateway doesn't support editing global memory settings. Update the desktop gateway."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のゲートウェイはグローバル記憶設定の変更に対応していません。パソコン側のゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前网关暂不支持修改全局记忆设置，请更新电脑端网关。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前閘道暫不支援修改全域記憶設定，請更新電腦端閘道。"
+          }
+        }
+      }
+    },
+    "当前网关暂不支持压缩会话上下文，请更新电脑端网关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your current gateway doesn't support context compaction yet. Update the desktop gateway."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のゲートウェイはコンテキスト圧縮に対応していません。パソコン側のゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前网关暂不支持压缩会话上下文，请更新电脑端网关。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前閘道暫不支援壓縮對話上下文，請更新電腦端閘道。"
           }
         }
       }
@@ -30216,6 +30636,34 @@
         }
       }
     },
+    "无法保存设备配对信息，请先解锁手机再试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to save device pairing info. Unlock your iPhone and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デバイスのペアリング情報を保存できません。iPhone のロックを解除してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存设备配对信息，请先解锁手机再试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法儲存裝置配對資訊，請先解鎖手機再試。"
+          }
+        }
+      }
+    },
     "无法准备分享文件": {
       "localizations": {
         "en": {
@@ -30520,6 +30968,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法搜尋，請檢查檔案名稱、專案歸屬與裝置權限。"
+          }
+        }
+      }
+    },
+    "无法搜索，请检查文件名与当前项目工作区。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to search. Check the filename and current project workspace."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "検索できません。ファイル名と現在のプロジェクトワークスペースを確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法搜索，请检查文件名与当前项目工作区。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法搜尋，請檢查檔名與目前專案工作區。"
           }
         }
       }
@@ -30888,6 +31364,34 @@
         }
       }
     },
+    "无法读取此文件。请确认文件仍在电脑上，且为不超过 128 KiB 的 UTF-8 文档。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read this file. Make sure it still exists on your computer and is a UTF-8 document under 128 KiB."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このファイルを読み込めません。パソコン上に存在し、128 KiB 以下の UTF-8 文書であることを確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取此文件。请确认文件仍在电脑上，且为不超过 128 KiB 的 UTF-8 文档。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取此檔案。請確認檔案仍在電腦上，且為不超過 128 KiB 的 UTF-8 文件。"
+          }
+        }
+      }
+    },
     "无法读取账号用量，请检查桌面登录状态和网关授权。": {
       "localizations": {
         "en": {
@@ -30912,6 +31416,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法讀取帳號用量，請檢查桌面登入狀態與閘道授權。"
+          }
+        }
+      }
+    },
+    "无法读取账号用量，请检查电脑端 Codex 登录状态与 Modex 网关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to load account usage. Check your Codex sign-in status and the Modex gateway on your computer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント使用量を読み込めません。パソコンの Codex ログイン状態と Modex ゲートウェイを確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取账号用量，请检查电脑端 Codex 登录状态与 Modex 网关。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取帳號用量，請檢查電腦端 Codex 登入狀態與 Modex 閘道。"
           }
         }
       }
@@ -31700,6 +32232,34 @@
         }
       }
     },
+    "暂无法读取定时任务": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schedules Unavailable"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スケジュールを読み込めません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无法读取定时任务"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫無法讀取排程任務"
+          }
+        }
+      }
+    },
     "暂无注册工具": {
       "localizations": {
         "en": {
@@ -31892,6 +32452,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "暫無輸出內容"
+          }
+        }
+      }
+    },
+    "暂时无法修改外部推送渠道，请更新电脑端 Modex 网关后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to update external push channels right now. Update the desktop Modex gateway and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部プッシュチャネルを変更できません。パソコンの Modex ゲートウェイを更新してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法修改外部推送渠道，请更新电脑端 Modex 网关后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫時無法修改外部推送管道，請更新電腦端 Modex 閘道後重試。"
           }
         }
       }
@@ -33572,6 +34160,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法讀取背景終端機，以下僅列出執行中的對話。"
+          }
+        }
+      }
+    },
+    "未能读取备用账号。请检查电脑上的 Cockpit Tools 与 Modex 网关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't load backup accounts. Check Cockpit Tools and the Modex gateway on your computer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "予備アカウントを読み込めませんでした。パソコンの Cockpit Tools と Modex ゲートウェイを確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能读取备用账号。请检查电脑上的 Cockpit Tools 与 Modex 网关。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能讀取備用帳號。請檢查電腦上的 Cockpit Tools 與 Modex 閘道。"
           }
         }
       }
@@ -37412,6 +38028,34 @@
         }
       }
     },
+    "此任务当前只读，仅支持编辑兼容的执行频率。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This schedule is currently read-only. Only compatible recurrence frequencies can be edited."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクは現在読み取り専用です。互換性のある実行頻度のみ編集できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此任务当前只读，仅支持编辑兼容的执行频率。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此任務目前為唯讀，僅支援編輯相容的執行頻率。"
+          }
+        }
+      }
+    },
     "此会话使用的记忆摘要": {
       "localizations": {
         "en": {
@@ -37520,6 +38164,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "此請求需要桌面端確認。請檢查電腦上的待處理項目或裝置審核權限。"
+          }
+        }
+      }
+    },
+    "此请求需要桌面确认，请在电脑端 Codex 中处理。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This request requires desktop confirmation. Handle it in Codex on your computer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このリクエストはデスクトップでの確認が必要です。パソコンの Codex で処理してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此请求需要桌面确认，请在电脑端 Codex 中处理。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此請求需要桌面確認，請在電腦端 Codex 中處理。"
           }
         }
       }
@@ -42032,6 +42704,34 @@
         }
       }
     },
+    "移除本机凭据，并尝试从电脑网关移除该设备。若电脑离线，请稍后在网关管理页手动移除。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removes local credentials and attempts to remove this device from your computer's gateway. If the computer is offline, remove it later in the gateway panel."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末の認証情報を削除し、パソコンのゲートウェイからの削除も試みます。オフラインの場合は後ほど管理ページから手動で削除してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除本机凭据，并尝试从电脑网关移除该设备。若电脑离线，请稍后在网关管理页手动移除。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除本機憑證，並嘗試從電腦閘道移除該裝置。若電腦離線，請稍後在閘道管理頁手動移除。"
+          }
+        }
+      }
+    },
     "移除本机凭据，并尝试撤销电脑上的访问权限。若电脑离线，请稍后在网关中撤销该设备。": {
       "localizations": {
         "en": {
@@ -45140,6 +45840,34 @@
         }
       }
     },
+    "解除与「%@」的配对将移除本机凭据并尝试从电脑网关移除该设备，随后自动切换至其他已配对主机。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpairing \"%@\" removes local credentials, attempts to remove this device from the computer's gateway, and switches to another paired host."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」とのペアリングを解除すると端末の認証情報を削除し、パソコンのゲートウェイからも端末の削除を試みた後、別のホストへ自動で切り替えます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解除与「%@」的配对将移除本机凭据并尝试从电脑网关移除该设备，随后自动切换至其他已配对主机。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解除與「%@」的配對將移除本機憑證並嘗試從電腦閘道移除該裝置，隨後自動切換至其他已配對主機。"
+          }
+        }
+      }
+    },
     "解除与「%@」的配对将移除本机凭据并尝试撤销网关授权，随后自动切换至其他已配对主机。": {
       "localizations": {
         "en": {
@@ -46116,6 +46844,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "語音通話中"
+          }
+        }
+      }
+    },
+    "请下拉刷新以同步新账号，或更新电脑上的 Modex 网关。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pull to refresh to sync the new account, or update the Modex gateway on your computer."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下に引っ張って更新して新しいアカウントを同期するか、パソコンの Modex ゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请下拉刷新以同步新账号，或更新电脑上的 Modex 网关。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請下拉重新整理以同步新帳號，或更新電腦上的 Modex 閘道。"
           }
         }
       }
@@ -47128,6 +47884,286 @@
         }
       }
     },
+    "请更新电脑上的 Modex 网关以修改实时语音音色": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer to change the realtime voice."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リアルタイム音声のボイスを変更するには、パソコンの Modex ゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关以修改实时语音音色"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道以修改即時語音音色"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关以启用单轮速度选择。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer to enable per-turn speed selection."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ターンごとの速度選択を有効にするには、パソコンの Modex ゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关以启用单轮速度选择。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道以啟用單輪速度選擇。"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关以支持引用项目文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer to reference project files."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロジェクトファイルを参照するには、パソコンの Modex ゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关以支持引用项目文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道以支援引用專案檔案。"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关以支持新建对话，或直接投递至现有会话": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer to start new chats, or send directly to an existing chat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しい会話を開始するにはパソコンの Modex ゲートウェイを更新するか、既存の会話へ直接送信してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关以支持新建对话，或直接投递至现有会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道以支援新建對話，或直接投遞至現有對話"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关以查看已有定时任务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer to view existing schedules."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "既存のスケジュールを表示するには、パソコンの Modex ゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关以查看已有定时任务。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道以檢視現有排程任務。"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关以查看生命周期 Hooks。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer to view lifecycle hooks."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライフサイクル Hooks を表示するには、パソコンの Modex ゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关以查看生命周期 Hooks。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道以檢視生命週期 Hooks。"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关以查看账号配额。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer to view account quotas."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントのクォータを表示するには、パソコンの Modex ゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关以查看账号配额。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道以檢視帳號配額。"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关以读取 Codex 实时语音音色": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer to load Codex realtime voice options."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codex リアルタイム音声のボイス一覧を読み込むには、パソコンの Modex ゲートウェイを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关以读取 Codex 实时语音音色"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道以讀取 Codex 即時語音音色"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关后重试。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パソコンの Modex ゲートウェイを更新してから再試行してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道後重試。"
+          }
+        }
+      }
+    },
+    "请更新电脑上的 Modex 网关后重试。也可以进入对话，在「技能 → 定时」中拟定任务。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Modex gateway on your computer and try again. You can also draft a task inside a chat under Skills → Schedule."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パソコンの Modex ゲートウェイを更新して再試行してください。会話内の「スキル → スケジュール」からタスク案を作成することもできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新电脑上的 Modex 网关后重试。也可以进入对话，在「技能 → 定时」中拟定任务。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請更新電腦上的 Modex 閘道後重試。也可以進入對話，在「技能 → 排程」中擬定任務。"
+          }
+        }
+      }
+    },
     "请更新电脑上的 Modex 网关，再重新打开此对话。": {
       "localizations": {
         "en": {
@@ -47743,6 +48779,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "帳號切換"
+          }
+        }
+      }
+    },
+    "账号已切换": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account Switched"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント切替済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "账号已切换"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帳號已切換"
           }
         }
       }
@@ -48867,6 +49931,34 @@
         }
       }
     },
+    "输入 / 调出内置斜杠命令与本地快捷模板；输入 @ 快速引用项目文件。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type / for built-in slash commands and local templates; type @ to reference project files."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "/ を入力して組み込みコマンドやテンプレートを表示、@ を入力してプロジェクトファイルをすばやく参照できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入 / 调出内置斜杠命令与本地快捷模板；输入 @ 快速引用项目文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸入 / 呼叫內建斜線指令與本機快捷範本；輸入 @ 快速引用專案檔案。"
+          }
+        }
+      }
+    },
     "输入 / 调出技能与命令": {
       "localizations": {
         "en": {
@@ -49871,6 +50963,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "此 iPhone 的授權已撤銷，請重新配對。"
+          }
+        }
+      }
+    },
+    "这台 iPhone 的配对已移除，请重新扫码配对。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This iPhone is no longer paired. Scan the QR code again to pair."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この iPhone のペアリングは解除されました。もう一度 QR コードをスキャンしてペアリングしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 iPhone 的配对已移除，请重新扫码配对。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這台 iPhone 的配對已移除，請重新掃碼配對。"
           }
         }
       }

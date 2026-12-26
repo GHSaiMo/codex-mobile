@@ -108,7 +108,7 @@ func TestInheritedImageModel(t *testing.T) {
 func TestScopedSpeed(t *testing.T) {
 	req := action{Kind: "start", Thread: "t", Text: "test", RequestID: "1234567890123456", Speed: &turnSpeed{Tier: "priority", Model: "a"}}
 	for _, scope := range []access{{Account: "a", Scope: "*"}, {Account: "a", Scope: "t", TurnSpeed: true}} {
-		g := gateway{peers: []device{{ID: "peer", Access: scope}}}
+		g := gateway{peers: []device{{ID: "peer"}}}
 		if _, err := g.mutate("peer", scope, req); err != errDenied {
 			t.Fatal("missing speed authorization", err)
 		}

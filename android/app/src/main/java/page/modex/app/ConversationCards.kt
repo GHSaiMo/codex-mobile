@@ -902,7 +902,7 @@ fun ConversationCard(
                     }
 
                     if (locked) {
-                        Glyph(RI.Lock, paint.muted, 14, "未授权".loc)
+                        Glyph(RI.Lock, paint.muted, 14, "不可用".loc)
                     }
                 }
 

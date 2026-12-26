@@ -11,5 +11,5 @@ INFOPLIST_KEY_NSCameraUsageDescription = 扫描电脑配对二维码、拍摄照
 INFOPLIST_KEY_NSPhotoLibraryUsageDescription = 访问系统相册以在对话中选择并发送图片。
 INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = 把你选择的 Token 用量报告或海报保存到相册。
 INFOPLIST_KEY_NSMicrophoneUsageDescription = 用于语音输入转文字及实时语音对话。
-INFOPLIST_KEY_NSLocalNetworkUsageDescription = 通过局域网连接已配对的电脑，查看项目和对话，并操作已授权的会话。
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = 通过局域网连接已配对的电脑，查看项目和对话并实时操控 Codex 会话。
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon

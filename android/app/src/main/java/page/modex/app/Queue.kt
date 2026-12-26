@@ -461,7 +461,7 @@ fun ContextRingBadge(
 internal fun compactBlocked(t: Timeline, queue: Obj, sent: String?): String? =
     when {
         !t.online -> "请先连接共享桌面。".loc
-        "canCompact" !in t.features -> "请在网关允许此设备压缩会话上下文。".loc
+        "canCompact" !in t.features -> "当前网关暂不支持压缩会话上下文，请更新电脑端网关。".loc
         t.live -> "请等待当前任务结束。".loc
         t.turns.isEmpty() -> "发送第一条消息后可以压缩上下文。".loc
         t.turns.last().status == "completed" &&

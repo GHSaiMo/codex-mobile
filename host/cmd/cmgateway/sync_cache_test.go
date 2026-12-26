@@ -307,10 +307,12 @@ func TestEventsIncrementalSyncAndGrantIsolation(t *testing.T) {
 	defer s.Close()
 
 	accKey := (desktopAccount{Type: "chatgpt", Email: "u@test", ID: "acc1"}).key()
-	g := &gateway{dir: t.TempDir(), last: map[string]lastSync{}}
-	g.peers = []device{
-		{ID: "dev-full", Access: access{Account: accKey, Scope: "*"}},
-		{ID: "dev-limited", Access: access{Account: accKey, Scope: "t1"}},
+	g := &gateway{
+		dir:     t.TempDir(),
+		last:    map[string]lastSync{},
+		updated: time.Now(),
+		cached:  Overview{Connected: true, desktop: true, account: accKey},
+		peers:   []device{{ID: "dev-full"}},
 	}
 
 	openOnce := func(devID, query string) map[string]any {
@@ -356,10 +358,10 @@ func TestEventsIncrementalSyncAndGrantIsolation(t *testing.T) {
 		t.Fatalf("unchanged idle sync should make zero items/list calls")
 	}
 
-	// 3. Grant downgrade/mismatch: dev-limited presenting dev-full's REV-A:11 MUST NOT match unchanged!
-	eLimited := openOnce("dev-limited", "thread=t1&itemWindow=200&sinceRev=REV-A:11")
-	if eLimited["kind"] != "snapshot" || eLimited["itemsRevision"] != "REV-A:00" {
-		t.Fatalf("grant mismatch must force fresh snapshot with REV-A:00, got %v", eLimited)
+	// 3. Stale/mismatched revision suffix (e.g. REV-A:00 vs REV-A:11) forces fresh snapshot.
+	eMismatch := openOnce("dev-full", "thread=t1&itemWindow=200&sinceRev=REV-A:00")
+	if eMismatch["kind"] != "snapshot" || eMismatch["itemsRevision"] != "REV-A:11" {
+		t.Fatalf("revision mismatch must force fresh snapshot with REV-A:11, got %v", eMismatch)
 	}
 
 	// 4. Thread becomes active and advances to REV-B -> anchorTurn + anchorItem yields incremental sync delta!

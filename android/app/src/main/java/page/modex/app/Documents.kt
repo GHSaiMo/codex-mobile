@@ -866,7 +866,7 @@ fun DocumentSheet(room: Room, target: Document, hit: Obj? = null, dismiss: () ->
         },
     ) {
         when {
-            !permitted -> EmptyView("预览已暂停".loc, "请检查连接与对话权限。".loc, RI.Lock)
+            !permitted -> EmptyView("预览已暂停".loc, "请检查连接或更新电脑端 Modex 网关。".loc, RI.Lock)
             error != null ->
                 EmptyView("无法读取此文件".loc, error.orEmpty(), Icons.AutoMirrored.Rounded.InsertDriveFile) {
                     serial++

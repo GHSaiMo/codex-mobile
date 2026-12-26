@@ -132,29 +132,6 @@ func (g *gateway) stopRealtimeForDevice(deviceID, reason string) {
 	}
 }
 
-func (g *gateway) stopRealtimeIfGrantRevoked(deviceID string, updated access) {
-	if deviceID == "" {
-		return
-	}
-	g.realtimeMu.Lock()
-	rm := g.realtime
-	g.realtimeMu.Unlock()
-	if rm == nil {
-		return
-	}
-	rm.mu.Lock()
-	var target *realtimeSession
-	if rm.active != nil && rm.active.deviceID == deviceID {
-		if updated.Scope == "" || updated.Account != rm.active.grant.Account || !updated.permits(rm.active.threadID) || updated != rm.active.grant {
-			target = rm.active
-		}
-	}
-	rm.mu.Unlock()
-	if target != nil {
-		target.close("grant_changed", true)
-	}
-}
-
 func (m *realtimeManager) unattachTTL() time.Duration {
 	if m != nil && m.unattachedTimeout > 0 {
 		return m.unattachedTimeout

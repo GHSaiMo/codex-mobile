@@ -72,13 +72,11 @@ func TestSearchFileNamesOnly(t *testing.T) {
 	}
 }
 
-func TestFilesRequiresSeparateGrant(t *testing.T) {
-	for _, scope := range []string{"", "one", "*"} {
-		g := gateway{peers: []device{{ID: "mobile", Access: access{Account: "acct", Scope: scope, Changes: true, Goals: true, Review: true}}}}
-		w := httptest.NewRecorder()
-		g.conversations(w, httptest.NewRequest("GET", "/v1/files?thread=one&q=search", nil), "mobile")
-		if w.Code != 403 {
-			t.Errorf("%q: %d", scope, w.Code)
-		}
+func TestFilesRequiresPairedDevice(t *testing.T) {
+	g := gateway{}
+	w := httptest.NewRecorder()
+	g.conversations(w, httptest.NewRequest("GET", "/v1/files?thread=one&q=search", nil), "unpaired")
+	if w.Code != 403 {
+		t.Errorf("unpaired device: got %d, want 403", w.Code)
 	}
 }

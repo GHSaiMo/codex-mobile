@@ -91,7 +91,7 @@ struct ComposerSuggestions: View {
     matches = []
     if token.files {
       guard chat.canSearchFiles else {
-        error = String(localized: "请先在 Modex 网关允许这台设备搜索项目文件名。")
+        error = String(localized: "请更新电脑上的 Modex 网关以支持引用项目文件。")
         return
       }
       guard !token.term.isEmpty else {
@@ -121,7 +121,7 @@ struct ComposerSuggestions: View {
       if !Task.isCancelled {
         self.error =
           token.files
-          ? String(localized: "无法搜索，请检查文件名、项目归属和设备权限。")
+          ? String(localized: "无法搜索，请检查文件名与当前项目工作区。")
           : String(localized: "暂时无法加载项目技能。")
       }
     }

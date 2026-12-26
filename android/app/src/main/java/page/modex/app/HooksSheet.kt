@@ -29,7 +29,7 @@ fun HooksSheet(s: Session, close: () -> Unit) {
     LaunchedEffect(s.device.id, s.revision, serial) {
         if (!s.access.full) {
             hooks = null
-            unavailable = "需要完整账号访问权限才能查看生命周期 Hooks。".loc
+            unavailable = "请更新电脑上的 Modex 网关以查看生命周期 Hooks。".loc
             loading = false
             return@LaunchedEffect
         }
@@ -47,7 +47,7 @@ fun HooksSheet(s: Session, close: () -> Unit) {
                 when (e.fault) {
                     Fault.REJECTED ->
                         "当前电脑端网关或 Codex 版本暂不支持读取生命周期 Hooks，请更新网关后重试。".loc
-                    Fault.DENIED -> "需要完整账号访问权限才能查看生命周期 Hooks。".loc
+                    Fault.DENIED -> "请更新电脑上的 Modex 网关以查看生命周期 Hooks。".loc
                     else -> e.notice().loc
                 }
         } catch (e: Exception) {

@@ -21,43 +21,20 @@ import (
 )
 
 func TestDocumentFollowsConversationAccess(t *testing.T) {
-	// Simulate old paired devices. The retired Documents field should neither
-	// block an existing conversation grant nor grant access to a different one.
+	// Verify unit-level access.permitsWorkspace semantics and unconditional full-access
+	// capability advertisement for any paired device.
 	for _, tc := range []struct {
-		scope, account           string
-		old, allowed, advertised bool
+		scope, account string
+		allowed        bool
 	}{
-		{"", "", true, false, false},
-		{"one", "", true, false, false},
-		{"one", "owner", false, true, true},
-		{"one", "owner", true, true, true},
-		{"two", "owner", true, false, true},
-		{"*", "owner", false, true, true},
-		{"*", "other", true, false, false},
+		{"", "", false},
+		{"one", "", false},
+		{"one", "owner", true},
+		{"two", "owner", false},
+		{"*", "owner", true},
+		{"*", "other", false},
 	} {
-		raw, err := json.Marshal(wire{"Scope": tc.scope, "Account": tc.account, "Documents": tc.old})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var a access
-		if err := json.Unmarshal(raw, &a); err != nil {
-			t.Fatal(err)
-		}
-		token := random(32)
-		g := gateway{
-			updated: time.Now(), cached: Overview{account: "owner", desktop: true},
-			last:  map[string]lastSync{},
-			peers: []device{{ID: "phone", Digest: digest([]byte(token)), Access: a}},
-		}
-		req := httptest.NewRequest("GET", "https://gateway/v1/state", nil)
-		req.RemoteAddr = "127.0.0.1:10002"
-		req.Header.Set("Authorization", "Bearer "+token)
-		rec := httptest.NewRecorder()
-		g.mobile(rec, req)
-		var state Overview
-		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &state) != nil || state.Documents != tc.advertised || state.Files || state.Workspace {
-			t.Fatalf("unexpected capabilities for %+v (status %d)", tc, rec.Code)
-		}
+		a := access{Scope: tc.scope, Account: tc.account}
 		if got := a.permitsWorkspace("one", "document") && a.Account == "owner"; got != tc.allowed {
 			t.Fatalf("unexpected document scope for %+v", tc)
 		}
@@ -66,13 +43,21 @@ func TestDocumentFollowsConversationAccess(t *testing.T) {
 				t.Fatalf("granted %q for %+v", kind, tc)
 			}
 		}
-		if !tc.allowed {
-			w := httptest.NewRecorder()
-			g.conversations(w, httptest.NewRequest("GET", "/v1/workspace?thread=one&kind=document&q=deck.pdf&turn=t&item=i", nil), "phone")
-			if w.Code != 403 {
-				t.Fatalf("wrong scope or account %+v returned %d", tc, w.Code)
-			}
-		}
+	}
+	token := random(32)
+	g := gateway{
+		updated: time.Now(), cached: Overview{account: "owner", desktop: true},
+		last:  map[string]lastSync{},
+		peers: []device{{ID: "phone", Digest: digest([]byte(token))}},
+	}
+	req := httptest.NewRequest("GET", "https://gateway/v1/state", nil)
+	req.RemoteAddr = "127.0.0.1:10002"
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	g.mobile(rec, req)
+	var state Overview
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &state) != nil || !state.Documents || !state.Files || !state.Workspace {
+		t.Fatalf("expected full document/workspace capabilities for paired device (status %d): %+v", rec.Code, state)
 	}
 }
 
@@ -340,7 +325,7 @@ func TestReadDocumentStandaloneVerifiedImage(t *testing.T) {
 	if doc, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {"README.md"}}); err != nil || doc.Name != "README.md" || string(doc.Data) != "# Standalone Docs\nhello\n" {
 		t.Fatalf("standalone verified README.md failed: %v (%q)", err, string(doc.Data))
 	}
-	// 3. Sensitive document names, non-document source files, and unlinked files are still rejected
+	// 3. Sensitive document names, non-document source files, and unlinked files are still rejected.
 	for _, blocked := range []string{
 		filepath.ToSlash(secretPath),
 		filepath.ToSlash(sourcePath),
@@ -349,5 +334,14 @@ func TestReadDocumentStandaloneVerifiedImage(t *testing.T) {
 		if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {blocked}}); err != errDenied {
 			t.Fatalf("expected errDenied for %s, got %v", blocked, err)
 		}
+	}
+	// 4. Oversized text/HTML document returns errChanged (409) instead of masquerading as errDenied (403).
+	bigHTML := filepath.Join(dir, "preview.html")
+	if err := os.WriteFile(bigHTML, bytes.Repeat([]byte("<div>hello</div>\n"), 12000), 0600); err != nil {
+		t.Fatal(err)
+	}
+	replyText += "\n[预览](" + filepath.ToSlash(bigHTML) + ")"
+	if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {filepath.ToSlash(bigHTML)}}); err != errChanged {
+		t.Fatalf("expected errChanged for oversized html document, got %v", err)
 	}
 }

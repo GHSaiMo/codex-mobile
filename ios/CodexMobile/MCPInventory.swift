@@ -348,7 +348,7 @@ struct MCPConfirmation: ViewModifier {
       }
     } catch LinkFailure.denied {
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
-      reloadError = String(localized: "请在电脑端 Modex 网关确认已开启「启停个人 MCP 服务」权限。")
+      reloadError = String(localized: "当前无法重载 MCP 服务，请更新电脑端 Modex 网关后重试。")
     } catch LinkFailure.rejected {
       UINotificationFeedbackGenerator().notificationOccurred(.warning)
       reloadError = String(localized: "当前桌面网关暂不支持远程重载 MCP 服务，请更新网关或在电脑端刷新。")

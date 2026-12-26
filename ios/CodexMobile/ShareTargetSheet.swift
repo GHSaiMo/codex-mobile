@@ -108,7 +108,7 @@ struct ShareTargetSheet: View {
             Image(systemName: "lock.fill")
               .font(.system(size: 11.5))
               .foregroundStyle(.secondary)
-            Text("当前仅授权访问指定对话，可直接投递至已授权会话")
+            Text("请更新电脑上的 Modex 网关以支持新建对话，或直接投递至现有会话")
               .font(.system(size: 12))
               .foregroundStyle(.secondary)
             Spacer()

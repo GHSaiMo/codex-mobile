@@ -268,7 +268,7 @@ struct HostStatus: View {
     Group {
       let value = selected ? activeSnapshot.map(HostSummaryCache.Entry.init) : summaryCache.summary(for: device.id)
       if value?.paused == true {
-        pill("授权已暂停", .orange)
+        pill("账号已切换", .orange)
       } else if let value, value.connected {
         if value.action > 0 || value.running > 0 || value.unread > 0 {
           HStack(spacing: 4) {

@@ -17,13 +17,13 @@ select,.route input[type=text]{max-width:255px;padding:9px;border-radius:9px;bor
 </style></head><body><main>
 <header><div class=brand><i aria-hidden=true></i>Modex 网关</div><strong>● 网关在线</strong></header>
 <section class=top><div><small>{{.Host}}　/　{{if .RelayURL}}局域网 · E2EE 中继在线{{else}}局域网{{end}}</small><h1>连接你的手机</h1>
-<p>在手机上打开 Modex，轻点「扫码配对」，扫描右侧二维码。配对后即可在手机上完整操控当前电脑的 Codex，无需逐项勾选权限。</p>
+<p>在手机上打开 Modex，轻点「扫码配对」，扫描右侧二维码。配对完成后即可在手机上直接使用当前电脑的 Codex。</p>
 <p>支持 ChatGPT 订阅账号、OpenAI API Key 及自定义模型提供方登录。</p>
 <form method=post><button name=action value=offer>{{if .Code}}换一张二维码{{else}}生成配对码{{end}}</button>
 {{if .Code}}<button class=alt name=action value=stop>收起</button>{{end}}</form></div>
 <div class=q>{{if .Code}}<img alt="一次性配对码" src="{{.Code}}"><small>单次有效 · {{.Expires}} 到期</small>{{else if or .IPs .RelayURL}}<h2>{{if .Peers}}已配对 {{len .Peers}} 台设备{{else}}等待生成配对码{{end}}</h2><p>配对码有效期为 5 分钟，请勿分享。</p>{{else}}请连接局域网{{end}}</div></section>
-<section><div class=row><h2>已配对设备</h2><small>{{.IPs}}</small></div><p>已配对设备默认拥有当前电脑 Codex 的完整访问权限（对话控制、命令与文件审批、工作区检索、工具/插件/技能/记忆/定时任务及账号配额）。任务沿用电脑端的工具与沙箱规则，请仅配对本人可信设备，如需收回访问可随时撤销。</p>{{range .Peers}}<hr><div class=row><span>{{.Name}} · <small>{{.Created.Format "01-02 15:04"}} 配对{{with index $.Last .ID}}{{if not .IsZero}} · 最近同步 {{.Format "15:04:05"}} · {{if .Relay}}E2EE 中继{{else if .Tailscale}}Tailscale 子网{{else}}局域网来源{{end}}{{end}}{{end}}</small></span>
-<form method=post><input type=hidden name=id value="{{.ID}}"><button name=action value=drop class=alt>撤销访问</button></form>
+<section><div class=row><h2>已配对设备</h2><small>{{.IPs}}</small></div><p>已配对设备可直接操控当前电脑的 Codex，沿用电脑端的工具与沙箱规则。请仅配对本人可信设备，如需断开可随时移除。</p>{{range .Peers}}<hr><div class=row><span>{{.Name}} · <small>{{.Created.Format "01-02 15:04"}} 配对{{with index $.Last .ID}}{{if not .IsZero}} · 最近同步 {{.Format "15:04:05"}} · {{if .Relay}}E2EE 中继{{else if .Tailscale}}Tailscale 子网{{else}}局域网来源{{end}}{{end}}{{end}}</small></span>
+<form method=post><input type=hidden name=id value="{{.ID}}"><button name=action value=drop class=alt>移除设备</button></form>
 <details class=route><summary>Tailscale 子网路由 · {{if .TailscaleIP}}{{.TailscaleIP}}{{else}}未绑定{{end}}</summary>
 <form method=post><input type=hidden name=id value="{{.ID}}">
 <label>手机的 Tailscale IPv4 地址 <input type=text name=ip maxlength=15 autocomplete=off placeholder="100.x.x.x" value="{{.TailscaleIP}}"></label>

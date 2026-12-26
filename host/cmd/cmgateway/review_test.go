@@ -120,8 +120,8 @@ func TestReviewReplayAndResolution(t *testing.T) {
 		t.Run(map[bool]string{true: "desktop", false: "phone"}[desktopFirst], func(t *testing.T) {
 			n := sampleApproval()
 			r, _ := n.prompt("chat", access{Review: true}, 42)
-			a := access{Account: digest([]byte("test\x00example\x00\x00")), Scope: "chat", Review: true}
-			g := gateway{peers: []device{{ID: "phone", Access: a}}}
+			a := fullAccess(digest([]byte("test\x00example\x00\x00")))
+			g := gateway{peers: []device{{ID: "phone"}}}
 			req := action{Kind: "review", RequestID: random(16), Thread: "chat", Turn: "turn", Reply: &reviewReply{ID: r.ID, Version: r.Version, Decision: "accept"}}
 			if req.validate() != nil {
 				t.Fatal("invalid")

@@ -48,6 +48,6 @@ class HostPickerTest {
                 fields("id" to "third", "unread" to true),
             )
         assertEquals("1+ 待确认 · 1+ 工作中", snapshot(*rows, cursor = "page").hostStatus())
-        assertEquals("授权已暂停", snapshot(*rows, changed = true).hostStatus())
+        assertEquals("账号已切换", snapshot(*rows, changed = true).hostStatus())
     }
 }

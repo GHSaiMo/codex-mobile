@@ -73,8 +73,8 @@ enum class Fault(val note: String) {
     LINK("请扫描或粘贴 Modex 网关生成的完整配对码。"),
     DUPLICATE("这台主机已配对，请在主机列表中切换。"),
     EXPIRED("配对码已过期或已使用，请在电脑重新生成。"),
-    REVOKED("这台设备的授权已撤销，请重新配对。"),
-    DENIED("没有此项权限。请在电脑的 Modex 网关核对授权。"),
+    REVOKED("这台设备的配对已移除，请重新扫码配对。"),
+    DENIED("当前操作或文件无法访问，请确认电脑端 Codex 正常运行后重试。"),
     CHANGED("电脑端状态已变化，请核对最新内容后再操作。"),
     MODEL("当前模型或选项已不可用，请重新选择。"),
     GIT("网关未找到 Git，请在电脑检查 Git 的安装位置。"),
@@ -83,9 +83,9 @@ enum class Fault(val note: String) {
     SERVICE("电脑上的 Codex 暂不可用，正在等待共享桌面恢复。"),
     UNKNOWN("未确认操作结果，请先在电脑核对，避免重复操作。"),
     PAIR_UNKNOWN("未收到配对回执，请先在电脑核对已配对设备。"),
-    STORE("无法安全读写设备授权，请先解锁手机。"),
+    STORE("无法安全读写设备配对信息，请先解锁手机。"),
     INVALID("网关响应不完整，请核对两端版本。"),
-    REJECTED("电脑暂时无法完成这项操作，请检查服务和权限。"),
+    REJECTED("电脑暂时无法完成这项操作，请检查电脑端服务状态。"),
 }
 
 class GatewayException(

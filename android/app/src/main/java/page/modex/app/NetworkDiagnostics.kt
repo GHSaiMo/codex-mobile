@@ -280,7 +280,7 @@ fun NetworkDiagnosticsSheet(
         }
     val statusHeadline =
         when {
-            effectiveSnapshot.access.changed -> "授权已暂停".loc
+            effectiveSnapshot.access.changed -> "账号已切换".loc
             effectiveSnapshot.connected -> "已连接电脑网关".loc
             probeError != null -> "连接异常".loc
             else -> "等待连接".loc
@@ -293,7 +293,7 @@ fun NetworkDiagnosticsSheet(
         }
     val desktopStatusText =
         when {
-            effectiveSnapshot.access.changed -> "授权已暂停".loc
+            effectiveSnapshot.access.changed -> "账号已切换".loc
             effectiveSnapshot.connected -> "已就绪".loc
             probeError != null -> "未连接".loc
             else -> "未就绪（请确认桌面端 Codex 已打开）".loc

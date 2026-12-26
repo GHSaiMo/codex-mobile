@@ -332,7 +332,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         pendingCopy = null
         if (uri == null) return
         if (pending == null || !pending.session.active) {
-            alert = "原会话授权已变化，文件未写入。请重新检查后再保存。".loc
+            alert = "原会话状态已变化，文件未写入。请重新检查后再保存。".loc
             return
         }
         viewModelScope.launch {
@@ -476,7 +476,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 val previous = session
                 issue =
                     when {
-                        rawNext.access.changed -> "电脑上的账号已变更，请在网关重新授权。".loc
+                        rawNext.access.changed -> "电脑上的账号已变更，请下拉刷新或更新电脑端网关。".loc
                         !rawNext.connected -> "网关在线，正在等待电脑端 Codex。".loc
                         else -> null
                     }

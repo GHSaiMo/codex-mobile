@@ -256,7 +256,7 @@ fun ShareTargetSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Glyph(RI.Lock, paint.sub, 14)
-                    Label("当前仅授权访问指定对话，可直接投递至已授权会话".loc, 12, paint.sub)
+                    Label("请更新电脑上的 Modex 网关以支持新建对话，或直接投递至现有会话".loc, 12, paint.sub)
                 }
             }
 

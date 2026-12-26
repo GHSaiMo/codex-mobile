@@ -1,6 +1,6 @@
 # Modex user guide
 
-[简体中文](GUIDE_ZH.md) · [Setup and pairing](../README.md#quick-start) · [Optional permissions](#optional-permissions) · [Troubleshooting](../README.md#troubleshooting)
+[简体中文](GUIDE_ZH.md) · [Setup and pairing](../README.md#quick-start) · [Capabilities and boundaries](#capabilities-and-boundaries) · [Troubleshooting](../README.md#troubleshooting)
 
 This guide uses the Simplified Chinese labels shown on iPhone, Android and in Modex Gateway. If you have used [Multigravity](https://github.com/GHSaiMo/antigravity-mobile), the project picker and model gestures will be familiar. In Modex the conversation, tools and approvals belong to Codex on your computer.
 
@@ -9,16 +9,15 @@ This guide uses the Simplified Chinese labels shown on iPhone, Android and in Mo
 1. Sign in to the Codex desktop app. From the mobile welcome screen, copy the install prompt or tap **发送到电脑** to share it with the AI assistant on your computer. If the gateway is already installed, choose the platform under **手动命令** and use the launch command below the install command.
 2. Connect both devices to the same LAN. Tap **扫描电脑端配对二维码** to scan, or choose a screenshot from Photos. Crop screenshots with several pairing codes to keep just the intended one.
 3. If scanning is unavailable, tap **粘贴配对链接或手动输入**. Follow the instructions for your platform. You can paste terminal output containing a single complete invitation. Check the addresses and port before tapping **配对这台电脑**. Keep the five-minute invitation private.
-4. New devices start with overview access. Choose conversations and save permissions on the computer under **已配对设备**. If confirmation is lost, check the device list and remove any unusable entry before issuing another code.
+4. Paired devices immediately receive full mobile control with no separate authorization page. If confirmation is lost, check the **已配对设备** list on the computer and remove any unusable entry before issuing another code.
 
 ## Switch hosts and check allowances
 
 - Use **设置 → 已配对主机** to pair another computer or rename a connection. On Home, tap the title, swipe left or right, or hold and slide to select a different host. Pairing credentials, model favorites, pins and project order are separate for each host. Save any unsent text before switching.
-- Tap the quota strip on Home for **账户与配额**. Full access shows the current account's reported plan, remaining percentage, reset times and any limits the desktop reports. A plan can have a single window. Missing figures stay unavailable.
-- To include other Codex accounts, open [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/releases) on the computer, add accounts and refresh their quotas there. Grant the phone separate read access to backup quotas in the Modex panel. Pull down on the quota page. The gateway caches complete results for one minute. The app shows cache age and warns about missing, expired or failed readings. Tap the eye to hide masked labels. Other workspaces with the current email address are also excluded.
-- Switching desktop accounts, refreshing other credentials and redeeming reset credits stay on the computer.
-- A change of Codex account pauses the previous conversation grant. Switch back to resume access or grant access again on the computer. The phone discards the old account's draft when a new account takes over.
-- With **允许查看账号 Token 历史** enabled, open **Token 历史**. Preview a poster at the upper left or a report at the upper right. Swipe to switch poster styles. The report uses the selected chart and date. On iPhone, saving asks to add a photo to your library. On Android, use **保存副本** to choose a folder in the system file picker. Check the dates and figures before sharing. Images omit the host name, email and conversation content.
+- Tap the quota strip on Home for **账户与配额** to view the current account's reported plan, remaining percentage, reset times and any limits the desktop reports. A plan can have a single window. Missing figures stay unavailable.
+- To include other Codex accounts, open [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools/releases) on the computer, add accounts and refresh their quotas there, then pull down on the quota page. The gateway caches complete results for one minute. The app shows cache age and warns about missing, expired or failed readings. Tap the eye to hide masked labels. Other workspaces with the current email address are also excluded.
+- When the desktop switches to another Codex account, paired devices seamlessly follow the active account on refresh. The phone discards the old account's draft when a new account takes over.
+- Open **Token 历史** to view usage history. Preview a poster at the upper left or a report at the upper right. Swipe to switch poster styles. The report uses the selected chart and date. On iPhone, saving asks to add a photo to your library. On Android, use **保存副本** to choose a folder in the system file picker. Check the dates and figures before sharing. Images omit the host name, email and conversation content.
 
 ## Conversations
 
@@ -51,7 +50,7 @@ Opening or reconnecting loads the latest 12 turns. Scroll to the top to load ear
 
 - Choose two favorite model and effort combinations under **设置 → 模型**. New chats use the first favorite. Existing chats use the desktop model. Tap the model chip to switch favorites. Hold it, slide up to a model and right to its reasoning effort, then release. You can also hold, release and tap the entries. Switching during a turn applies to the next new message.
 - In **设置 → 可用模型**, expand a model to see advertised inputs, effort levels and speeds. Each host supplies its own catalog and policies.
-- If a model offers speed options and the host has granted this device access, use the speed button for the next direct send. Fast tiers may use more allowance or credits and require confirmation. Submitting clears the choice. Steering, queued messages and stopping never carry a speed override.
+- If a model offers speed options, use the speed button for the next direct send. Fast tiers may use more allowance or credits and require confirmation. Submitting clears the choice. Steering, queued messages and stopping never carry a speed override.
 - On compatible builds the chip beside the model switches between the default and plan modes. The selection is local until your next message starts a turn. The selected mode then applies to the shared desktop conversation. When Codex reports a step list, tap its progress indicator to expand or collapse it.
 
 ### Android drafts
@@ -68,27 +67,24 @@ When leaving a conversation, the Android preview keeps up to eight recent drafts
 
 ### From a prompt to a shared file
 
-1. Open the Modex pairing panel on the host, scan the code from the welcome screen and grant access. Pull down to refresh and tap an unlocked chat. For project files, choose a project chat with a Git working directory.
+1. Open the Modex pairing panel on the host and scan the code from the welcome screen. Pull down to refresh and open any chat. For project files, choose a project chat with a Git working directory.
 2. Try “Write a weekend cycling plan with a Markdown table of times, routes and distances, followed by an equipment checklist.” Use **＋ → 导入文本与代码** to insert a UTF-8 file into the draft if needed. Keep the combined draft under 64 KB and review it before sending.
 3. Hold the finished reply and choose **查看与分享文档** to switch between rendered content and source, or share the Markdown. Choose **分享长图** for a light or dark image preview. The top-right overview also lists the latest finished reply and recent documents. Inspect source for local paths or sensitive content before sharing.
 4. To save the original, ask Codex to create a uniquely named Markdown file in the project and link it in the reply. Tap the link or file card. On iPhone, choose Share and Save to Files. On Android, tap **保存副本** to pick a destination or **分享** to choose an app. A reply export contains only the selected message. Linked files are read separately from the current working directory and can change after the reply.
 
-**Chat access includes previewing and sharing project documents and images linked in Codex replies.** This works in both one-chat and all-chat mode with file name and workspace search disabled. Overview-only devices cannot read attachments.
+**Paired devices can preview and share project documents and images linked in Codex replies immediately.**
 
-- Files must be in the current Git working directory. UTF-8 Markdown, text, RST, CSV, TSV and HTML files have a 128 KiB limit. HTML opens as source. PDF, DOCX, PPTX, XLSX, PNG and JPEG files have a 10 MiB limit each. Up to three inline images per reply can appear in chat and in exported images. On Android, PDFs and images open in the app. Use a compatible app for Office files.
-- Originals may contain sensitive content and metadata. Revoking access cannot recall shared copies. Project search, source previews and file approvals still require separate grants.
+- Files must be in an eligible directory (or current Git working directory). UTF-8 Markdown, text, RST, CSV, TSV and HTML files have a 128 KiB limit. HTML opens as source. PDF, DOCX, PPTX, XLSX, PNG and JPEG files have a 10 MiB limit each. Up to three inline images per reply can appear in chat and in exported images. On Android, PDFs and images open in the app. Use a compatible app for Office files.
+- Originals may contain sensitive content and metadata. Removing a device cannot recall shared copies.
 
 ### Tasks, memory and skills
 
-- Open **右上角概览 → 任务与记忆** for the conversation goal and background task counts. With full access, this page can include a memory summary selected for the thread.
-- With full access, tap **技能** to open the tools board. Open a skill and tap **添加到输入栏** to add a removable chip. The host resolves it against the current workspace before sending. In **定时**, select **通过提示词创建** to prepare a chat draft, or **手动新建** to specify the time on the host and preview a paused proposal. With both schedule grants, compatible builds also offer **保存为暂停**. Verify changes in the desktop app before relying on a schedule.
+- Open **右上角概览 → 任务与记忆** for the conversation goal, memory summary, and background task counts.
+- Tap **技能** to open the tools board. Open a skill and tap **添加到输入栏** to add a removable chip. The host resolves it against the current workspace before sending. In **定时**, select **通过提示词创建** to prepare a chat draft, or **手动新建** to specify the time on the host and preview or save a paused proposal. Verify changes in the desktop app before relying on a schedule.
 
-## Optional permissions
+## Capabilities and boundaries
 
-Open **Modex Gateway → 已配对设备** on your computer. Select the phone, choose one conversation or all chats, check the switches you need and click **保存权限**. Pull down to refresh on the phone. The switches start off, including for a device with all-chat access. A missing option can also mean the desktop version lacks that feature.
-
-> [!WARNING]
-> A phone with chat control can ask Codex to use the conversation’s existing tools. Turning off mobile approval or workspace preview only restricts those specific actions in Modex. Check the desktop permission policy before granting access.
+Modex Gateway has no per-feature authorization page or permission checklist: **paired devices immediately receive full mobile control**, inheriting the desktop Codex session's tool and sandbox policies. Pair only trusted personal devices and click **移除设备** under **已配对设备** anytime to unpair a device. A missing option only means the desktop version lacks that feature.
 
 ### Commands and files
 
@@ -126,4 +122,4 @@ Open **Modex Gateway → 已配对设备** on your computer. Select the phone, c
 
 Handle requests for secrets, extra permissions, network access, persistent rules, directory-wide approvals and incomplete patches on the desktop. Use the desktop for standalone schedules and custom recurrence rules. Modex shows selected activity summaries and supported images. Raw tool output and internal reasoning are filtered out. The app cannot edit or delete stored memories.
 
-Choose **仅概览** to withdraw chat control or **撤销访问** to unpair the device. Revocation cannot undo accepted work or recall content the phone already received. If the computer’s local IP address or gateway certificate changes, you may need to [pair again](../README.md#quick-start). See the [gateway protocol](PROTOCOL.md) for data limits and compatibility checks. See the [method inventory](APP_SERVER.md) for version-specific API coverage.
+Click **移除设备** in the gateway panel (or unpair in **设置 → 已配对主机**) to disconnect a device. Removal cannot undo accepted work or recall content the phone already received. If the computer’s local IP address or gateway certificate changes, you may need to [pair again](../README.md#quick-start). See the [gateway protocol](PROTOCOL.md) for data limits and compatibility checks. See the [method inventory](APP_SERVER.md) for version-specific API coverage.

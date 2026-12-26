@@ -35,11 +35,11 @@ Modex is an independent, experimental project. It has no affiliation with OpenAI
 | Follow a long task | Watch streamed replies and plan steps. Tap the turn count under the title to search the outline and jump to an earlier exchange. |
 | Change direction | Steer the active turn, queue a follow-up or interrupt. The gateway checks the turn ID before steering or stopping. |
 | Start the next task | Pick a project or an independent chat. Switch between two favorite models, or hold and slide to change reasoning effort. |
-| Share a result | Hold a reply to share Markdown or a long image. Tap a linked document or image in an authorized chat to preview or save the original. |
+| Share a result | Hold a reply to share Markdown or a long image. Tap a linked document or image in a chat to preview or save the original. |
 | Review code | Inspect patches across turns, search a Git working directory and preview source or Markdown. Approve eligible commands and file changes once. |
 | Manage ongoing work | Check context and token usage, goals, budgets, schedules and background commands. Inspect skills, MCP servers, plugins and memory settings. |
 
-Some features depend on your desktop build and require separate permission on the Mac. See the [controls and permission guide](docs/GUIDE.md) for every switch.
+Some features depend on your desktop Codex version. See the [user guide](docs/GUIDE.md) for details.
 
 ## Quick start
 
@@ -61,7 +61,7 @@ On the computer running Codex, send this to an AI agent with local terminal acce
 
 The agent downloads the matching gateway from GitHub Releases, checks SHA-256, sets up automatic startup at sign-in and verifies the shared desktop. No Go installation or manual PowerShell commands are needed.
 
-If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on your phone. It works once within five minutes. Newly paired devices receive full mobile control by default, and you can revoke access anytime under 已配对设备.
+If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on your phone. It works once within five minutes. Paired devices immediately receive full mobile control with no separate authorization step, and you can remove a device anytime under 已配对设备.
 
 [install.md](https://modex.page/install.md) · [Versioned installation guide](https://github.com/GHSaiMo/codex-mobile/releases/latest/download/install.md)
 
@@ -119,7 +119,7 @@ For remote updates on a registered iPhone, see [Private installation over Tailsc
 
 1. On the Mac, run `modex` or click **生成配对码** (generate pairing code) on the panel. Use `modex open` for the panel alone and `modex status` to check the default launch setting.
 2. On the phone, tap **扫描电脑端配对二维码** (scan to pair). Allow network access when prompted. Scan with the camera or pick a QR image from your gallery. For manual pairing, tap **粘贴配对链接或手动输入** and choose your computer's platform. Run `~/.local/bin/modex link` in Terminal on macOS or `& "$HOME\.codex-mobile\bin\modex.exe" link` in Windows PowerShell. Paste the single-use link on your phone. Keep both the link and the QR code private.
-3. **Once paired, full mobile control is enabled automatically** (conversations, approvals, workspace search, models, tools/skills/plugins/memory/schedules, and quotas — matching Multigravity's zero-friction flow) with no per-feature permission checklist. Works with ChatGPT accounts, OpenAI API keys, and custom model providers. Click **撤销访问** on the panel anytime to revoke a device.
+3. **Once paired, full mobile control is enabled immediately** (conversations, approvals, workspace search, models, tools/skills/plugins/memory/schedules, and quotas — matching Multigravity's zero-friction flow) with no authorization page or permission checklist. Works with ChatGPT accounts, OpenAI API keys, and custom model providers. Click **移除设备** on the panel anytime to unpair a device.
 
 > [!IMPORTANT]
 > Messages and approvals from your phone inherit the desktop Codex session's tool and sandbox policies. Pair only trusted personal devices.
@@ -140,13 +140,13 @@ These instructions describe the current source tree. If you use a release, check
 - **Multiple hosts** · Pair another computer in **设置 → 已配对主机**. Tap or swipe the Home title to switch. Each host has its own pins, project order and model favorites.
 - **Organize chats** · Group by project or status. Swipe right to pin locally or left to archive an idle chat. Archiving and restoring sync with the desktop.
 - **Share token usage** · In **账户与配额 → Token 历史**, preview a poster at the upper left or a report at the upper right. Images are generated on the phone.
-- **Account and quotas** · Tap the quota strip to check the plan, remaining allowances and reset times. [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) supplies read-only local backup quotas. Backup quotas, token history and per-turn speed are separate opt-ins. See the [user guide](docs/GUIDE.md#switch-hosts-and-check-allowances).
+- **Account and quotas** · Tap the quota strip to check the plan, remaining allowances and reset times. [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) supplies read-only local backup quotas and optional account switching. See the [user guide](docs/GUIDE.md#switch-hosts-and-check-allowances).
 - **New chat** · Tap **+** on the home screen to choose a project. A project filter takes you directly to its draft. Hold **+** for an independent conversation. The host creates the conversation on first send.
 - **Model and effort** · Choose two favorites in **设置 → 模型**. Tap the model chip to switch. Hold and slide up to a model, then right to a reasoning level. Release to select. Changing it mid-turn applies to the next new turn.
 - **Long conversations** · Tap the turn counter below the title. In **设置 → 对话界面 → 工具执行详情** choose a one-line summary, expanded steps or hidden tool activity. Failures and approval prompts remain visible.
 - **Steer or queue** · The curved arrow adds to the active turn. **加入队列** queues a separate message that may run automatically. The red square interrupts the displayed turn. A background command can continue after interruption.
 
-See the [user guide](docs/GUIDE.md) for photos, quotes, branches, file review, approvals and the full permission list.
+See the [user guide](docs/GUIDE.md) for photos, quotes, branches, file review, approvals and desktop boundaries.
 
 ## How it works
 
@@ -162,14 +162,14 @@ flowchart LR
   phone <-->|TLS over LAN or Tailscale subnet| gateway
 ```
 
-The official desktop and the gateway connect to the same App Server through a private Unix socket. The adapter translates the desktop’s standard I/O. The Mac runs the tools and keeps the signed-in session. The phone receives scoped data from the gateway. The [protocol notes](docs/PROTOCOL.md) describe the checks on processes, accounts and turn IDs.
+The official desktop and the gateway connect to the same App Server through a private Unix socket. The adapter translates the desktop’s standard I/O. The Mac runs the tools and keeps the signed-in session. The [protocol notes](docs/PROTOCOL.md) describe the checks on processes, accounts and turn IDs.
 
 ### Privacy and pairing
 
 - A pairing QR code carries a one-time invitation and the gateway certificate fingerprint. It expires after five minutes or one successful use. Keep it, the local panel URL and `~/.codex-mobile` private.
 - The phone pins the certificate and connects over TLS on TCP `47357`. iOS stores the device credential in Keychain. Android uses a private, backup-excluded file encrypted with an Android Keystore key. The gateway stores a hash of the device credential. The raw App Server endpoint stays on the Mac.
 - Modex provides no public relay. Keep the port off the public internet. Codex and its tools can still contact their usual external services.
-- Click **撤销访问** anytime to revoke a device. Pair only trusted personal devices.
+- Click **移除设备** anytime to unpair a device. Pair only trusted personal devices.
 
 ## Troubleshooting
 

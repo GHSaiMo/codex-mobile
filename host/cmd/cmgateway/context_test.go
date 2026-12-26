@@ -8,7 +8,7 @@ import (
 func TestCompactOnlyAuthorizedIdleSnapshot(t *testing.T) {
 	req := action{Kind: "compact", Thread: "thread", Turn: "last", RequestID: random(16)}
 	grant := access{Scope: "*", Account: "user", Review: true, Goals: true, Changes: true}
-	g := gateway{peers: []device{{ID: "p", Access: grant}}}
+	g := gateway{peers: []device{{ID: "p"}}}
 	if _, err := g.mutate("p", grant, req); err != errDenied {
 		t.Fatal("implicit compact permission")
 	}

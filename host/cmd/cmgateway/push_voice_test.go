@@ -49,11 +49,7 @@ func newTestPairedGateway(t *testing.T, scope string) (*gateway, string, string,
 	if err != nil {
 		t.Fatalf("pairWithE2EE: %v", err)
 	}
-	if scope != "" {
-		if err := g.grantAccess(devID, access{Scope: scope}); err != nil {
-			t.Fatalf("grantAccess: %v", err)
-		}
-	}
+	_ = scope
 	shared, err := clientID.ECDH(g.e2eeID.PublicKeyB64())
 	if err != nil {
 		t.Fatalf("ecdh: %v", err)
@@ -1333,37 +1329,24 @@ func TestPushAndVoiceAuthZEnforcementAndErrorSanitization(t *testing.T) {
 	}
 
 	g, fullTok, fullDevID, _ := newTestPairedGateway(t, "*")
-	// Pair additional devices: overview-only (Scope == ""), single-thread (Scope == "t1"), and account-paused.
-	pairExtra := func(name, scope string) (string, string) {
-		g.issue()
-		tok, id, err := g.pair(g.offer.Code, name)
-		if err != nil {
-			t.Fatalf("pair %s: %v", name, err)
-		}
-		if err := g.grantAccess(id, access{Scope: scope}); err != nil {
-			t.Fatalf("grant %s: %v", name, err)
-		}
-		return tok, id
+	// Pair an additional device and revoke it to verify revoked devices get 401 on all push & voice endpoints.
+	g.issue()
+	revokedTok, revokedID, err := g.pair(g.offer.Code, "Revoked Phone")
+	if err != nil {
+		t.Fatalf("pair revoked: %v", err)
 	}
-	overviewTok, _ := pairExtra("Overview Phone", "")
-	singleTok, _ := pairExtra("Single Thread Phone", "t1")
-	pausedTok, pausedID := pairExtra("Paused Account Phone", "*")
-	g.mu.Lock()
-	for i := range g.peers {
-		if g.peers[i].ID == pausedID {
-			g.peers[i].Access.Account = "other-account-hash"
-		}
+	if err := g.revoke(revokedID); err != nil {
+		t.Fatalf("revoke: %v", err)
 	}
-	g.mu.Unlock()
 
-	// Seed STT with a keyless local URL via the full-scope device so /v1/audio/dictate is ready.
+	// Seed STT with a keyless local URL via the paired device so /v1/audio/dictate is ready.
 	rec := doLANMobileReq(g, http.MethodPut, "/v1/voice/settings", fullTok, "application/json",
 		[]byte(`{"baseUrl":"http://127.0.0.1:8000/v1","model":"whisper-1"}`))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("full-scope PUT /v1/voice/settings expected 200, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("PUT /v1/voice/settings expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// Host-wide endpoints MUST return 403 for overview-only, single-thread, and account-paused devices.
+	// Host-wide endpoints MUST reject revoked devices with 401.
 	hostWideCases := []struct {
 		method string
 		path   string
@@ -1379,33 +1362,21 @@ func TestPushAndVoiceAuthZEnforcementAndErrorSanitization(t *testing.T) {
 		{http.MethodPost, "/v1/push/test", []byte(`{}`)},
 		{http.MethodPut, "/v1/voice/settings", []byte(`{"baseUrl":"http://127.0.0.1:9999/v1","testConnection":true}`)},
 	}
-	for _, dev := range []struct {
-		name string
-		tok  string
-	}{
-		{"overview-only", overviewTok},
-		{"single-thread", singleTok},
-		{"account-paused", pausedTok},
-	} {
-		for _, tc := range hostWideCases {
-			r := doLANMobileReq(g, tc.method, tc.path, dev.tok, "application/json", tc.body)
-			if r.Code != http.StatusForbidden {
-				t.Fatalf("%s %s %s: expected 403, got %d (%s)", dev.name, tc.method, tc.path, r.Code, r.Body.String())
-			}
+	for _, tc := range hostWideCases {
+		r := doLANMobileReq(g, tc.method, tc.path, revokedTok, "application/json", tc.body)
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("revoked %s %s: expected 401, got %d (%s)", tc.method, tc.path, r.Code, r.Body.String())
 		}
 	}
 
-	// GET /v1/voice/settings and POST /v1/audio/dictate require non-empty scope matching active account:
-	// overview-only & account-paused -> 403; single-thread & full-scope -> 200.
+	// Paired device accesses GET /v1/voice/settings and POST /v1/audio/dictate seamlessly; revoked gets 401.
 	for _, dev := range []struct {
 		name string
 		tok  string
 		want int
 	}{
-		{"overview-only", overviewTok, http.StatusForbidden},
-		{"account-paused", pausedTok, http.StatusForbidden},
-		{"single-thread", singleTok, http.StatusOK},
-		{"full-scope", fullTok, http.StatusOK},
+		{"revoked", revokedTok, http.StatusUnauthorized},
+		{"paired", fullTok, http.StatusOK},
 	} {
 		rGet := doLANMobileReq(g, http.MethodGet, "/v1/voice/settings", dev.tok, "", nil)
 		if rGet.Code != dev.want {
@@ -1511,9 +1482,6 @@ func TestRealtimeCleanupSaturationSwitchArchiveRevokeAndDowngrade(t *testing.T) 
 	// 2. switchAccountWithRPC blocks with errChanged (409) while realtime session is active even on idle threads.
 	t.Run("switchAccount blocked while realtime active", func(t *testing.T) {
 		g, tok, devID, _ := newTestPairedGateway(t, "*")
-		if err := g.grantAccess(devID, access{Scope: "*", AccountSwitch: true}); err != nil {
-			t.Fatalf("grantAccess: %v", err)
-		}
 		mock := newMockRealtimeServer(t)
 		startSession(t, g, tok, mock, "t1")
 		defer g.stopRealtimeForDevice(devID, "test_cleanup")
@@ -1580,11 +1548,6 @@ func TestRealtimeCleanupSaturationSwitchArchiveRevokeAndDowngrade(t *testing.T) 
 			acctKey := desktopAccount{Type: "chatgpt", Email: "u@example.com"}.key()
 			g.mu.Lock()
 			g.cached.account = acctKey
-			for i := range g.peers {
-				if g.peers[i].ID == devID {
-					g.peers[i].Access.Account = acctKey
-				}
-			}
 			g.mu.Unlock()
 			ws2, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(acctMock.URL, "http"), nil)
 			if err != nil {
@@ -1630,24 +1593,6 @@ func TestRealtimeCleanupSaturationSwitchArchiveRevokeAndDowngrade(t *testing.T) 
 		}
 		if _, ok := g.pushMgr().devices.Get(devID); ok {
 			t.Fatal("expected push device deleted on revoke")
-		}
-	})
-
-	// 5. grantAccess downgrade stops active realtime session.
-	t.Run("grantAccess downgrade stops realtime", func(t *testing.T) {
-		g, tok, devID, _ := newTestPairedGateway(t, "*")
-		mock := newMockRealtimeServer(t)
-		startSession(t, g, tok, mock, "t1")
-		stopsBefore := mock.stopCount.Load()
-
-		if err := g.grantAccess(devID, access{Scope: ""}); err != nil {
-			t.Fatalf("grantAccess downgrade: %v", err)
-		}
-		if g.hasActiveRealtime() {
-			t.Fatal("expected realtime session stopped on grant downgrade")
-		}
-		if mock.stopCount.Load() <= stopsBefore {
-			t.Fatal("expected thread/realtime/stop RPC on grant downgrade")
 		}
 	})
 }

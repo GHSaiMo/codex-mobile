@@ -219,7 +219,7 @@ private fun MobileRoot(m: Mobile) {
         !m.ready ->
             Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                 if (m.loading) Busy()
-                else EmptyView("设备授权暂不可用".loc, m.issue.orEmpty(), RI.Lock) { m.unlock() }
+                else EmptyView("设备配对信息暂不可用".loc, m.issue.orEmpty(), RI.Lock) { m.unlock() }
             }
         m.active == null -> Pairing(m)
         s == null ->
@@ -258,7 +258,7 @@ private fun ConnectionPage(m: Mobile) {
                 Logo()
                 Spacer(Modifier.height(12.dp))
                 Label(hostName, 22, bold = true)
-                EmptyView("设备授权已撤销".loc, m.issue.orEmpty(), RI.CloudOff, null)
+                EmptyView("设备配对已移除".loc, m.issue.orEmpty(), RI.CloudOff, null)
             }
             m.issue == null -> {
                 Logo()
@@ -334,7 +334,7 @@ fun HostsSheet(m: Mobile, close: () -> Unit) {
                     }
                 }
             }
-            Foot("轻点主机切换，也可在首页标题左右轻扫。每台电脑单独配对和授权。".loc)
+            Foot("轻点主机切换，也可在首页标题左右轻扫。每台电脑单独配对。".loc)
             Heading("添加主机".loc)
             Panel {
                 Line("扫码配对".loc, icon = RI.QrCodeScanner) { add = "scan" }
@@ -356,7 +356,7 @@ fun HostsSheet(m: Mobile, close: () -> Unit) {
                 title = { Label("解除与「%s」的配对？".loc(d.label), 18, bold = true) },
                 text = {
                     Column {
-                        Label("通知电脑会同时撤销网关权限。如果只从手机移除，仍需在电脑端手动撤销权限。".loc, 14, paint.sub)
+                        Label("通知电脑会同时从网关移除该设备。如果只从手机移除，仍需在电脑端管理页手动移除。".loc, 14, paint.sub)
                         TextButton(
                             onClick = {
                                 remove = null

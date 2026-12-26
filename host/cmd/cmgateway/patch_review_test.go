@@ -126,8 +126,8 @@ func TestPatchReviewProjection(t *testing.T) {
 func TestFileReviewReplay(t *testing.T) {
 	for _, scenario := range []string{"accept", "decline", "cancel", "desktop", "wrongPath", "stale", "turnEnded", "completed", "otherThread", "otherTurn", "otherRequest", "revoked", "commandOnly", "repeat", "persistent", "staleVersion", "noPreview"} {
 		t.Run(scenario, func(t *testing.T) {
-			grant := access{Changes: true, PatchApproval: true, Account: digest([]byte("test\x00example\x00\x00")), Scope: "chat"}
-			g := gateway{peers: []device{{ID: "phone", Access: grant}}}
+			grant := fullAccess(digest([]byte("test\x00example\x00\x00")))
+			g := gateway{peers: []device{{ID: "phone"}}}
 			ask := pendingFile()
 			item := patchStarted(fixturePath("/project/receipt"), "yes")
 			header, _ := ask.prompt("chat", grant, 42)
@@ -161,7 +161,7 @@ func TestFileReviewReplay(t *testing.T) {
 			case "staleVersion":
 				req.Reply.Version = digest([]byte("other"))
 			case "revoked":
-				g.peers[0].Access = access{}
+				g.peers = nil
 			case "commandOnly":
 				grant.Review = true
 				grant.PatchApproval = false

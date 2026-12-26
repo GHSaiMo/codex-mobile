@@ -42,7 +42,7 @@ private fun ProjectFiles(room: Room, changes: Boolean, close: () -> Unit) {
                 mode = modes.firstOrNull { it.loc == picked } ?: mode
             }
         when (mode) {
-            "" -> EmptyView("暂时无法查看".loc, "请检查对话权限与连接。".loc, RI.Lock)
+            "" -> EmptyView("暂时无法查看".loc, "请检查连接或更新电脑端 Modex 网关。".loc, RI.Lock)
             "本会话改动" -> ChangeIndex(room)
             else -> key(mode) { WorkspaceSearch(room, mode == "搜索代码", close) }
         }
@@ -107,7 +107,7 @@ private fun WorkspaceSearch(room: Room, code: Boolean, close: () -> Unit) {
                     term.toByteArray().size > 128 -> "搜索内容最多 128 字节。".loc
                     code -> "支持区分大小写和正则表达式。".loc
                     full -> "留空搜索可浏览项目文件。".loc
-                    else -> "当前授权仅允许检索文件名，可将路径添加到输入框。".loc
+                    else -> "仅能检索文件名，更新电脑端网关后可预览正文。".loc
                 },
                 if (code) RI.Code else RI.FolderOpen,
             )

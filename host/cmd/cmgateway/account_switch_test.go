@@ -67,31 +67,17 @@ func TestAccessGrantsAccountSwitchAndResetCredit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Non-* scope must always strip AccountSwitch and ResetCredit.
-	if err := g.grantAccess(id, access{Scope: "t1", AccountSwitch: true, ResetCredit: true}); err != nil {
-		t.Fatal(err)
-	}
-	if a := g.access(id); a.AccountSwitch || a.ResetCredit {
-		t.Fatalf("non-* scope retained AccountSwitch/ResetCredit: %+v", a)
+	// Paired devices unconditionally receive full access including AccountSwitch and ResetCredit.
+	a := g.access(id)
+	if a.Scope != "*" || !a.AccountSwitch || !a.ResetCredit || a.version() == "" {
+		t.Fatalf("expected full access with AccountSwitch & ResetCredit, got %+v", a)
 	}
 
-	// Full scope preserves opt-in grants and reflects them in access.version().
-	if err := g.grantAccess(id, access{Scope: "*"}); err != nil {
-		t.Fatal(err)
-	}
-	vBase := g.access(id).version()
-	if err := g.grantAccess(id, access{Scope: "*", AccountSwitch: true}); err != nil {
-		t.Fatal(err)
-	}
-	vSwitch := g.access(id).version()
-	if err := g.grantAccess(id, access{Scope: "*", ResetCredit: true}); err != nil {
-		t.Fatal(err)
-	}
-	vReset := g.access(id).version()
-	if err := g.grantAccess(id, access{Scope: "*", AccountSwitch: true, ResetCredit: true}); err != nil {
-		t.Fatal(err)
-	}
-	vBoth := g.access(id).version()
+	// access.version() distinguishes account changes and extended flags.
+	vBase := (access{Scope: "*", Account: "acct-1", Binding: "b1"}).version()
+	vSwitch := (access{Scope: "*", Account: "acct-1", Binding: "b1", AccountSwitch: true}).version()
+	vReset := (access{Scope: "*", Account: "acct-1", Binding: "b1", ResetCredit: true}).version()
+	vBoth := (access{Scope: "*", Account: "acct-1", Binding: "b1", AccountSwitch: true, ResetCredit: true}).version()
 
 	if vBase == vSwitch || vBase == vReset || vSwitch == vReset || vBoth == vSwitch || vBoth == vReset {
 		t.Fatalf("access.version() did not distinguish AccountSwitch/ResetCredit: base=%q switch=%q reset=%q both=%q", vBase, vSwitch, vReset, vBoth)
@@ -100,14 +86,12 @@ func TestAccessGrantsAccountSwitchAndResetCredit(t *testing.T) {
 	// panel.html renders cleanly without legacy per-capability permission checkboxes.
 	var htmlBuf bytes.Buffer
 	if err := panel.Execute(&htmlBuf, map[string]any{
-		"Host":    "test-mac",
-		"Peers":   g.peers,
-		"Last":    g.last,
-		"Live":    true,
-		"Shared":  true,
-		"Account": "acct-1",
-		"Chats":   g.cached.Chats,
-		"Launch":  launchReport{},
+		"Host":   "test-mac",
+		"Peers":  g.peers,
+		"Last":   g.last,
+		"Live":   true,
+		"Count":  len(g.cached.Chats),
+		"Launch": launchReport{},
 	}); err != nil {
 		t.Fatalf("panel.html render failed: %v", err)
 	}
@@ -115,8 +99,8 @@ func TestAccessGrantsAccountSwitchAndResetCredit(t *testing.T) {
 	if !strings.Contains(rendered, `name=action value=drop`) {
 		t.Fatal("panel.html missing device revoke button")
 	}
-	if strings.Contains(rendered, `name=accountSwitch`) || strings.Contains(rendered, `name=scope`) {
-		t.Fatal("panel.html should not render complex permission selectors")
+	if strings.Contains(rendered, `name=accountSwitch`) || strings.Contains(rendered, `name=scope`) || strings.Contains(rendered, `action value=access`) {
+		t.Fatal("panel.html should not render permission selectors")
 	}
 }
 
@@ -155,8 +139,8 @@ func TestResetCreditSummaryAndSilentConsume(t *testing.T) {
 
 	// consumeResetCredit validation and RPC execution.
 	acct := desktopAccount{Email: "user@example.test", ID: "ws-1"}
-	grant := access{Scope: "*", Account: acct.key(), ResetCredit: true}
-	g := gateway{peers: []device{{ID: "phone", Access: grant}}, updated: time.Now()}
+	grant := fullAccess(acct.key())
+	g := gateway{peers: []device{{ID: "phone"}}, updated: time.Now()}
 
 	reqID := random(16)
 	if err := (action{Kind: "consumeResetCredit", RequestID: reqID}).validate(); err != nil {
@@ -365,12 +349,6 @@ func TestDualEngineAccountSwitchSafetyAndAtomicRebind(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := g.grantAccess(dev1, access{Scope: "*", AccountSwitch: true, CockpitQuotas: true}); err != nil {
-			t.Fatal(err)
-		}
-		if err := g.grantAccess(dev2, access{Scope: "*", AccountSwitch: true}); err != nil {
-			t.Fatal(err)
-		}
 		return g, dev1, dev2, g.access(dev1)
 	}
 
@@ -466,17 +444,25 @@ func TestDualEngineAccountSwitchSafetyAndAtomicRebind(t *testing.T) {
 		if res.Outcome != "switched" || res.GrantVersion == "" || res.GrantVersion == oldVersion1 {
 			t.Fatalf("unexpected switch response: %+v (oldVersion=%q)", res, oldVersion1)
 		}
-		// Only dev1 rebound; dev2 stays on old account.
+		// All paired devices seamlessly follow the new desktop account on subsequent polls,
+		// while the switch response immediately returns the updated GrantVersion.
+		g.cached.account = acctNew.key()
+		g.updated = time.Now()
 		if got1 := g.access(dev1); got1.Account != acctNew.key() || got1.version() != res.GrantVersion {
-			t.Fatalf("dev1 grant not rebound properly: %+v", got1)
+			t.Fatalf("dev1 grant not updated for new account: %+v", got1)
 		}
-		if got2 := g.access(dev2); got2 != oldGrant2 {
-			t.Fatalf("sibling device dev2 grant must not change: got=%+v want=%+v", got2, oldGrant2)
+		if got2 := g.access(dev2); got2.Account != acctNew.key() || got2.version() == oldGrant2.version() {
+			t.Fatalf("dev2 should also follow new active account with new version: got=%+v old=%+v", got2, oldGrant2)
 		}
-		// Rebound grant must survive gateway reload from peers.json.
+		// Reloading from peers.json preserves full access for the new active desktop account.
 		reloaded, _, err := load(g.dir)
-		if err != nil || reloaded.access(dev1).Account != acctNew.key() || reloaded.access(dev1).version() != res.GrantVersion {
-			t.Fatalf("rebound grant not persisted: err=%v access=%+v", err, reloaded.access(dev1))
+		if err != nil {
+			t.Fatalf("reload gateway: %v", err)
+		}
+		reloaded.cached = Overview{Connected: true, desktop: true, account: acctNew.key()}
+		reloaded.updated = time.Now()
+		if reloaded.access(dev1).Account != acctNew.key() || reloaded.access(dev1).version() != res.GrantVersion {
+			t.Fatalf("reloaded grant mismatch: access=%+v", reloaded.access(dev1))
 		}
 		// Old handle must be cleared after switch.
 		if _, ok := g.cockpit.lookupSwitchHandle(acctOld.key(), handle); ok {
@@ -583,8 +569,11 @@ func TestDualEngineAccountSwitchSafetyAndAtomicRebind(t *testing.T) {
 		if res.Outcome != "switched" || res.GrantVersion == "" || res.GrantVersion == grant1.version() {
 			t.Fatalf("unexpected cockpit switch response: %+v", res)
 		}
-		if g.access(dev1).Account != acctNew.key() || g.access(dev2) != oldGrant2 {
-			t.Fatalf("rebind isolation failed: dev1=%+v dev2=%+v", g.access(dev1), g.access(dev2))
+		// Simulate refreshed overview cache now reflecting the newly switched desktop account.
+		g.cached = Overview{Connected: true, desktop: true, account: acctNew.key(), pid: 999}
+		g.updated = time.Now()
+		if g.access(dev1).Account != acctNew.key() || g.access(dev1).version() != res.GrantVersion || g.access(dev2).Account != acctNew.key() || g.access(dev2) == oldGrant2 {
+			t.Fatalf("post-switch full access mismatch: dev1=%+v dev2=%+v", g.access(dev1), g.access(dev2))
 		}
 	})
 
@@ -621,7 +610,7 @@ func TestDualEngineAccountSwitchSafetyAndAtomicRebind(t *testing.T) {
 		if _, err := g.switchAccountWithRPC(c, dev1, grant1, action{Kind: "switchAccount", Entry: handle, RequestID: random(16)}); err != errDesktopUnavailable {
 			t.Fatalf("expected errDesktopUnavailable on CLI failure, got %v", err)
 		}
-		if g.access(dev1) != grant1 {
+		if g.accessFor(dev1, acctOld.key()) != grant1 {
 			t.Fatal("grant changed after failed Cockpit switch")
 		}
 
@@ -655,7 +644,7 @@ func TestDualEngineAccountSwitchSafetyAndAtomicRebind(t *testing.T) {
 		if _, err := g.switchAccountWithRPC(c2, dev1, grant1, action{Kind: "switchAccount", Entry: handle2, RequestID: random(16)}); err != errDesktopUnavailable {
 			t.Fatalf("expected errDesktopUnavailable on poll timeout, got %v", err)
 		}
-		if g.access(dev1) != grant1 {
+		if g.accessFor(dev1, acctOld.key()) != grant1 {
 			t.Fatal("grant changed after poll timeout")
 		}
 	})

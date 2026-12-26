@@ -91,7 +91,7 @@ fun ModelChip(room: Room) {
         if (available) {
             pulse()
             room.cycleModel()
-        } else if (!room.full) room.s.notify("选择模型需要「对话控制 · 全部」权限。".loc)
+        } else if (!room.full) room.s.notify("请更新电脑上的 Modex 网关以切换模型。".loc)
     }
     val chip = if (room.full) paint.accent else paint.sub
     Box(
