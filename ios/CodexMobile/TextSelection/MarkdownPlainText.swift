@@ -23,7 +23,7 @@ public enum MarkdownPlainText {
             case .codeBlock(_, _, let code):
                 parts.append(code.trimmingCharacters(in: .newlines))
             case .mathBlock(_, let latex):
-                parts.append(latex)
+                parts.append(MathSymbolProcessor.cleanMathExpression(latex.replacingOccurrences(of: #"\\\\"#, with: "\n")))
             case .table(_, let headers, let rows, _):
                 var lines = [headers.map(inline).joined(separator: "\t")]
                 lines += rows.map { $0.map(inline).joined(separator: "\t") }
@@ -66,8 +66,11 @@ public enum MarkdownPlainText {
     }
 
     static func inline(_ text: String) -> String {
-        let processed = text.replacingOccurrences(of: "<br>",with:"\n").replacingOccurrences(of:"<br/>",with:"\n")
-        let attr = (try? AttributedString(markdown: processed, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(processed)
+        let mathProcessed = MathSymbolProcessor.process(text)
+        let cleaned = InlineMarkdownCache.replaceHtmlAndEntities(in: mathProcessed)
+            .replacingOccurrences(of: "\u{E016}", with: "")
+            .replacingOccurrences(of: "\u{E017}", with: "")
+        let attr = (try? AttributedString(markdown: cleaned, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(cleaned)
         return String(attr.characters).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

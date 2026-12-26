@@ -6,7 +6,61 @@ The [grouped settings](ios/CodexMobile/MobileSettings.swift), [new conversation 
 
 The same notice covers the [paired hosts list](ios/CodexMobile/PairedHostsView.swift), [host title](ios/CodexMobile/HostTitle.swift), [title gestures](ios/CodexMobile/HostTitleGestures.swift), [host picker](ios/CodexMobile/HostSlidePicker.swift), [conversation grouping](ios/CodexMobile/ConversationGrouping.swift), [project order](ios/CodexMobile/ProjectOrder.swift), [archive](ios/CodexMobile/ArchiveSheet.swift), [display settings](ios/CodexMobile/InterfaceSettings.swift), [bubble colors](ios/CodexMobile/UserBubbleStyle.swift), [account quota panel](ios/CodexMobile/QuotaSheet.swift) and [usage report and poster](ios/CodexMobile/TokenHistoryExport.swift).
 
-The [pairing scanner](ios/CodexMobile/PairingScanner.swift) and [QR photo decoder](ios/CodexMobile/QRImageDecoder.swift) also adapt Multigravity code under that license.
+The [pairing scanner](ios/CodexMobile/PairingScanner.swift), [QR photo decoder](ios/CodexMobile/QRImageDecoder.swift), [offline KaTeX math renderer and LaTeX document converter](ios/CodexMobile/Markdown/KaTeXRenderEngine.swift), and [Mermaid diagram viewer](ios/CodexMobile/Markdown/MermaidDiagramView.swift) also adapt Multigravity code under that license.
+
+The iOS client also bundles offline copies of [KaTeX](ios/CodexMobile/Resources/katex) (including its `mhchem` extension and KaTeX web fonts) and [Mermaid](ios/CodexMobile/Resources/mermaid.min.js) under their respective MIT licenses below.
+
+### KaTeX (and mhchem extension)
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2013-2020 Khan Academy and other contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### Mermaid
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2014 - 2022 Knut Sveidqvist
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Android client
 

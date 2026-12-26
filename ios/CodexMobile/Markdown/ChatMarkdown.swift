@@ -106,14 +106,25 @@ final class InlineMarkdownCache: @unchecked Sendable {
     let allowDocumentLinks: Bool
   }
 
-  struct Segment {
-    let attributed: AttributedString
-    let codeSpanID: Int?
+  enum Segment {
+    case text(AttributedString, codeSpanID: Int?)
+    case math(RenderedMathFormula)
   }
 
   struct Entry {
     let segments: [Segment]
     let hasInlineCode: Bool
+
+    var hasVisibleContent: Bool {
+      segments.contains { seg in
+        switch seg {
+        case .math:
+          return true
+        case .text(let attr, _):
+          return !String(attr.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+      }
+    }
   }
 
   static let shared = InlineMarkdownCache()
@@ -863,43 +874,26 @@ final class InlineMarkdownCache: @unchecked Sendable {
     return (result, hasMarkers)
   }
 
-  static func prepare(
-    _ raw: String,
-    fontSize: CGFloat = 15.5,
-    baseWeight: Font.Weight = .regular,
+  private static func processBareLatexPreservingCodeSpans(in text: String) -> String {
+    guard text.contains("\\") else { return text }
+    guard text.contains("`") else { return MathSymbolProcessor.processBareLatex(text) }
+    return MarkdownContentView.splitCodeSpans(in: text).map {
+      $0.isCode ? $0.content : MathSymbolProcessor.processBareLatex($0.content)
+    }.joined()
+  }
+
+  private static func buildStyledAttributedString(
+    _ text: String,
+    fontSize: CGFloat,
+    baseWeight: Font.Weight,
     isDark: Bool,
-    allowDocumentLinks: Bool,
-    isStreaming: Bool
-  ) -> Entry {
-    let key = Key(
-      raw: raw,
-      sizeCenti: Int(fontSize * 100),
-      baseWeight: baseWeight,
-      isDark: isDark,
-      allowDocumentLinks: allowDocumentLinks
-    )
-    if let cached = shared.get(key, isStreaming: isStreaming) {
-      return cached
-    }
-
-    if !mayContainInlineMarkdown(raw) {
-      var plainAttr = AttributedString(raw)
-      if baseWeight != .regular {
-        plainAttr.font = .system(size: fontSize, weight: baseWeight)
-      }
-      let plain = Entry(
-        segments: [Segment(attributed: plainAttr, codeSpanID: nil)],
-        hasInlineCode: false)
-      shared.set(key, entry: plain, isStreaming: isStreaming)
-      return plain
-    }
-
+    allowDocumentLinks: Bool
+  ) -> (attributed: AttributedString, hasCode: Bool) {
     let inlineCodeColor = isDark ? darkInlineCodeColor : lightInlineCodeColor
     let highlightBgColor = isDark ? darkHighlightBg : lightHighlightBg
 
-    let cleanedHtml = replaceHtmlAndEntities(in: raw)
-    let mathFormatted = MathUnicodeFormatter.replaceInlineMath(in: cleanedHtml)
-    let unwrapped = unwrapBacktickBold(in: mathFormatted)
+    let cleanedHtml = replaceHtmlAndEntities(in: text)
+    let unwrapped = unwrapBacktickBold(in: cleanedHtml)
     let (preprocessed, hasMarkers) = fixCJKDelimiters(in: unwrapped)
 
     var styled =
@@ -1032,90 +1026,344 @@ final class InlineMarkdownCache: @unchecked Sendable {
       }
     }
 
+    return (styled, hasCode)
+  }
+
+  private static func appendCodePillSegments(
+    for range: Range<AttributedString.Index>,
+    in styled: AttributedString,
+    fontSize: CGFloat,
+    supportsPills: Bool,
+    into segments: inout [Segment],
+    nextSpanID: inout Int,
+    hasInlineCodeOut: inout Bool
+  ) {
+    guard range.lowerBound < range.upperBound else { return }
+    let slice = styled[range]
+    guard supportsPills else {
+      segments.append(.text(AttributedString(slice), codeSpanID: nil))
+      return
+    }
+    let sliceHasCode = slice.runs.contains {
+      $0.link == nil && $0.inlinePresentationIntent?.contains(.code) == true
+    }
+    guard sliceHasCode else {
+      segments.append(.text(AttributedString(slice), codeSpanID: nil))
+      return
+    }
+
+    hasInlineCodeOut = true
+    let chars = styled.characters
+    var plainStart = range.lowerBound
+
+    func appendSpacer(_ neighbor: Character, isLeading: Bool, into buf: inout AttributedString) {
+      let str: String
+      let scale: CGFloat
+      if neighbor.isWhitespace {
+        str = " "
+        scale = 0.35
+      } else if (isLeading && openingBrackets.contains(neighbor))
+        || (!isLeading && closingPunct.contains(neighbor))
+      {
+        str = "\u{00A0}"
+        scale = 0.60
+      } else {
+        str = " "
+        scale = 0.68
+      }
+      var s = AttributedString(str)
+      s.font = .system(size: fontSize * scale, design: .monospaced)
+      buf.append(s)
+    }
+
+    var pendingPlain = AttributedString()
+    for run in slice.runs
+    where run.link == nil && run.inlinePresentationIntent?.contains(.code) == true {
+      if plainStart < run.range.lowerBound {
+        pendingPlain.append(AttributedString(styled[plainStart..<run.range.lowerBound]))
+      }
+      if run.range.lowerBound > chars.startIndex {
+        appendSpacer(
+          chars[chars.index(before: run.range.lowerBound)], isLeading: true, into: &pendingPlain)
+      }
+      if !pendingPlain.characters.isEmpty {
+        segments.append(.text(pendingPlain, codeSpanID: nil))
+        pendingPlain = AttributedString()
+      }
+      segments.append(.text(AttributedString(styled[run.range]), codeSpanID: nextSpanID))
+      nextSpanID += 1
+      if run.range.upperBound < chars.endIndex {
+        appendSpacer(chars[run.range.upperBound], isLeading: false, into: &pendingPlain)
+      }
+      plainStart = run.range.upperBound
+    }
+    if plainStart < range.upperBound {
+      pendingPlain.append(AttributedString(styled[plainStart..<range.upperBound]))
+    }
+    if !pendingPlain.characters.isEmpty {
+      segments.append(.text(pendingPlain, codeSpanID: nil))
+    }
+  }
+
+  static func prepare(
+    _ raw: String,
+    fontSize: CGFloat = 15.5,
+    baseWeight: Font.Weight = .regular,
+    isDark: Bool,
+    allowDocumentLinks: Bool,
+    isStreaming: Bool
+  ) -> Entry {
+    let key = Key(
+      raw: raw,
+      sizeCenti: Int(fontSize * 100),
+      baseWeight: baseWeight,
+      isDark: isDark,
+      allowDocumentLinks: allowDocumentLinks
+    )
+    if let cached = shared.get(key, isStreaming: isStreaming) {
+      return cached
+    }
+
+    if !mayContainInlineMarkdown(raw) {
+      var plainAttr = AttributedString(raw)
+      if baseWeight != .regular {
+        plainAttr.font = .system(size: fontSize, weight: baseWeight)
+      }
+      let plain = Entry(
+        segments: [.text(plainAttr, codeSpanID: nil)],
+        hasInlineCode: false)
+      shared.set(key, entry: plain, isStreaming: isStreaming)
+      return plain
+    }
+
+    let bareProcessed = processBareLatexPreservingCodeSpans(in: raw)
+    let (styled, hasCode) = buildStyledAttributedString(
+      bareProcessed,
+      fontSize: fontSize,
+      baseWeight: baseWeight,
+      isDark: isDark,
+      allowDocumentLinks: allowDocumentLinks
+    )
+
     let entry: Entry
     let supportsPills: Bool
     if #available(iOS 18.0, *) { supportsPills = true } else { supportsPills = false }
     if !hasCode || !supportsPills {
-      entry = Entry(segments: [Segment(attributed: styled, codeSpanID: nil)], hasInlineCode: false)
+      entry = Entry(segments: [.text(styled, codeSpanID: nil)], hasInlineCode: false)
     } else {
       var segments: [Segment] = []
-      var spanID = 0
-      var plainStart = styled.startIndex
-      let chars = styled.characters
-
-      func appendSpacer(_ neighbor: Character, isLeading: Bool, into buf: inout AttributedString) {
-        let str: String
-        let scale: CGFloat
-        if neighbor.isWhitespace {
-          str = " "
-          scale = 0.35
-        } else if (isLeading && openingBrackets.contains(neighbor))
-          || (!isLeading && closingPunct.contains(neighbor))
-        {
-          str = "\u{00A0}"
-          scale = 0.60
-        } else {
-          str = " "
-          scale = 0.68
-        }
-        var s = AttributedString(str)
-        s.font = .system(size: fontSize * scale, design: .monospaced)
-        buf.append(s)
-      }
-
-      var pendingPlain = AttributedString()
-      for run in styled.runs
-      where run.link == nil && run.inlinePresentationIntent?.contains(.code) == true {
-        if plainStart < run.range.lowerBound {
-          pendingPlain.append(AttributedString(styled[plainStart..<run.range.lowerBound]))
-        }
-        if run.range.lowerBound > chars.startIndex {
-          appendSpacer(
-            chars[chars.index(before: run.range.lowerBound)], isLeading: true, into: &pendingPlain)
-        }
-        if !pendingPlain.characters.isEmpty {
-          segments.append(Segment(attributed: pendingPlain, codeSpanID: nil))
-          pendingPlain = AttributedString()
-        }
-        segments.append(
-          Segment(attributed: AttributedString(styled[run.range]), codeSpanID: spanID))
-        spanID += 1
-        if run.range.upperBound < chars.endIndex {
-          appendSpacer(chars[run.range.upperBound], isLeading: false, into: &pendingPlain)
-        }
-        plainStart = run.range.upperBound
-      }
-      if plainStart < styled.endIndex {
-        pendingPlain.append(AttributedString(styled[plainStart..<styled.endIndex]))
-      }
-      if !pendingPlain.characters.isEmpty {
-        segments.append(Segment(attributed: pendingPlain, codeSpanID: nil))
-      }
-      entry = Entry(segments: segments, hasInlineCode: true)
+      var nextSpanID = 0
+      var hasInlineCodeOut = false
+      appendCodePillSegments(
+        for: styled.startIndex..<styled.endIndex,
+        in: styled,
+        fontSize: fontSize,
+        supportsPills: true,
+        into: &segments,
+        nextSpanID: &nextSpanID,
+        hasInlineCodeOut: &hasInlineCodeOut
+      )
+      entry = Entry(segments: segments, hasInlineCode: hasInlineCodeOut)
     }
 
     shared.set(key, entry: entry, isStreaming: isStreaming)
     return entry
   }
 
-  static func buildText(from entry: Entry) -> Text {
-    guard !entry.segments.isEmpty else { return Text("") }
-    if !entry.hasInlineCode || entry.segments.count == 1 {
-      return Text(entry.segments[0].attributed)
+  @MainActor
+  static func prepareWithInlineMath(
+    _ raw: String,
+    fontSize: CGFloat = 15.5,
+    baseWeight: Font.Weight = .regular,
+    isDark: Bool,
+    allowDocumentLinks: Bool,
+    isStreaming: Bool,
+    inlineMathImages: [String: RenderedMathFormula],
+    maxInlineWidth: CGFloat?
+  ) -> Entry {
+    struct ExtractedInlineMath {
+      let token: String
+      let latex: String
+      let isDisplay: Bool
+      let fallback: String
     }
-    if #available(iOS 18.0, *) {
-      var texts: [Text] = []
-      texts.reserveCapacity(entry.segments.count)
-      for seg in entry.segments {
-        if let spanID = seg.codeSpanID {
-          texts.append(Text(seg.attributed).customAttribute(InlineCodePillAttribute(spanID: spanID)))
-        } else {
-          texts.append(Text(seg.attributed))
+
+    let rawSegments = MathSymbolProcessor.splitInlineMathPreservingCodeSpans(in: raw)
+    var extractedMath: [ExtractedInlineMath] = []
+    var rebuilt = ""
+    rebuilt.reserveCapacity(raw.count)
+
+    for seg in rawSegments {
+      switch seg {
+      case .text(let s):
+        rebuilt.append(processBareLatexPreservingCodeSpans(in: s))
+      case .math(let latex, let isDisplay):
+        let chunks = MathSymbolProcessor.inlineKaTeXChunks(latex, isDisplay: isDisplay)
+        for (chunkIdx, chunk) in chunks.enumerated() {
+          if chunkIdx > 0 {
+            rebuilt.append("\u{200B}")
+          }
+          let token = "\u{E020}M\(extractedMath.count)\u{E021}"
+          extractedMath.append(
+            ExtractedInlineMath(
+              token: token,
+              latex: chunk.renderLatex,
+              isDisplay: chunk.isDisplay,
+              fallback: chunk.fallbackText
+            )
+          )
+          rebuilt.append(token)
         }
       }
-      return balancedJoin(texts)
     }
-    return balancedJoin(entry.segments.map { Text($0.attributed) })
+
+    guard !extractedMath.isEmpty else {
+      return prepare(
+        raw,
+        fontSize: fontSize,
+        baseWeight: baseWeight,
+        isDark: isDark,
+        allowDocumentLinks: allowDocumentLinks,
+        isStreaming: isStreaming
+      )
+    }
+
+    var (styled, hasCode) = buildStyledAttributedString(
+      rebuilt,
+      fontSize: fontSize,
+      baseWeight: baseWeight,
+      isDark: isDark,
+      allowDocumentLinks: allowDocumentLinks
+    )
+
+    func resolveFormula(for item: ExtractedInlineMath) -> RenderedMathFormula? {
+      guard item.isDisplay || MathSymbolProcessor.shouldRenderInlineKaTeX(item.latex) else {
+        return nil
+      }
+      let key = KaTeXRenderEngine.cacheKey(
+        latex: item.latex,
+        displayMode: item.isDisplay,
+        fontSize: fontSize,
+        isDark: isDark
+      )
+      if let hit = inlineMathImages[key] {
+        return hit
+      }
+      return KaTeXRenderEngine.shared.cached(
+        latex: item.latex,
+        displayMode: item.isDisplay,
+        fontSize: fontSize,
+        isDark: isDark
+      )
+    }
+
+    // Pass 1: replace uncached/fallback formulas in-place while preserving surrounding Markdown styling.
+    var hasRenderedFormula = false
+    for item in extractedMath {
+      guard let tokenRange = styled.range(of: item.token) else { continue }
+      if resolveFormula(for: item) != nil {
+        hasRenderedFormula = true
+        continue
+      }
+      let existingAttrs = styled[tokenRange].runs.first?.attributes ?? AttributeContainer()
+      let replacement = AttributedString(item.fallback, attributes: existingAttrs)
+      styled.replaceSubrange(tokenRange, with: replacement)
+    }
+
+    let supportsPills: Bool
+    if #available(iOS 18.0, *) { supportsPills = true } else { supportsPills = false }
+
+    if !hasRenderedFormula {
+      if !hasCode || !supportsPills {
+        return Entry(segments: [.text(styled, codeSpanID: nil)], hasInlineCode: false)
+      }
+      var segments: [Segment] = []
+      var nextSpanID = 0
+      var hasInlineCodeOut = false
+      appendCodePillSegments(
+        for: styled.startIndex..<styled.endIndex,
+        in: styled,
+        fontSize: fontSize,
+        supportsPills: true,
+        into: &segments,
+        nextSpanID: &nextSpanID,
+        hasInlineCodeOut: &hasInlineCodeOut
+      )
+      return Entry(segments: segments, hasInlineCode: hasInlineCodeOut)
+    }
+
+    // Pass 2: locate stable token ranges after fallback text replacements and splice KaTeX images.
+    var mathOverlays: [(range: Range<AttributedString.Index>, formula: RenderedMathFormula)] = []
+    mathOverlays.reserveCapacity(extractedMath.count)
+    for item in extractedMath {
+      guard let tokenRange = styled.range(of: item.token),
+        let formula = resolveFormula(for: item)
+      else { continue }
+      mathOverlays.append((range: tokenRange, formula: formula.fitted(maxWidth: maxInlineWidth)))
+    }
+    mathOverlays.sort { $0.range.lowerBound < $1.range.lowerBound }
+
+    var segments: [Segment] = []
+    segments.reserveCapacity(mathOverlays.count * 2 + 1)
+    var nextSpanID = 0
+    var hasInlineCodeOut = false
+    var currentIndex = styled.startIndex
+
+    for overlay in mathOverlays {
+      guard overlay.range.lowerBound >= currentIndex else { continue }
+      if overlay.range.lowerBound > currentIndex {
+        appendCodePillSegments(
+          for: currentIndex..<overlay.range.lowerBound,
+          in: styled,
+          fontSize: fontSize,
+          supportsPills: supportsPills,
+          into: &segments,
+          nextSpanID: &nextSpanID,
+          hasInlineCodeOut: &hasInlineCodeOut
+        )
+      }
+      segments.append(.math(overlay.formula))
+      currentIndex = overlay.range.upperBound
+    }
+
+    if currentIndex < styled.endIndex {
+      appendCodePillSegments(
+        for: currentIndex..<styled.endIndex,
+        in: styled,
+        fontSize: fontSize,
+        supportsPills: supportsPills,
+        into: &segments,
+        nextSpanID: &nextSpanID,
+        hasInlineCodeOut: &hasInlineCodeOut
+      )
+    }
+
+    return Entry(segments: segments, hasInlineCode: hasInlineCodeOut)
+  }
+
+  static func buildText(from entry: Entry) -> Text {
+    guard !entry.segments.isEmpty else { return Text("") }
+    if entry.segments.count == 1, case .text(let attr, nil) = entry.segments[0] {
+      return Text(attr)
+    }
+    var texts: [Text] = []
+    texts.reserveCapacity(entry.segments.count)
+    for seg in entry.segments {
+      switch seg {
+      case .text(let attr, let spanID):
+        if let spanID, #available(iOS 18.0, *) {
+          texts.append(Text(attr).customAttribute(InlineCodePillAttribute(spanID: spanID)))
+        } else {
+          texts.append(Text(attr))
+        }
+      case .math(let formula):
+        texts.append(
+          Text(Image(uiImage: formula.image))
+            .baselineOffset(-formula.baselineFromBottom)
+        )
+      }
+    }
+    return balancedJoin(texts)
   }
 
   private static func balancedJoin(_ parts: [Text]) -> Text {
@@ -1140,6 +1388,146 @@ final class InlineMarkdownCache: @unchecked Sendable {
   }
 }
 
+private struct MathAwareInlineText: View {
+  let raw: String
+  let fontSize: CGFloat
+  let baseWeight: Font.Weight
+  let isDark: Bool
+  let allowDocumentLinks: Bool
+  let isStreaming: Bool
+
+  var body: some View {
+    let complexFormulas = MathSymbolProcessor.complexInlineFormulas(in: raw)
+    if complexFormulas.isEmpty {
+      let entry = InlineMarkdownCache.prepare(
+        raw,
+        fontSize: fontSize,
+        baseWeight: baseWeight,
+        isDark: isDark,
+        allowDocumentLinks: allowDocumentLinks,
+        isStreaming: isStreaming
+      )
+      let richText = InlineMarkdownCache.buildText(from: entry)
+      if entry.hasInlineCode, #available(iOS 18.0, *) {
+        richText.textRenderer(InlineCodePillTextRenderer(isDark: isDark))
+      } else {
+        richText
+      }
+    } else {
+      MathHydratedInlineText(
+        raw: raw,
+        complexFormulas: complexFormulas,
+        fontSize: fontSize,
+        baseWeight: baseWeight,
+        isDark: isDark,
+        allowDocumentLinks: allowDocumentLinks,
+        isStreaming: isStreaming
+      )
+    }
+  }
+}
+
+private struct MathHydratedInlineText: View {
+  let raw: String
+  let complexFormulas: [(latex: String, isDisplay: Bool)]
+  let fontSize: CGFloat
+  let baseWeight: Font.Weight
+  let isDark: Bool
+  let allowDocumentLinks: Bool
+  let isStreaming: Bool
+
+  @Environment(\.isShareExport) private var isShareExport
+  @Environment(\.markdownAvailableWidth) private var markdownAvailableWidth
+  @State private var inlineMathImages: [String: RenderedMathFormula] = [:]
+
+  var body: some View {
+    let entry = InlineMarkdownCache.prepareWithInlineMath(
+      raw,
+      fontSize: fontSize,
+      baseWeight: baseWeight,
+      isDark: isDark,
+      allowDocumentLinks: allowDocumentLinks,
+      isStreaming: isStreaming,
+      inlineMathImages: inlineMathImages,
+      maxInlineWidth: markdownAvailableWidth
+    )
+    let richText = InlineMarkdownCache.buildText(from: entry)
+    let taskKey = "\(raw)|\(Int((fontSize * 2).rounded()))|\(isDark)|\(isStreaming)"
+    Group {
+      if entry.hasInlineCode, #available(iOS 18.0, *) {
+        richText.textRenderer(InlineCodePillTextRenderer(isDark: isDark))
+      } else {
+        richText
+      }
+    }
+    .task(id: taskKey) {
+      if isShareExport { return }
+      var updated = inlineMathImages
+      var changed = false
+      var uncached: [(key: String, latex: String, isDisplay: Bool)] = []
+      var seenUncachedKeys = Set<String>()
+      for item in complexFormulas {
+        let key = KaTeXRenderEngine.cacheKey(
+          latex: item.latex,
+          displayMode: item.isDisplay,
+          fontSize: fontSize,
+          isDark: isDark
+        )
+        if updated[key] != nil { continue }
+        if let hit = KaTeXRenderEngine.shared.cached(
+          latex: item.latex,
+          displayMode: item.isDisplay,
+          fontSize: fontSize,
+          isDark: isDark
+        ) {
+          updated[key] = hit
+          changed = true
+        } else if seenUncachedKeys.insert(key).inserted {
+          uncached.append((key: key, latex: item.latex, isDisplay: item.isDisplay))
+        }
+      }
+      if changed {
+        inlineMathImages = updated
+      }
+      guard !uncached.isEmpty else { return }
+      if isStreaming {
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        guard !Task.isCancelled else { return }
+      }
+      let targetSize = fontSize
+      let targetDark = isDark
+      let renderedBatch: [(String, RenderedMathFormula)] = await withTaskGroup(
+        of: (String, RenderedMathFormula?).self
+      ) { group in
+        for item in uncached {
+          group.addTask {
+            let rendered = await KaTeXRenderEngine.shared.render(
+              latex: item.latex,
+              displayMode: item.isDisplay,
+              fontSize: targetSize,
+              isDark: targetDark
+            )
+            return (item.key, rendered)
+          }
+        }
+        var results: [(String, RenderedMathFormula)] = []
+        results.reserveCapacity(uncached.count)
+        for await (key, rendered) in group {
+          if let rendered {
+            results.append((key, rendered))
+          }
+        }
+        return results
+      }
+      guard !Task.isCancelled, !renderedBatch.isEmpty else { return }
+      for (key, rendered) in renderedBatch {
+        updated[key] = rendered
+      }
+      inlineMathImages = updated
+    }
+  }
+}
+
 // MARK: - Equatable Block Wrapper (Skips Re-evaluating Completed Prefix Blocks During Streaming)
 
 private struct EquatableMarkdownBlock<Content: View>: View, Equatable {
@@ -1152,6 +1540,7 @@ private struct EquatableMarkdownBlock<Content: View>: View, Equatable {
   let loadingImages: Bool
   let resolvedImage: UIImage?
   let fontScale: CGFloat
+  let availableWidth: CGFloat?
   @ViewBuilder let content: () -> Content
 
   static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1164,6 +1553,7 @@ private struct EquatableMarkdownBlock<Content: View>: View, Equatable {
       && lhs.loadingImages == rhs.loadingImages
       && lhs.resolvedImage === rhs.resolvedImage
       && abs(lhs.fontScale - rhs.fontScale) < 0.001
+      && lhs.availableWidth == rhs.availableWidth
   }
 
   var body: some View {
@@ -1173,7 +1563,7 @@ private struct EquatableMarkdownBlock<Content: View>: View, Equatable {
 
 // MARK: - Per-Language Code Block Resolver (Zero Magenta/Purple/Pink)
 
-private struct CodeLanguageStyle {
+struct CodeLanguageStyle {
   let displayName: String
   let icon: String
   let accent: Color
@@ -1221,6 +1611,8 @@ private struct CodeLanguageStyle {
       return .init(displayName: "Diff", icon: "plus.forwardslash.minus", accent: Color(red: 0.20, green: 0.66, blue: 0.42))
     case "latex", "tex":
       return .init(displayName: "LaTeX", icon: "function", accent: .teal)
+    case "math", "katex":
+      return .init(displayName: key == "katex" ? "KaTeX" : "Math", icon: "function", accent: .teal)
     case "mermaid":
       return .init(displayName: "Mermaid", icon: "point.3.connected.trianglepath.dotted", accent: .teal)
     case "ruby", "rb":
@@ -1233,256 +1625,7 @@ private struct CodeLanguageStyle {
   }
 }
 
-// MARK: - Lightweight Readable Unicode Math Formatter
-
-private enum MathUnicodeFormatter {
-  private static let symbolMap: [(String, String)] = [
-    (#"\leftrightarrow"#, "↔"), (#"\Leftrightarrow"#, "⇔"),
-    (#"\rightarrow"#, "→"), (#"\Rightarrow"#, "⇒"), (#"\leftarrow"#, "←"), (#"\Leftarrow"#, "⇐"),
-    (#"\mapsto"#, "↦"), (#"\implies"#, "⇒"), (#"\iff"#, "⇔"), (#"\to"#, "→"),
-    (#"\leq"#, "≤"), (#"\geq"#, "≥"), (#"\neq"#, "≠"), (#"\approx"#, "≈"),
-    (#"\equiv"#, "≡"), (#"\sim"#, "∼"), (#"\propto"#, "∝"), (#"\le"#, "≤"), (#"\ge"#, "≥"),
-    (#"\pm"#, "±"), (#"\mp"#, "∓"), (#"\times"#, "×"), (#"\cdot"#, "·"), (#"\div"#, "÷"),
-    (#"\infty"#, "∞"), (#"\partial"#, "∂"), (#"\nabla"#, "∇"),
-    (#"\sum"#, "∑"), (#"\prod"#, "∏"), (#"\int"#, "∫"), (#"\oint"#, "∮"),
-    (#"\forall"#, "∀"), (#"\exists"#, "∃"), (#"\notin"#, "∉"), (#"\in"#, "∈"),
-    (#"\subseteq"#, "⊆"), (#"\supseteq"#, "⊇"), (#"\subset"#, "⊂"), (#"\supset"#, "⊃"),
-    (#"\cup"#, "∪"), (#"\cap"#, "∩"), (#"\emptyset"#, "∅"), (#"\varnothing"#, "∅"),
-    (#"\land"#, "∧"), (#"\lor"#, "∨"), (#"\neg"#, "¬"), (#"\therefore"#, "∴"), (#"\because"#, "∵"),
-    (#"\cdots"#, "⋯"), (#"\ldots"#, "…"), (#"\dots"#, "…"), (#"\vdots"#, "⋮"),
-    (#"\alpha"#, "α"), (#"\beta"#, "β"), (#"\gamma"#, "γ"), (#"\Gamma"#, "Γ"),
-    (#"\delta"#, "δ"), (#"\Delta"#, "Δ"), (#"\epsilon"#, "ε"), (#"\varepsilon"#, "ε"),
-    (#"\zeta"#, "ζ"), (#"\eta"#, "η"), (#"\theta"#, "θ"), (#"\Theta"#, "Θ"),
-    (#"\iota"#, "ι"), (#"\kappa"#, "κ"), (#"\lambda"#, "λ"), (#"\Lambda"#, "Λ"),
-    (#"\mu"#, "μ"), (#"\nu"#, "ν"), (#"\xi"#, "ξ"), (#"\Xi"#, "Ξ"),
-    (#"\pi"#, "π"), (#"\Pi"#, "Π"), (#"\rho"#, "ρ"), (#"\sigma"#, "σ"), (#"\Sigma"#, "Σ"),
-    (#"\tau"#, "τ"), (#"\upsilon"#, "υ"), (#"\phi"#, "φ"), (#"\varphi"#, "φ"), (#"\Phi"#, "Φ"),
-    (#"\chi"#, "χ"), (#"\psi"#, "ψ"), (#"\Psi"#, "Ψ"), (#"\omega"#, "ω"), (#"\Omega"#, "Ω"),
-    (#"\degree"#, "°"), (#"\circ"#, "∘"), (#"\angle"#, "∠"), (#"\perp"#, "⊥"), (#"\parallel"#, "∥"),
-  ]
-
-  private static let supChars: [Character: Character] = [
-    "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
-    "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ", "T": "ᵀ", "t": "ᵗ",
-  ]
-
-  private static let subChars: [Character: Character] = [
-    "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
-    "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
-    "a": "ₐ", "e": "ₑ", "h": "ₕ", "i": "ᵢ", "j": "ⱼ", "k": "ₖ", "l": "ₗ", "m": "ₘ",
-    "n": "ₙ", "o": "ₒ", "p": "ₚ", "r": "ᵣ", "s": "ₛ", "t": "ₜ", "u": "ᵤ", "v": "ᵥ", "x": "ₓ",
-  ]
-
-  private static let fracRegex = try? NSRegularExpression(pattern: #"\\d?frac\{([^{}]+)\}\{([^{}]+)\}"#)
-  private static let sqrtRegex = try? NSRegularExpression(pattern: #"\\sqrt\{([^{}]+)\}"#)
-  private static let textCmdRegex = try? NSRegularExpression(
-    pattern: #"\\(?:text|mathrm|mathbf|mathit|operatorname|mathcal|mathbb)\{([^{}]*)\}"#)
-  private static let bracedSupRegex = try? NSRegularExpression(pattern: #"\^\{([^{}]+)\}"#)
-  private static let singleSupRegex = try? NSRegularExpression(pattern: #"\^([0-9niTt+\-])"#)
-  private static let bracedSubRegex = try? NSRegularExpression(pattern: #"_\{([^{}]+)\}"#)
-  private static let singleSubRegex = try? NSRegularExpression(pattern: #"_([0-9aehijklmnoprstuvx])"#)
-  private static let inlineMathRegex = try? NSRegularExpression(
-    pattern: #"(?<![\\$\d])\$(?!\$|\s)([^$\n]+?)(?<!\s|\\)\$(?!\$|\d)"#)
-
-  static func format(_ latex: String) -> String {
-    var out = latex.trimmingCharacters(in: .whitespacesAndNewlines)
-    out = out
-      .replacingOccurrences(of: #"\\"#, with: "\n")
-      .replacingOccurrences(of: #"\left"#, with: "")
-      .replacingOccurrences(of: #"\right"#, with: "")
-      .replacingOccurrences(of: #"\,"#, with: " ")
-      .replacingOccurrences(of: #"\;"#, with: " ")
-      .replacingOccurrences(of: #"\!"#, with: "")
-      .replacingOccurrences(of: #"\quad"#, with: "  ")
-      .replacingOccurrences(of: #"\qquad"#, with: "    ")
-
-    if let regex = textCmdRegex {
-      for _ in 0..<3 {
-        let next = regex.stringByReplacingMatches(
-          in: out, range: NSRange(location: 0, length: (out as NSString).length),
-          withTemplate: "$1")
-        if next == out { break }
-        out = next
-      }
-    }
-
-    if let regex = fracRegex {
-      for _ in 0..<3 {
-        let ns = out as NSString
-        let matches = regex.matches(in: out, range: NSRange(location: 0, length: ns.length))
-        if matches.isEmpty { break }
-        for m in matches.reversed() {
-          let num = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
-          let den = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
-          let nPart = num.contains(" ") || num.contains("+") || num.contains("-") ? "(\(num))" : num
-          let dPart = den.contains(" ") || den.contains("+") || den.contains("-") ? "(\(den))" : den
-          out = (out as NSString).replacingCharacters(in: m.range, with: "\(nPart)/\(dPart)")
-        }
-      }
-    }
-
-    if let regex = sqrtRegex {
-      for _ in 0..<2 {
-        let next = regex.stringByReplacingMatches(
-          in: out, range: NSRange(location: 0, length: (out as NSString).length),
-          withTemplate: "√($1)")
-        if next == out { break }
-        out = next
-      }
-    }
-
-    for (cmd, sym) in symbolMap where out.contains(cmd) {
-      out = out.replacingOccurrences(of: cmd, with: sym)
-    }
-
-    out = replaceScripts(out, regex: bracedSupRegex, map: supChars, fallbackPrefix: "^")
-    out = replaceScripts(out, regex: singleSupRegex, map: supChars, fallbackPrefix: "^")
-    out = replaceScripts(out, regex: bracedSubRegex, map: subChars, fallbackPrefix: "_")
-    out = replaceScripts(out, regex: singleSubRegex, map: subChars, fallbackPrefix: "_")
-
-    return out
-      .replacingOccurrences(of: "{", with: "")
-      .replacingOccurrences(of: "}", with: "")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
-  private static func replaceScripts(
-    _ input: String, regex: NSRegularExpression?, map: [Character: Character], fallbackPrefix: String
-  ) -> String {
-    guard let regex else { return input }
-    let ns = input as NSString
-    let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
-    guard !matches.isEmpty else { return input }
-    var out = input
-    for m in matches.reversed() {
-      let inner = ns.substring(with: m.range(at: 1))
-      if inner.allSatisfy({ map[$0] != nil }) {
-        let converted = String(inner.compactMap { map[$0] })
-        out = (out as NSString).replacingCharacters(in: m.range, with: converted)
-      } else {
-        out = (out as NSString).replacingCharacters(in: m.range, with: "\(fallbackPrefix)(\(inner))")
-      }
-    }
-    return out
-  }
-
-  private static func looksLikeMath(_ inner: String) -> Bool {
-    if inner.contains(#"\"#) || inner.contains("^") || inner.contains("_") { return true }
-    if let first = inner.first, first.isNumber {
-      // Avoid currency pairs like "$50 to $100"
-      return inner.contains("=") || inner.contains("<") || inner.contains(">")
-        || inner.contains("+") || inner.contains("*")
-    }
-    return inner.contains("=") || inner.contains("<") || inner.contains(">")
-      || inner.contains("+") || inner.contains("-")
-      || (inner.count <= 4 && inner.allSatisfy(\.isLetter))
-  }
-
-  static func replaceInlineMath(in text: String) -> String {
-    guard text.contains("$"), let regex = inlineMathRegex else { return text }
-    let transform: (String) -> String = { segment in
-      guard segment.contains("$") else { return segment }
-      let ns = segment as NSString
-      let matches = regex.matches(in: segment, range: NSRange(location: 0, length: ns.length))
-      guard !matches.isEmpty else { return segment }
-      var out = segment
-      for m in matches.reversed() {
-        let inner = ns.substring(with: m.range(at: 1))
-        guard looksLikeMath(inner) else { continue }
-        let formatted = format(inner)
-        if !formatted.isEmpty {
-          out = (out as NSString).replacingCharacters(in: m.range, with: formatted)
-        }
-      }
-      return out
-    }
-    guard text.contains("`") else { return transform(text) }
-    return MarkdownContentView.splitCodeSpans(in: text).map {
-      $0.isCode ? $0.content : transform($0.content)
-    }.joined()
-  }
-}
-
-// MARK: - Math Display Block, Frontmatter Collapse & Swipeable Carousel
-
-private struct MathDisplayBlockView: View {
-  let latex: String
-  let fontScale: CGFloat
-  let exporting: Bool
-  @State private var showSource = false
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    let rendered = MathUnicodeFormatter.format(latex)
-    VStack(alignment: .leading, spacing: 0) {
-      if !exporting {
-        HStack(spacing: 8) {
-          Image(systemName: "function")
-            .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(.teal)
-          Text("数学公式")
-            .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(.secondary)
-          Spacer()
-          Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.snappy(duration: 0.2)) { showSource.toggle() }
-          } label: {
-            Text(showSource ? "公式" : "LaTeX")
-              .font(.system(size: 10.5, weight: .semibold))
-              .foregroundStyle(.indigo)
-              .padding(.horizontal, 7)
-              .padding(.vertical, 2.5)
-              .background(Color.indigo.opacity(0.11), in: Capsule())
-          }
-          .buttonStyle(.plain)
-
-          Button {
-            UIPasteboard.general.string = latex
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            CopiedHUD.show("已复制公式")
-          } label: {
-            Image(systemName: "doc.on.doc")
-              .font(.system(size: 11, weight: .medium))
-              .foregroundStyle(.secondary)
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel("复制 LaTeX")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6.5)
-        .background(Color(uiColor: .tertiarySystemBackground).opacity(0.85))
-        Divider().opacity(0.35)
-      }
-
-      if showSource && !exporting {
-        ScrollView(.horizontal, showsIndicators: false) {
-          Text(verbatim: latex)
-            .font(.system(size: 12.5 * fontScale, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .padding(12)
-        }
-      } else {
-        ExportAwareHorizontalScroll {
-          Text(verbatim: rendered)
-            .font(.system(size: 16 * fontScale, weight: .medium, design: .serif))
-            .lineSpacing(4)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .environment(\.layoutDirection, .leftToRight)
-      }
-    }
-    .background(Color(uiColor: .tertiarySystemBackground).opacity(0.55))
-    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .stroke(Color.primary.opacity(scheme == .dark ? 0.12 : 0.08), lineWidth: 0.7)
-    )
-  }
-}
+// MARK: - Frontmatter Collapse & Swipeable Carousel
 
 private struct FrontmatterCollapseView: View {
   let content: String
@@ -1703,10 +1846,38 @@ struct ChatMarkdown: View {
   var onRetryImages: (() -> Void)? = nil
   @Environment(\.isShareExport) private var exporting
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.markdownAvailableWidth) private var markdownAvailableWidth
   @AppStorage("ui.fontSizeScale") private var fontSizeScaleKey = "standard"
 
   private var fontScale: CGFloat {
     exporting ? 1.0 : ModexFontScale.multiplier(for: fontSizeScaleKey)
+  }
+
+  private static func primaryCodeLanguage(_ lang: String) -> String {
+    lang
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .split(whereSeparator: { $0.isWhitespace })
+      .first
+      .map { String($0).lowercased() } ?? ""
+  }
+
+  private func mayContainMath(in blocks: [MarkdownBlock]) -> Bool {
+    if source.contains("$") || source.contains(#"\["#) || source.contains(#"\("#)
+      || source.contains(#"\begin{"#)
+    {
+      return true
+    }
+    return blocks.contains { block in
+      switch block {
+      case .mathBlock:
+        return true
+      case .codeBlock(_, let lang, _):
+        let primary = Self.primaryCodeLanguage(lang)
+        return primary == "math" || primary == "katex" || primary == "latex" || primary == "tex"
+      default:
+        return false
+      }
+    }
   }
 
   private func imageForBlock(_ block: MarkdownBlock) -> UIImage? {
@@ -1725,6 +1896,7 @@ struct ChatMarkdown: View {
     let lastBlockID = streaming ? blocks.last?.id : nil
     let allowDocs = openDocument != nil
     let scale = fontScale
+    let hasMath = mayContainMath(in: blocks)
 
     VStack(alignment: .leading, spacing: 10) {
       ForEach(blocks) { block in
@@ -1743,7 +1915,8 @@ struct ChatMarkdown: View {
           allowDocumentLinks: allowDocs,
           loadingImages: blockLoading,
           resolvedImage: blockImage,
-          fontScale: scale
+          fontScale: scale,
+          availableWidth: markdownAvailableWidth
         ) {
           render(block, isStreamingTail: isTailStreaming, resolvedImage: blockImage, scale: scale)
         }
@@ -1751,6 +1924,11 @@ struct ChatMarkdown: View {
       }
     }
     .font(.system(size: 15.5 * scale)).lineSpacing(3 * scale)
+    .onAppear {
+      if !exporting && hasMath {
+        KaTeXRenderEngine.shared.prewarmIfNeeded()
+      }
+    }
     .environment(
       \.openURL,
       OpenURLAction { url in
@@ -1778,38 +1956,14 @@ struct ChatMarkdown: View {
     isStreaming: Bool
   ) -> some View {
     let resolvedSize = fontSize ?? (15.5 * fontScale)
-    let entry = InlineMarkdownCache.prepare(
-      raw,
+    MathAwareInlineText(
+      raw: raw,
       fontSize: resolvedSize,
       baseWeight: baseWeight,
       isDark: scheme == .dark,
       allowDocumentLinks: openDocument != nil,
       isStreaming: isStreaming
     )
-    let richText = InlineMarkdownCache.buildText(from: entry)
-    if entry.hasInlineCode, #available(iOS 18.0, *) {
-      richText.textRenderer(InlineCodePillTextRenderer(isDark: scheme == .dark))
-    } else {
-      richText
-    }
-  }
-
-  private func inline(
-    _ raw: String,
-    fontSize: CGFloat? = nil,
-    baseWeight: Font.Weight = .regular,
-    isStreaming: Bool
-  ) -> Text {
-    let resolvedSize = fontSize ?? (15.5 * fontScale)
-    let entry = InlineMarkdownCache.prepare(
-      raw,
-      fontSize: resolvedSize,
-      baseWeight: baseWeight,
-      isDark: scheme == .dark,
-      allowDocumentLinks: openDocument != nil,
-      isStreaming: isStreaming
-    )
-    return InlineMarkdownCache.buildText(from: entry)
   }
 
   @ViewBuilder private func nested(_ text: String, isStreaming: Bool) -> some View {
@@ -1817,7 +1971,9 @@ struct ChatMarkdown: View {
       ChatMarkdown(
         source: text, streaming: isStreaming, openDocument: openDocument, openImage: openImage,
         depth: depth + 1, images: images, loadingImages: loadingImages,
-        onRetryImages: onRetryImages)
+        onRetryImages: onRetryImages
+      )
+      .environment(\.markdownAvailableWidth, markdownAvailableWidth.map { max($0 - 24, 140) })
     } else {
       inlineView(text, isStreaming: isStreaming)
     }
@@ -1837,25 +1993,36 @@ struct ChatMarkdown: View {
         .padding(.top, level <= 2 ? 6 : 2).padding(.bottom, 2)
     case .divider: Divider()
     case .paragraph(_, let text):
-      let entry = InlineMarkdownCache.prepare(
-        text,
-        fontSize: 15.5 * scale,
-        baseWeight: .regular,
-        isDark: scheme == .dark,
-        allowDocumentLinks: openDocument != nil,
-        isStreaming: isStreamingTail
-      )
-      let hasVisibleText = entry.segments.contains {
-        !String($0.attributed.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      }
-      if hasVisibleText {
-        let richText = InlineMarkdownCache.buildText(from: entry)
-        if entry.hasInlineCode, #available(iOS 18.0, *) {
-          richText
-            .textRenderer(InlineCodePillTextRenderer(isDark: scheme == .dark))
-            .fixedSize(horizontal: false, vertical: true)
-        } else {
-          richText.fixedSize(horizontal: false, vertical: true)
+      let complexFormulas = MathSymbolProcessor.complexInlineFormulas(in: text)
+      if !complexFormulas.isEmpty {
+        MathHydratedInlineText(
+          raw: text,
+          complexFormulas: complexFormulas,
+          fontSize: 15.5 * scale,
+          baseWeight: .regular,
+          isDark: scheme == .dark,
+          allowDocumentLinks: openDocument != nil,
+          isStreaming: isStreamingTail
+        )
+        .fixedSize(horizontal: false, vertical: true)
+      } else {
+        let entry = InlineMarkdownCache.prepare(
+          text,
+          fontSize: 15.5 * scale,
+          baseWeight: .regular,
+          isDark: scheme == .dark,
+          allowDocumentLinks: openDocument != nil,
+          isStreaming: isStreamingTail
+        )
+        if entry.hasVisibleContent {
+          let richText = InlineMarkdownCache.buildText(from: entry)
+          if entry.hasInlineCode, #available(iOS 18.0, *) {
+            richText
+              .textRenderer(InlineCodePillTextRenderer(isDark: scheme == .dark))
+              .fixedSize(horizontal: false, vertical: true)
+          } else {
+            richText.fixedSize(horizontal: false, vertical: true)
+          }
         }
       }
     case .list(_, let items, let indents):
@@ -1891,9 +2058,82 @@ struct ChatMarkdown: View {
         }
       }
     case .codeBlock(_, let lang, let code):
-      codePanel(lang, code, isStreaming: isStreamingTail, scale: scale)
+      let primaryLang = Self.primaryCodeLanguage(lang)
+      if primaryLang == "mermaid" {
+        if exporting {
+          shareExportPlaceholder(
+            String(localized: "Mermaid 图表，请在 App 中查看"),
+            icon: "point.3.connected.trianglepath.dotted",
+            scale: scale
+          )
+        } else {
+          MermaidDiagramView(code: code, isStreaming: isStreamingTail, fontScale: scale)
+        }
+      } else if primaryLang == "math" || primaryLang == "katex" {
+        switch LaTeXDocumentConverter.classifyLatexCodeBlock(code) {
+        case .pureFormula(let latex):
+          MathBlockView(latex: latex, bodyScale: scale, isStreaming: isStreamingTail)
+        case .documentWithMath:
+          if exporting {
+            codePanel(lang, code, isStreaming: false, scale: scale)
+          } else {
+            LatexCodeBlockView(
+              lang: primaryLang,
+              code: code,
+              kind: .documentWithMath,
+              bodyScale: scale,
+              codeScale: scale,
+              isStreaming: isStreamingTail,
+              openDocument: openDocument,
+              openImage: openImage,
+              depth: depth
+            )
+          }
+        case .plainCode:
+          codePanel(lang, code, isStreaming: isStreamingTail, scale: scale)
+        }
+      } else if primaryLang == "latex" || primaryLang == "tex" {
+        switch LaTeXDocumentConverter.classifyLatexCodeBlock(code) {
+        case .pureFormula(let latex):
+          if exporting {
+            MathBlockView(latex: latex, bodyScale: scale, isStreaming: false)
+          } else {
+            LatexCodeBlockView(
+              lang: primaryLang,
+              code: code,
+              kind: .pureFormula(latex: latex),
+              bodyScale: scale,
+              codeScale: scale,
+              isStreaming: isStreamingTail,
+              openDocument: openDocument,
+              openImage: openImage,
+              depth: depth
+            )
+          }
+        case .documentWithMath:
+          if exporting {
+            codePanel(lang, code, isStreaming: false, scale: scale)
+          } else {
+            LatexCodeBlockView(
+              lang: primaryLang,
+              code: code,
+              kind: .documentWithMath,
+              bodyScale: scale,
+              codeScale: scale,
+              isStreaming: isStreamingTail,
+              openDocument: openDocument,
+              openImage: openImage,
+              depth: depth
+            )
+          }
+        case .plainCode:
+          codePanel(lang, code, isStreaming: isStreamingTail, scale: scale)
+        }
+      } else {
+        codePanel(lang, code, isStreaming: isStreamingTail, scale: scale)
+      }
     case .mathBlock(_, let latex):
-      MathDisplayBlockView(latex: latex, fontScale: scale, exporting: exporting)
+      MathBlockView(latex: latex, bodyScale: scale, isStreaming: isStreamingTail)
     case .frontmatter(_, let text, let lineCount):
       if exporting {
         codePanel("YAML", text, isStreaming: false, scale: scale)
@@ -1940,7 +2180,9 @@ struct ChatMarkdown: View {
         inlineView(summary, isStreaming: false).bold()
         nested(content, isStreaming: false)
       } else {
-        DetailBlock(summary: inline(summary, isStreaming: isStreamingTail), initial: isOpen) {
+        DetailBlock(initial: isOpen) {
+          inlineView(summary, fontSize: 15 * scale, baseWeight: .semibold, isStreaming: isStreamingTail)
+        } content: {
           nested(content, isStreaming: isStreamingTail)
         }
       }
@@ -2127,6 +2369,26 @@ struct ChatMarkdown: View {
     }
   }
 
+  private func shareExportPlaceholder(_ text: String, icon: String, scale: CGFloat) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: icon)
+        .font(.system(size: 13 * scale, weight: .semibold))
+        .foregroundStyle(.teal)
+      Text(text)
+        .font(.system(size: 13 * scale, weight: .medium))
+        .foregroundStyle(.secondary)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 10)
+    .background(Color(uiColor: .tertiarySystemBackground).opacity(0.65))
+    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .stroke(Color.primary.opacity(scheme == .dark ? 0.12 : 0.08), lineWidth: 0.7)
+    )
+  }
+
   private func codePanel(_ lang: String, _ code: String, isStreaming: Bool, scale: CGFloat) -> some View {
     let style = CodeLanguageStyle.resolve(lang)
     return VStack(alignment: .leading, spacing: 0) {
@@ -2273,12 +2535,12 @@ private struct AsyncHighlightedCodeBodyView: View {
   }
 }
 
-private struct DetailBlock<Content: View>: View {
-  let summary: Text
+private struct DetailBlock<Summary: View, Content: View>: View {
+  let summary: Summary
   let content: Content
   @State private var expanded: Bool
-  init(summary: Text, initial: Bool, @ViewBuilder content: () -> Content) {
-    self.summary = summary
+  init(initial: Bool, @ViewBuilder summary: () -> Summary, @ViewBuilder content: () -> Content) {
+    self.summary = summary()
     self.content = content()
     _expanded = State(initialValue: initial)
   }
