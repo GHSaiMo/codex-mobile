@@ -7,6 +7,17 @@ struct Snapshot: Codable, Equatable {
     let id, name: String
     var unavailable: Bool?
   }
+  struct ThreadSection: Codable, Identifiable, Hashable {
+    let id, name: String
+    let color, icon: String?
+
+    init(id: String, name: String, color: String? = nil, icon: String? = nil) {
+      self.id = id
+      self.name = name
+      self.color = color
+      self.icon = icon
+    }
+  }
   struct Chat: Codable, Identifiable, Hashable {
     let id: String
     var title: String
@@ -21,6 +32,9 @@ struct Snapshot: Codable, Equatable {
     var queuedCount: Int?
     var runningCommand: Bool?
     var isArchived: Bool?
+    var pinned: Bool?
+    var sectionId: String?
+    var sectionPosition: Int?
 
     init(
       id: String,
@@ -37,7 +51,10 @@ struct Snapshot: Codable, Equatable {
       fork: Bool? = nil,
       queuedCount: Int? = nil,
       runningCommand: Bool? = nil,
-      isArchived: Bool? = nil
+      isArchived: Bool? = nil,
+      pinned: Bool? = nil,
+      sectionId: String? = nil,
+      sectionPosition: Int? = nil
     ) {
       self.id = id
       self.title = title
@@ -54,11 +71,14 @@ struct Snapshot: Codable, Equatable {
       self.queuedCount = queuedCount
       self.runningCommand = runningCommand
       self.isArchived = isArchived
+      self.pinned = pinned
+      self.sectionId = sectionId
+      self.sectionPosition = sectionPosition
     }
 
     enum CodingKeys: String, CodingKey {
       case id, title, project, active, updated, created, model, state, branch, unread, fork,
-        queuedCount, runningCommand, isArchived
+        queuedCount, runningCommand, isArchived, pinned, sectionId, sectionPosition
     }
   }
   let host: String
@@ -67,6 +87,7 @@ struct Snapshot: Codable, Equatable {
   let gatewayVersion: String?
   let projects: [Project]
   let projectsPartial: Bool?
+  let sections: [ThreadSection]?
   let accountChanged: Bool?
   let grantVersion: String?
   var chats: [Chat]
@@ -80,6 +101,8 @@ struct Snapshot: Codable, Equatable {
   let mcpAdmin, memoryAdmin: Bool?
   let schedules, scheduleAdmin: Bool?
   let usageHistory, cockpitQuotas, turnSpeed: Bool?
+  let accountSwitch, resetCredit: Bool?
+  let pushReady, voiceReady: Bool?
   let pluginLifecycle: Bool?
   let pluginAdmin: Bool?
   let compact: Bool?
@@ -470,13 +493,76 @@ enum API {
     return try await request.send { try await session.data(for: $0) }
   }
 
+  private static func normalizePath(_ path: String) -> String {
+    if path.hasPrefix("/v1/") { return String(path.dropFirst(4)) }
+    if path.hasPrefix("/") { return String(path.dropFirst()) }
+    return path
+  }
+
+  private static func buildEncryptedRPCRequest(
+    relayBaseURL: String, deviceID: String, key: Data, token: String,
+    path: String, method: String, body: Data?, contentType: String, grantVersion: String?
+  ) throws -> URLRequest {
+    if body == nil || contentType == "application/json" {
+      return try ModexE2EE.shared.buildEncryptedRPCRequest(
+        relayBaseURL: relayBaseURL, deviceID: deviceID, key: key, token: token,
+        path: path, method: method, body: body, grantVersion: grantVersion)
+    }
+    let cleanBase = relayBaseURL
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
+      let outerURL = URL(string: cleanBase + "/v1/e2ee/rpc")
+    else { throw URLError(.badURL) }
+
+    struct InnerReqMeta: Encodable {
+      let m: String
+      let p: String
+      let h: [String: String]?
+      let ts: Int64
+      let id: String
+    }
+
+    var headers: [String: String] = ["Authorization": "Bearer " + token]
+    if let grantVersion, !grantVersion.isEmpty { headers["X-Modex-Grant"] = grantVersion }
+    headers["Content-Type"] = contentType
+
+    let innerPath = path.hasPrefix("/") ? path : "/v1/" + path
+    let meta = InnerReqMeta(
+      m: method.uppercased(), p: innerPath, h: headers,
+      ts: ModexE2EE.shared.adjustedTimestampMs(forHost: host),
+      id: ModexE2EE.generateRequestID())
+    let metaData = try JSONEncoder().encode(meta)
+    let rawBody = body ?? Data()
+    var frame = Data(capacity: 1 + 4 + metaData.count + rawBody.count)
+    frame.append(0x01)
+    var metaLenBE = UInt32(metaData.count).bigEndian
+    withUnsafeBytes(of: &metaLenBE) { frame.append(contentsOf: $0) }
+    frame.append(metaData)
+    frame.append(rawBody)
+
+    let enc = try ModexE2EE.encrypt(
+      key: key, plaintext: frame,
+      aad: ModexE2EE.frameAAD(deviceID: deviceID, direction: "c2s"))
+    var req = URLRequest(url: outerURL)
+    req.httpMethod = "POST"
+    req.httpBody = enc
+    req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+    req.setValue(deviceID, forHTTPHeaderField: ModexE2EE.deviceHeader)
+    req.setValue(ModexE2EE.supportedEncValue, forHTTPHeaderField: ModexE2EE.acceptEncHeader)
+    return req
+  }
+
   static func call(
     _ peer: Device, path: String, method: String = "GET", body: Data? = nil,
+    contentType: String = "application/json", timeout: TimeInterval? = nil,
     grantVersion: String? = nil
   ) async throws -> (Data, String) {
     let current = ModexE2EE.shared.latestDevice(peer)
     let hasRelay = current.host.relayURL != nil && current.e2eeKeyData != nil
-    let writing = method != "GET"
+    let cleanPath = normalizePath(path)
+    let upperMethod = method.uppercased()
+    let writing = upperMethod != "GET" && upperMethod != "HEAD"
 
     // 1. Prefer LAN when addresses are configured, reusing pinned keep-alive sessions & short-TTL route cache.
     if !current.host.addresses.filter(Host.lan).isEmpty {
@@ -495,15 +581,25 @@ enum API {
         if let reachableIP = lanIP {
           var singleHost = current.host
           singleHost.addresses = [reachableIP]
-          let session = ModexConnectionPool.shared.lanSession(pin: current.host.pin)
+          let customSession: URLSession? =
+            (timeout ?? 0) > 20 ? makeLANSession(current.host.pin, requestTimeout: timeout!) : nil
+          defer { customSession?.finishTasksAndInvalidate() }
+          let session = customSession ?? ModexConnectionPool.shared.lanSession(pin: current.host.pin)
           var cloudHdr: String?
           let request = GatewayRequest(
-            host: singleHost, path: path, method: method, body: body,
+            host: singleHost, path: cleanPath, method: upperMethod, body: body,
             token: current.token, grantVersion: grantVersion)
           do {
             let started = ProcessInfo.processInfo.systemUptime
             let (data, ip) = try await request.send { req in
-              let (d, r) = try await session.data(for: req)
+              var outgoing = req
+              if outgoing.httpBody != nil && contentType != "application/json" {
+                outgoing.setValue(contentType, forHTTPHeaderField: "Content-Type")
+              }
+              if let timeout, outgoing.httpMethod != "HEAD" {
+                outgoing.timeoutInterval = timeout
+              }
+              let (d, r) = try await session.data(for: outgoing)
               if let http = r as? HTTPURLResponse,
                 let h = http.value(forHTTPHeaderField: ModexE2EE.cloudURLHeader)
               {
@@ -525,14 +621,24 @@ enum API {
           }
         }
       } else {
-        let session = ModexConnectionPool.shared.lanSession(pin: current.host.pin)
+        let customSession: URLSession? =
+          (timeout ?? 0) > 20 ? makeLANSession(current.host.pin, requestTimeout: timeout!) : nil
+        defer { customSession?.finishTasksAndInvalidate() }
+        let session = customSession ?? ModexConnectionPool.shared.lanSession(pin: current.host.pin)
         var cloudHdr: String?
         let request = GatewayRequest(
-          host: current.host, path: path, method: method, body: body,
+          host: current.host, path: cleanPath, method: upperMethod, body: body,
           token: current.token, grantVersion: grantVersion)
         let started = ProcessInfo.processInfo.systemUptime
         let (data, ip) = try await request.send { req in
-          let (d, r) = try await session.data(for: req)
+          var outgoing = req
+          if outgoing.httpBody != nil && contentType != "application/json" {
+            outgoing.setValue(contentType, forHTTPHeaderField: "Content-Type")
+          }
+          if let timeout, outgoing.httpMethod != "HEAD" {
+            outgoing.timeoutInterval = timeout
+          }
+          let (d, r) = try await session.data(for: outgoing)
           if let http = r as? HTTPURLResponse,
             let h = http.value(forHTTPHeaderField: ModexE2EE.cloudURLHeader)
           {
@@ -558,19 +664,39 @@ enum API {
     }
     return try await callViaRelay(
       device: current, relayURL: initialRelayURL, key: key,
-      path: path, method: method, body: body, grantVersion: grantVersion, writing: writing)
+      path: cleanPath, method: upperMethod, body: body, contentType: contentType,
+      timeout: timeout, grantVersion: grantVersion, writing: writing)
+  }
+
+  static func request(
+    _ device: Device, path: String, method: String = "GET", body: Data? = nil,
+    contentType: String = "application/json", timeout: TimeInterval? = nil
+  ) async throws -> Data {
+    let (data, _) = try await call(
+      device, path: path, method: method, body: body, contentType: contentType,
+      timeout: timeout, grantVersion: device.grantVersion)
+    return data
   }
 
   private static func callViaRelay(
     device: Device, relayURL: String, key: Data, path: String, method: String,
-    body: Data?, grantVersion: String?, writing: Bool,
-    allowClockRetry: Bool = true, allowPoolFailover: Bool = true
+    body: Data?, contentType: String, timeout: TimeInterval?, grantVersion: String?,
+    writing: Bool, allowClockRetry: Bool = true, allowPoolFailover: Bool = true
   ) async throws -> (Data, String) {
-    let session = ModexConnectionPool.shared.relaySession()
+    let customSession: URLSession? =
+      (timeout ?? 0) > 25
+      ? makeRelaySession(requestTimeout: timeout!, resourceTimeout: max(timeout! + 10, 35))
+      : nil
+    defer { customSession?.finishTasksAndInvalidate() }
+    let session = customSession ?? ModexConnectionPool.shared.relaySession()
 
-    let outerReq = try ModexE2EE.shared.buildEncryptedRPCRequest(
+    var outerReq = try buildEncryptedRPCRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key, token: device.token,
-      path: path, method: method, body: body, grantVersion: grantVersion)
+      path: path, method: method, body: body, contentType: contentType,
+      grantVersion: grantVersion)
+    if let timeout {
+      outerReq.timeoutInterval = timeout
+    }
     let started = ProcessInfo.processInfo.systemUptime
     let data: Data
     let resp: URLResponse
@@ -587,7 +713,8 @@ enum API {
         ModexE2EE.shared.updateDevice(updated)
         return try await callViaRelay(
           device: updated, relayURL: migrated, key: key,
-          path: path, method: method, body: body, grantVersion: grantVersion,
+          path: path, method: method, body: body, contentType: contentType,
+          timeout: timeout, grantVersion: grantVersion,
           writing: writing, allowClockRetry: allowClockRetry, allowPoolFailover: false)
       }
       if writing {
@@ -608,7 +735,8 @@ enum API {
         ModexE2EE.shared.recordClockSkew(host: host, serverTsMs: serverTS)
         return try await callViaRelay(
           device: device, relayURL: relayURL, key: key,
-          path: path, method: method, body: body, grantVersion: grantVersion,
+          path: path, method: method, body: body, contentType: contentType,
+          timeout: timeout, grantVersion: grantVersion,
           writing: writing, allowClockRetry: false, allowPoolFailover: allowPoolFailover)
       }
       throw LinkFailure.revoked
@@ -624,7 +752,8 @@ enum API {
         ModexE2EE.shared.updateDevice(updated)
         return try await callViaRelay(
           device: updated, relayURL: migrated, key: key,
-          path: path, method: method, body: body, grantVersion: grantVersion,
+          path: path, method: method, body: body, contentType: contentType,
+          timeout: timeout, grantVersion: grantVersion,
           writing: writing, allowClockRetry: allowClockRetry, allowPoolFailover: false)
       }
       throw LinkFailure.offline

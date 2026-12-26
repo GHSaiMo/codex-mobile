@@ -187,6 +187,8 @@ struct Mutation: Encodable {
 struct Receipt: Decodable {
   let thread, turn: String
   let needsLogin: Bool?
+  let grantVersion: String?
+  let outcome: String?
 }
 struct Resource: Decodable, Identifiable {
   let id, name, detail: String

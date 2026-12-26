@@ -4,7 +4,7 @@
  classes = {};
  objectVersion = 77;
  objects = {
-  AA0000000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; }; buildConfigurationList = AA0000000000000000000007; developmentRegion = "zh-Hans"; knownRegions = ("zh-Hans", en,Base); mainGroup = AA0000000000000000000002; minimizedProjectReferenceProxies = 1; preferredProjectObjectVersion = 77; productRefGroup = AA0000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (AA0000000000000000000006,);};
+  AA0000000000000000000001 = {isa = PBXProject; attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2700; }; buildConfigurationList = AA0000000000000000000007; developmentRegion = "zh-Hans"; knownRegions = ("zh-Hans", en, "zh-Hant", ja, Base); mainGroup = AA0000000000000000000002; minimizedProjectReferenceProxies = 1; preferredProjectObjectVersion = 77; productRefGroup = AA0000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (AA0000000000000000000006,);};
   AA0000000000000000000002 = {isa = PBXGroup; children = (AA0000000000000000000003,AA0000000000000000000004,); sourceTree = "<group>";};
   AA0000000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = CodexMobile; sourceTree = "<group>";};
   AA0000000000000000000004 = {isa = PBXGroup; children = (AA0000000000000000000005,); name = Products; sourceTree = "<group>";};

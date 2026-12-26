@@ -1,30 +1,62 @@
+import Observation
 import SwiftUI
 
 extension Notification.Name {
   static let modexThreadMarkedRead = Notification.Name("modexThreadMarkedRead")
   static let modexRequestReconnect = Notification.Name("modexRequestReconnect")
+  static let modexUpdateGrantVersion = Notification.Name("modexUpdateGrantVersion")
+  static let modexOpenThread = Notification.Name("modexOpenThread")
+  static let modexClearExtraCaches = Notification.Name("modexClearExtraCaches")
+  static let modexSnapshotUpdated = Notification.Name("modexSnapshotUpdated")
+}
+
+struct ModexSnapshotUpdate {
+  let deviceID: String
+  let deviceName: String
+  let snapshot: Snapshot
+  let activeThreadID: String?
+}
+
+@Observable
+@MainActor
+final class ModexNavTitleCollapseState {
+  var isCollapsed = false
+  var isPressed = false
+}
+
+@objc protocol ModexLaunchHook: AnyObject {
+  @objc static func activateOnLaunch()
 }
 
 @main struct MobileApp: App {
   init() {
     _ = ModexSwipeActionAdjuster.activateOnce
+    if let hook = NSClassFromString("ModexNotificationBootstrap") as? ModexLaunchHook.Type {
+      hook.activateOnLaunch()
+    }
   }
   var body: some Scene { WindowGroup { MainView().tint(.indigo) } }
 }
 
 struct MainView: View {
   @State private var catalog = try? Keychain.read()
+  @State private var overrideGrantVersion: (deviceID: String, version: String)?
   private var peer: Device? {
     var device = catalog?.current
-    device?.grantVersion = snapshot?.grantVersion
+    if let id = device?.id, let override = overrideGrantVersion, override.deviceID == id {
+      device?.grantVersion = override.version
+    } else {
+      device?.grantVersion = snapshot?.grantVersion
+    }
     return device
   }
   @State private var picker = HostPickerState()
+  @State private var navTitleCollapse = ModexNavTitleCollapseState()
   @State private var addingHost = false
   @State private var pendingAdd = false
   @State private var pairingMessage: String?
   @State private var hostError: String?
-  @AppStorage("home.hostTitle") private var useHostTitle = true
+  @AppStorage("home.hostTitle") private var useHostTitle = false
   @AppStorage("ui.theme") private var theme = MobileTheme.system
   private var hasPairedHost: Bool { peer != nil && !(catalog?.devices.isEmpty ?? true) }
   private var rootTitle: String {
@@ -32,6 +64,11 @@ struct MainView: View {
     guard useHostTitle else { return "Modex" }
     let name = peer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
     return name.isEmpty ? "Modex" : name
+  }
+  private var collapsedTitle: String {
+    guard let peer, let catalog, catalog.devices.count > 1 else { return rootTitle }
+    let name = peer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.isEmpty ? rootTitle : name
   }
   @State private var snapshot: Snapshot?
   @State private var requestNumber = 0
@@ -48,6 +85,7 @@ struct MainView: View {
     let chat: Snapshot.Chat
   }
   @State private var path: [Route] = []
+  @State private var pendingOpenThread: (deviceID: String?, threadID: String)?
   @State private var pendingMarkRead: Set<String> = []
   @State private var recentMarkReadAt: [String: Date] = [:]
   @State private var pendingRenames: [String: String] = [:]
@@ -133,7 +171,7 @@ struct MainView: View {
         }
       }
       .navigationTitle(rootTitle)
-      .navigationBarTitleDisplayMode(hasPairedHost ? .inline : .automatic)
+      .navigationBarTitleDisplayMode(hasPairedHost ? .large : .automatic)
       .navigationDestination(for: Route.self) { destination in
         if let peer, peer.id == destination.owner, accessEpoch == destination.epoch {
           let chat = destination.chat
@@ -190,7 +228,8 @@ struct MainView: View {
       .toolbar {
         if let catalog, hasPairedHost && path.isEmpty {
           ToolbarItem(placement: .principal) {
-            HostTitle(hosts: catalog, title: rootTitle, state: picker, actions: hostActions)
+            HostTitle(hosts: catalog, title: collapsedTitle, state: picker, actions: hostActions)
+              .environment(navTitleCollapse)
           }
         }
         if peer != nil {
@@ -246,6 +285,24 @@ struct MainView: View {
       ModexConnectionPool.shared.clearRouteCache()
       Task { await refresh() }
     }
+    .onReceive(NotificationCenter.default.publisher(for: .modexUpdateGrantVersion)) { note in
+      let version =
+        (note.userInfo?["grantVersion"] as? String)
+        ?? (note.object as? String)
+      let targetDeviceID = (note.userInfo?["deviceId"] as? String) ?? peer?.id
+      if let version, !version.isEmpty, let targetDeviceID {
+        overrideGrantVersion = (deviceID: targetDeviceID, version: version)
+      }
+      Task { await refresh() }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .modexOpenThread)) { note in
+      let threadID =
+        (note.userInfo?["threadId"] as? String)
+        ?? (note.object as? String)
+        ?? ""
+      let deviceID = note.userInfo?["deviceId"] as? String
+      handleOpenThread(threadID: threadID, deviceID: deviceID)
+    }
     .onChange(of: phase) { _, value in
       if value != .active { picker.dismiss() }
     }
@@ -268,6 +325,7 @@ struct MainView: View {
     } message: {
       Text(hostError ?? "")
     }
+    .environment(navTitleCollapse)
     .environmentObject(models)
     .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
     .task(id: snapshot?.full == true ? peer : nil) {
@@ -311,8 +369,11 @@ struct MainView: View {
     if changed {
       requestNumber += 1
       snapshot = nil
+      overrideGrantVersion = nil
       message = nil
       picker.dismiss()
+      navTitleCollapse.isCollapsed = false
+      navTitleCollapse.isPressed = false
       addingHost = false
       clearPrivateViews()
     }
@@ -323,6 +384,7 @@ struct MainView: View {
       next.devices.contains(device), next.activeID != device.id
     else { return }
     next.activeID = device.id
+    pendingOpenThread = nil
     do {
       try replace(next)
       UISelectionFeedbackGenerator().selectionChanged()
@@ -433,6 +495,46 @@ struct MainView: View {
       }
     }
   }
+  @MainActor private func handleOpenThread(threadID: String, deviceID: String?) {
+    let cleanThread = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanThread.isEmpty, !pairing else { return }
+    if let deviceID, !deviceID.isEmpty, peer?.id != deviceID {
+      guard var next = catalog, next.devices.contains(where: { $0.id == deviceID }) else { return }
+      next.activeID = deviceID
+      do {
+        try replace(next)
+        pendingOpenThread = (deviceID: deviceID, threadID: cleanThread)
+        Task { await refresh() }
+      } catch {
+        hostError = error.localizedDescription
+      }
+      return
+    }
+    guard let activePeer = peer else { return }
+    if let snap = snapshot, let chat = snap.chats.first(where: { $0.id == cleanThread }) {
+      openThreadFromNotification(chat, on: activePeer, in: snap)
+    } else {
+      pendingOpenThread = (deviceID: activePeer.id, threadID: cleanThread)
+      Task { await refresh() }
+    }
+  }
+  @MainActor private func openThreadFromNotification(
+    _ chat: Snapshot.Chat, on device: Device, in snap: Snapshot
+  ) {
+    guard peer?.id == device.id, snap.permits(chat) else { return }
+    settings = false
+    picker.dismiss()
+    addingHost = false
+    if path.last?.chat.id == chat.id && path.last?.owner == device.id
+      && path.last?.epoch == accessEpoch
+    {
+      return
+    }
+    if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+      markThreadRead(chat.id, for: device, force: true)
+    }
+    path = [route(chat, on: device)]
+  }
   @MainActor private func clearPrivateViews() {
     path = []
     settings = false
@@ -446,6 +548,7 @@ struct MainView: View {
     ModexImageCache.shared.clearAll()
     DocumentLinkCache.shared.clearAll()
     ModexSessionCache.shared.clearMemoryOnly()
+    NotificationCenter.default.post(name: .modexClearExtraCaches, object: nil)
   }
   @MainActor private func refresh() async {
     guard let device = peer else { return }
@@ -467,6 +570,8 @@ struct MainView: View {
         || (snapshot?.schedules == true && next.schedules != true)
         || (snapshot?.scheduleAdmin == true && next.scheduleAdmin != true)
         || (snapshot?.cockpitQuotas == true && next.cockpitQuotas != true)
+        || (snapshot?.accountSwitch == true && next.accountSwitch != true)
+        || (snapshot?.resetCredit == true && next.resetCredit != true)
         || (snapshot?.turnSpeed == true && next.turnSpeed != true)
         || (snapshot?.usageHistory == true && next.usageHistory != true)
         || (snapshot?.pluginLifecycle == true && next.pluginLifecycle != true)
@@ -495,11 +600,42 @@ struct MainView: View {
           reconciled.chats[idx].title = pendingTitle
         }
       }
+      if overrideGrantVersion?.deviceID == device.id {
+        overrideGrantVersion = nil
+      }
       if snapshot != reconciled {
         snapshot = reconciled
       }
       if message != nil {
         message = nil
+      }
+      let activeThreadID = path.last?.owner == device.id ? path.last?.chat.id : nil
+      let update = ModexSnapshotUpdate(
+        deviceID: device.id,
+        deviceName: device.displayName,
+        snapshot: reconciled,
+        activeThreadID: activeThreadID
+      )
+      var info: [String: Any] = [
+        "deviceId": device.id,
+        "deviceName": device.displayName,
+        "snapshot": reconciled,
+      ]
+      if let activeThreadID {
+        info["activeThreadId"] = activeThreadID
+      }
+      NotificationCenter.default.post(
+        name: .modexSnapshotUpdated,
+        object: update,
+        userInfo: info
+      )
+      if let pending = pendingOpenThread,
+        pending.deviceID == nil || pending.deviceID == device.id
+      {
+        pendingOpenThread = nil
+        if let chat = reconciled.chats.first(where: { $0.id == pending.threadID }) {
+          openThreadFromNotification(chat, on: device, in: reconciled)
+        }
       }
 
     } catch {
