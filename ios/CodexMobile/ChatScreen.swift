@@ -657,6 +657,7 @@ struct ChatScreen: View {
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
       if w > 0 && abs(containerWidth - w) > 1 { containerWidth = w }
     }
+    .modexComposerPopoverHost()
     .overlay(alignment: .topTrailing) {
       if overview && !expanded {
         ZStack(alignment: .topTrailing) {

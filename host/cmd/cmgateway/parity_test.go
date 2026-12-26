@@ -887,7 +887,10 @@ func TestHooksLibrary(t *testing.T) {
 		last:    make(map[string]lastSync),
 		dir:     t.TempDir(),
 		updated: time.Now(),
-		cached:  Overview{Connected: true, desktop: true, account: acct.key(), Chats: []Chat{{ID: "t1"}}},
+		cached: Overview{
+			Connected: true, desktop: true, account: acct.key(),
+			Chats: []Chat{{ID: "t1"}, {ID: "other-thread"}},
+		},
 	}
 	gw.issue()
 	tok, devID, err := gw.pair(gw.offer.Code, "iphone")
@@ -948,5 +951,174 @@ func TestEnqueueWithImagesRPC(t *testing.T) {
 	g := &gateway{peers: []device{{ID: "dev", Access: grant}}}
 	if _, err := g.changeQueue(c, "dev", grant, req, input); err != nil || receivedInputLen != 6 {
 		t.Fatalf("enqueue 6 images RPC failed: err=%v len=%d", err, receivedInputLen)
+	}
+}
+
+func TestInlineSecretRedaction(t *testing.T) {
+	full := access{Scope: "*", Account: "acct-1"}
+
+	// 1. commandExecution ToolDetail & ToolOutput redact Bearer/Authorization, API keys, passwords, and PEM keys.
+	pemBody := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestsecretbody\n-----END RSA PRIVATE KEY-----"
+	cmdRaw, err := json.Marshal(wire{
+		"type":             "commandExecution",
+		"id":               "cmd-sec",
+		"command":          `curl -H "Authorization: Bearer sk-proj-superSecretToken123456" -H "Cookie: session=abc999" https://api.example.test`,
+		"aggregatedOutput": "OPENAI_API_KEY=sk-proj-abc1234567890xyz\nGH=ghp_1234567890abcdef1234567890\nGGL=AIzaSyDummyGoogleKey1234567890123\nAWS=AKIAIOSFODNN7EXAMPLE\nDB_PASSWORD=\"hunter2secret\"\nSAFE_REF=$OPENAI_API_KEY\n" + pemBody,
+		"status":           "completed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmdEntry, ok := displayFor(cmdRaw, "t1", full)
+	if !ok {
+		t.Fatal("expected commandExecution entry")
+	}
+	for _, secret := range []string{
+		"sk-proj-superSecretToken123456",
+		"session=abc999",
+		"sk-proj-abc1234567890xyz",
+		"ghp_1234567890abcdef1234567890",
+		"AIzaSyDummyGoogleKey1234567890123",
+		"AKIAIOSFODNN7EXAMPLE",
+		"hunter2secret",
+		"MIIEowIBAAKCAQEAtestsecretbody",
+	} {
+		if strings.Contains(cmdEntry.ToolDetail, secret) || strings.Contains(cmdEntry.ToolOutput, secret) {
+			t.Fatalf("commandExecution leaked secret %q: detail=%q output=%q", secret, cmdEntry.ToolDetail, cmdEntry.ToolOutput)
+		}
+	}
+	if !strings.Contains(cmdEntry.ToolDetail, "[REDACTED]") || !strings.Contains(cmdEntry.ToolOutput, "[REDACTED PRIVATE KEY]") {
+		t.Fatalf("expected redaction markers in detail/output, got detail=%q output=%q", cmdEntry.ToolDetail, cmdEntry.ToolOutput)
+	}
+	if !strings.Contains(cmdEntry.ToolOutput, "SAFE_REF=$OPENAI_API_KEY") {
+		t.Fatalf("shell env placeholder should be preserved, got output=%q", cmdEntry.ToolOutput)
+	}
+
+	// 2. MCP plain-text result & error message redaction.
+	mcpRaw, err := json.Marshal(wire{
+		"type":   "mcpToolCall",
+		"id":     "mcp-sec",
+		"server": "github",
+		"tool":   "fetch",
+		"result": wire{
+			"content": []wire{{
+				"type": "text",
+				"text": "token=github_pat_1234567890abcdef123456 glpat-gitlabsecret12345 xoxb-1234567890-slacktoken",
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpEntry, ok := displayFor(mcpRaw, "t1", full)
+	if !ok {
+		t.Fatal("expected mcpToolCall entry")
+	}
+	for _, secret := range []string{"github_pat_1234567890abcdef123456", "glpat-gitlabsecret12345", "xoxb-1234567890-slacktoken"} {
+		if strings.Contains(mcpEntry.ToolOutput, secret) {
+			t.Fatalf("MCP plain-text output leaked %q: %q", secret, mcpEntry.ToolOutput)
+		}
+	}
+	mcpErrOut := formatMCPOutput(nil, "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.sig1234567890", maxToolOutputBytes)
+	if strings.Contains(mcpErrOut, "eyJhbGciOiJIUzI1NiJ9") || !strings.Contains(mcpErrOut, "[REDACTED]") {
+		t.Fatalf("MCP error message leaked JWT: %q", mcpErrOut)
+	}
+
+	// 3. Reasoning & collabAgentToolCall redaction.
+	reasonRaw := json.RawMessage(`{"type":"reasoning","id":"r-sec","summary":["Found api_key: myPlaintextSecret99 and -----BEGIN EC PRIVATE KEY-----\ntruncated"]}`)
+	reasonEntry, ok := displayFor(reasonRaw, "t1", full)
+	if !ok || strings.Contains(reasonEntry.Text, "myPlaintextSecret99") || strings.Contains(reasonEntry.Text, "truncated") {
+		t.Fatalf("reasoning leaked secret or dangling PEM: %+v", reasonEntry)
+	}
+	collabRaw := json.RawMessage(`{"type":"collabAgentToolCall","id":"c-sec","tool":"delegate","prompt":"use token=gho_abcdef1234567890","agentsStates":{"a":{"status":"done","message":"password=topsecretpass"}}}`)
+	collabEntry, ok := displayFor(collabRaw, "t1", full)
+	if !ok || strings.Contains(collabEntry.ToolDetail, "gho_abcdef1234567890") || strings.Contains(collabEntry.ToolOutput, "topsecretpass") {
+		t.Fatalf("collabAgentToolCall leaked secret: %+v", collabEntry)
+	}
+
+	// 4. Streaming delta redaction (reasoning & command outputDelta).
+	var rDelta notification
+	if err := json.Unmarshal([]byte(`{"method":"item/reasoning/textDelta","params":{"threadId":"t1","turnId":"u1","itemId":"r1","delta":"Bearer sk-ant-streamSecret999999"}}`), &rDelta); err != nil {
+		t.Fatal(err)
+	}
+	rEvt := rDelta.eventFor("t1", full)
+	rItem := rEvt["item"].(entry)
+	if strings.Contains(rItem.Text, "sk-ant-streamSecret999999") || !strings.Contains(rItem.Text, "[REDACTED]") {
+		t.Fatalf("reasoning delta leaked secret: %+v", rItem)
+	}
+
+	var cDelta notification
+	if err := json.Unmarshal([]byte(`{"method":"item/commandExecution/outputDelta","params":{"threadId":"t1","turnId":"u1","itemId":"c1","delta":"API_KEY=supersecret999\n"}}`), &cDelta); err != nil {
+		t.Fatal(err)
+	}
+	cEvt := cDelta.eventFor("t1", full)
+	cItem := cEvt["item"].(entry)
+	if strings.Contains(cItem.ToolOutput, "supersecret999") || !strings.Contains(cItem.ToolOutput, "[REDACTED]") {
+		t.Fatalf("command outputDelta leaked secret: %+v", cItem)
+	}
+}
+
+func TestActionSixImagesOver7MiBHTTPBody(t *testing.T) {
+	acct := desktopAccount{Type: "chatgpt", Email: "owner@example.test"}
+	gw := gateway{
+		last:    make(map[string]lastSync),
+		dir:     t.TempDir(),
+		updated: time.Now(),
+		cached: Overview{
+			Connected: true, desktop: true, account: acct.key(),
+			Chats: []Chat{{ID: "t1"}, {ID: "other-thread"}},
+		},
+	}
+	gw.issue()
+	tok, devID, err := gw.pair(gw.offer.Code, "iphone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.setAccess(devID, "other-thread"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build 6 valid ~1.1 MiB JPEG payloads -> base64 JSON body > 8.8 MiB (above old 7 MiB cap, below 16 MiB cap).
+	baseJPEG := makeTestJPEG(t)
+	padded := make([]byte, 1100<<10)
+	copy(padded, baseJPEG)
+	if !supportedImage(padded, true) {
+		t.Fatal("expected padded test JPEG to pass supportedImage upload validation")
+	}
+	payload := action{
+		Kind:      "start",
+		Thread:    "t1",
+		Turn:      "u1",
+		RequestID: random(16),
+		Images:    [][]byte{padded, padded, padded, padded, padded, padded},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) <= 7<<20 || len(body) >= 16<<20 {
+		t.Fatalf("expected 6-image JSON body between 7 MiB and 16 MiB, got %d bytes", len(body))
+	}
+
+	req := httptest.NewRequest("POST", "https://gateway/v1/action", bytes.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:10002"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	gw.mobile(rec, req)
+	// Must pass MaxBytesReader + JSON decode + action.validate() (all 6 images) and reach scope authorization (403, not 400).
+	if rec.Code != 403 {
+		t.Fatalf("expected 6-image >7 MiB payload to pass HTTP decode & validation (reach 403 scope check), got %d", rec.Code)
+	}
+
+	// Verify payloads exceeding 16 MiB are still rejected with 400.
+	oversized := append([]byte(`{"kind":"start","thread":"t1","text":"`), bytes.Repeat([]byte("a"), 16<<20)...)
+	oversized = append(oversized, []byte(`"}`)...)
+	overReq := httptest.NewRequest("POST", "https://gateway/v1/action", bytes.NewReader(oversized))
+	overReq.RemoteAddr = "127.0.0.1:10002"
+	overReq.Header.Set("Authorization", "Bearer "+tok)
+	overRec := httptest.NewRecorder()
+	gw.mobile(overRec, overReq)
+	if overRec.Code != 400 {
+		t.Fatalf("expected >16 MiB payload to be rejected with 400, got %d", overRec.Code)
 	}
 }

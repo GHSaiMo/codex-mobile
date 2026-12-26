@@ -23,7 +23,61 @@ const (
 	maxReasoningBytes  = 32768
 )
 
-var genericHomePathRe = regexp.MustCompile(`(^|[\s"'=:(\[,;])(?:/Users/[^/\s"'=:()\[\],;]+|/home/[^/\s"'=:()\[\],;]+|[A-Za-z]:[/\\]Users[/\\][^/\\\s"'=:()\[\],;]+)`)
+var (
+	genericHomePathRe = regexp.MustCompile(`(^|[\s"'=:(\[,;])(?:/Users/[^/\s"'=:()\[\],;]+|/home/[^/\s"'=:()\[\],;]+|[A-Za-z]:[/\\]Users[/\\][^/\\\s"'=:()\[\],;]+)`)
+	pemBlockRe        = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	pemDanglingRe     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*`)
+	authHeaderRe      = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s"'` + "`" + `,;]+)`)
+	authRawRe         = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{16,})(["']?)`)
+	bearerTokenRe     = regexp.MustCompile(`(?i)\b(bearer\s+)([A-Za-z0-9._~+/=-]{12,})`)
+	knownTokenRe      = regexp.MustCompile(`\b(?:sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b`)
+	kvSecretRe        = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:API_?KEY|SECRET|TOKEN|PASSWORD|PASSWD|AUTH_?HEADER|ACCESS_?KEY|PRIVATE_?KEY|CLIENT_?SECRET|COOKIE|CREDENTIAL|SESSION_?KEY)[A-Z0-9_]*["']?\s*[:=]\s*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'` + "`" + `,;\)\]}]+))`)
+)
+
+func redactSecrets(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = pemBlockRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+	s = pemDanglingRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+	s = authHeaderRe.ReplaceAllString(s, "${1}[REDACTED]")
+	s = authRawRe.ReplaceAllString(s, "${1}[REDACTED]${3}")
+	s = bearerTokenRe.ReplaceAllString(s, "${1}[REDACTED]")
+	s = knownTokenRe.ReplaceAllString(s, "[REDACTED]")
+	locs := kvSecretRe.FindAllStringSubmatchIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, loc := range locs {
+		b.WriteString(s[last:loc[0]])
+		prefix := s[loc[2]:loc[3]]
+		var val, quote string
+		switch {
+		case loc[4] >= 0:
+			val, quote = s[loc[4]:loc[5]], `"`
+		case loc[6] >= 0:
+			val, quote = s[loc[6]:loc[7]], `'`
+		case loc[8] >= 0:
+			val = s[loc[8]:loc[9]]
+		}
+		lower := strings.ToLower(strings.TrimSpace(val))
+		if strings.HasPrefix(val, "[REDACTED") || strings.HasPrefix(val, "$") ||
+			lower == "true" || lower == "false" || lower == "null" || lower == "nil" || lower == "none" {
+			b.WriteString(s[loc[0]:loc[1]])
+		} else {
+			b.WriteString(prefix)
+			b.WriteString(quote)
+			b.WriteString("[REDACTED]")
+			b.WriteString(quote)
+		}
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
 
 func truncateUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
@@ -83,12 +137,12 @@ func stripUnsafeControl(s string, allowNewline bool) string {
 }
 
 func cleanToolDetail(s string, maxBytes int) string {
-	s = strings.TrimSpace(stripUnsafeControl(redactHomePrefix(s), false))
+	s = strings.TrimSpace(stripUnsafeControl(redactSecrets(redactHomePrefix(s)), false))
 	return truncateUTF8(s, maxBytes)
 }
 
 func cleanToolOutput(s string, maxBytes int) string {
-	s = strings.TrimRight(stripUnsafeControl(redactHomePrefix(s), true), " \t\n")
+	s = strings.TrimRight(stripUnsafeControl(redactSecrets(redactHomePrefix(s)), true), " \t\n")
 	return truncateUTF8(s, maxBytes)
 }
 
@@ -1100,7 +1154,7 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 	}
 	if r.URL.Path == "/v1/action" {
 		var act action
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 7<<20))
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&act) != nil {
 			fail(w, errInput)

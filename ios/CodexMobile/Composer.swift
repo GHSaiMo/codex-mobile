@@ -296,6 +296,112 @@ private struct ChatAttachmentGlassPopover: View {
   }
 }
 
+// MARK: - Full-Screen Attachment Popover Host (Tap-Outside Dismiss & Z-Index Hoisting)
+
+@MainActor
+final class ComposerPopoverBridge: ObservableObject {
+  struct Presentation {
+    let anchorRect: CGRect
+    let allowsImages: Bool
+    let remainingImages: Int
+    let canSearchFiles: Bool
+    let isExpanded: Bool
+    let isDisabled: Bool
+    let onCamera: () -> Void
+    let onScanDocument: () -> Void
+    let onPhotos: () -> Void
+    let onImportDocument: () -> Void
+    let onMentionFiles: () -> Void
+    let onPasteClipboard: () -> Void
+    let onExpandEditor: () -> Void
+    let onDismiss: () -> Void
+  }
+
+  nonisolated static let coordinateSpaceName = "modexComposerPopoverHost"
+  @Published var presentation: Presentation?
+}
+
+private enum ComposerPopoverBridgeKey: EnvironmentKey {
+  static let defaultValue: ComposerPopoverBridge? = nil
+}
+
+extension EnvironmentValues {
+  var composerPopoverBridge: ComposerPopoverBridge? {
+    get { self[ComposerPopoverBridgeKey.self] }
+    set { self[ComposerPopoverBridgeKey.self] = newValue }
+  }
+}
+
+private struct ComposerPopoverHostModifier: ViewModifier {
+  @StateObject private var bridge = ComposerPopoverBridge()
+
+  func body(content: Content) -> some View {
+    content
+      .coordinateSpace(name: ComposerPopoverBridge.coordinateSpaceName)
+      .environment(\.composerPopoverBridge, bridge)
+      .overlay {
+        GeometryReader { proxy in
+          if let p = bridge.presentation {
+            let leadingOffset: CGFloat = {
+              if p.anchorRect.width > 0 {
+                return min(max(12, p.anchorRect.minX - 6), max(12, proxy.size.width - 272))
+              }
+              return 14
+            }()
+            let bottomOffset: CGFloat = {
+              if p.anchorRect.height > 0 {
+                return max(12, proxy.size.height - p.anchorRect.minY + 10)
+              }
+              return 72
+            }()
+            ZStack(alignment: .bottomLeading) {
+              Color.black.opacity(0.001)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                  UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                  p.onDismiss()
+                }
+
+              ChatAttachmentGlassPopover(
+                allowsImages: p.allowsImages,
+                remainingImages: p.remainingImages,
+                canSearchFiles: p.canSearchFiles,
+                isExpanded: p.isExpanded,
+                isDisabled: p.isDisabled,
+                onCamera: p.onCamera,
+                onScanDocument: p.onScanDocument,
+                onPhotos: p.onPhotos,
+                onImportDocument: p.onImportDocument,
+                onMentionFiles: p.onMentionFiles,
+                onPasteClipboard: p.onPasteClipboard,
+                onExpandEditor: p.onExpandEditor,
+                onDismiss: p.onDismiss
+              )
+              .padding(.leading, leadingOffset)
+              .padding(.bottom, bottomOffset)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .transition(
+              .asymmetric(
+                insertion: .scale(scale: 0.88, anchor: .bottomLeading).combined(with: .opacity),
+                removal: .scale(scale: 0.92, anchor: .bottomLeading).combined(with: .opacity)
+              )
+            )
+            .zIndex(480)
+          }
+        }
+        .animation(.spring(response: 0.24, dampingFraction: 0.88), value: bridge.presentation != nil)
+      }
+  }
+}
+
+extension View {
+  func modexComposerPopoverHost() -> some View {
+    modifier(ComposerPopoverHostModifier())
+  }
+}
+
 // MARK: - ChatComposer
 
 struct ChatComposer: View {
@@ -303,6 +409,7 @@ struct ChatComposer: View {
   @EnvironmentObject private var deck: ModelDeck
   @ObservedObject private var templateStore = ModexPromptTemplateStore.shared
   @Environment(\.canChooseSpeed) private var canChooseSpeed
+  @Environment(\.composerPopoverBridge) private var popoverBridge
   let full: Bool
   @Binding var expanded: Bool
   @Binding var follow: Bool
@@ -310,6 +417,7 @@ struct ChatComposer: View {
   @State private var selection = DraftSelection()
   @State private var writing = false
   @State private var more = false
+  @State private var plusAnchorRect: CGRect = .zero
   @State private var importText = false
   @State private var showPhotosPicker = false
   @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -395,7 +503,40 @@ struct ChatComposer: View {
   private func closeMore() {
     withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
       more = false
+      popoverBridge?.presentation = nil
     }
+  }
+
+  private func syncAttachmentPopover() {
+    guard let bridge = popoverBridge else { return }
+    guard more else {
+      if bridge.presentation != nil {
+        bridge.presentation = nil
+      }
+      return
+    }
+    bridge.presentation = ComposerPopoverBridge.Presentation(
+      anchorRect: plusAnchorRect,
+      allowsImages: allowsImages,
+      remainingImages: remainingImageSlots,
+      canSearchFiles: chat.canSearchFiles,
+      isExpanded: expanded,
+      isDisabled: chat.denied || chat.busy || chat.importing,
+      onCamera: openCamera,
+      onScanDocument: openDocumentScanner,
+      onPhotos: {
+        writing = false
+        showPhotosPicker = true
+      },
+      onImportDocument: {
+        writing = false
+        importText = true
+      },
+      onMentionFiles: { show("@") },
+      onPasteClipboard: handlePasteFromClipboard,
+      onExpandEditor: { expand() },
+      onDismiss: closeMore
+    )
   }
 
   private func handlePasteFromClipboard() {
@@ -525,7 +666,19 @@ struct ChatComposer: View {
   private var composerWithLifecycle: some View {
     composerMainStack
       .onAppear { if chat.chat.localDraft && autofocus { writing = true } }
-      .onDisappear { chat.flushDraftNow() }
+      .onDisappear {
+        chat.flushDraftNow()
+        if more {
+          more = false
+          popoverBridge?.presentation = nil
+        }
+      }
+      .onChange(of: more) { _, _ in syncAttachmentPopover() }
+      .onChange(of: plusAnchorRect) { _, _ in if more { syncAttachmentPopover() } }
+      .onChange(of: expanded) { _, _ in if more { syncAttachmentPopover() } }
+      .onChange(of: chat.photos.count) { _, _ in if more { syncAttachmentPopover() } }
+      .onChange(of: chat.busy) { _, _ in if more { syncAttachmentPopover() } }
+      .onChange(of: chat.importing) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: speedRow?.id) { _, model in
         if chat.nextSpeed?.model != model { chat.nextSpeed = nil }
       }
@@ -556,6 +709,7 @@ struct ChatComposer: View {
           expanded = false
           importText = false
           more = false
+          popoverBridge?.presentation = nil
           showCamera = false
           showDocumentScanner = false
           showPhotosPicker = false
@@ -566,6 +720,7 @@ struct ChatComposer: View {
         if next != .active {
           chat.flushDraftNow()
           more = false
+          popoverBridge?.presentation = nil
         }
       }
       .task(id: stopGuard) {
@@ -730,7 +885,7 @@ struct ChatComposer: View {
   @ViewBuilder
   private var floatingOverlays: some View {
     ZStack(alignment: .bottomLeading) {
-      if more {
+      if more && popoverBridge == nil {
         ChatAttachmentGlassPopover(
           allowsImages: allowsImages,
           remainingImages: remainingImageSlots,
@@ -917,6 +1072,13 @@ struct ChatComposer: View {
       .contentShape(Circle())
     }
     .buttonStyle(.plain)
+    .onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .named(ComposerPopoverBridge.coordinateSpaceName))
+    } action: { rect in
+      if rect.width > 0 && rect.height > 0 {
+        plusAnchorRect = rect
+      }
+    }
     .simultaneousGesture(
       LongPressGesture(minimumDuration: 0.45).onEnded { _ in
         guard chat.canSearchFiles else { return }
@@ -952,6 +1114,13 @@ struct ChatComposer: View {
             Color.secondary.opacity(expanded ? 0 : 0.25)))
     }
     .buttonStyle(.plain)
+    .onGeometryChange(for: CGRect.self) {
+      $0.frame(in: .named(ComposerPopoverBridge.coordinateSpaceName))
+    } action: { rect in
+      if rect.width > 0 && rect.height > 0 {
+        plusAnchorRect = rect
+      }
+    }
     .simultaneousGesture(
       LongPressGesture(minimumDuration: 0.45).onEnded { _ in
         guard chat.canSearchFiles else { return }

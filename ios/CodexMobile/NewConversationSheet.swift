@@ -440,6 +440,7 @@ private struct DraftConversationContent: View {
       }
     }
     .modifier(ModelMenu(chat: chat))
+    .modexComposerPopoverHost()
     .navigationTitle("新建会话")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(expanded ? .hidden : .visible, for: .navigationBar)

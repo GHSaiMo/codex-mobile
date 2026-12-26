@@ -85,7 +85,7 @@ func (n notification) eventFor(thread string, a access) wire {
 		if p.TurnID == "" || p.ItemID == "" || p.Delta == "" {
 			return nil
 		}
-		chunk := redactHomePrefix(stripUnsafeControl(p.Delta, true))
+		chunk := redactSecrets(redactHomePrefix(stripUnsafeControl(p.Delta, true)))
 		if chunk == "" {
 			return nil
 		}
@@ -94,7 +94,7 @@ func (n notification) eventFor(thread string, a access) wire {
 		if !a.allowsCommandDetails() || p.TurnID == "" || p.ItemID == "" || p.Delta == "" {
 			return nil
 		}
-		chunk := truncateUTF8(redactHomePrefix(stripUnsafeControl(p.Delta, true)), maxToolOutputBytes)
+		chunk := truncateUTF8(redactSecrets(redactHomePrefix(stripUnsafeControl(p.Delta, true))), maxToolOutputBytes)
 		if chunk == "" {
 			return nil
 		}

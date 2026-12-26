@@ -650,7 +650,7 @@ final class Conversation: ObservableObject {
   }
 
   private func persistSessionSnapshot() {
-    guard !chat.localDraft, !denied, !turns.isEmpty else { return }
+    guard !chat.localDraft, !isArchived, !denied, !turns.isEmpty else { return }
     let snapshot = CachedModexSession(
       deviceID: device.id,
       threadID: chat.id,
