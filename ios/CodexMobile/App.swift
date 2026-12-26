@@ -1,6 +1,9 @@
 import SwiftUI
 
 @main struct MobileApp: App {
+  init() {
+    _ = ModexSwipeActionAdjuster.activateOnce
+  }
   var body: some Scene { WindowGroup { MainView().tint(.indigo) } }
 }
 

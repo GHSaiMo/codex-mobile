@@ -149,9 +149,14 @@ struct HomeView: View {
         }
       }
       .listStyle(.plain)
+      .listRowSpacing(0)
+      .listSectionSpacing(0)
       .environment(\.defaultMinListRowHeight, 0)
       .scrollContentBackground(.hidden)
       .scrollDismissesKeyboard(.immediately)
+      .onAppear {
+        _ = ModexSwipeActionAdjuster.activateOnce
+      }
       .onChange(of: grouping) { _, _ in collapsed = [] }
       .onChange(of: statusBar) { _, _ in filter = .all }
       .onChange(of: filter) { _, _ in collapsed = [] }
@@ -841,53 +846,39 @@ struct ConversationCard: View {
   var body: some View {
     TimelineView(.periodic(from: .now, by: 60)) { context in
       VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 7) {
-          if item.unread == true {
-            Circle().fill(.indigo).frame(width: 7, height: 7).accessibilityLabel("桌面未读")
+        HStack(alignment: .center, spacing: 6) {
+          if pinned {
+            Image(systemName: "pin.fill")
+              .font(.system(size: 11, weight: .bold))
+              .foregroundStyle(.orange)
           }
           if branch {
-            Image(systemName: "arrow.triangle.branch").font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(.indigo).accessibilityLabel("分叉会话")
+            Image(systemName: "arrow.triangle.branch")
+              .font(.system(size: 12, weight: .bold))
+              .foregroundStyle(.indigo)
+              .accessibilityLabel("分叉会话")
           }
-          if pinned { Image(systemName: "pin.fill").font(.system(size: 11)).foregroundStyle(.orange) }
           Text(item.title)
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(size: 15.5, weight: .semibold))
             .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          if let badge = item.badge {
-            let tint = item.category.tint
-            HStack(spacing: 4) {
-              if item.category == .running {
-                ProgressView()
-                  .controlSize(.mini)
-                  .tint(tint)
-              } else {
-                Image(
-                  systemName: item.category == .error
-                    ? "exclamationmark.circle.fill" : "hand.raised.fill"
-                )
-                .font(.system(size: 10, weight: .semibold))
-              }
-              Text(badge)
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-            }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .fixedSize()
-          }
+            .truncationMode(.tail)
+            .foregroundStyle(.primary)
+
+          Spacer(minLength: 4)
+
+          statusAccessory
+
           if locked {
             Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
           }
         }
         HStack(spacing: 6) {
-          let tag = HStack(spacing: 5) {
-            Image(systemName: item.project.isEmpty ? "bubble.left.and.bubble.right" : "folder")
-              .font(.system(size: 11.5))
+          let tag = HStack(spacing: 4) {
+            Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
+              .font(.system(size: item.project.isEmpty ? 10.5 : 11))
+              .frame(width: 15, height: 14)
             Text(project)
-              .font(.system(size: 12.5, design: item.project.isEmpty ? .default : .monospaced))
+              .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
               .lineLimit(1)
               .truncationMode(.tail)
           }
@@ -902,19 +893,20 @@ struct ConversationCard: View {
             tag
           }
           if showBranch, let ref = item.branch, !ref.isEmpty {
-            HStack(spacing: 3) {
-              Image(systemName: "arrow.triangle.branch").font(.system(size: 9.5))
+            HStack(spacing: 2.5) {
+              Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 9, weight: .semibold))
               Text(verbatim: ref)
-                .font(.system(size: 11.5, design: .monospaced))
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                 .lineLimit(1)
                 .truncationMode(.middle)
             }
-            .padding(.horizontal, 5.5)
+            .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(Color.primary.opacity(0.05), in: Capsule())
+            .background(Color.primary.opacity(0.06), in: Capsule())
             .layoutPriority(0.5)
           }
-          Spacer(minLength: 4)
+          Spacer(minLength: 6)
           HStack(spacing: 4) {
             if let model = formattedModel {
               Text(model)
@@ -938,16 +930,9 @@ struct ConversationCard: View {
         }
         .foregroundStyle(.secondary)
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 12.5)
-      .background(
-        Color(uiColor: .secondarySystemBackground),
-        in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: 15, style: .continuous)
-          .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
-      )
+      .padding(14)
+      .background(Color(uiColor: .secondarySystemBackground))
+      .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
       .coordinateSpace(name: item.id)
       .contentShape(Rectangle())
       .onTapGesture(coordinateSpace: .local) { location in
@@ -960,6 +945,60 @@ struct ConversationCard: View {
           open()
         }
       }
+    }
+  }
+
+  /// Trailing status badge / unread halo dot strictly matching Multigravity's `standardConversationCard`.
+  @ViewBuilder
+  private var statusAccessory: some View {
+    if item.category == .attention, let badge = item.badge {
+      Text(badge)
+        .font(.system(size: 11, weight: .bold))
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
+        .foregroundStyle(.blue)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Color.blue.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    } else if item.category == .error, let badge = item.badge {
+      Text(badge)
+        .font(.system(size: 11, weight: .bold))
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .layoutPriority(1)
+        .foregroundStyle(.red)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    } else if item.category == .running, let badge = item.badge {
+      HStack(spacing: 4) {
+        ProgressView()
+          .controlSize(.mini)
+          .tint(.green)
+        Text(badge)
+          .lineLimit(1)
+      }
+      .fixedSize(horizontal: true, vertical: false)
+      .layoutPriority(1)
+      .font(.system(size: 11, weight: .bold))
+      .foregroundStyle(.green)
+      .padding(.horizontal, 7)
+      .padding(.vertical, 3)
+      .background(Color.green.opacity(0.15), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    } else if item.unread == true {
+      ZStack {
+        Circle()
+          .fill(Color.blue.opacity(0.15))
+          .frame(width: 14, height: 14)
+        Circle()
+          .fill(Color.blue)
+          .frame(width: 6, height: 6)
+      }
+      .frame(width: 16, height: 16)
+      .fixedSize()
+      .layoutPriority(1)
+      .accessibilityLabel("桌面未读")
     }
   }
 }

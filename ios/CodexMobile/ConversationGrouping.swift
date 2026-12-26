@@ -43,8 +43,8 @@ extension Snapshot.Chat {
   }
   var badge: String? {
     switch state {
-    case "question": return "等待回答"
-    case "approval": return "等待审批"
+    case "question": return "待回答"
+    case "approval": return "待审批"
     case "error": return "异常"
     default: return active ? "运行中" : nil
     }
@@ -66,6 +66,9 @@ struct ConversationFilterBar: View {
           filter in
           let selected = selection == filter
           let count = chats.lazy.filter(filter.includes).count
+          let fgColor: Color = selected ? .white : Color.primary.opacity(0.78)
+          let bgColor: Color = selected ? .indigo : Color(uiColor: .secondarySystemBackground)
+          let borderColor: Color = selected ? Color.white.opacity(0.16) : Color.primary.opacity(0.06)
           Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
@@ -83,10 +86,13 @@ struct ConversationFilterBar: View {
                   .opacity(selected ? 0.92 : 0.58)
               }
             }
-            .lineLimit(1).padding(.horizontal, 11).frame(height: 30)
-            .foregroundStyle(selected ? Color.white : .primary)
-            .background(
-              selected ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Capsule())
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .foregroundStyle(fgColor)
+            .background(Capsule().fill(bgColor))
+            .overlay(Capsule().stroke(borderColor, lineWidth: 0.7))
+            .contentShape(Capsule())
           }.buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityValue("已加载 \(count) 条")
@@ -214,13 +220,51 @@ struct ConversationGroupHeader: View {
   }
 
   @ViewBuilder private var summary: some View {
-    let active = group.chats.filter(\.active).count
-    let unread = group.chats.filter { $0.unread == true }.count
-    if active > 0 {
-      Text("\(active) 运行中").font(.caption2.weight(.medium)).foregroundStyle(.green)
-    }
-    if unread > 0 {
-      Text("\(unread) 未读").font(.caption2.weight(.medium)).foregroundStyle(.indigo)
+    let attentionCount = group.chats.filter { $0.category == .attention }.count
+    let errorCount = group.chats.filter { $0.category == .error }.count
+    let workingCount = group.chats.filter { $0.category == .running }.count
+    let unreadCount = group.chats.filter { $0.unread == true }.count
+    if attentionCount > 0 {
+      Text("待确认")
+        .font(.system(size: 10, weight: .bold))
+        .foregroundStyle(.blue)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.blue.opacity(0.15), in: Capsule())
+    } else if errorCount > 0 {
+      Text("异常")
+        .font(.system(size: 10, weight: .bold))
+        .foregroundStyle(.red)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Color.red.opacity(0.15), in: Capsule())
+    } else if workingCount > 0 {
+      HStack(spacing: 3.5) {
+        ProgressView()
+          .controlSize(.mini)
+          .tint(.green)
+        Text(workingCount > 1 ? "\(workingCount)" : "运行中")
+          .lineLimit(1)
+      }
+      .font(.system(size: 10, weight: .bold))
+      .foregroundStyle(.green)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 2)
+      .background(Color.green.opacity(0.15), in: Capsule())
+    } else if unreadCount > 0 {
+      HStack(spacing: 4) {
+        Circle()
+          .fill(Color.blue)
+          .frame(width: 6, height: 6)
+        if unreadCount > 1 {
+          Text("\(unreadCount)")
+            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.blue)
+        }
+      }
+      .padding(.horizontal, unreadCount > 1 ? 5.5 : 3)
+      .padding(.vertical, 2)
+      .background(Color.blue.opacity(unreadCount > 1 ? 0.12 : 0), in: Capsule())
     }
   }
   @ViewBuilder private var menu: some View {

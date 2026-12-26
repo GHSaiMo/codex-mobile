@@ -1,8 +1,95 @@
 // Adapted from Multigravity's ConversationRowConfirmation, swipe circle badges,
-// and MoveConversationToProjectSheet. See ../Multigravity-LICENSE.txt.
+// SwipeActionAdjuster, and MoveConversationToProjectSheet. See ../Multigravity-LICENSE.txt.
 import CryptoKit
+import ObjectiveC.runtime
 import SwiftUI
 import UIKit
+
+/// Centers iOS List swipe action buttons in the 16pt-inset card's vacated area by shifting
+/// leading actions +16pt and trailing actions -16pt (exact port of Multigravity's SwipeActionAdjuster).
+enum ModexSwipeActionAdjuster {
+  static let activateOnce: Void = {
+    if let dynamicCls = NSClassFromString("_UISwipeActionDynamicButtonView") {
+      swizzleLayoutSubviews(on: dynamicCls)
+    } else if let actionBtnCls = NSClassFromString("UISwipeActionButton") {
+      swizzleLayoutSubviews(on: actionBtnCls)
+    }
+  }()
+
+  private static func swizzleLayoutSubviews(on targetClass: AnyClass) {
+    let selector = #selector(UIView.layoutSubviews)
+    guard let existingMethod = class_getInstanceMethod(targetClass, selector) else { return }
+    let originalIMP = method_getImplementation(existingMethod)
+    let typeEncoding = method_getTypeEncoding(existingMethod)
+
+    typealias LayoutSubviewsIMP = @convention(c) (AnyObject, Selector) -> Void
+    let originalFunc = unsafeBitCast(originalIMP, to: LayoutSubviewsIMP.self)
+
+    let block: @convention(block) (UIView) -> Void = { view in
+      originalFunc(view, selector)
+      MainActor.assumeIsolated {
+        guard view.isKind(of: targetClass) else { return }
+        let offset = view.modex_computeSwipeButtonOffset()
+        guard offset != 0 else { return }
+        let targetTransform = CGAffineTransform(translationX: offset, y: 0)
+        if view.transform != targetTransform {
+          view.transform = targetTransform
+        }
+      }
+    }
+    let newIMP = imp_implementationWithBlock(block)
+
+    if !class_addMethod(targetClass, selector, newIMP, typeEncoding) {
+      method_setImplementation(existingMethod, newIMP)
+    }
+  }
+}
+
+private extension UIView {
+  func modex_computeSwipeButtonOffset() -> CGFloat {
+    var sawSwipeContainer = false
+    var current: UIView? = self.superview
+    while let v = current {
+      // Layer 1: UIRectEdge.left (2) -> leading (+16), UIRectEdge.right (8) -> trailing (-16)
+      if v.responds(to: NSSelectorFromString("cellEdge")) {
+        sawSwipeContainer = true
+        if let edge = v.value(forKey: "cellEdge") as? UInt {
+          if edge == 2 {
+            return 16
+          } else if edge == 8 {
+            return -16
+          }
+        }
+      }
+
+      // Layer 2: Pull view frame relative to its superview
+      let className = String(describing: type(of: v))
+      if className.contains("PullView") || className.contains("SwipeAction") {
+        sawSwipeContainer = true
+        if let parent = v.superview {
+          let midX = v.frame.midX
+          let parentMidX = parent.bounds.midX
+          if parentMidX > 0 {
+            return midX < parentMidX ? 16 : -16
+          }
+        }
+      }
+
+      current = v.superview
+    }
+
+    // Layer 3: Window fallback only when confirmed inside a swipe-action container
+    if sawSwipeContainer, let window = self.window {
+      let midX = self.convert(self.bounds, to: window).midX
+      let winMidX = window.bounds.midX
+      if winMidX > 0 {
+        return midX < winMidX ? 16 : -16
+      }
+    }
+
+    return 0
+  }
+}
 
 // This App Server can omit fork origins from thread/list. Remember a
 // bounded set of branch fingerprints learned on open, without storing titles.
