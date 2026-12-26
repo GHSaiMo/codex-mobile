@@ -10,14 +10,21 @@ enum TokenExportKind: String, Identifiable {
 }
 
 private enum TokenTheme: String, CaseIterable, Identifiable {
-  case dusk = "暮云"
-  case day = "晴空"
-  case night = "极夜"
+  case dusk
+  case day
+  case night
   var id: Self { self }
+  var title: String {
+    switch self {
+    case .dusk: return "暮云"
+    case .day: return "晴空"
+    case .night: return "极夜"
+    }
+  }
   var scheme: ColorScheme { self == .day ? .light : .dark }
   var accent: Color {
     switch self {
-    case .dusk: Color(red: 0.75, green: 0.72, blue: 1)
+    case .dusk: Color(red: 0.96, green: 0.74, blue: 0.34)
     case .day: Color(red: 0.16, green: 0.26, blue: 0.83)
     case .night: Color(red: 0.32, green: 0.92, blue: 0.85)
     }
@@ -26,8 +33,9 @@ private enum TokenTheme: String, CaseIterable, Identifiable {
     switch self {
     case .dusk:
       [
-        Color(red: 0.075, green: 0.08, blue: 0.24),
-        Color(red: 0.23, green: 0.22, blue: 0.61), Color(red: 0.95, green: 0.56, blue: 0.68),
+        Color(red: 0.06, green: 0.10, blue: 0.25),
+        Color(red: 0.12, green: 0.31, blue: 0.52),
+        Color(red: 0.86, green: 0.57, blue: 0.24),
       ]
     case .day:
       [
@@ -49,7 +57,7 @@ struct TokenExportSheet: View {
   let history: TokenHistory
   let date: String?
   let chart: TokenHistoryChartType
-  @State private var theme: TokenTheme = .dusk
+  @AppStorage("usage.exportTheme") private var theme: TokenTheme = .dusk
   @State private var saving = false
   @State private var saveError: String?
 
@@ -125,7 +133,7 @@ struct TokenExportSheet: View {
           } label: {
             HStack(spacing: 5) {
               Circle().fill(option.accent).frame(width: 7, height: 7)
-              Text(option.rawValue).font(
+              Text(option.title).font(
                 .system(size: 13, weight: option == theme ? .semibold : .medium))
             }.padding(.horizontal, 13).frame(height: 36)
               .background(Color.primary.opacity(option == theme ? 0.1 : 0), in: Capsule())
@@ -136,7 +144,7 @@ struct TokenExportSheet: View {
       HStack {
         Menu {
           Picker("报告配色", selection: $theme) {
-            ForEach(TokenTheme.allCases) { Text($0.rawValue).tag($0) }
+            ForEach(TokenTheme.allCases) { Text($0.title).tag($0) }
           }
         } label: {
           HStack(spacing: 7) {
@@ -146,10 +154,13 @@ struct TokenExportSheet: View {
                   Circle().stroke(Color.secondary.opacity(0.25)))
               }
             }
-            Text(theme.rawValue).font(.subheadline.weight(.semibold))
+            Text(theme.title).font(.subheadline.weight(.semibold))
             Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
           }.padding(.horizontal, 14).frame(height: 44)
         }.buttonStyle(.plain).mgyGlassCapsule().accessibilityIdentifier("usage.theme")
+          .onChange(of: theme) { _, _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          }
         Spacer()
       }.padding(.horizontal, 16).padding(.bottom, 8)
     }

@@ -4,6 +4,35 @@ import CryptoKit
 import Foundation
 import UIKit
 
+// MARK: - Configurable Cache Policy
+
+enum ModexCachePolicy {
+  static let retentionDaysKey = "cache.retentionDays"
+  static let mediaLimitMBKey = "cache.mediaLimitMB"
+  static let defaultRetentionDays = 7
+  static let defaultMediaLimitMB = 256
+  static let retentionDayOptions = [1, 3, 7, 14, 30]
+  static let mediaLimitMBOptions = [64, 128, 256, 512]
+
+  static var retentionDays: Int {
+    let raw = UserDefaults.standard.integer(forKey: retentionDaysKey)
+    return raw > 0 ? min(max(raw, 1), 365) : defaultRetentionDays
+  }
+
+  static var retentionSeconds: TimeInterval {
+    TimeInterval(retentionDays) * 86_400
+  }
+
+  static var mediaLimitMB: Int {
+    let raw = UserDefaults.standard.integer(forKey: mediaLimitMBKey)
+    return raw > 0 ? min(max(raw, 32), 4096) : defaultMediaLimitMB
+  }
+
+  static var mediaLimitBytes: Int64 {
+    Int64(mediaLimitMB) * 1024 * 1024
+  }
+}
+
 // MARK: - Persistent Session Cache (L1 Memory LRU + L2 Protected Disk JSON)
 
 struct CachedModexSession: Codable {
@@ -39,7 +68,6 @@ final class ModexSessionCache: @unchecked Sendable {
   private static let maxMemSessions = 16
   private static let maxDiskSessionsPerDevice = 120
   private static let maxDiskBytesPerDevice: Int64 = 128 * 1024 * 1024
-  private static let retentionSeconds: TimeInterval = 7 * 86400
   private static let idleWriteDelay: TimeInterval = 2.5
   private static let streamingWriteDelay: TimeInterval = 12.0
   private static let pruneMinInterval: TimeInterval = 180.0
@@ -345,6 +373,15 @@ final class ModexSessionCache: @unchecked Sendable {
   }
 
   func clearAll() {
+    resetInMemoryState()
+    let dir = rootDir
+    ioQueue.async {
+      try? FileManager.default.removeItem(at: dir)
+      try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+  }
+
+  private func resetInMemoryState() {
     lock.lock()
     memSessions.removeAll(keepingCapacity: false)
     memOrder.removeAll(keepingCapacity: false)
@@ -355,11 +392,83 @@ final class ModexSessionCache: @unchecked Sendable {
     lastFileDigests.removeAll(keepingCapacity: false)
     lastSavedDates.removeAll(keepingCapacity: false)
     lock.unlock()
+  }
+
+  /// Computes total bytes occupied by session and media caches under `Caches/ModexCache` off the main thread.
+  func totalDiskUsageBytes() async -> Int64 {
     let dir = rootDir
-    ioQueue.async {
-      try? FileManager.default.removeItem(at: dir)
-      try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return await Task.detached(priority: .utility) {
+      let fm = FileManager.default
+      guard fm.fileExists(atPath: dir.path),
+        let enumerator = fm.enumerator(
+          at: dir,
+          includingPropertiesForKeys: [
+            .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey,
+          ],
+          options: [.skipsHiddenFiles]
+        )
+      else {
+        return Int64(0)
+      }
+      var total: Int64 = 0
+      while let item = enumerator.nextObject() as? URL {
+        guard
+          let values = try? item.resourceValues(forKeys: [
+            .isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey,
+          ]),
+          values.isRegularFile == true
+        else { continue }
+        let size = values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0
+        total += Int64(max(0, size))
+      }
+      return total
+    }.value
+  }
+
+  /// Immediately applies updated retention limits across all cached device directories off-main.
+  func pruneAllDevicesAsync() async {
+    let dir = rootDir
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      ioQueue.async { [weak self] in
+        defer { continuation.resume() }
+        guard let self else { return }
+        let fm = FileManager.default
+        guard
+          let deviceDirs = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+        else { return }
+        for devDir in deviceDirs {
+          let sessions = devDir.appendingPathComponent("sessions", isDirectory: true)
+          if fm.fileExists(atPath: sessions.path) {
+            self.pruneDeviceSessions(in: sessions)
+          }
+        }
+        self.lock.lock()
+        self.lastPrunedAt = Date()
+        self.lock.unlock()
+      }
     }
+  }
+
+  /// Purges session disk cache, media disk cache, and all in-memory image/markdown/document caches.
+  func clearAllLocalCaches() async {
+    resetInMemoryState()
+    ModexMediaDiskCache.shared.resetTrackingOnly()
+    ModexImageCache.shared.clearAll()
+    MarkdownBlockCache.shared.clearAll()
+    InlineMarkdownCache.shared.clearAll()
+    CodeSyntaxHighlighter.clearCache()
+    DocumentLinkCache.shared.clearAll()
+
+    let dir = rootDir
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      ioQueue.async {
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        continuation.resume()
+      }
+    }
+    await ModexMediaDiskCache.shared.clearAllAsync()
   }
 
   private func writePending(forKey k: String) {
@@ -420,7 +529,7 @@ final class ModexSessionCache: @unchecked Sendable {
     ) else { return }
 
     let now = Date()
-    let cutoff = now.addingTimeInterval(-Self.retentionSeconds)
+    let cutoff = now.addingTimeInterval(-ModexCachePolicy.retentionSeconds)
     var alive: [(url: URL, date: Date, size: Int64)] = []
     var totalBytes: Int64 = 0
     var removed: [String] = []
@@ -466,8 +575,6 @@ final class ModexSessionCache: @unchecked Sendable {
 final class ModexMediaDiskCache: @unchecked Sendable {
   static let shared = ModexMediaDiskCache()
 
-  private static let maxDiskBytesPerDevice: Int64 = 256 * 1024 * 1024
-  private static let retentionSeconds: TimeInterval = 3 * 86400
   private static let pruneMinInterval: TimeInterval = 300.0
   private static let touchMinInterval: TimeInterval = 600.0
 
@@ -500,7 +607,7 @@ final class ModexMediaDiskCache: @unchecked Sendable {
     let fm = FileManager.default
     guard fm.fileExists(atPath: url.path) else { return nil }
     let now = Date()
-    let cutoff = now.addingTimeInterval(-Self.retentionSeconds)
+    let cutoff = now.addingTimeInterval(-ModexCachePolicy.retentionSeconds)
     if let mdate = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
       mdate < cutoff
     {
@@ -561,6 +668,59 @@ final class ModexMediaDiskCache: @unchecked Sendable {
     }
   }
 
+  fileprivate func resetTrackingOnly() {
+    lock.lock()
+    lastTouched.removeAll(keepingCapacity: false)
+    lastPrunedAt = .distantPast
+    lock.unlock()
+  }
+
+  func clearAllAsync() async {
+    resetTrackingOnly()
+    let dir = rootDir
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      ioQueue.async {
+        let fm = FileManager.default
+        if let deviceDirs = try? fm.contentsOfDirectory(
+          at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        {
+          for devDir in deviceDirs {
+            let media = devDir.appendingPathComponent("media", isDirectory: true)
+            if fm.fileExists(atPath: media.path) {
+              try? fm.removeItem(at: media)
+            }
+          }
+        }
+        continuation.resume()
+      }
+    }
+  }
+
+  /// Immediately applies updated retention and media cap settings across all cached device directories off-main.
+  func pruneAllDevicesAsync() async {
+    let dir = rootDir
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      ioQueue.async { [weak self] in
+        defer { continuation.resume() }
+        guard let self else { return }
+        let fm = FileManager.default
+        guard
+          let deviceDirs = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+        else { return }
+        for devDir in deviceDirs {
+          let media = devDir.appendingPathComponent("media", isDirectory: true)
+          if fm.fileExists(atPath: media.path) {
+            self.pruneMedia(in: media)
+          }
+        }
+        self.lock.lock()
+        self.lastPrunedAt = Date()
+        self.lock.unlock()
+      }
+    }
+  }
+
   private func pruneMedia(in dir: URL) {
     let fm = FileManager.default
     guard let urls = try? fm.contentsOfDirectory(
@@ -569,7 +729,8 @@ final class ModexMediaDiskCache: @unchecked Sendable {
       options: [.skipsHiddenFiles]
     ) else { return }
     let now = Date()
-    let cutoff = now.addingTimeInterval(-Self.retentionSeconds)
+    let cutoff = now.addingTimeInterval(-ModexCachePolicy.retentionSeconds)
+    let limitBytes = ModexCachePolicy.mediaLimitBytes
     var alive: [(url: URL, date: Date, size: Int64)] = []
     var totalBytes: Int64 = 0
     for u in urls {
@@ -583,9 +744,9 @@ final class ModexMediaDiskCache: @unchecked Sendable {
         totalBytes += size
       }
     }
-    if totalBytes > Self.maxDiskBytesPerDevice {
+    if totalBytes > limitBytes {
       for stale in alive.sorted(by: { $0.date < $1.date }) {
-        guard totalBytes > Self.maxDiskBytesPerDevice else { break }
+        guard totalBytes > limitBytes else { break }
         try? fm.removeItem(at: stale.url)
         totalBytes -= stale.size
       }

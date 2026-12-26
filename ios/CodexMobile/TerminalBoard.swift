@@ -25,6 +25,9 @@ struct TerminalBoard: View {
   let search: String
   let open: ((Snapshot.Chat) -> Void)?
   let refresh: () async -> Void
+  @State private var confirmStopAll = false
+  @State private var stoppingAll = false
+  @State private var batchError: String?
   private func matches(_ title: String) -> Bool {
     search.isEmpty || title.localizedCaseInsensitiveContains(search)
   }
@@ -34,8 +37,17 @@ struct TerminalBoard: View {
       let tasks = g.tasks.filter { matches(g.chat.title) || matches($0.command ?? "") }
       return tasks.isEmpty ? nil : .init(chat: g.chat, tasks: tasks)
     }
+    let stoppable: [(chat: Snapshot.Chat, task: BackgroundTask)] = groups.flatMap { group in
+      group.tasks.compactMap { task in
+        guard task.version != nil, task.id != nil, task.thread == group.chat.id else { return nil }
+        return (group.chat, task)
+      }
+    }
     if report.partial {
       Text("仅显示已读取的任务。可在对应会话中查看后台终端。").font(.footnote).foregroundStyle(.secondary)
+    }
+    if let batchError {
+      Text(batchError).font(.footnote).foregroundStyle(.orange)
     }
     if active.isEmpty && groups.isEmpty {
       Section {
@@ -49,6 +61,34 @@ struct TerminalBoard: View {
             ).padding(.horizontal, 24)
           }
         }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 28)
+      }
+    }
+    if stoppable.count >= 2 {
+      Section {
+        Button(role: .destructive) {
+          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+          confirmStopAll = true
+        } label: {
+          HStack(spacing: 8) {
+            if stoppingAll {
+              ProgressView().controlSize(.small)
+              Text("正在停止后台任务…")
+            } else {
+              Image(systemName: "stop.circle.fill")
+              Text("全部停止后台任务 (\(stoppable.count))").fontWeight(.medium)
+            }
+          }
+        }
+        .disabled(stoppingAll)
+        .accessibilityIdentifier("terminal.stopAll")
+        .alert("停止全部 \(stoppable.count) 个后台任务？", isPresented: $confirmStopAll) {
+          Button("全部停止", role: .destructive) {
+            Task { await stopAll(stoppable) }
+          }
+          Button("取消", role: .cancel) {}
+        } message: {
+          Text("将逐一停止当前列出的 \(stoppable.count) 个后台终端命令，未保存的运行结果可能丢失。")
+        }
       }
     }
     if let group = groups.first(where: { $0.id == current }) {
@@ -79,6 +119,30 @@ struct TerminalBoard: View {
         }
       }
     }
+  }
+  @MainActor private func stopAll(_ items: [(chat: Snapshot.Chat, task: BackgroundTask)]) async {
+    guard !stoppingAll else { return }
+    stoppingAll = true
+    batchError = nil
+    defer { stoppingAll = false }
+    var failed = 0
+    for item in items {
+      guard let id = item.task.id, let version = item.task.version else { continue }
+      do {
+        _ = try await API.mutate(
+          device,
+          Mutation(kind: "stopTerminal", thread: item.chat.id, entry: id, version: version))
+      } catch {
+        failed += 1
+      }
+    }
+    if failed > 0 {
+      batchError = "有 \(failed) 个任务未能确认停止，请下拉刷新核对。"
+      UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    } else {
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+    await refresh()
   }
   @ViewBuilder private func rows(_ group: TerminalReport.Group) -> some View {
     ForEach(Array(group.tasks.enumerated()), id: \.offset) { index, t in
