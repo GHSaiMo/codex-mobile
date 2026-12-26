@@ -8,11 +8,14 @@ struct ConversationHub: View {
   let settings: () -> Void
   let open: (ComposerAction) -> Void
   let read: (ReadingTarget) -> Void
+  var onNewSession: (() -> Void)? = nil
   @Environment(\.colorScheme) private var scheme
+  @State private var stoppingTask: BackgroundTask?
+  @State private var stoppingBusy = false
 
   private var recent: [ChatItem] {
     chat.turns.reversed().compactMap { turn in
-      turn.items.last(where: { $0.role == "assistant" && !$0.text.isEmpty })
+      turn.items.last(where: { ($0.role == "assistant" || $0.role == "plan") && !$0.text.isEmpty })
     }
   }
 
@@ -26,9 +29,9 @@ struct ConversationHub: View {
           .foregroundStyle(.secondary)
         Spacer()
         HStack(spacing: 4) {
-          Image(systemName: "lock.shield")
+          Image(systemName: chat.isArchived ? "archivebox" : "lock.shield")
             .font(.system(size: 10.5, weight: .medium))
-          Text(full ? "全部对话" : "当前对话")
+          Text(chat.isArchived ? "已归档只读" : full ? "全部对话" : "当前对话")
             .font(.system(size: 11, weight: .medium))
         }
         .foregroundStyle(.secondary)
@@ -51,6 +54,69 @@ struct ConversationHub: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: 2) {
+          // Embedded live background tasks section (matching MGY ChatActivityFloatingHubView)
+          if !chat.liveTasks.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(spacing: 6) {
+                Circle().fill(Color.green).frame(width: 6.5, height: 6.5)
+                Text("后台终端 (\(chat.liveTasks.count))")
+                  .font(.system(size: 11.5, weight: .semibold))
+                  .foregroundStyle(.secondary)
+                Spacer()
+                Button("全部") { open(.tasks) }
+                  .font(.system(size: 11, weight: .semibold))
+                  .foregroundStyle(.indigo)
+                  .buttonStyle(.plain)
+              }
+              .padding(.horizontal, 8)
+
+              ForEach(Array(chat.liveTasks.prefix(3).enumerated()), id: \.offset) { idx, task in
+                liveTaskCard(task, index: idx)
+              }
+            }
+            .padding(.vertical, 6)
+            Divider().opacity(0.45).padding(.vertical, 4).padding(.horizontal, 6)
+          }
+
+          // Embedded live diff summary pill when changes exist
+          if chat.canReadChanges && chat.liveDiffCount > 0 {
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              open(.changes)
+            } label: {
+              HStack(spacing: 8) {
+                Image(systemName: "doc.text.magnifyingglass")
+                  .font(.system(size: 13.5, weight: .semibold))
+                  .foregroundStyle(.indigo)
+                  .frame(width: 22)
+                Text("本会话改动 · \(chat.liveDiffCount) 项")
+                  .font(.system(size: 13.5, weight: .semibold))
+                  .foregroundStyle(.primary)
+                  .lineLimit(1)
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
+                  Text("+\(chat.liveDiffAdded)")
+                    .foregroundStyle(.green)
+                  Text("-\(chat.liveDiffRemoved)")
+                    .foregroundStyle(.red)
+                }
+                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                Image(systemName: "chevron.right")
+                  .font(.system(size: 10.5, weight: .semibold))
+                  .foregroundStyle(.secondary.opacity(0.7))
+              }
+              .padding(.horizontal, 10)
+              .padding(.vertical, 9)
+              .background(
+                Color.indigo.opacity(scheme == .dark ? 0.14 : 0.08),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+              )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+          }
+
           row(
             "对话导航", "list.bullet",
             detail: chat.turns.isEmpty ? nil : chat.turnLabel(at: chat.turns.last?.id)
@@ -58,16 +124,27 @@ struct ConversationHub: View {
           if chat.canReadChanges || chat.canSearchFiles {
             row(chat.canReadChanges ? "工作区改动与搜索" : "项目文件", "folder") { open(.changes) }
           }
-          row(
-            "任务与记忆", "terminal",
-            badge: chat.live ? "运行中" : nil,
-            badgeColor: .green
-          ) { open(.tasks) }
-          if full {
-            row("技能、插件与 MCP", "puzzlepiece.extension") { open(.skills) }
+          if !chat.isArchived {
+            row(
+              "任务与记忆", "terminal",
+              badge: chat.activeTaskCount > 0
+                ? "\(chat.activeTaskCount) 个后台" : (chat.live ? "运行中" : nil),
+              badgeColor: .green
+            ) { open(.tasks) }
           }
-          row("上下文用量", "gauge.with.dots.needle.67percent", detail: chat.usage?.label) {
-            open(.compact)
+          if full && !chat.isArchived {
+            row("技能、插件与 MCP", "puzzlepiece.extension") { open(.skills) }
+            if let onNewSession {
+              row("在此工作区新开会话", "plus.bubble") {
+                close()
+                onNewSession()
+              }
+            }
+          }
+          if !chat.isArchived {
+            row("上下文用量", "gauge.with.dots.needle.67percent", detail: chat.usage?.label) {
+              open(.compact)
+            }
           }
           row("设置", "gearshape") {
             close()
@@ -96,7 +173,7 @@ struct ConversationHub: View {
         .padding(.vertical, 6)
       }
       .scrollBounceBehavior(.basedOnSize)
-      .frame(maxHeight: 430)
+      .frame(maxHeight: 460)
     }
     .frame(width: 318, alignment: .topLeading)
     .background {
@@ -115,6 +192,74 @@ struct ConversationHub: View {
     .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 16, y: 6)
     .padding(.horizontal, 14)
     .padding(.top, 6)
+    .task {
+      await chat.refreshHubSummary()
+    }
+    .confirmationDialog(
+      "停止此后台任务？",
+      isPresented: Binding(get: { stoppingTask != nil }, set: { if !$0 { stoppingTask = nil } }),
+      titleVisibility: .visible,
+      presenting: stoppingTask
+    ) { task in
+      Button("停止任务", role: .destructive) {
+        Task { await stopLiveTask(task) }
+      }
+      Button("取消", role: .cancel) {}
+    } message: { task in
+      Text(task.command ?? "此后台终端将被终止。")
+    }
+  }
+
+  private func liveTaskCard(_ task: BackgroundTask, index: Int) -> some View {
+    let cmd = task.command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let label = cmd.isEmpty ? "后台终端 \(index + 1)" : cmd
+    return HStack(spacing: 8) {
+      Image(systemName: "terminal.fill")
+        .font(.system(size: 11.5, weight: .semibold))
+        .foregroundStyle(.teal)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: label)
+          .font(.system(size: 12, weight: .medium, design: .monospaced))
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+        if !task.tag.isEmpty {
+          Text(task.tag)
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(.secondary)
+        }
+      }
+      Spacer(minLength: 4)
+      if task.version != nil && task.thread == chat.chat.id {
+        Button {
+          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+          stoppingTask = task
+        } label: {
+          Image(systemName: "stop.circle.fill")
+            .font(.system(size: 17))
+            .foregroundStyle(.red.opacity(0.88))
+        }
+        .buttonStyle(.plain)
+        .disabled(stoppingBusy)
+        .accessibilityLabel("停止后台任务")
+      }
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 7)
+    .background(
+      Color(uiColor: .tertiarySystemFill).opacity(0.7),
+      in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .padding(.horizontal, 4)
+  }
+
+  @MainActor
+  private func stopLiveTask(_ task: BackgroundTask) async {
+    guard !stoppingBusy, let id = task.id, let version = task.version else { return }
+    stoppingBusy = true
+    defer { stoppingBusy = false }
+    _ = try? await API.mutate(
+      chat.device,
+      Mutation(kind: "stopTerminal", thread: chat.chat.id, entry: id, version: version))
+    await chat.refreshHubSummary()
   }
 
   private func documents(in replies: [ChatItem]) -> [DocumentReference] {

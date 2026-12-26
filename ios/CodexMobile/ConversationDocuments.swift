@@ -299,45 +299,192 @@ private struct ShareActivity: UIViewControllerRepresentable {
   func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-// Only the selected message is rendered. No account, project path, adjacent
-// prompts, or permission state are added to the image.
+enum ShareCardPreset: String, CaseIterable, Identifiable {
+  case light = "浅色"
+  case dark = "深色"
+  case warmPaper = "暖纸"
+  case slate = "岩灰"
+
+  var id: Self { self }
+
+  var colorScheme: ColorScheme {
+    switch self {
+    case .light, .warmPaper: return .light
+    case .dark, .slate: return .dark
+    }
+  }
+
+  var backgroundGradient: LinearGradient {
+    switch self {
+    case .light:
+      return LinearGradient(
+        colors: [Color(red: 0.99, green: 0.99, blue: 0.985), Color(red: 0.955, green: 0.96, blue: 0.975)],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      )
+    case .dark:
+      return LinearGradient(
+        colors: [Color(red: 0.06, green: 0.075, blue: 0.12), Color(red: 0.10, green: 0.12, blue: 0.19)],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      )
+    case .warmPaper:
+      return LinearGradient(
+        colors: [Color(red: 0.975, green: 0.953, blue: 0.914), Color(red: 0.942, green: 0.910, blue: 0.855)],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      )
+    case .slate:
+      return LinearGradient(
+        colors: [Color(red: 0.125, green: 0.155, blue: 0.200), Color(red: 0.165, green: 0.200, blue: 0.255)],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      )
+    }
+  }
+
+  var primaryText: Color {
+    switch self {
+    case .light: return Color(red: 0.11, green: 0.12, blue: 0.16)
+    case .dark: return Color(red: 0.95, green: 0.96, blue: 0.98)
+    case .warmPaper: return Color(red: 0.18, green: 0.145, blue: 0.11)
+    case .slate: return Color(red: 0.91, green: 0.94, blue: 0.97)
+    }
+  }
+
+  var secondaryText: Color {
+    switch self {
+    case .light: return Color(red: 0.42, green: 0.45, blue: 0.52)
+    case .dark: return Color(red: 0.62, green: 0.66, blue: 0.74)
+    case .warmPaper: return Color(red: 0.46, green: 0.39, blue: 0.31)
+    case .slate: return Color(red: 0.63, green: 0.70, blue: 0.78)
+    }
+  }
+
+  var accentColor: Color {
+    switch self {
+    case .light, .dark: return .indigo
+    case .warmPaper: return Color(red: 0.72, green: 0.42, blue: 0.12)
+    case .slate: return Color(red: 0.22, green: 0.68, blue: 0.86)
+    }
+  }
+
+  var questionFill: Color {
+    switch self {
+    case .light: return Color.black.opacity(0.05)
+    case .dark: return Color.white.opacity(0.08)
+    case .warmPaper: return Color(red: 0.45, green: 0.34, blue: 0.20).opacity(0.09)
+    case .slate: return Color.white.opacity(0.09)
+    }
+  }
+}
+
 struct MessageShareCard: View {
   @ObservedObject var chat: Conversation
   let item: ChatItem
   @Environment(\.colorScheme) private var scheme
   @State private var image: UIImage?
   @State private var failed = false
-  @State private var dark = false
+  @State private var preset: ShareCardPreset = .light
+  @State private var includeQuestion = false
+  @State private var initializedTheme = false
+  @State private var savingPhoto = false
+
+  private var matchingTurn: ChatTurn? {
+    chat.turns.first { $0.items.contains(where: { $0.id == item.id }) }
+  }
+
+  private var precedingQuestionText: String? {
+    guard item.role != "user", let turn = matchingTurn else { return nil }
+    let text = turn.items.first(where: { $0.role == "user" })?.text
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return (text?.isEmpty == false) ? text : nil
+  }
+
+  private var turnTimestampText: String? {
+    guard let startedAt = matchingTurn?.startedAt, startedAt > 0 else { return nil }
+    let date = Date(timeIntervalSince1970: Double(startedAt))
+    return date.formatted(date: .abbreviated, time: .shortened)
+  }
+
+  private var modelBadgeText: String {
+    let raw = chat.settings?.model.isEmpty == false
+      ? chat.settings!.model
+      : (chat.chat.model ?? "")
+    let formatted = ModelChoice.formatModelName(raw)
+    return formatted.isEmpty ? "Codex" : formatted
+  }
+
+  private var renderKey: String {
+    "\(preset.rawValue)|\(includeQuestion ? 1 : 0)|\(chat.canReadDocuments ? 1 : 0)|\(item.id)"
+  }
+
   var body: some View {
     NavigationStack {
       ScrollView {
         if let image {
           Image(uiImage: image).resizable().scaledToFit().clipShape(
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
           )
-          .shadow(color: .black.opacity(0.10), radius: 8, y: 3).padding()
+          .shadow(color: .black.opacity(0.12), radius: 10, y: 4).padding()
         } else if failed {
           ContentUnavailableView(
             "内容过长", systemImage: "doc.richtext", description: Text("请从消息菜单打开文档，分享完整 Markdown。"))
         } else {
-          ProgressView("正在生成长图").padding()
+          ProgressView("正在生成长图").padding(.top, 48)
         }
       }.background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("分享长图").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          ToolbarItem(placement: .topBarTrailing) {
-            if let image { ShareDocumentButton(name: "Modex.png") { image.pngData() } }
+          ToolbarItemGroup(placement: .topBarTrailing) {
+            if let image {
+              Button {
+                guard !savingPhoto else { return }
+                savingPhoto = true
+                Task {
+                  defer { savingPhoto = false }
+                  await ModexImageActions.saveWithFeedback(data: image.pngData(), fallbackImage: image)
+                }
+              } label: {
+                if savingPhoto {
+                  ProgressView().controlSize(.small)
+                } else {
+                  Label("保存到相册", systemImage: "square.and.arrow.down")
+                }
+              }
+              .accessibilityLabel("保存到相册")
+
+              ShareDocumentButton(name: "Modex.png") { image.pngData() }
+            }
           }
         }
         .safeAreaInset(edge: .bottom) {
-          Picker("图片外观", selection: $dark) {
-            Text("浅色").tag(false)
-            Text("深色").tag(true)
-          }.pickerStyle(.segmented).padding().background(.regularMaterial)
+          VStack(spacing: 10) {
+            if precedingQuestionText != nil {
+              Toggle(isOn: $includeQuestion) {
+                Label("包含上一条提问", systemImage: "bubble.left.and.bubble.right")
+                  .font(.system(size: 13.5, weight: .medium))
+              }
+              .tint(.indigo)
+              .padding(.horizontal, 16)
+              .padding(.top, 8)
+            }
+            Picker("卡片主题", selection: $preset) {
+              ForEach(ShareCardPreset.allCases) { p in
+                Text(p.rawValue).tag(p)
+              }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, precedingQuestionText != nil ? 0 : 12)
+            .padding(.bottom, 12)
+          }
+          .background(.regularMaterial)
         }
     }.presentationDragIndicator(.visible)
-      .onAppear { dark = scheme == .dark }
-      .task(id: [dark, chat.canReadDocuments]) {
+      .onAppear {
+        if !initializedTheme {
+          initializedTheme = true
+          preset = scheme == .dark ? .dark : .light
+        }
+      }
+      .task(id: renderKey) {
         image = nil
         failed = false
         await Task.yield()
@@ -348,19 +495,111 @@ struct MessageShareCard: View {
         }
         let images = await chat.inlineImages(item)
         guard !Task.isCancelled, !chat.denied else { return }
-        let card = VStack(alignment: .leading, spacing: 20) {
-          ChatMarkdown(source: item.text, streaming: false, images: images)
-          Divider()
-          HStack(spacing: 7) {
+        let activePreset = preset
+        let questionText = includeQuestion ? precedingQuestionText : nil
+        let titleText = chat.liveTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelText = modelBadgeText
+        let timestampText = turnTimestampText
+        let isUserMsg = item.role == "user"
+        let isPlanMsg = item.role == "plan"
+
+        let card = VStack(alignment: .leading, spacing: 16) {
+          // Header: conversation title + model badge + timestamp
+          VStack(alignment: .leading, spacing: 8) {
+            if !titleText.isEmpty {
+              Text(verbatim: titleText)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(activePreset.primaryText)
+                .lineLimit(2)
+            }
+            HStack(spacing: 8) {
+              HStack(spacing: 4) {
+                Image(systemName: "cpu")
+                  .font(.system(size: 10, weight: .semibold))
+                Text(verbatim: modelText)
+                  .font(.system(size: 11, weight: .semibold))
+              }
+              .foregroundStyle(activePreset.accentColor)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(activePreset.accentColor.opacity(0.14), in: Capsule())
+
+              if isPlanMsg {
+                HStack(spacing: 4) {
+                  Image(systemName: "checklist")
+                    .font(.system(size: 10, weight: .semibold))
+                  Text("执行计划")
+                    .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(activePreset.accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(activePreset.accentColor.opacity(0.14), in: Capsule())
+              }
+
+              Spacer(minLength: 4)
+              if let timestampText {
+                Text(timestampText)
+                  .font(.system(size: 11))
+                  .foregroundStyle(activePreset.secondaryText)
+              }
+            }
+          }
+
+          Divider().overlay(activePreset.secondaryText.opacity(0.3))
+
+          if let questionText {
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(spacing: 5) {
+                Image(systemName: "person.fill")
+                  .font(.system(size: 10, weight: .semibold))
+                Text("提问")
+                  .font(.system(size: 11, weight: .semibold))
+              }
+              .foregroundStyle(activePreset.accentColor)
+              Text(verbatim: questionText)
+                .font(.system(size: 14.5))
+                .foregroundStyle(activePreset.primaryText)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(activePreset.questionFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+          }
+
+          if isUserMsg {
+            Text(verbatim: item.text.trimmingCharacters(in: .whitespacesAndNewlines))
+              .font(.system(size: 15.5))
+              .foregroundStyle(activePreset.primaryText)
+              .lineSpacing(3.5)
+              .fixedSize(horizontal: false, vertical: true)
+          } else {
+            ChatMarkdown(source: item.text, streaming: false, images: images)
+              .foregroundStyle(activePreset.primaryText)
+          }
+
+          Divider().overlay(activePreset.secondaryText.opacity(0.3))
+
+          HStack(spacing: 8) {
             Image("AppLogo").resizable().frame(width: 22, height: 22).clipShape(
               RoundedRectangle(cornerRadius: 6))
-            Text("Modex").font(.headline)
+            Text("Modex").font(.system(size: 14, weight: .bold))
+              .foregroundStyle(activePreset.primaryText)
             Spacer()
+            Text("Codex Mobile")
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(activePreset.secondaryText)
           }
-        }.padding(24).frame(width: 420, alignment: .leading)
-          .background(Color(uiColor: .systemBackground))
-          .environment(\.isShareExport, true)
-          .environment(\.colorScheme, dark ? .dark : .light)
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 26)
+        .padding(.bottom, 22)
+        .frame(width: 420, alignment: .leading)
+        .background(activePreset.backgroundGradient)
+        .environment(\.isShareExport, true)
+        .environment(\.colorScheme, activePreset.colorScheme)
+
         let renderer = ImageRenderer(content: card)
         var height: CGFloat = 0
         renderer.render { size, _ in

@@ -12,7 +12,8 @@ struct OutlineRow: Codable, Identifiable, Equatable {
     let user = turn.items.first { $0.role == "user" }
     prompt =
       user?.text.isEmpty == false ? user!.text : (user?.images?.isEmpty == false ? "[图片]" : "")
-    reply = turn.items.last { $0.role == "assistant" }?.text ?? ""
+    reply =
+      turn.items.last { $0.role == "assistant" || $0.role == "plan" }?.text ?? ""
   }
 }
 struct OutlinePage: Decodable {
@@ -82,14 +83,45 @@ struct TurnNavigator: View {
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  private func highlightedSnippet(_ source: String, query: String) -> AttributedString {
+    let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedQuery.isEmpty else { return AttributedString(source) }
+
+    // Center snippet around first match when source is long
+    var display = source
+    if source.count > 120,
+      let firstRange = source.range(of: trimmedQuery, options: .caseInsensitive)
+    {
+      let startDist = source.distance(from: source.startIndex, to: firstRange.lowerBound)
+      if startDist > 36 {
+        let snippetStart = source.index(firstRange.lowerBound, offsetBy: -24, limitedBy: source.startIndex) ?? source.startIndex
+        display = "…" + String(source[snippetStart...])
+      }
+    }
+
+    var attributed = AttributedString(display)
+    var searchStart = attributed.startIndex
+    while searchStart < attributed.endIndex,
+      let match = attributed[searchStart..<attributed.endIndex].range(
+        of: trimmedQuery, options: .caseInsensitive)
+    {
+      attributed[match].backgroundColor = Color.orange.opacity(0.28)
+      attributed[match].foregroundColor = .primary
+      attributed[match].inlinePresentationIntent = .stronglyEmphasized
+      searchStart = match.upperBound
+    }
+    return attributed
+  }
+
   var body: some View {
     let turns = (chat.earlier ?? []) + chat.turns.map(OutlineRow.init)
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     let matches = turns.indices.filter { idx in
       let row = turns[idx]
-      return search.isEmpty || row.prompt.localizedCaseInsensitiveContains(search)
-        || row.reply.localizedCaseInsensitiveContains(search)
+      return query.isEmpty || row.prompt.localizedCaseInsensitiveContains(query)
+        || row.reply.localizedCaseInsensitiveContains(query)
         || chat.turns.first(where: { $0.id == row.id })?.items.contains(where: {
-          $0.text.localizedCaseInsensitiveContains(search)
+          $0.text.localizedCaseInsensitiveContains(query)
         }) == true
     }
     NavigationStack {
@@ -113,7 +145,9 @@ struct TurnNavigator: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 38)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(
+          Color(uiColor: .secondarySystemBackground),
+          in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 10)
@@ -123,11 +157,25 @@ struct TurnNavigator: View {
           ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
               if !chat.knownTotal {
-                Button("加载更早的消息") { Task { await chat.loadOlder() } }
-                  .font(.footnote.weight(.medium))
-                  .foregroundStyle(.indigo)
-                  .disabled(chat.paging)
-                  .padding(.vertical, 8)
+                HStack(spacing: 8) {
+                  Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.orange)
+                  Text(query.isEmpty ? "尚有更早轮次未载入" : "搜索仅覆盖已载入轮次")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                  Spacer()
+                  Button("加载更早") { Task { await chat.loadOlder() } }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.indigo)
+                    .disabled(chat.paging)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                  Color.orange.opacity(0.09),
+                  in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.bottom, 8)
               }
               if matches.isEmpty { ContentUnavailableView.search(text: search) }
               ForEach(matches, id: \.self) { index in
@@ -135,11 +183,14 @@ struct TurnNavigator: View {
                 Button {
                   select(turn.id)
                 } label: {
-                  row(turn, index: index, first: index == matches.first, last: index == matches.last)
+                  row(
+                    turn, index: index, first: index == matches.first, last: index == matches.last,
+                    query: query)
                 }.buttonStyle(.plain).id(turn.id).accessibilityIdentifier("outline.\(index+1)")
               }
             }.padding(.horizontal, 16).padding(.vertical, 10)
           }
+          .defaultScrollAnchor(.bottom)
           .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
         }
       }
@@ -153,7 +204,7 @@ struct TurnNavigator: View {
           .foregroundStyle(.indigo)
           .accessibilityIdentifier("outline.first").disabled(!chat.knownTotal || turns.isEmpty)
           Spacer()
-          Text(search.isEmpty ? "\(turns.count) 轮" : "\(matches.count) 个结果")
+          Text(query.isEmpty ? "\(turns.count) 轮" : "\(matches.count) 个结果")
             .font(.footnote.weight(.medium))
             .monospacedDigit()
             .foregroundStyle(.secondary)
@@ -171,10 +222,22 @@ struct TurnNavigator: View {
       .navigationTitle("对话大纲与步骤导轨").navigationBarTitleDisplayMode(.inline)
     }.modexPage()
   }
-  private func row(_ turn: OutlineRow, index: Int, first: Bool, last: Bool) -> some View {
+
+  private func roleBadge(_ label: String, color: Color) -> some View {
+    Text(label)
+      .font(.system(size: 9.5, weight: .bold))
+      .foregroundStyle(color)
+      .padding(.horizontal, 5.5)
+      .padding(.vertical, 1.5)
+      .background(color.opacity(0.13), in: Capsule())
+      .fixedSize()
+  }
+
+  private func row(_ turn: OutlineRow, index: Int, first: Bool, last: Bool, query: String) -> some View {
     let selected = turn.id == current
     let promptText = cleanPreview(turn.prompt)
     let replyText = cleanPreview(turn.reply)
+    let promptDisplay = promptText.isEmpty ? "任务" : promptText
     return HStack(alignment: .top, spacing: 12) {
       VStack(spacing: 0) {
         Rectangle().fill(first ? Color.clear : Color.indigo.opacity(0.22)).frame(
@@ -205,15 +268,25 @@ struct TurnNavigator: View {
           if selected { Text("当前位置").foregroundStyle(.indigo) }
           Image(systemName: "chevron.right").foregroundStyle(.secondary.opacity(0.6))
         }.font(.caption2)
-        Text(promptText.isEmpty ? "任务" : promptText)
-          .font(.subheadline.weight(.medium))
-          .foregroundStyle(.primary)
-          .lineLimit(2)
-        if !replyText.isEmpty {
-          Text(replyText)
-            .font(.caption)
-            .foregroundStyle(.secondary)
+
+        HStack(alignment: .top, spacing: 6) {
+          roleBadge("提问", color: .indigo)
+          Text(highlightedSnippet(promptDisplay, query: query))
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.primary)
             .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        if !replyText.isEmpty {
+          HStack(alignment: .top, spacing: 6) {
+            roleBadge("回复", color: .teal)
+            Text(highlightedSnippet(replyText, query: query))
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
         }
       }.padding(13).background(
         selected ? Color.indigo.opacity(0.09) : Color(uiColor: .secondarySystemBackground),

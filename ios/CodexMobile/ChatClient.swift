@@ -1,6 +1,79 @@
+import CryptoKit
 import Observation
 import QuartzCore
 import SwiftUI
+
+enum ModexFontScale {
+  static func multiplier(for key: String) -> CGFloat {
+    switch key {
+    case "compact": return 0.90
+    case "comfortable": return 1.15
+    case "large": return 1.30
+    default: return 1.00
+    }
+  }
+}
+
+enum ModexDraftStore {
+  private static let prefix = "modex.draft.v1."
+  private static let indexKey = "modex.draft.v1.keys"
+  private static let maxStoredDrafts = 60
+
+  private static func storageKey(deviceID: String, threadID: String) -> String {
+    let raw = deviceID + "|" + threadID
+    let digest = SHA256.hash(data: Data(raw.utf8))
+    let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+    return prefix + hex
+  }
+
+  static func load(deviceID: String, threadID: String) -> String {
+    guard !deviceID.isEmpty, !threadID.isEmpty else { return "" }
+    return UserDefaults.standard.string(forKey: storageKey(deviceID: deviceID, threadID: threadID))
+      ?? ""
+  }
+
+  static func save(_ text: String, deviceID: String, threadID: String) {
+    guard !deviceID.isEmpty, !threadID.isEmpty else { return }
+    let key = storageKey(deviceID: deviceID, threadID: threadID)
+    let defaults = UserDefaults.standard
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      defaults.removeObject(forKey: key)
+      var keys = defaults.stringArray(forKey: indexKey) ?? []
+      if let idx = keys.firstIndex(of: key) {
+        keys.remove(at: idx)
+        defaults.set(keys, forKey: indexKey)
+      }
+      return
+    }
+    defaults.set(text, forKey: key)
+    var keys = defaults.stringArray(forKey: indexKey) ?? []
+    if let idx = keys.firstIndex(of: key) { keys.remove(at: idx) }
+    keys.append(key)
+    while keys.count > maxStoredDrafts {
+      let oldest = keys.removeFirst()
+      defaults.removeObject(forKey: oldest)
+    }
+    defaults.set(keys, forKey: indexKey)
+  }
+
+  static func clear(deviceID: String, threadID: String) {
+    save("", deviceID: deviceID, threadID: threadID)
+  }
+}
+
+struct SendingPreview: Equatable {
+  let id: String
+  let text: String
+  let thumbnails: [UIImage]
+  let kind: String
+  var turnId: String?
+  var confirming: Bool
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.id == rhs.id && lhs.text == rhs.text && lhs.thumbnails.count == rhs.thumbnails.count
+      && lhs.kind == rhs.kind && lhs.turnId == rhs.turnId && lhs.confirming == rhs.confirming
+  }
+}
 
 struct ChatItem: Codable, Identifiable, Equatable {
   let id, role: String
@@ -8,12 +81,61 @@ struct ChatItem: Codable, Identifiable, Equatable {
   var status: String?
   var changes: Bool?
   var images: [ChatImageRef]?
+  var toolKind: String?
+  var toolDetail: String?
+  var toolOutput: String?
+  var toolExitCode: Int?
+  var toolDurationMs: Int?
+  var toolQuery: String?
+
+  init(
+    id: String,
+    role: String,
+    text: String,
+    status: String? = nil,
+    changes: Bool? = nil,
+    images: [ChatImageRef]? = nil,
+    toolKind: String? = nil,
+    toolDetail: String? = nil,
+    toolOutput: String? = nil,
+    toolExitCode: Int? = nil,
+    toolDurationMs: Int? = nil,
+    toolQuery: String? = nil
+  ) {
+    self.id = id
+    self.role = role
+    self.text = text
+    self.status = status
+    self.changes = changes
+    self.images = images
+    self.toolKind = toolKind
+    self.toolDetail = toolDetail
+    self.toolOutput = toolOutput
+    self.toolExitCode = toolExitCode
+    self.toolDurationMs = toolDurationMs
+    self.toolQuery = toolQuery
+  }
 }
 struct ChatTurn: Codable, Identifiable, Equatable {
   let id: String
   var status: String
   let startedAt: Int
   var items: [ChatItem]
+  var errorKind: String?
+
+  init(
+    id: String,
+    status: String,
+    startedAt: Int,
+    items: [ChatItem],
+    errorKind: String? = nil
+  ) {
+    self.id = id
+    self.status = status
+    self.startedAt = startedAt
+    self.items = items
+    self.errorKind = errorKind
+  }
 }
 struct ChatPage: Decodable {
   let turns: [ChatTurn]
@@ -40,6 +162,8 @@ struct ChatEvent: Decodable, @unchecked Sendable {
   let canReadWorkspace, canReadDocuments: Bool?
   let canReadChanges, canSearchFiles, canCompact: Bool?
   let input, cached, output, reasoning, total: Int?
+  let title: String?
+  let forkParentId: String?
 }
 struct Mutation: Encodable {
   let kind: String
@@ -88,9 +212,12 @@ extension API {
     let (data, _) = try await call(device, path: path, grantVersion: device.grantVersion)
     return try JSONDecoder().decode(type, from: data)
   }
-  static func history(_ device: Device, _ id: String, cursor: String = "") async throws -> ChatPage
-  {
-    try await fetch(ChatPage.self, device, path("history", ["thread": id, "cursor": cursor]))
+  static func history(
+    _ device: Device, _ id: String, cursor: String = "", archived: Bool = false
+  ) async throws -> ChatPage {
+    var args = ["thread": id, "cursor": cursor]
+    if archived { args["archived"] = "1" }
+    return try await fetch(ChatPage.self, device, path("history", args))
   }
   static func library(_ device: Device, _ kind: String) async throws -> [Resource] {
     try await fetch([Resource].self, device, path("library", ["kind": kind]))
@@ -153,6 +280,12 @@ final class StreamEventCoalescer {
     var status: String?
     var changes: Bool?
     var images: [ChatImageRef]?
+    var toolKind: String?
+    var toolDetail: String?
+    var toolOutput: String?
+    var toolExitCode: Int?
+    var toolDurationMs: Int?
+    var toolQuery: String?
   }
 
   private var displayLink: CADisplayLink?
@@ -175,12 +308,23 @@ final class StreamEventCoalescer {
       if let s = item.status { pendingDeltas[idx].status = s }
       if let c = item.changes { pendingDeltas[idx].changes = c }
       if let imgs = item.images { pendingDeltas[idx].images = imgs }
+      if let tk = item.toolKind { pendingDeltas[idx].toolKind = tk }
+      if let td = item.toolDetail { pendingDeltas[idx].toolDetail = td }
+      if let to = item.toolOutput {
+        pendingDeltas[idx].toolOutput = (pendingDeltas[idx].toolOutput ?? "") + to
+      }
+      if let te = item.toolExitCode { pendingDeltas[idx].toolExitCode = te }
+      if let tm = item.toolDurationMs { pendingDeltas[idx].toolDurationMs = tm }
+      if let tq = item.toolQuery { pendingDeltas[idx].toolQuery = tq }
     } else {
       pendingDeltaIndex[key] = pendingDeltas.count
       pendingDeltas.append(
         PendingDelta(
           turnId: turnId, itemId: item.id, role: item.role, text: item.text,
-          status: item.status, changes: item.changes, images: item.images))
+          status: item.status, changes: item.changes, images: item.images,
+          toolKind: item.toolKind, toolDetail: item.toolDetail, toolOutput: item.toolOutput,
+          toolExitCode: item.toolExitCode, toolDurationMs: item.toolDurationMs,
+          toolQuery: item.toolQuery))
     }
 
     let now = CACurrentMediaTime()
@@ -211,7 +355,10 @@ final class StreamEventCoalescer {
         turnId: d.turnId,
         item: ChatItem(
           id: d.itemId, role: d.role, text: d.text, status: d.status,
-          changes: d.changes, images: d.images)
+          changes: d.changes, images: d.images,
+          toolKind: d.toolKind, toolDetail: d.toolDetail, toolOutput: d.toolOutput,
+          toolExitCode: d.toolExitCode, toolDurationMs: d.toolDurationMs,
+          toolQuery: d.toolQuery)
       )
     }
     pendingDeltas.removeAll(keepingCapacity: true)
@@ -265,7 +412,26 @@ final class Conversation: ObservableObject {
     get { transcript.revision }
     set { transcript.revision = newValue }
   }
-  @Published var draft = ""
+  @Published var draft = "" {
+    didSet {
+      guard draft != oldValue, !chat.localDraft, !isArchived, editingQueueItem == nil else {
+        return
+      }
+      scheduleDraftPersist()
+    }
+  }
+  @Published var liveTitle: String
+  @Published var forkParentId: String?
+  @Published var requestedForkTurnID: String?
+  @Published var sendingPreview: SendingPreview?
+  @Published var editingQueueItem: QueueItem?
+  var editingQueueExpectedTurn: String = ""
+  @Published var liveTasks: [BackgroundTask] = []
+  @Published var activeTaskCount = 0
+  @Published var liveDiffCount = 0
+  @Published var liveDiffAdded = 0
+  @Published var liveDiffRemoved = 0
+  @Published var archivedLoaded = false
   var draftDefault: ModelChoice?
   var onCreated: ((Snapshot.Chat) -> Void)?
   @Published var quotes: [QuotedText] = []
@@ -324,22 +490,145 @@ final class Conversation: ObservableObject {
   @Published var detailsRevision = 0
   let device: Device
   let chat: Snapshot.Chat
+  let isArchived: Bool
   var live: Bool { transcript.isLive }
   var current: String { transcript.currentTurnID }
   private let streamCoalescer = StreamEventCoalescer()
+  private var draftPersistTask: Task<Void, Never>?
 
-  init(_ device: Device, _ chat: Snapshot.Chat) {
+  init(_ device: Device, _ chat: Snapshot.Chat, isArchived: Bool = false) {
     self.device = device
     self.chat = chat
+    self.isArchived = isArchived
+    self.liveTitle = chat.title
     streamCoalescer.onApplyDeltas = { [weak self] batch in
       self?.applyCoalescedDeltas(batch)
     }
+    if !chat.localDraft && !isArchived {
+      let savedDraft = ModexDraftStore.load(deviceID: device.id, threadID: chat.id)
+      if !savedDraft.isEmpty {
+        self._draft = Published(initialValue: savedDraft)
+      }
+    }
     // Instant O(1) L1 memory hydration for zero-blank entry (mirroring Multigravity CacheManager).
-    if !chat.localDraft,
+    if !chat.localDraft && !isArchived,
       let cached = ModexSessionCache.shared.loadMemory(deviceID: device.id, threadID: chat.id),
       !cached.turns.isEmpty
     {
       hydrateFromCache(cached)
+    }
+  }
+
+  private func scheduleDraftPersist() {
+    draftPersistTask?.cancel()
+    let text = draft
+    let devID = device.id
+    let tid = chat.id
+    draftPersistTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(250))
+      guard !Task.isCancelled else { return }
+      ModexDraftStore.save(text, deviceID: devID, threadID: tid)
+    }
+  }
+
+  func flushDraftNow() {
+    draftPersistTask?.cancel()
+    draftPersistTask = nil
+    guard !chat.localDraft, !isArchived, !denied, editingQueueItem == nil else { return }
+    ModexDraftStore.save(draft, deviceID: device.id, threadID: chat.id)
+  }
+
+  func beginEditingQueueItem(_ item: QueueItem, expectedTurn: String) {
+    guard !busy, streaming else { return }
+    flushDraftNow()
+    editingQueueItem = item
+    editingQueueExpectedTurn = expectedTurn
+    draft = item.text
+  }
+
+  func cancelEditingQueueItem() {
+    editingQueueItem = nil
+    editingQueueExpectedTurn = ""
+    draft = ModexDraftStore.load(deviceID: device.id, threadID: chat.id)
+  }
+
+  func commitEditingQueueItem() async {
+    guard let item = editingQueueItem else { return }
+    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    let expected = editingQueueExpectedTurn.isEmpty ? current : editingQueueExpectedTurn
+    await changeQueue("editQueued", expected: expected, entry: item, text: draft)
+    if error == nil {
+      editingQueueItem = nil
+      editingQueueExpectedTurn = ""
+      draft = ModexDraftStore.load(deviceID: device.id, threadID: chat.id)
+    }
+  }
+
+  func loadArchivedHistory() async {
+    guard isArchived, !paging else { return }
+    paging = true
+    error = nil
+    defer { paging = false }
+    do {
+      let page = try await API.history(device, chat.id, cursor: "", archived: true)
+      guard !Task.isCancelled else { return }
+      apply(page)
+      archivedLoaded = true
+    } catch {
+      if !Task.isCancelled { self.error = error.localizedDescription }
+    }
+  }
+
+  func refreshHubSummary() async {
+    guard !chat.localDraft, !isArchived, streaming, !denied else { return }
+    do {
+      let details = try await API.fetch(
+        ChatDetails.self, device, API.path("details", ["thread": chat.id]))
+      guard !Task.isCancelled, !denied else { return }
+      let tasks = details.tasks ?? []
+      liveTasks = tasks
+      activeTaskCount = tasks.count
+    } catch {
+      // Best-effort hub telemetry
+    }
+    if canReadChanges {
+      struct QuickChangePage: Decodable {
+        struct Row: Decodable { let added, removed: Int }
+        let items: [Row]
+      }
+      if let page = try? await API.fetch(
+        QuickChangePage.self, device,
+        API.path("changes", ["thread": chat.id, "scope": "conversation", "cursor": ""]))
+      {
+        guard !Task.isCancelled, !denied else { return }
+        liveDiffCount = page.items.count
+        liveDiffAdded = page.items.reduce(0) { $0 + $1.added }
+        liveDiffRemoved = page.items.reduce(0) { $0 + $1.removed }
+      }
+    }
+  }
+
+  func revertTurn(_ turnId: String) async {
+    guard !isArchived, !denied, !busy, streaming, !live else {
+      error = LinkFailure.changed.localizedDescription
+      return
+    }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      let receipt = try await API.mutate(
+        device, Mutation(kind: "revert", thread: chat.id, turn: turnId))
+      guard receipt.thread == chat.id else { throw LinkFailure.unknown }
+      if let idx = turns.firstIndex(where: { $0.id == turnId }) {
+        turns = Array(turns.prefix(idx))
+        revision += 1
+        persistSessionSnapshot()
+      }
+      scheduleHistoryRefresh()
+    } catch {
+      self.error = error.localizedDescription
     }
   }
 
@@ -386,7 +675,7 @@ final class Conversation: ObservableObject {
     paging = true
     defer { paging = false }
     do {
-      let page = try await API.history(device, chat.id, cursor: cursor)
+      let page = try await API.history(device, chat.id, cursor: cursor, archived: isArchived)
       guard !denied, !Task.isCancelled else { return }
       let existing = Set(turns.map(\.id))
       turns.insert(contentsOf: page.turns.filter { !existing.contains($0.id) }, at: 0)
@@ -396,7 +685,7 @@ final class Conversation: ObservableObject {
       }
       cursor = page.cursor
       if cursor.isEmpty { earlier = nil }
-      persistSessionSnapshot()
+      if !isArchived { persistSessionSnapshot() }
     } catch { self.error = error.localizedDescription }
   }
   func apply(_ page: ChatPage) {
@@ -436,6 +725,16 @@ final class Conversation: ObservableObject {
       guard let turnIdx = updated.lastIndex(where: { $0.id == tid }) else { continue }
       if let itemIdx = updated[turnIdx].items.firstIndex(where: { $0.id == item.id }) {
         updated[turnIdx].items[itemIdx].text += item.text
+        if let s = item.status { updated[turnIdx].items[itemIdx].status = s }
+        if let tk = item.toolKind { updated[turnIdx].items[itemIdx].toolKind = tk }
+        if let td = item.toolDetail { updated[turnIdx].items[itemIdx].toolDetail = td }
+        if let to = item.toolOutput {
+          updated[turnIdx].items[itemIdx].toolOutput =
+            (updated[turnIdx].items[itemIdx].toolOutput ?? "") + to
+        }
+        if let te = item.toolExitCode { updated[turnIdx].items[itemIdx].toolExitCode = te }
+        if let tm = item.toolDurationMs { updated[turnIdx].items[itemIdx].toolDurationMs = tm }
+        if let tq = item.toolQuery { updated[turnIdx].items[itemIdx].toolQuery = tq }
       } else {
         updated[turnIdx].items.append(item)
       }
@@ -478,16 +777,36 @@ final class Conversation: ObservableObject {
         let nextFork = event.canFork == true
         if canFork != nextFork { canFork = nextFork }
         if event.isFork == true { BranchHints.record(device, chat.id) }
+        if let parentId = event.forkParentId, !parentId.isEmpty, forkParentId != parentId {
+          forkParentId = parentId
+        }
+        if let newTitle = event.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !newTitle.isEmpty, liveTitle != newTitle
+        {
+          liveTitle = newTitle
+        }
         let nextSwitch = event.canSwitchMode == true
         if canSwitchMode != nextSwitch { canSwitchMode = nextSwitch }
         updateSettings(event.settings)
         if !steps.isEmpty { steps = [:] }
         apply(history)
+        if let preview = sendingPreview,
+          history.turns.last(where: { preview.turnId == nil || $0.id == preview.turnId })?.items
+            .contains(where: { $0.role == "user" }) == true
+        {
+          sendingPreview = nil
+        }
         if !streaming { streaming = true }
         if isShowingCached { isShowingCached = false }
         if denied { denied = false }
         queueRevision += 1
         detailsRevision += 1
+      }
+    case "changed":
+      if let newTitle = event.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !newTitle.isEmpty, liveTitle != newTitle
+      {
+        liveTitle = newTitle
       }
     case "settings":
       if let next = event.settings, settings?.model != next.model { usage = nil }
@@ -519,6 +838,7 @@ final class Conversation: ObservableObject {
         // Notifications may contain only the final answer or the latest tool call.
         var copy = turns[index]
         copy.status = t.status
+        if let ek = t.errorKind { copy.errorKind = ek }
         for item in t.items {
           if let position = copy.items.firstIndex(where: { $0.id == item.id }) {
             copy.items[position] = item
@@ -533,6 +853,12 @@ final class Conversation: ObservableObject {
       } else {
         turns.append(t)
         revision += 1
+      }
+      if let preview = sendingPreview,
+        t.items.contains(where: { $0.role == "user" })
+          || (preview.turnId == t.id && t.status != "inProgress")
+      {
+        sendingPreview = nil
       }
       persistSessionSnapshot()
     case "textStart", "item":
@@ -566,6 +892,9 @@ final class Conversation: ObservableObject {
       } else {
         turns[turn].items.append(item)
         revision += 1
+      }
+      if item.role == "user" && sendingPreview != nil {
+        sendingPreview = nil
       }
       persistSessionSnapshot()
     case "queue": queueRevision += 1
@@ -709,8 +1038,10 @@ final class Conversation: ObservableObject {
         queue = nil
         selectedSkills = []
         draft = ""
+        ModexDraftStore.clear(deviceID: device.id, threadID: chat.id)
         quotes = []
         photos = []
+        sendingPreview = nil
         ModexSessionCache.shared.clearThread(deviceID: device.id, threadID: chat.id)
         if e == .revoked {
           ModexSessionCache.shared.clear(deviceID: device.id)
@@ -784,6 +1115,17 @@ final class Conversation: ObservableObject {
     if kind == "start" { nextSpeed = nil }
     busy = true
     error = nil
+    let previewID = UUID().uuidString
+    if kind != "interrupt" {
+      sendingPreview = SendingPreview(
+        id: previewID,
+        text: composed,
+        thumbnails: photos.map(\.thumbnail),
+        kind: kind,
+        turnId: nil,
+        confirming: false
+      )
+    }
     defer { busy = false }
     do {
       let ok = try await API.mutate(device, request)
@@ -805,6 +1147,7 @@ final class Conversation: ObservableObject {
       }
       if kind != "interrupt" && draft == msg {
         draft = ""
+        ModexDraftStore.clear(deviceID: device.id, threadID: chat.id)
         selectedSkills.removeAll { request.skills.contains($0.id) }
       }
       if kind == "start" && current == prev {
@@ -813,6 +1156,27 @@ final class Conversation: ObservableObject {
             id: ok.turn, status: "inProgress", startedAt: Int(Date().timeIntervalSince1970),
             items: []))
       }
-    } catch { self.error = error.localizedDescription }
+      if kind != "interrupt", var preview = sendingPreview, preview.id == previewID {
+        let alreadyHasUser =
+          turns.last(where: { $0.id == ok.turn })?.items.contains(where: { $0.role == "user" })
+          == true
+        if alreadyHasUser {
+          sendingPreview = nil
+        } else {
+          preview.turnId = ok.turn
+          preview.confirming = true
+          sendingPreview = preview
+          Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if self?.sendingPreview?.id == previewID {
+              self?.sendingPreview = nil
+            }
+          }
+        }
+      }
+    } catch {
+      if sendingPreview?.id == previewID { sendingPreview = nil }
+      self.error = error.localizedDescription
+    }
   }
 }

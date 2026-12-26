@@ -1,11 +1,307 @@
-// Classic toolbar and expanded editor adapted from Multigravity.
-// See ../Multigravity-LICENSE.txt.
+// Classic toolbar, Liquid Glass attachment popover, unified floating composer,
+// and expanded editor adapted from Multigravity. See ../Multigravity-LICENSE.txt.
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
+import VisionKit
+
+// MARK: - Local Quick Prompt Templates (UserDefaults Persistence)
+
+struct LocalPromptTemplate: Codable, Identifiable, Equatable {
+  var id: UUID = UUID()
+  var title: String
+  var prompt: String
+  var icon: String = "text.badge.star"
+
+  static let defaults: [LocalPromptTemplate] = [
+    LocalPromptTemplate(
+      title: "代码审查",
+      prompt: "请审查本次改动，重点检查边界条件、并发安全、性能隐患与潜在回归，按严重程度列出。",
+      icon: "checkmark.shield"
+    ),
+    LocalPromptTemplate(
+      title: "解释原理",
+      prompt: "请从第一性原理拆解这段实现的核心逻辑、数据流与关键取舍，并举例说明。",
+      icon: "lightbulb"
+    ),
+    LocalPromptTemplate(
+      title: "编写单测",
+      prompt: "请为相关逻辑补充高覆盖率单元测试，覆盖正常路径、边界输入与异常分支。",
+      icon: "testtube.2"
+    ),
+    LocalPromptTemplate(
+      title: "总结改动",
+      prompt: "请用简洁条目总结目前为止的关键改动、验证结果与遗留风险。",
+      icon: "list.bullet.clipboard"
+    ),
+  ]
+}
+
+@MainActor
+final class ModexPromptTemplateStore: ObservableObject {
+  static let shared = ModexPromptTemplateStore()
+  private static let storageKey = "modex.local.promptTemplates.v1"
+
+  @Published var templates: [LocalPromptTemplate] = []
+
+  private init() {
+    if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+      let decoded = try? JSONDecoder().decode([LocalPromptTemplate].self, from: data)
+    {
+      templates = decoded
+    } else {
+      templates = LocalPromptTemplate.defaults
+    }
+  }
+
+  private func persist() {
+    if let data = try? JSONEncoder().encode(templates) {
+      UserDefaults.standard.set(data, forKey: Self.storageKey)
+    }
+  }
+
+  func add(title: String, prompt: String, icon: String = "text.badge.star") {
+    let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanTitle.isEmpty, !cleanPrompt.isEmpty else { return }
+    templates.insert(
+      LocalPromptTemplate(title: cleanTitle, prompt: cleanPrompt, icon: icon), at: 0)
+    persist()
+  }
+
+  func update(_ item: LocalPromptTemplate) {
+    guard let idx = templates.firstIndex(where: { $0.id == item.id }) else { return }
+    templates[idx] = item
+    persist()
+  }
+
+  func delete(id: UUID) {
+    templates.removeAll { $0.id == id }
+    persist()
+  }
+}
+
+// MARK: - Unified Floating Composer Glass Surface (Matches MGY ComposerGlassCard)
+
+private struct ComposerGlassCardBackground<S: Shape>: View {
+  @Environment(\.colorScheme) private var scheme
+  let shape: S
+
+  var body: some View {
+    ZStack {
+      shape.fill(.regularMaterial)
+      shape.fill(
+        scheme == .dark
+          ? Color(red: 0.115, green: 0.12, blue: 0.14).opacity(0.84)
+          : Color(uiColor: .secondarySystemGroupedBackground).opacity(0.88)
+      )
+    }
+  }
+}
+
+private struct ComposerGlassCardBorder<S: InsettableShape>: View {
+  @Environment(\.colorScheme) private var scheme
+  let shape: S
+
+  var body: some View {
+    shape
+      .strokeBorder(
+        LinearGradient(
+          colors: scheme == .dark
+            ? [Color.white.opacity(0.20), Color.white.opacity(0.07)]
+            : [Color.black.opacity(0.10), Color.black.opacity(0.04)],
+          startPoint: .topLeading,
+          endPoint: .bottomTrailing
+        ),
+        lineWidth: 0.85
+      )
+      .allowsHitTesting(false)
+  }
+}
+
+// MARK: - Liquid Glass Attachment Popover (Anchored Above `+`, Preserves Keyboard Focus)
+
+private struct ChatAttachmentGlassPopover: View {
+  let allowsImages: Bool
+  let remainingImages: Int
+  let canSearchFiles: Bool
+  let isExpanded: Bool
+  let isDisabled: Bool
+  let onCamera: () -> Void
+  let onScanDocument: () -> Void
+  let onPhotos: () -> Void
+  let onImportDocument: () -> Void
+  let onMentionFiles: () -> Void
+  let onPasteClipboard: () -> Void
+  let onExpandEditor: () -> Void
+  let onDismiss: () -> Void
+
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    let cardShape = RoundedRectangle(cornerRadius: 28, style: .continuous)
+    let scannerAvailable = VNDocumentCameraViewController.isSupported
+
+    VStack(alignment: .leading, spacing: 4) {
+      glassRow(
+        icon: "camera.fill",
+        title: "拍照",
+        disabled: !allowsImages || remainingImages <= 0,
+        trailingIcon: (allowsImages && scannerAvailable) ? "doc.viewfinder" : nil,
+        trailingLabel: "扫描文稿",
+        trailingDisabled: !allowsImages || remainingImages <= 0,
+        action: onCamera,
+        trailingAction: (allowsImages && scannerAvailable) ? onScanDocument : nil
+      )
+
+      glassRow(
+        icon: "photo.on.rectangle.angled",
+        title: remainingImages < PhotoDraft.maxPhotos
+          ? "相册图片（还可添加 \(remainingImages) 张）" : "相册图片",
+        disabled: !allowsImages || remainingImages <= 0,
+        action: onPhotos
+      )
+
+      glassRow(
+        icon: "doc.text",
+        title: "导入文档与代码",
+        disabled: false,
+        action: onImportDocument
+      )
+
+      glassRow(
+        icon: "at",
+        title: "引用项目文件",
+        disabled: !canSearchFiles,
+        action: onMentionFiles
+      )
+
+      glassRow(
+        icon: "doc.on.clipboard",
+        title: "粘贴剪贴板",
+        disabled: false,
+        trailingIcon: isExpanded ? nil : "arrow.up.left.and.arrow.down.right",
+        trailingLabel: "全屏编辑",
+        trailingDisabled: false,
+        action: onPasteClipboard,
+        trailingAction: isExpanded ? nil : onExpandEditor
+      )
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 12)
+    .frame(width: 274)
+    .disabled(isDisabled)
+    .background {
+      ZStack {
+        cardShape.fill(.ultraThinMaterial)
+        cardShape.fill(
+          scheme == .dark
+            ? Color(red: 0.11, green: 0.115, blue: 0.135).opacity(0.68)
+            : Color.white.opacity(0.78)
+        )
+      }
+    }
+    .clipShape(cardShape)
+    .overlay {
+      cardShape
+        .strokeBorder(
+          LinearGradient(
+            colors: scheme == .dark
+              ? [Color.white.opacity(0.24), Color.white.opacity(0.07)]
+              : [Color.black.opacity(0.12), Color.black.opacity(0.05)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+          ),
+          lineWidth: 0.9
+        )
+        .allowsHitTesting(false)
+    }
+    .shadow(
+      color: Color.black.opacity(scheme == .dark ? 0.40 : 0.15),
+      radius: 22, x: 0, y: 8
+    )
+    .transition(
+      .asymmetric(
+        insertion: .opacity.combined(with: .scale(scale: 0.90, anchor: .bottomLeading)),
+        removal: .opacity.combined(with: .scale(scale: 0.94, anchor: .bottomLeading))
+      )
+    )
+  }
+
+  private func glassRow(
+    icon: String,
+    title: String,
+    disabled: Bool,
+    trailingIcon: String? = nil,
+    trailingLabel: String = "",
+    trailingDisabled: Bool = false,
+    action: @escaping () -> Void,
+    trailingAction: (() -> Void)? = nil
+  ) -> some View {
+    HStack(spacing: 8) {
+      Button {
+        guard !disabled else {
+          UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+          return
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onDismiss()
+        action()
+      } label: {
+        HStack(spacing: 12) {
+          ZStack {
+            Circle()
+              .fill(Color.primary.opacity(scheme == .dark ? 0.11 : 0.07))
+              .frame(width: 36, height: 36)
+            Image(systemName: icon)
+              .font(.system(size: 15.5, weight: .medium))
+              .foregroundStyle(disabled ? Color.secondary : Color.indigo)
+          }
+          Text(title)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(disabled ? Color.secondary : Color.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.84)
+          Spacer(minLength: 0)
+        }
+        .padding(.vertical, 4)
+        .padding(.leading, 3)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+
+      if let trailingIcon, let trailingAction {
+        Button {
+          guard !trailingDisabled else {
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+            return
+          }
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          onDismiss()
+          trailingAction()
+        } label: {
+          Image(systemName: trailingIcon)
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(trailingDisabled ? Color.secondary.opacity(0.45) : Color.secondary)
+            .frame(width: 32, height: 32)
+            .background(
+              Color.primary.opacity(scheme == .dark ? 0.08 : 0.055), in: Circle())
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 2)
+        .accessibilityLabel(trailingLabel)
+      }
+    }
+  }
+}
+
+// MARK: - ChatComposer
 
 struct ChatComposer: View {
   @ObservedObject var chat: Conversation
   @EnvironmentObject private var deck: ModelDeck
+  @ObservedObject private var templateStore = ModexPromptTemplateStore.shared
   @Environment(\.canChooseSpeed) private var canChooseSpeed
   let full: Bool
   @Binding var expanded: Bool
@@ -14,12 +310,18 @@ struct ChatComposer: View {
   @State private var selection = DraftSelection()
   @State private var writing = false
   @State private var more = false
-  @State private var pendingAttachment: (() -> Void)?
   @State private var importText = false
+  @State private var showPhotosPicker = false
+  @State private var selectedPhotoItems: [PhotosPickerItem] = []
+  @State private var showCamera = false
+  @State private var showDocumentScanner = false
+  @State private var showStopConfirm = false
+  @State private var showTemplatesSheet = false
   @AppStorage("composer.delivery") private var delivery = MessageDelivery.immediate
   @AppStorage("composer.floating") private var floating = false
   @AppStorage("composer.autofocus") private var autofocus = true
   @AppStorage("composer.slash") private var slash = true
+  @AppStorage("chat.confirmBeforeStop") private var confirmBeforeStop = false
   @State private var stopGuard = false
   @State private var previewQuote: QuotedText?
   @State private var dismissed: DraftSelection.Trigger?
@@ -37,6 +339,9 @@ struct ChatComposer: View {
       return deck.rows.first(where: { $0.id == chat.settings?.model })?.images != false
     }
     return activeRow?.images != false
+  }
+  private var remainingImageSlots: Int {
+    max(0, PhotoDraft.maxPhotos - chat.photos.count)
   }
   private var speedRow: ModelPickerRow? {
     guard full, canChooseSpeed, let row = activeRow, !row.speeds.isEmpty else { return nil }
@@ -86,7 +391,62 @@ struct ChatComposer: View {
       open(action)
     }
   }
-  var body: some View {
+
+  private func closeMore() {
+    withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+      more = false
+    }
+  }
+
+  private func handlePasteFromClipboard() {
+    if allowsImages, UIPasteboard.general.hasImages, !UIPasteboard.general.hasStrings {
+      let imgs = UIPasteboard.general.images ?? (UIPasteboard.general.image.map { [$0] } ?? [])
+      if !imgs.isEmpty {
+        Task { await chat.addImages(imgs) }
+        return
+      }
+    }
+    if let text = UIPasteboard.general.string, !text.isEmpty {
+      insert(text)
+    } else if allowsImages, let img = UIPasteboard.general.image {
+      Task { await chat.addImages([img]) }
+    } else {
+      chat.error = "剪贴板为空。"
+    }
+  }
+
+  private func openCamera() {
+    guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+      chat.error = "当前设备不支持拍照。"
+      return
+    }
+    writing = false
+    showCamera = true
+  }
+
+  private func openDocumentScanner() {
+    guard VNDocumentCameraViewController.isSupported else {
+      chat.error = "当前设备不支持文稿扫描。"
+      return
+    }
+    writing = false
+    showDocumentScanner = true
+  }
+
+  private func triggerForkCommand() {
+    guard full, chat.canFork, !chat.chat.localDraft else {
+      chat.error = "当前会话暂不支持分叉。"
+      return
+    }
+    guard let latestCompleted = chat.turns.last(where: { $0.status == "completed" }) else {
+      chat.error = "完成至少一轮对话后可分叉会话。"
+      return
+    }
+    writing = false
+    chat.requestedForkTurnID = latestCompleted.id
+  }
+
+  private var composerMainStack: some View {
     VStack(alignment: .leading, spacing: expanded ? 0 : 8) {
       if expanded {
         header
@@ -94,133 +454,350 @@ struct ChatComposer: View {
         if !floating { Divider().opacity(0.45) }
         if let q = chat.queue, !q.items.isEmpty { QueueCard(chat: chat, queue: q) }
       }
-      notices
-      if !chat.quotes.isEmpty {
-        ScrollView {
-          VStack(spacing: 5) {
-            ForEach(chat.quotes) { quote in
-              ComposerQuoteStripCard(
-                item: quote, onTap: { previewQuote = quote },
-                onRemove: {
-                  UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                  chat.quotes.removeAll { $0.id == quote.id }
-                }
-              )
-              .disabled(chat.busy)
-            }
-          }.padding(.horizontal, 16)
-        }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: chat.quotes.count == 1 ? 51 : 106)
-          .fixedSize(horizontal: false, vertical: true)
+
+      if let editingItem = chat.editingQueueItem {
+        queueEditingBanner(editingItem)
       }
-      if expanded {
-        if !chat.selectedSkills.isEmpty {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack { skillChips }.padding(.horizontal, 16).padding(.top, 6)
-          }
-        }
-        editor.frame(maxWidth: .infinity, maxHeight: .infinity)
-        Divider().opacity(0.3)
-        HStack(spacing: 8) {
-          quickTools
-          sendActions
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8).overlay(alignment: .top) {
-          popup.fixedSize(horizontal: false, vertical: true).frame(height: 0, alignment: .bottom)
-        }
+
+      if !floating || expanded {
+        notices
       } else {
-        VStack(spacing: 8) {
-          toolbar
-          HStack(alignment: .bottom, spacing: 9) {
-            editor
-              .background(
-                Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22)
-              )
-              .overlay(
-                RoundedRectangle(cornerRadius: 22).stroke(
-                  Color.secondary.opacity(0.14), lineWidth: 0.8))
-            sendActions
-          }.padding(.horizontal, floating ? 10 : 16)
-        }
-        .padding(.vertical, floating ? 9 : 0)
-        .background {
-          if floating {
-            RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.regularMaterial)
-              .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(
-                  .secondary.opacity(0.18), lineWidth: 0.8)
-              )
-              .shadow(color: .black.opacity(0.10), radius: 10, y: 3)
-          }
-        }
-        .padding(.horizontal, floating ? 10 : 0)
-        .overlay(alignment: .top) {
-          popup.fixedSize(horizontal: false, vertical: true).frame(height: 0, alignment: .bottom)
-        }
+        floatingAboveNotices
+      }
+
+      if !chat.quotes.isEmpty {
+        quotesScrollBar
+      }
+
+      if expanded {
+        expandedComposerBody
+      } else if floating {
+        unifiedFloatingCard
+      } else {
+        classicComposerBody
       }
     }
     .padding(.bottom, expanded ? 0 : 6)
     .background(floating && !expanded ? Color.clear : Color(uiColor: .systemBackground))
-    .onAppear { if chat.chat.localDraft && autofocus { writing = true } }
-    .onChange(of: speedRow?.id) { _, model in
-      if chat.nextSpeed?.model != model { chat.nextSpeed = nil }
-    }
-    .onChange(of: speedRow?.speeds) { _, tiers in
-      if let speed = chat.nextSpeed, speed.tier != .standard, tiers?.contains(speed.tier) != true {
-        chat.nextSpeed = nil
-      }
-    }
-    .onChange(of: chat.quotes.count) { before, after in
-      if after > before && !chat.denied && !chat.busy { writing = true }
-    }
-    .fullScreenCover(item: $previewQuote) { quote in
-      TextSelectionSheet(title: "引用回复", content: quote.text)
-    }
-    .onChange(of: chat.draft) { _, text in
-      dismissed = nil
-      if text.isEmpty {
-        selection = DraftSelection()
-      } else if Range(selection.range, in: text) == nil {
-        selection = DraftSelection(range: NSRange(location: text.utf16.count, length: 0))
-      }
-    }
-    .onChange(of: chat.denied) { _, denied in
-      if denied {
-        previewQuote = nil
-        writing = false
-        expanded = false
-        pendingAttachment = nil
-        importText = false
-        more = false
-      }
-    }
-    .fileImporter(
-      isPresented: $importText,
-      allowedContentTypes: [
-        .plainText, .sourceCode, .json, .commaSeparatedText,
-        UTType(filenameExtension: "md") ?? .plainText,
-      ]
-    ) { result in
-      guard case .success(let url) = result, !chat.denied, !chat.importing, !chat.busy else {
-        return
-      }
-      chat.importing = true
-      Task {
-        defer { chat.importing = false }
-        let text = await Task.detached { Self.readDraft(url) }.value
-        guard !chat.denied, !Task.isCancelled else { return }
-        guard let text, text.utf8.count + chat.draft.utf8.count < 64000 else {
-          chat.error = "请选择非空的 UTF-8 文本或代码文件，含草稿需小于 64 KB。"
-          return
+    .zIndex(20)
+  }
+
+  private var quotesScrollBar: some View {
+    ScrollView {
+      VStack(spacing: 5) {
+        ForEach(chat.quotes) { quote in
+          ComposerQuoteStripCard(
+            item: quote, onTap: { previewQuote = quote },
+            onRemove: {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              chat.quotes.removeAll { $0.id == quote.id }
+            }
+          )
+          .disabled(chat.busy)
         }
-        insert(text, separate: true)
-      }
+      }.padding(.horizontal, 16)
     }
-    .task(id: stopGuard) {
-      guard stopGuard else { return }
-      try? await Task.sleep(for: .milliseconds(650))
-      if !Task.isCancelled { stopGuard = false }
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(maxHeight: chat.quotes.count == 1 ? 51 : 106)
+    .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private var expandedComposerBody: some View {
+    Group {
+      if !chat.selectedSkills.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack { skillChips }.padding(.horizontal, 16).padding(.top, 6)
+        }
+      }
+      editor.frame(maxWidth: .infinity, maxHeight: .infinity)
+      Divider().opacity(0.3)
+      HStack(spacing: 8) {
+        quickTools
+        sendActions(compact: false)
+      }
+      .padding(.horizontal, 14).padding(.vertical, 8)
+      .overlay(alignment: .topLeading) {
+        floatingOverlays
+      }
     }
   }
+
+  private var composerWithLifecycle: some View {
+    composerMainStack
+      .onAppear { if chat.chat.localDraft && autofocus { writing = true } }
+      .onDisappear { chat.flushDraftNow() }
+      .onChange(of: speedRow?.id) { _, model in
+        if chat.nextSpeed?.model != model { chat.nextSpeed = nil }
+      }
+      .onChange(of: speedRow?.speeds) { _, tiers in
+        if let speed = chat.nextSpeed, speed.tier != .standard, tiers?.contains(speed.tier) != true {
+          chat.nextSpeed = nil
+        }
+      }
+      .onChange(of: chat.quotes.count) { before, after in
+        if after > before && !chat.denied && !chat.busy { writing = true }
+      }
+      .onChange(of: chat.editingQueueItem?.id) { _, next in
+        if next != nil { writing = true }
+      }
+      .onChange(of: chat.draft) { _, text in
+        dismissed = nil
+        if more && !text.isEmpty { closeMore() }
+        if text.isEmpty {
+          selection = DraftSelection()
+        } else if Range(selection.range, in: text) == nil {
+          selection = DraftSelection(range: NSRange(location: text.utf16.count, length: 0))
+        }
+      }
+      .onChange(of: chat.denied) { _, denied in
+        if denied {
+          previewQuote = nil
+          writing = false
+          expanded = false
+          importText = false
+          more = false
+          showCamera = false
+          showDocumentScanner = false
+          showPhotosPicker = false
+          showTemplatesSheet = false
+        }
+      }
+      .onChange(of: phase) { _, next in
+        if next != .active {
+          chat.flushDraftNow()
+          more = false
+        }
+      }
+      .task(id: stopGuard) {
+        guard stopGuard else { return }
+        try? await Task.sleep(for: .milliseconds(650))
+        if !Task.isCancelled { stopGuard = false }
+      }
+  }
+
+  var body: some View {
+    composerWithLifecycle
+      .fullScreenCover(item: $previewQuote) { quote in
+        TextSelectionSheet(title: "引用回复", content: quote.text)
+      }
+      .fullScreenCover(isPresented: $showCamera) {
+        CameraPickerView { captured in
+          Task { await chat.addImages([captured]) }
+        }
+        .ignoresSafeArea()
+      }
+      .fullScreenCover(isPresented: $showDocumentScanner) {
+        DocumentScannerView { scannedPages in
+          Task { await chat.addImages(scannedPages) }
+        }
+        .ignoresSafeArea()
+      }
+      .photosPicker(
+        isPresented: $showPhotosPicker,
+        selection: $selectedPhotoItems,
+        maxSelectionCount: max(1, remainingImageSlots),
+        matching: .images
+      )
+      .onChange(of: selectedPhotoItems) { _, items in
+        if !items.isEmpty {
+          selectedPhotoItems = []
+          Task { await chat.addPhotos(items) }
+        }
+      }
+      .sheet(isPresented: $showTemplatesSheet) {
+        PromptTemplatesSheet(store: templateStore) { template in
+          showTemplatesSheet = false
+          insert(template.prompt, separate: !chat.draft.isEmpty)
+        }
+      }
+      .confirmationDialog(
+        "确定停止当前任务吗？",
+        isPresented: $showStopConfirm,
+        titleVisibility: .visible
+      ) {
+        Button("停止任务", role: .destructive) {
+          let expected = chat.current
+          Task { await chat.submit("interrupt", expected: expected) }
+        }
+        Button("继续运行", role: .cancel) {}
+      } message: {
+        Text("将中断电脑上正在执行的这一轮回复。")
+      }
+      .fileImporter(
+        isPresented: $importText,
+        allowedContentTypes: [
+          .plainText, .sourceCode, .json, .commaSeparatedText,
+          UTType(filenameExtension: "md") ?? .plainText,
+        ]
+      ) { result in
+        handleFileImportResult(result)
+      }
+  }
+
+  private func handleFileImportResult(_ result: Result<URL, Error>) {
+    guard case .success(let url) = result, !chat.denied, !chat.importing, !chat.busy else {
+      return
+    }
+    chat.importing = true
+    Task {
+      defer { chat.importing = false }
+      let text = await Task.detached { Self.readDraft(url) }.value
+      guard !chat.denied, !Task.isCancelled else { return }
+      guard let text, text.utf8.count + chat.draft.utf8.count < 64000 else {
+        chat.error = "请选择非空的 UTF-8 文本或代码文件，含草稿需小于 64 KB。"
+        return
+      }
+      insert(text, separate: true)
+    }
+  }
+
+  // MARK: - Unified Floating Composer Card (24pt Rounded Liquid Glass)
+
+  private var unifiedFloatingCard: some View {
+    let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    return VStack(alignment: .leading, spacing: 0) {
+      // 1. Top 68×68 Unified Media Preview Strip
+      if !chat.photos.isEmpty || chat.importing {
+        PhotoStrip(chat: chat, compactStyle: true)
+      }
+
+      // 2. Borderless Multiline Text Area
+      editor
+        .padding(.top, (!chat.photos.isEmpty || chat.importing) ? 0 : 2)
+
+      // 3. Integrated Bottom Control Bar (32pt Circular +, Scrollable Chips, Compact 36×36 Send/Stop)
+      HStack(alignment: .center, spacing: 8) {
+        floatingPlusButton
+
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(alignment: .center, spacing: 6) {
+            model
+            if let speedRow, !chat.live { TurnSpeedMenu(chat: chat, row: speedRow) }
+            skillChips
+            modeButton
+            if slash { slashShortcutMenu(compact: true) }
+            if full && !chat.chat.localDraft { skillsButton }
+            if chat.canReadChanges || chat.canSearchFiles { workspaceButton }
+          }
+          .padding(.horizontal, 2)
+          .padding(.vertical, 2)
+        }
+        .frame(height: 36)
+
+        sendActions(compact: true)
+      }
+      .padding(.horizontal, 10)
+      .padding(.top, 4)
+      .padding(.bottom, 9)
+    }
+    .clipShape(cardShape)
+    .background {
+      ComposerGlassCardBackground(shape: cardShape)
+        .shadow(color: .black.opacity(0.16), radius: 14, x: 0, y: 4)
+    }
+    .overlay {
+      ComposerGlassCardBorder(shape: cardShape)
+    }
+    .padding(.horizontal, 12)
+    .overlay(alignment: .topLeading) {
+      floatingOverlays
+    }
+  }
+
+  // MARK: - Classic Composer Body
+
+  private var classicComposerBody: some View {
+    VStack(spacing: 8) {
+      toolbar
+      HStack(alignment: .bottom, spacing: 9) {
+        editor
+          .background(
+            Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 22).stroke(
+              Color.secondary.opacity(0.14), lineWidth: 0.8))
+        sendActions(compact: false)
+      }.padding(.horizontal, 16)
+    }
+    .overlay(alignment: .topLeading) {
+      floatingOverlays
+    }
+  }
+
+  // MARK: - Floating Overlays (Liquid Glass `+` Popover & `@`/`/` Suggestions)
+
+  @ViewBuilder
+  private var floatingOverlays: some View {
+    ZStack(alignment: .bottomLeading) {
+      if more {
+        ChatAttachmentGlassPopover(
+          allowsImages: allowsImages,
+          remainingImages: remainingImageSlots,
+          canSearchFiles: chat.canSearchFiles,
+          isExpanded: expanded,
+          isDisabled: chat.denied || chat.busy || chat.importing,
+          onCamera: openCamera,
+          onScanDocument: openDocumentScanner,
+          onPhotos: {
+            writing = false
+            showPhotosPicker = true
+          },
+          onImportDocument: {
+            writing = false
+            importText = true
+          },
+          onMentionFiles: { show("@") },
+          onPasteClipboard: handlePasteFromClipboard,
+          onExpandEditor: { expand() },
+          onDismiss: closeMore
+        )
+        .padding(.leading, floating ? 14 : 16)
+        .padding(.bottom, 8)
+      }
+
+      if let token = trigger, token != dismissed {
+        ComposerSuggestions(
+          chat: chat, full: full, token: token, height: expanded ? 190 : multiline ? 150 : 228,
+          choose: { choose($0, for: token) }, close: { dismissed = token }
+        )
+        .id(token.files ? "@" + token.term : "/")
+        .padding(.horizontal, 6)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
+      }
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(height: 0, alignment: .bottom)
+    .animation(.spring(response: 0.24, dampingFraction: 0.88), value: more)
+  }
+
+  private func queueEditingBanner(_ item: QueueItem) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "pencil.line")
+        .font(.system(size: 12.5, weight: .semibold))
+        .foregroundStyle(.indigo)
+      Text("正在编辑队列消息")
+        .font(.system(size: 12.5, weight: .semibold))
+        .foregroundStyle(.indigo)
+      Spacer()
+      Button("取消") {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        chat.cancelEditingQueueItem()
+      }
+      .font(.system(size: 12.5, weight: .medium))
+      .foregroundStyle(.secondary)
+    }
+    .padding(.horizontal, 14)
+    .padding(.vertical, 7)
+    .background(Color.indigo.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .stroke(Color.indigo.opacity(0.24), lineWidth: 0.7)
+    )
+    .padding(.horizontal, 14)
+  }
+
   nonisolated private static func readDraft(_ url: URL) -> String? {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -234,69 +811,34 @@ struct ChatComposer: View {
     else { return nil }
     return text
   }
-  private func attachment(_ title: String, _ icon: String, action: @escaping () -> Void)
-    -> some View
-  {
-    Button {
-      UIImpactFeedbackGenerator(style: .light).impactOccurred()
-      pendingAttachment = action
-      more = false
-    } label: {
-      HStack(spacing: 12) {
-        Image(systemName: icon).font(.system(size: 16, weight: .medium)).frame(
-          width: 38, height: 38
-        )
-        .background(Color.primary.opacity(0.07), in: Circle())
-        Text(title).font(.system(size: 15.5, weight: .medium))
-        Spacer(minLength: 0)
-      }.foregroundStyle(.primary).frame(minHeight: 48).contentShape(Rectangle())
-    }.buttonStyle(.plain)
-  }
-  private var attachments: some View {
-    VStack(spacing: 4) {
-      if allowsImages {
-        attachment("从相册选择", "photo") { open(.photos) }.disabled(chat.photos.count >= 3)
-      }
-      attachment("导入文本与代码", "doc.text") { importText = true }
-      if chat.canSearchFiles { attachment("引用项目文件", "at") { show("@") } }
-      attachment("粘贴文本", "doc.on.clipboard") {
-        if let text = UIPasteboard.general.string { insert(text) }
-      }
-      if !expanded { attachment("长文本编辑", "arrow.up.left.and.arrow.down.right") { expand() } }
-    }.padding(12).frame(width: 268)
-      .disabled(chat.denied || chat.busy || chat.importing)
-      .presentationCompactAdaptation(.popover)
-      .onDisappear {
-        let action = pendingAttachment
-        pendingAttachment = nil
-        if !chat.denied { action?() }
-      }
-  }
-  @ViewBuilder private var popup: some View {
-    if let token = trigger, token != dismissed {
-      ComposerSuggestions(
-        chat: chat, full: full, token: token, height: expanded ? 190 : multiline ? 150 : 228,
-        choose: { choose($0, for: token) }, close: { dismissed = token }
-      )
-      .id(token.files ? "@" + token.term : "/")
-      .padding(.horizontal, 6).padding(.bottom, 5)
 
-    }
-  }
   private func expand() {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    more = false
     expanded.toggle()
     writing = true
   }
+
   private var editor: some View {
-    let hint = chat.live ? "向本轮追加指令…" : "发送给 Agent 的指令…"
+    let hint =
+      chat.editingQueueItem != nil
+      ? "编辑队列消息…"
+      : chat.live ? "向本轮追加指令…" : "发送给 Agent 的指令…"
     return ComposerText(
-      text: $chat.draft, selection: $selection, focused: $writing, expanded: expanded,
-      multiline: multiline, placeholder: hint
+      text: $chat.draft,
+      selection: $selection,
+      focused: $writing,
+      expanded: expanded,
+      multiline: multiline,
+      placeholder: hint,
+      onPasteImages: allowsImages
+        ? { images in
+          Task { await chat.addImages(images) }
+        } : nil
     )
     .frame(minHeight: 44)
     .onGeometryChange(for: Bool.self) {
-      $0.size.height > 55
+      $0.size.height > 74
     } action: {
       if !expanded { multiline = $0 }
     }
@@ -339,12 +881,14 @@ struct ChatComposer: View {
       Divider().opacity(0.35)
     }
   }
+
   private var model: some View {
     ModelChip(chat: chat, enabled: full) {
       writing = false
       open(.model)
     }
   }
+
   private var skillChips: some View {
     ForEach(chat.selectedSkills) { skill in
       ComposerChip(command: ComposerOption(skill)) {
@@ -352,51 +896,255 @@ struct ChatComposer: View {
       }.disabled(chat.busy)
     }
   }
+
+  private var floatingPlusButton: some View {
+    Button {
+      if Date().timeIntervalSince(lastLongPress) < 0.35 { return }
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+        more.toggle()
+      }
+    } label: {
+      ZStack {
+        Circle()
+          .fill(Color.primary.opacity(more ? 0.14 : 0.08))
+          .frame(width: 32, height: 32)
+        Image(systemName: "plus")
+          .font(.system(size: 15.5, weight: .semibold))
+          .foregroundStyle(more ? Color.primary : .indigo)
+          .rotationEffect(.degrees(more ? 45 : 0))
+      }
+      .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .simultaneousGesture(
+      LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+        guard chat.canSearchFiles else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        lastLongPress = Date()
+        more = false
+        show("@")
+      }
+    )
+    .accessibilityLabel("更多操作")
+    .accessibilityHint(chat.canSearchFiles ? "长按引用项目文件" : "")
+  }
+
   private var plus: some View {
     Button {
       if Date().timeIntervalSince(lastLongPress) < 0.35 { return }
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
-      writing = false
-      more = true
-    } label: {
-      Image(systemName: more ? "xmark" : "plus").font(
-        .system(size: expanded ? 14.5 : 13, weight: .semibold)
-      )
-      .foregroundStyle(expanded ? Color.primary : .indigo)
-      .frame(width: expanded ? 28 : 34, height: expanded ? 28 : 32)
-      .background(
-        Color(uiColor: expanded ? .tertiarySystemFill : .secondarySystemBackground),
-        in: RoundedRectangle(cornerRadius: expanded ? 14 : 10)
-      )
-      .overlay(
-        RoundedRectangle(cornerRadius: expanded ? 14 : 10).stroke(
-          Color.secondary.opacity(expanded ? 0 : 0.25)))
-    }.buttonStyle(.plain)
-      .simultaneousGesture(
-        LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-          guard chat.canSearchFiles else { return }
-          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-          lastLongPress = Date()
-          more = false
-          show("@")
-        }
-      )
-      .accessibilityLabel("更多操作").accessibilityHint(chat.canSearchFiles ? "长按引用项目文件" : "")
-      .popover(isPresented: $more, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-        attachments
+      withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+        more.toggle()
       }
+    } label: {
+      Image(systemName: "plus")
+        .font(.system(size: expanded ? 14.5 : 13.5, weight: .semibold))
+        .foregroundStyle(expanded || more ? Color.primary : .indigo)
+        .rotationEffect(.degrees(more ? 45 : 0))
+        .frame(width: expanded ? 28 : 34, height: expanded ? 28 : 32)
+        .background(
+          Color(uiColor: expanded ? .tertiarySystemFill : .secondarySystemBackground),
+          in: RoundedRectangle(cornerRadius: expanded ? 14 : 10, style: .continuous)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: expanded ? 14 : 10, style: .continuous).stroke(
+            Color.secondary.opacity(expanded ? 0 : 0.25)))
+    }
+    .buttonStyle(.plain)
+    .simultaneousGesture(
+      LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+        guard chat.canSearchFiles else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        lastLongPress = Date()
+        more = false
+        show("@")
+      }
+    )
+    .accessibilityLabel("更多操作").accessibilityHint(chat.canSearchFiles ? "长按引用项目文件" : "")
   }
+
+  @ViewBuilder
+  private var modeButton: some View {
+    if chat.canSwitchMode, ["plan", "default"].contains(chat.settings?.mode ?? "") {
+      let plan = chat.effectiveMode == "plan"
+      Button {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        chat.changeMode()
+      } label: {
+        Label(plan ? "计划" : "默认", systemImage: plan ? "checklist" : "bolt")
+          .font(.system(size: 13, weight: .medium))
+          .padding(.horizontal, 11).frame(height: 32)
+          .foregroundStyle(plan ? Color.indigo : Color.primary)
+          .background(
+            plan ? Color.indigo.opacity(0.11) : Color(uiColor: .secondarySystemBackground),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
+              plan ? Color.indigo.opacity(0.32) : Color.secondary.opacity(0.24), lineWidth: 0.9))
+      }.buttonStyle(.plain).disabled(chat.live || chat.busy || !chat.streaming)
+        .accessibilityIdentifier("chat.mode").accessibilityHint("轻点切换。发送下一条消息时，同步更改电脑上的会话模式。")
+    }
+  }
+
+  private func slashShortcutMenu(compact: Bool) -> some View {
+    Menu {
+      Section("快捷命令") {
+        Button {
+          show("/")
+        } label: {
+          Label("输入 / 调出技能与命令", systemImage: "slash.circle")
+        }
+        if chat.canCompact {
+          Button {
+            writing = false
+            open(.compact)
+          } label: {
+            Label("/compact · 压缩上下文", systemImage: "arrow.down.right.and.arrow.up.left")
+          }
+        }
+        Button {
+          if chat.canReadChanges || chat.canSearchFiles {
+            writing = false
+            open(.changes)
+          } else {
+            insert("请审查本次改动，检查边界条件与潜在回归。", separate: !chat.draft.isEmpty)
+          }
+        } label: {
+          Label("/review · 代码审查与改动", systemImage: "doc.text.magnifyingglass")
+        }
+        if chat.canSwitchMode && !chat.live {
+          Button {
+            open(.plan)
+          } label: {
+            Label(
+              chat.effectiveMode == "plan" ? "/plan · 切换默认模式" : "/plan · 切换计划模式",
+              systemImage: "checklist"
+            )
+          }
+        }
+        if !chat.chat.localDraft {
+          Button {
+            writing = false
+            open(.tasks)
+          } label: {
+            Label("/goal · 会话目标与任务", systemImage: "target")
+          }
+        }
+        if full && chat.canFork && !chat.chat.localDraft {
+          Button {
+            triggerForkCommand()
+          } label: {
+            Label("/fork · 分叉新会话", systemImage: "arrow.triangle.branch")
+          }
+        }
+      }
+
+      if !templateStore.templates.isEmpty {
+        Section("快捷提示模板") {
+          ForEach(templateStore.templates.prefix(8)) { template in
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              insert(template.prompt, separate: !chat.draft.isEmpty)
+            } label: {
+              Label(template.title, systemImage: template.icon)
+            }
+          }
+        }
+      }
+
+      Section {
+        Button {
+          writing = false
+          showTemplatesSheet = true
+        } label: {
+          Label("管理快捷提示模板…", systemImage: "slider.horizontal.3")
+        }
+      }
+    } label: {
+      Image(systemName: "slash.circle")
+        .font(.system(size: compact ? 14.5 : 15.5, weight: .medium))
+        .foregroundStyle(.indigo)
+        .frame(width: compact ? 32 : 34, height: 32)
+        .background(
+          Color(uiColor: .secondarySystemBackground),
+          in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .stroke(Color.secondary.opacity(0.24), lineWidth: 0.9))
+    }
+    .accessibilityLabel("斜杠命令与快捷模板")
+    .accessibilityIdentifier("composer.slash")
+  }
+
+  private var skillsButton: some View {
+    Button {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      writing = false
+      open(.skills)
+    } label: {
+      Text("技能")
+        .font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+        .padding(.horizontal, 12).frame(height: 32).background(
+          Color(uiColor: .secondarySystemBackground),
+          in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .stroke(Color.secondary.opacity(0.24), lineWidth: 0.9))
+    }.buttonStyle(.plain)
+  }
+
+  private var workspaceButton: some View {
+    Button {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      writing = false
+      open(.changes)
+    } label: {
+      Text(chat.canReadChanges ? "文件改动" : "搜索文件")
+        .font(.system(size: 13, weight: .medium)).foregroundColor(.primary)
+        .padding(.horizontal, 12).frame(height: 32)
+        .background(
+          Color(uiColor: .secondarySystemBackground),
+          in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+        .overlay(
+          RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
+            Color.secondary.opacity(0.24), lineWidth: 0.9))
+    }.buttonStyle(.plain).accessibilityIdentifier("workspace.open")
+  }
+
   @ViewBuilder private var quickTools: some View {
     plus
-    ForEach((chat.canSearchFiles ? ["@"] : []) + (slash ? ["/"] : []), id: \.self) { symbol in
+    if chat.canSearchFiles {
       Button {
-        show(symbol)
+        show("@")
       } label: {
-        Text(symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
+        Text("@").font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
           .frame(width: 28, height: 28).background(
             Color(uiColor: .tertiarySystemFill).opacity(0.75), in: Circle())
-      }.buttonStyle(.plain).accessibilityLabel(symbol == "@" ? "引用" : "命令").accessibilityIdentifier(
-        symbol == "@" ? "composer.at" : "composer.slash")
+      }.buttonStyle(.plain).accessibilityLabel("引用").accessibilityIdentifier("composer.at")
+    }
+    if slash {
+      Button {
+        show("/")
+      } label: {
+        Text("/").font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
+          .frame(width: 28, height: 28).background(
+            Color(uiColor: .tertiarySystemFill).opacity(0.75), in: Circle())
+      }.buttonStyle(.plain).accessibilityLabel("命令").accessibilityIdentifier("composer.slash")
+
+      Button {
+        writing = false
+        showTemplatesSheet = true
+      } label: {
+        Image(systemName: "text.badge.star").font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(.indigo)
+          .frame(width: 28, height: 28).background(
+            Color.indigo.opacity(0.12), in: Circle())
+      }.buttonStyle(.plain).accessibilityLabel("快捷提示模板")
     }
     Spacer(minLength: 0)
     if !chat.draft.isEmpty {
@@ -416,6 +1164,7 @@ struct ChatComposer: View {
       }.buttonStyle(.plain).accessibilityLabel("收起键盘").accessibilityIdentifier("composer.hide")
     }
   }
+
   private var toolbar: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(alignment: .top, spacing: 8) {
@@ -423,86 +1172,18 @@ struct ChatComposer: View {
         model
         if let speedRow, !chat.live { TurnSpeedMenu(chat: chat, row: speedRow) }
         skillChips
-        if chat.canSwitchMode, ["plan", "default"].contains(chat.settings?.mode ?? "") {
-          let plan = chat.effectiveMode == "plan"
-          Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            chat.changeMode()
-          } label: {
-            Label(plan ? "计划" : "默认", systemImage: plan ? "checklist" : "bolt")
-              .font(.system(size: 13, weight: .medium))
-              .padding(.horizontal, 11).frame(height: 32)
-              .foregroundStyle(plan ? Color.indigo : Color.primary)
-              .background(
-                plan ? Color.indigo.opacity(0.11) : Color(uiColor: .secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-              )
-              .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
-                  plan ? Color.indigo.opacity(0.32) : Color.secondary.opacity(0.24), lineWidth: 0.9))
-          }.buttonStyle(.plain).disabled(chat.live || chat.busy || !chat.streaming)
-            .accessibilityIdentifier("chat.mode").accessibilityHint("轻点切换。发送下一条消息时，同步更改电脑上的会话模式。")
-        }
-
-        if slash {
-          Button {
-            show("/")
-          } label: {
-            Image(systemName: "slash.circle").font(.system(size: 15.5, weight: .medium))
-              .foregroundStyle(.indigo)
-              .frame(width: 34, height: 32).background(
-                Color(uiColor: .secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-              )
-              .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                  .stroke(Color.secondary.opacity(0.24), lineWidth: 0.9))
-          }.buttonStyle(.plain).accessibilityLabel("斜杠命令与技能").accessibilityIdentifier(
-            "composer.slash")
-        }
-        if full && !chat.chat.localDraft {
-          Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            writing = false
-            open(.skills)
-          } label: {
-            Text("技能")
-              .font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
-              .padding(.horizontal, 12).frame(height: 32).background(
-                Color(uiColor: .secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-              )
-              .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                  .stroke(Color.secondary.opacity(0.24), lineWidth: 0.9))
-          }.buttonStyle(.plain)
-        }
-        if chat.canReadChanges || chat.canSearchFiles {
-          Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            writing = false
-            open(.changes)
-          } label: {
-            Text(chat.canReadChanges ? "文件改动" : "搜索文件")
-              .font(.system(size: 13, weight: .medium)).foregroundColor(.primary)
-              .padding(.horizontal, 12).frame(height: 32)
-              .background(
-                Color(uiColor: .secondarySystemBackground),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-              )
-              .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(
-                  Color.secondary.opacity(0.24), lineWidth: 0.9))
-          }.buttonStyle(.plain).accessibilityIdentifier("workspace.open")
-        }
-      }.padding(.horizontal, floating ? 10 : 16).padding(.top, floating ? 2 : 6)
+        modeButton
+        if slash { slashShortcutMenu(compact: false) }
+        if full && !chat.chat.localDraft { skillsButton }
+        if chat.canReadChanges || chat.canSearchFiles { workspaceButton }
+      }.padding(.horizontal, 16).padding(.top, 6)
     }
   }
-  @ViewBuilder private var notices: some View {
-    if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
+
+  @ViewBuilder private var floatingAboveNotices: some View {
     if !allowsImages && !chat.photos.isEmpty {
       Text("当前模型不支持图片，请移除图片或选择支持图片的模型。")
-        .font(.footnote).foregroundStyle(.orange).padding(.horizontal)
+        .font(.footnote).foregroundStyle(.orange).padding(.horizontal, 16)
     }
     if let choice = chat.nextSpeed, !chat.live {
       HStack {
@@ -512,10 +1193,10 @@ struct ChatComposer: View {
       }.font(.footnote).foregroundStyle(.indigo).padding(.horizontal, 16)
     }
     if chat.live && !chat.model.isEmpty {
-      Text("模型与强度将在下一轮生效").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+      Text("模型与强度将在下一轮生效").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16)
     }
     if let error = chat.error {
-      Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal)
+      Text(error).font(.footnote).foregroundStyle(.orange).padding(.horizontal, 16)
     }
     if let mode = chat.proposedMode, !chat.live {
       HStack {
@@ -524,7 +1205,14 @@ struct ChatComposer: View {
         Button("撤销") { chat.proposedMode = nil }.disabled(chat.busy)
       }.font(.footnote).foregroundStyle(Color.indigo).padding(.horizontal, 16)
     }
-    if chat.live && !chat.draft.isEmpty && chat.queue != nil && chat.photos.isEmpty {
+  }
+
+  @ViewBuilder private var notices: some View {
+    if !chat.photos.isEmpty || chat.importing { PhotoStrip(chat: chat) }
+    floatingAboveNotices
+    if chat.live && (!chat.draft.isEmpty || !chat.photos.isEmpty) && chat.queue != nil
+      && chat.editingQueueItem == nil
+    {
       HStack(spacing: 14) {
         Label("排队至下一轮", systemImage: "text.badge.plus")
         Label("追加到本轮", systemImage: "arrow.turn.up.right")
@@ -532,70 +1220,272 @@ struct ChatComposer: View {
         maxWidth: .infinity, alignment: .trailing
       ).padding(.horizontal, 18)
     }
-
   }
-  @ViewBuilder private var sendActions: some View {
+
+  @ViewBuilder private func sendActions(compact: Bool) -> some View {
+    let size: CGFloat = compact ? 36 : 44
+    let iconFont: Font = compact ? .system(size: 15, weight: .bold) : .title3.bold()
     let expected = chat.current
-    let canQueue =
-      chat.live && chat.queue != nil && chat.photos.isEmpty && !chat.importing
-      && !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    let primaryQueue = canQueue && delivery == .queue
-    if canQueue {
-      let draft = chat.draft
+
+    if chat.editingQueueItem != nil {
+      let trimmed = chat.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+      let canSave = chat.streaming && !chat.busy && !selection.marked && !trimmed.isEmpty
       Button {
         writing = false
         expanded = false
-        stopGuard = true
-        Task { await chat.changeQueue("enqueue", expected: expected, text: draft) }
+        Task { await chat.commitEditingQueueItem() }
       } label: {
-        Image(systemName: "text.badge.plus").font(.title3).foregroundStyle(
-          primaryQueue ? Color.white : .indigo
-        )
-        .frame(width: 44, height: 44).background(
-          primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Circle())
-      }.disabled(!chat.streaming || chat.busy || selection.marked).accessibilityLabel("加入队列")
-        .accessibilityHint("由 Codex 在后续轮次处理").accessibilityIdentifier("chat.enqueue")
-    }
-    if !chat.live || !chat.draft.isEmpty || !chat.photos.isEmpty {
-      let kind = chat.live ? "steer" : "start"
-      let ready =
-        chat.streaming && !chat.busy && !chat.importing && !selection.marked
+        Image(systemName: "checkmark")
+          .font(iconFont)
+          .foregroundStyle(canSave ? Color.white : Color.secondary.opacity(0.45))
+          .frame(width: size, height: size)
+          .background(
+            canSave ? Color.indigo : Color(uiColor: .secondarySystemBackground), in: Circle())
+      }
+      .disabled(!canSave)
+      .accessibilityLabel("保存队列消息")
+    } else {
+      let hasDraft =
+        !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        || !chat.photos.isEmpty
+      let canQueue =
+        chat.live && chat.queue != nil && !chat.importing
         && (chat.photos.isEmpty || allowsImages)
-        && (!chat.photos.isEmpty
-          || !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-      Button {
-        writing = false
-        expanded = false
-        follow = true
-        stopGuard = true
-        Task { await chat.submit(kind, expected: expected) }
-      } label: {
-        Image(systemName: chat.live ? "arrow.turn.up.right" : "arrow.up").font(.title3.bold())
-          .foregroundStyle(
-            ready ? (primaryQueue ? Color.indigo : .white) : Color.secondary.opacity(0.45)
+        && hasDraft
+      let primaryQueue = canQueue && delivery == .queue
+
+      if canQueue {
+        let draft = chat.draft
+        Button {
+          writing = false
+          expanded = false
+          stopGuard = true
+          Task { await chat.changeQueue("enqueue", expected: expected, text: draft) }
+        } label: {
+          Image(systemName: "text.badge.plus")
+            .font(compact ? .system(size: 15, weight: .semibold) : .title3)
+            .foregroundStyle(primaryQueue ? Color.white : .indigo)
+            .frame(width: size, height: size)
+            .background(
+              primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground),
+              in: Circle()
+            )
+            .overlay {
+              if !primaryQueue {
+                Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8)
+              }
+            }
+        }
+        .disabled(!chat.streaming || chat.busy || selection.marked)
+        .accessibilityLabel("加入队列")
+        .accessibilityHint("由 Codex 在后续轮次处理")
+        .accessibilityIdentifier("chat.enqueue")
+      }
+
+      if !chat.live || !chat.draft.isEmpty || !chat.photos.isEmpty {
+        let kind = chat.live ? "steer" : "start"
+        let ready =
+          chat.streaming && !chat.busy && !chat.importing && !selection.marked
+          && (chat.photos.isEmpty || allowsImages)
+          && (!chat.photos.isEmpty
+            || !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button {
+          writing = false
+          expanded = false
+          follow = true
+          stopGuard = true
+          Task { await chat.submit(kind, expected: expected) }
+        } label: {
+          Image(systemName: chat.live ? "arrow.turn.up.right" : "arrow.up")
+            .font(iconFont)
+            .foregroundStyle(
+              ready ? (primaryQueue ? Color.indigo : .white) : Color.secondary.opacity(0.45)
+            )
+            .frame(width: size, height: size)
+            .background(
+              ready && !primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground),
+              in: Circle()
+            )
+            .overlay {
+              if !(ready && !primaryQueue) {
+                Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8)
+              }
+            }
+        }
+        .disabled(!ready)
+        .accessibilityLabel(chat.live ? "追加到本轮" : "发送")
+        .accessibilityIdentifier(chat.live ? "chat.steer" : "chat.send")
+      }
+
+      if chat.live {
+        Button {
+          if confirmBeforeStop {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            showStopConfirm = true
+          } else {
+            Task { await chat.submit("interrupt", expected: expected) }
+          }
+        } label: {
+          Image(systemName: "stop.fill")
+            .font(compact ? .system(size: 13.5, weight: .bold) : .body)
+            .foregroundStyle(.red)
+            .frame(width: size, height: size)
+            .background(Color(uiColor: .secondarySystemBackground), in: Circle())
+            .overlay(Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8))
+        }
+        .accessibilityLabel("停止")
+        .accessibilityIdentifier("chat.stop")
+        .disabled(!chat.streaming || chat.busy || stopGuard)
+      }
+    }
+  }
+}
+
+// MARK: - Local Quick Prompt Templates Management Sheet
+
+private struct PromptTemplatesSheet: View {
+  @ObservedObject var store: ModexPromptTemplateStore
+  let onInsert: (LocalPromptTemplate) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var editing: LocalPromptTemplate?
+  @State private var addingNew = false
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if store.templates.isEmpty {
+          ContentUnavailableView(
+            "暂无快捷模板",
+            systemImage: "text.badge.star",
+            description: Text("添加常用提示词，随时通过 / 一键插入。")
           )
-          .frame(width: 44, height: 44).background(
-            ready && !primaryQueue ? Color.indigo : Color(uiColor: .secondarySystemBackground),
-            in: Circle()
-          )
-          .overlay {
-            if !(ready && !primaryQueue) {
-              Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8)
+        } else {
+          Section("轻点即可插入到输入框") {
+            ForEach(store.templates) { item in
+              Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onInsert(item)
+              } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                  HStack(spacing: 7) {
+                    Image(systemName: item.icon)
+                      .font(.system(size: 13, weight: .semibold))
+                      .foregroundStyle(.indigo)
+                    Text(item.title)
+                      .font(.system(size: 15, weight: .semibold))
+                      .foregroundStyle(.primary)
+                  }
+                  Text(item.prompt)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                }
+                .padding(.vertical, 3)
+              }
+              .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button("删除", role: .destructive) {
+                  store.delete(id: item.id)
+                }
+                Button("编辑") {
+                  editing = item
+                }
+                .tint(.indigo)
+              }
+              .contextMenu {
+                Button("插入到输入框", systemImage: "text.insert") { onInsert(item) }
+                Button("编辑模板", systemImage: "pencil") { editing = item }
+                Button("删除模板", systemImage: "trash", role: .destructive) {
+                  store.delete(id: item.id)
+                }
+              }
             }
           }
-      }.disabled(!ready).accessibilityLabel(chat.live ? "追加到本轮" : "发送").accessibilityIdentifier(
-        chat.live ? "chat.steer" : "chat.send")
+        }
+      }
+      .listStyle(.insetGrouped)
+      .navigationTitle("快捷提示模板")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("关闭") { dismiss() }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            addingNew = true
+          } label: {
+            Label("新建", systemImage: "plus")
+          }
+          .tint(.indigo)
+        }
+      }
+      .sheet(isPresented: $addingNew) {
+        PromptTemplateEditorSheet(initial: nil) { title, prompt in
+          store.add(title: title, prompt: prompt)
+        }
+      }
+      .sheet(item: $editing) { existing in
+        PromptTemplateEditorSheet(initial: existing) { title, prompt in
+          var updated = existing
+          updated.title = title
+          updated.prompt = prompt
+          store.update(updated)
+        }
+      }
     }
-    if chat.live {
-      Button {
-        Task { await chat.submit("interrupt", expected: expected) }
-      } label: {
-        Image(systemName: "stop.fill").foregroundStyle(.red).frame(width: 44, height: 44)
-          .background(Color(uiColor: .secondarySystemBackground), in: Circle())
-          .overlay(Circle().stroke(Color.secondary.opacity(0.16), lineWidth: 0.8))
-      }.accessibilityLabel("停止").accessibilityIdentifier("chat.stop").disabled(
-        !chat.streaming || chat.busy || stopGuard)
-    }
+    .modexPage()
+  }
+}
 
+private struct PromptTemplateEditorSheet: View {
+  let initial: LocalPromptTemplate?
+  let onSave: (String, String) -> Void
+  @Environment(\.dismiss) private var dismiss
+  @State private var title: String
+  @State private var prompt: String
+
+  init(initial: LocalPromptTemplate?, onSave: @escaping (String, String) -> Void) {
+    self.initial = initial
+    self.onSave = onSave
+    _title = State(initialValue: initial?.title ?? "")
+    _prompt = State(initialValue: initial?.prompt ?? "")
+  }
+
+  private var valid: Bool {
+    !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section("模板名称") {
+          TextField("例如：重构建议、排查日志", text: $title)
+        }
+        Section("提示词正文") {
+          TextEditor(text: $prompt)
+            .frame(minHeight: 140)
+        }
+      }
+      .navigationTitle(initial == nil ? "新建模板" : "编辑模板")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("取消") { dismiss() }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("保存") {
+            onSave(
+              title.trimmingCharacters(in: .whitespacesAndNewlines),
+              prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            dismiss()
+          }
+          .fontWeight(.semibold)
+          .disabled(!valid)
+        }
+      }
+    }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
   }
 }

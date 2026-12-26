@@ -282,7 +282,7 @@ final class InlineMarkdownCache: @unchecked Sendable {
       switch b {
       case 0x2A /* * */, 0x5F /* _ */, 0x60 /* ` */, 0x5B /* [ */,
         0x7E /* ~ */, 0x3C /* < */, 0x5C /* \ */, 0x40 /* @ */,
-        0x26 /* & */, 0x3D /* = */:
+        0x26 /* & */, 0x3D /* = */, 0x24 /* $ */:
         return true
       default:
         continue
@@ -898,7 +898,8 @@ final class InlineMarkdownCache: @unchecked Sendable {
     let highlightBgColor = isDark ? darkHighlightBg : lightHighlightBg
 
     let cleanedHtml = replaceHtmlAndEntities(in: raw)
-    let unwrapped = unwrapBacktickBold(in: cleanedHtml)
+    let mathFormatted = MathUnicodeFormatter.replaceInlineMath(in: cleanedHtml)
+    let unwrapped = unwrapBacktickBold(in: mathFormatted)
     let (preprocessed, hasMarkers) = fixCJKDelimiters(in: unwrapped)
 
     var styled =
@@ -1150,6 +1151,7 @@ private struct EquatableMarkdownBlock<Content: View>: View, Equatable {
   let allowDocumentLinks: Bool
   let loadingImages: Bool
   let resolvedImage: UIImage?
+  let fontScale: CGFloat
   @ViewBuilder let content: () -> Content
 
   static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1161,10 +1163,530 @@ private struct EquatableMarkdownBlock<Content: View>: View, Equatable {
       && lhs.allowDocumentLinks == rhs.allowDocumentLinks
       && lhs.loadingImages == rhs.loadingImages
       && lhs.resolvedImage === rhs.resolvedImage
+      && abs(lhs.fontScale - rhs.fontScale) < 0.001
   }
 
   var body: some View {
     content()
+  }
+}
+
+// MARK: - Per-Language Code Block Resolver (Zero Magenta/Purple/Pink)
+
+private struct CodeLanguageStyle {
+  let displayName: String
+  let icon: String
+  let accent: Color
+
+  static func resolve(_ raw: String) -> CodeLanguageStyle {
+    let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch key {
+    case "swift":
+      return .init(displayName: "Swift", icon: "swift", accent: Color(red: 0.94, green: 0.35, blue: 0.16))
+    case "python", "py", "python3":
+      return .init(displayName: "Python", icon: "chevron.left.forwardslash.chevron.right", accent: Color(red: 0.22, green: 0.50, blue: 0.78))
+    case "typescript", "ts", "tsx":
+      return .init(displayName: key == "tsx" ? "TSX" : "TypeScript", icon: "t.square.fill", accent: Color(red: 0.19, green: 0.47, blue: 0.78))
+    case "javascript", "js", "jsx", "mjs", "cjs":
+      return .init(displayName: key == "jsx" ? "JSX" : "JavaScript", icon: "curlybraces", accent: Color(red: 0.85, green: 0.65, blue: 0.08))
+    case "go", "golang":
+      return .init(displayName: "Go", icon: "bolt.horizontal.fill", accent: Color(red: 0.00, green: 0.68, blue: 0.84))
+    case "rust", "rs":
+      return .init(displayName: "Rust", icon: "gearshape.2.fill", accent: Color(red: 0.82, green: 0.39, blue: 0.18))
+    case "bash", "sh", "zsh", "shell", "console", "terminal":
+      return .init(displayName: key == "zsh" ? "Zsh" : "Shell", icon: "terminal.fill", accent: Color(red: 0.18, green: 0.66, blue: 0.44))
+    case "json", "jsonc", "jsonl":
+      return .init(displayName: "JSON", icon: "curlybraces.square", accent: Color(red: 0.86, green: 0.58, blue: 0.10))
+    case "yaml", "yml":
+      return .init(displayName: "YAML", icon: "list.bullet.indent", accent: Color(red: 0.16, green: 0.62, blue: 0.64))
+    case "toml", "ini", "conf", "env":
+      return .init(displayName: key.uppercased(), icon: "slider.horizontal.3", accent: Color(red: 0.44, green: 0.50, blue: 0.58))
+    case "sql", "sqlite", "postgres", "postgresql", "mysql":
+      return .init(displayName: "SQL", icon: "cylinder.split.1x2.fill", accent: Color(red: 0.12, green: 0.56, blue: 0.76))
+    case "html", "htm", "xml", "svg":
+      return .init(displayName: key.uppercased(), icon: "chevron.left.slash.chevron.right", accent: Color(red: 0.88, green: 0.36, blue: 0.18))
+    case "css", "scss", "sass", "less":
+      return .init(displayName: key.uppercased(), icon: "paintbrush.fill", accent: Color(red: 0.18, green: 0.52, blue: 0.90))
+    case "markdown", "md", "mdx":
+      return .init(displayName: "Markdown", icon: "doc.richtext", accent: .indigo)
+    case "c", "h":
+      return .init(displayName: "C", icon: "cpu", accent: Color(red: 0.34, green: 0.48, blue: 0.70))
+    case "cpp", "c++", "cc", "cxx", "hpp", "objc", "objective-c":
+      return .init(displayName: key.hasPrefix("obj") ? "Obj-C" : "C++", icon: "cpu.fill", accent: Color(red: 0.24, green: 0.44, blue: 0.78))
+    case "java", "kotlin", "kt":
+      return .init(displayName: key.hasPrefix("k") ? "Kotlin" : "Java", icon: "cup.and.saucer.fill", accent: Color(red: 0.84, green: 0.46, blue: 0.16))
+    case "docker", "dockerfile":
+      return .init(displayName: "Dockerfile", icon: "shippingbox.fill", accent: Color(red: 0.14, green: 0.58, blue: 0.88))
+    case "diff", "patch":
+      return .init(displayName: "Diff", icon: "plus.forwardslash.minus", accent: Color(red: 0.20, green: 0.66, blue: 0.42))
+    case "latex", "tex":
+      return .init(displayName: "LaTeX", icon: "function", accent: .teal)
+    case "mermaid":
+      return .init(displayName: "Mermaid", icon: "point.3.connected.trianglepath.dotted", accent: .teal)
+    case "ruby", "rb":
+      return .init(displayName: "Ruby", icon: "diamond.fill", accent: Color(red: 0.80, green: 0.22, blue: 0.20))
+    case "":
+      return .init(displayName: "代码", icon: "doc.plaintext", accent: .indigo)
+    default:
+      return .init(displayName: raw, icon: "chevron.left.forwardslash.chevron.right", accent: .indigo)
+    }
+  }
+}
+
+// MARK: - Lightweight Readable Unicode Math Formatter
+
+private enum MathUnicodeFormatter {
+  private static let symbolMap: [(String, String)] = [
+    (#"\leftrightarrow"#, "↔"), (#"\Leftrightarrow"#, "⇔"),
+    (#"\rightarrow"#, "→"), (#"\Rightarrow"#, "⇒"), (#"\leftarrow"#, "←"), (#"\Leftarrow"#, "⇐"),
+    (#"\mapsto"#, "↦"), (#"\implies"#, "⇒"), (#"\iff"#, "⇔"), (#"\to"#, "→"),
+    (#"\leq"#, "≤"), (#"\geq"#, "≥"), (#"\neq"#, "≠"), (#"\approx"#, "≈"),
+    (#"\equiv"#, "≡"), (#"\sim"#, "∼"), (#"\propto"#, "∝"), (#"\le"#, "≤"), (#"\ge"#, "≥"),
+    (#"\pm"#, "±"), (#"\mp"#, "∓"), (#"\times"#, "×"), (#"\cdot"#, "·"), (#"\div"#, "÷"),
+    (#"\infty"#, "∞"), (#"\partial"#, "∂"), (#"\nabla"#, "∇"),
+    (#"\sum"#, "∑"), (#"\prod"#, "∏"), (#"\int"#, "∫"), (#"\oint"#, "∮"),
+    (#"\forall"#, "∀"), (#"\exists"#, "∃"), (#"\notin"#, "∉"), (#"\in"#, "∈"),
+    (#"\subseteq"#, "⊆"), (#"\supseteq"#, "⊇"), (#"\subset"#, "⊂"), (#"\supset"#, "⊃"),
+    (#"\cup"#, "∪"), (#"\cap"#, "∩"), (#"\emptyset"#, "∅"), (#"\varnothing"#, "∅"),
+    (#"\land"#, "∧"), (#"\lor"#, "∨"), (#"\neg"#, "¬"), (#"\therefore"#, "∴"), (#"\because"#, "∵"),
+    (#"\cdots"#, "⋯"), (#"\ldots"#, "…"), (#"\dots"#, "…"), (#"\vdots"#, "⋮"),
+    (#"\alpha"#, "α"), (#"\beta"#, "β"), (#"\gamma"#, "γ"), (#"\Gamma"#, "Γ"),
+    (#"\delta"#, "δ"), (#"\Delta"#, "Δ"), (#"\epsilon"#, "ε"), (#"\varepsilon"#, "ε"),
+    (#"\zeta"#, "ζ"), (#"\eta"#, "η"), (#"\theta"#, "θ"), (#"\Theta"#, "Θ"),
+    (#"\iota"#, "ι"), (#"\kappa"#, "κ"), (#"\lambda"#, "λ"), (#"\Lambda"#, "Λ"),
+    (#"\mu"#, "μ"), (#"\nu"#, "ν"), (#"\xi"#, "ξ"), (#"\Xi"#, "Ξ"),
+    (#"\pi"#, "π"), (#"\Pi"#, "Π"), (#"\rho"#, "ρ"), (#"\sigma"#, "σ"), (#"\Sigma"#, "Σ"),
+    (#"\tau"#, "τ"), (#"\upsilon"#, "υ"), (#"\phi"#, "φ"), (#"\varphi"#, "φ"), (#"\Phi"#, "Φ"),
+    (#"\chi"#, "χ"), (#"\psi"#, "ψ"), (#"\Psi"#, "Ψ"), (#"\omega"#, "ω"), (#"\Omega"#, "Ω"),
+    (#"\degree"#, "°"), (#"\circ"#, "∘"), (#"\angle"#, "∠"), (#"\perp"#, "⊥"), (#"\parallel"#, "∥"),
+  ]
+
+  private static let supChars: [Character: Character] = [
+    "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+    "+": "⁺", "-": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", "n": "ⁿ", "i": "ⁱ", "T": "ᵀ", "t": "ᵗ",
+  ]
+
+  private static let subChars: [Character: Character] = [
+    "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+    "+": "₊", "-": "₋", "=": "₌", "(": "₍", ")": "₎",
+    "a": "ₐ", "e": "ₑ", "h": "ₕ", "i": "ᵢ", "j": "ⱼ", "k": "ₖ", "l": "ₗ", "m": "ₘ",
+    "n": "ₙ", "o": "ₒ", "p": "ₚ", "r": "ᵣ", "s": "ₛ", "t": "ₜ", "u": "ᵤ", "v": "ᵥ", "x": "ₓ",
+  ]
+
+  private static let fracRegex = try? NSRegularExpression(pattern: #"\\d?frac\{([^{}]+)\}\{([^{}]+)\}"#)
+  private static let sqrtRegex = try? NSRegularExpression(pattern: #"\\sqrt\{([^{}]+)\}"#)
+  private static let textCmdRegex = try? NSRegularExpression(
+    pattern: #"\\(?:text|mathrm|mathbf|mathit|operatorname|mathcal|mathbb)\{([^{}]*)\}"#)
+  private static let bracedSupRegex = try? NSRegularExpression(pattern: #"\^\{([^{}]+)\}"#)
+  private static let singleSupRegex = try? NSRegularExpression(pattern: #"\^([0-9niTt+\-])"#)
+  private static let bracedSubRegex = try? NSRegularExpression(pattern: #"_\{([^{}]+)\}"#)
+  private static let singleSubRegex = try? NSRegularExpression(pattern: #"_([0-9aehijklmnoprstuvx])"#)
+  private static let inlineMathRegex = try? NSRegularExpression(
+    pattern: #"(?<![\\$\d])\$(?!\$|\s)([^$\n]+?)(?<!\s|\\)\$(?!\$|\d)"#)
+
+  static func format(_ latex: String) -> String {
+    var out = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+    out = out
+      .replacingOccurrences(of: #"\\"#, with: "\n")
+      .replacingOccurrences(of: #"\left"#, with: "")
+      .replacingOccurrences(of: #"\right"#, with: "")
+      .replacingOccurrences(of: #"\,"#, with: " ")
+      .replacingOccurrences(of: #"\;"#, with: " ")
+      .replacingOccurrences(of: #"\!"#, with: "")
+      .replacingOccurrences(of: #"\quad"#, with: "  ")
+      .replacingOccurrences(of: #"\qquad"#, with: "    ")
+
+    if let regex = textCmdRegex {
+      for _ in 0..<3 {
+        let next = regex.stringByReplacingMatches(
+          in: out, range: NSRange(location: 0, length: (out as NSString).length),
+          withTemplate: "$1")
+        if next == out { break }
+        out = next
+      }
+    }
+
+    if let regex = fracRegex {
+      for _ in 0..<3 {
+        let ns = out as NSString
+        let matches = regex.matches(in: out, range: NSRange(location: 0, length: ns.length))
+        if matches.isEmpty { break }
+        for m in matches.reversed() {
+          let num = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+          let den = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+          let nPart = num.contains(" ") || num.contains("+") || num.contains("-") ? "(\(num))" : num
+          let dPart = den.contains(" ") || den.contains("+") || den.contains("-") ? "(\(den))" : den
+          out = (out as NSString).replacingCharacters(in: m.range, with: "\(nPart)/\(dPart)")
+        }
+      }
+    }
+
+    if let regex = sqrtRegex {
+      for _ in 0..<2 {
+        let next = regex.stringByReplacingMatches(
+          in: out, range: NSRange(location: 0, length: (out as NSString).length),
+          withTemplate: "√($1)")
+        if next == out { break }
+        out = next
+      }
+    }
+
+    for (cmd, sym) in symbolMap where out.contains(cmd) {
+      out = out.replacingOccurrences(of: cmd, with: sym)
+    }
+
+    out = replaceScripts(out, regex: bracedSupRegex, map: supChars, fallbackPrefix: "^")
+    out = replaceScripts(out, regex: singleSupRegex, map: supChars, fallbackPrefix: "^")
+    out = replaceScripts(out, regex: bracedSubRegex, map: subChars, fallbackPrefix: "_")
+    out = replaceScripts(out, regex: singleSubRegex, map: subChars, fallbackPrefix: "_")
+
+    return out
+      .replacingOccurrences(of: "{", with: "")
+      .replacingOccurrences(of: "}", with: "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private static func replaceScripts(
+    _ input: String, regex: NSRegularExpression?, map: [Character: Character], fallbackPrefix: String
+  ) -> String {
+    guard let regex else { return input }
+    let ns = input as NSString
+    let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+    guard !matches.isEmpty else { return input }
+    var out = input
+    for m in matches.reversed() {
+      let inner = ns.substring(with: m.range(at: 1))
+      if inner.allSatisfy({ map[$0] != nil }) {
+        let converted = String(inner.compactMap { map[$0] })
+        out = (out as NSString).replacingCharacters(in: m.range, with: converted)
+      } else {
+        out = (out as NSString).replacingCharacters(in: m.range, with: "\(fallbackPrefix)(\(inner))")
+      }
+    }
+    return out
+  }
+
+  private static func looksLikeMath(_ inner: String) -> Bool {
+    if inner.contains(#"\"#) || inner.contains("^") || inner.contains("_") { return true }
+    if let first = inner.first, first.isNumber {
+      // Avoid currency pairs like "$50 to $100"
+      return inner.contains("=") || inner.contains("<") || inner.contains(">")
+        || inner.contains("+") || inner.contains("*")
+    }
+    return inner.contains("=") || inner.contains("<") || inner.contains(">")
+      || inner.contains("+") || inner.contains("-")
+      || (inner.count <= 4 && inner.allSatisfy(\.isLetter))
+  }
+
+  static func replaceInlineMath(in text: String) -> String {
+    guard text.contains("$"), let regex = inlineMathRegex else { return text }
+    let transform: (String) -> String = { segment in
+      guard segment.contains("$") else { return segment }
+      let ns = segment as NSString
+      let matches = regex.matches(in: segment, range: NSRange(location: 0, length: ns.length))
+      guard !matches.isEmpty else { return segment }
+      var out = segment
+      for m in matches.reversed() {
+        let inner = ns.substring(with: m.range(at: 1))
+        guard looksLikeMath(inner) else { continue }
+        let formatted = format(inner)
+        if !formatted.isEmpty {
+          out = (out as NSString).replacingCharacters(in: m.range, with: formatted)
+        }
+      }
+      return out
+    }
+    guard text.contains("`") else { return transform(text) }
+    return MarkdownContentView.splitCodeSpans(in: text).map {
+      $0.isCode ? $0.content : transform($0.content)
+    }.joined()
+  }
+}
+
+// MARK: - Math Display Block, Frontmatter Collapse & Swipeable Carousel
+
+private struct MathDisplayBlockView: View {
+  let latex: String
+  let fontScale: CGFloat
+  let exporting: Bool
+  @State private var showSource = false
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    let rendered = MathUnicodeFormatter.format(latex)
+    VStack(alignment: .leading, spacing: 0) {
+      if !exporting {
+        HStack(spacing: 8) {
+          Image(systemName: "function")
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.teal)
+          Text("数学公式")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.snappy(duration: 0.2)) { showSource.toggle() }
+          } label: {
+            Text(showSource ? "公式" : "LaTeX")
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(.indigo)
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2.5)
+              .background(Color.indigo.opacity(0.11), in: Capsule())
+          }
+          .buttonStyle(.plain)
+
+          Button {
+            UIPasteboard.general.string = latex
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            CopiedHUD.show("已复制公式")
+          } label: {
+            Image(systemName: "doc.on.doc")
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(.secondary)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("复制 LaTeX")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6.5)
+        .background(Color(uiColor: .tertiarySystemBackground).opacity(0.85))
+        Divider().opacity(0.35)
+      }
+
+      if showSource && !exporting {
+        ScrollView(.horizontal, showsIndicators: false) {
+          Text(verbatim: latex)
+            .font(.system(size: 12.5 * fontScale, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .padding(12)
+        }
+      } else {
+        ExportAwareHorizontalScroll {
+          Text(verbatim: rendered)
+            .font(.system(size: 16 * fontScale, weight: .medium, design: .serif))
+            .lineSpacing(4)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .environment(\.layoutDirection, .leftToRight)
+      }
+    }
+    .background(Color(uiColor: .tertiarySystemBackground).opacity(0.55))
+    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .stroke(Color.primary.opacity(scheme == .dark ? 0.12 : 0.08), lineWidth: 0.7)
+    )
+  }
+}
+
+private struct FrontmatterCollapseView: View {
+  let content: String
+  let lineCount: Int
+  let fontScale: CGFloat
+  @State private var isExpanded = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Button {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.92)) {
+          isExpanded.toggle()
+        }
+      } label: {
+        HStack(spacing: 7) {
+          Image(systemName: "slider.horizontal.3")
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+          Text("已自动隐藏文档配置与排版样式 (\(lineCount)行)")
+            .font(.system(size: 12 * min(1.1, fontScale), weight: .medium))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+          Spacer(minLength: 4)
+          Image(systemName: "chevron.down")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.secondary.opacity(0.8))
+            .rotationEffect(.degrees(isExpanded ? 180 : 0))
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(
+          Color(uiColor: .tertiarySystemFill),
+          in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      }
+      .buttonStyle(.plain)
+
+      if isExpanded {
+        ScrollView(.horizontal, showsIndicators: false) {
+          Text(verbatim: content)
+            .font(.system(size: 11.5 * fontScale, design: .monospaced))
+            .foregroundStyle(.primary.opacity(0.85))
+            .padding(10)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+          Color(uiColor: .tertiarySystemBackground),
+          in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 9, style: .continuous)
+            .strokeBorder(Color.secondary.opacity(0.2), lineWidth: 0.7)
+        )
+        .transition(.opacity.combined(with: .move(edge: .top)))
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .topLeading)
+  }
+}
+
+private struct MarkdownCarouselView<SlideContent: View>: View {
+  let slides: [MarkdownCarouselSlide]
+  let renderSlide: (String) -> SlideContent
+  @State private var currentIndex = 0
+  @State private var slideDirection: CGFloat = 1
+
+  private var safeIndex: Int {
+    guard !slides.isEmpty else { return 0 }
+    return min(max(0, currentIndex), slides.count - 1)
+  }
+
+  private func goToPrevious() {
+    guard safeIndex > 0 else { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    slideDirection = -1
+    withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+      currentIndex = safeIndex - 1
+    }
+  }
+
+  private func goToNext() {
+    guard safeIndex < slides.count - 1 else { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    slideDirection = 1
+    withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+      currentIndex = safeIndex + 1
+    }
+  }
+
+  var body: some View {
+    if slides.isEmpty {
+      EmptyView()
+    } else {
+      let currentSlide = slides[safeIndex]
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 8) {
+          HStack(spacing: 6) {
+            Image(systemName: "photo.stack.fill")
+              .font(.system(size: 12.5, weight: .semibold))
+              .foregroundStyle(.blue)
+            Text(currentSlide.title ?? "轮播内容")
+              .font(.system(size: 12.5, weight: .semibold))
+              .foregroundStyle(.primary)
+              .lineLimit(1)
+            Text("\(safeIndex + 1) / \(slides.count)")
+              .font(.system(size: 11, weight: .bold, design: .monospaced))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2)
+              .background(Color.secondary.opacity(0.12), in: Capsule())
+              .fixedSize()
+          }
+          Spacer(minLength: 4)
+          HStack(spacing: 6) {
+            Button(action: goToPrevious) {
+              Image(systemName: "chevron.left")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(safeIndex > 0 ? Color.primary : Color.secondary.opacity(0.35))
+                .frame(width: 28, height: 26)
+                .background(
+                  Color(uiColor: .tertiarySystemFill).opacity(safeIndex > 0 ? 1 : 0.4),
+                  in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(safeIndex == 0)
+            .accessibilityLabel("上一页")
+
+            Button(action: goToNext) {
+              Image(systemName: "chevron.right")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(
+                  safeIndex < slides.count - 1 ? Color.primary : Color.secondary.opacity(0.35)
+                )
+                .frame(width: 28, height: 26)
+                .background(
+                  Color(uiColor: .tertiarySystemFill).opacity(safeIndex < slides.count - 1 ? 1 : 0.4),
+                  in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(safeIndex >= slides.count - 1)
+            .accessibilityLabel("下一页")
+          }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: .tertiarySystemBackground).opacity(0.85))
+
+        Divider().opacity(0.35)
+
+        VStack(alignment: .leading, spacing: 8) {
+          renderSlide(currentSlide.content)
+            .id(currentSlide.id)
+            .transition(
+              .asymmetric(
+                insertion: .opacity.combined(with: .offset(x: slideDirection * 18)),
+                removal: .opacity.combined(with: .offset(x: -slideDirection * 18))
+              )
+            )
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .gesture(
+          DragGesture(minimumDistance: 20).onEnded { value in
+            let horizontal = value.translation.width
+            let vertical = value.translation.height
+            if abs(horizontal) > abs(vertical) * 1.4 {
+              if horizontal < -35 {
+                goToNext()
+              } else if horizontal > 35 {
+                goToPrevious()
+              }
+            }
+          }
+        )
+
+        if slides.count > 1 {
+          HStack(spacing: 5) {
+            ForEach(0..<slides.count, id: \.self) { idx in
+              Capsule()
+                .fill(idx == safeIndex ? Color.blue : Color.secondary.opacity(0.26))
+                .frame(width: idx == safeIndex ? 18 : 6, height: 6)
+                .onTapGesture {
+                  guard idx != safeIndex else { return }
+                  UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                  slideDirection = idx > safeIndex ? 1 : -1
+                  withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                    currentIndex = idx
+                  }
+                }
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .center)
+          .padding(.top, 2)
+          .padding(.bottom, 10)
+        }
+      }
+      .background(Color(uiColor: .secondarySystemGroupedBackground))
+      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .stroke(Color.secondary.opacity(0.20), lineWidth: 0.9)
+      )
+    }
   }
 }
 
@@ -1181,6 +1703,11 @@ struct ChatMarkdown: View {
   var onRetryImages: (() -> Void)? = nil
   @Environment(\.isShareExport) private var exporting
   @Environment(\.colorScheme) private var scheme
+  @AppStorage("ui.fontSizeScale") private var fontSizeScaleKey = "standard"
+
+  private var fontScale: CGFloat {
+    exporting ? 1.0 : ModexFontScale.multiplier(for: fontSizeScaleKey)
+  }
 
   private func imageForBlock(_ block: MarkdownBlock) -> UIImage? {
     guard case .image(_, _, let path) = block, let ref = DocumentReference(raw: path) else {
@@ -1197,6 +1724,7 @@ struct ChatMarkdown: View {
     let isDark = scheme == .dark
     let lastBlockID = streaming ? blocks.last?.id : nil
     let allowDocs = openDocument != nil
+    let scale = fontScale
 
     VStack(alignment: .leading, spacing: 10) {
       ForEach(blocks) { block in
@@ -1214,14 +1742,15 @@ struct ChatMarkdown: View {
           depth: depth,
           allowDocumentLinks: allowDocs,
           loadingImages: blockLoading,
-          resolvedImage: blockImage
+          resolvedImage: blockImage,
+          fontScale: scale
         ) {
-          render(block, isStreamingTail: isTailStreaming, resolvedImage: blockImage)
+          render(block, isStreamingTail: isTailStreaming, resolvedImage: blockImage, scale: scale)
         }
         .equatable()
       }
     }
-    .font(.system(size: 15.5)).lineSpacing(3)
+    .font(.system(size: 15.5 * scale)).lineSpacing(3 * scale)
     .environment(
       \.openURL,
       OpenURLAction { url in
@@ -1244,13 +1773,14 @@ struct ChatMarkdown: View {
   @ViewBuilder
   private func inlineView(
     _ raw: String,
-    fontSize: CGFloat = 15.5,
+    fontSize: CGFloat? = nil,
     baseWeight: Font.Weight = .regular,
     isStreaming: Bool
   ) -> some View {
+    let resolvedSize = fontSize ?? (15.5 * fontScale)
     let entry = InlineMarkdownCache.prepare(
       raw,
-      fontSize: fontSize,
+      fontSize: resolvedSize,
       baseWeight: baseWeight,
       isDark: scheme == .dark,
       allowDocumentLinks: openDocument != nil,
@@ -1266,13 +1796,14 @@ struct ChatMarkdown: View {
 
   private func inline(
     _ raw: String,
-    fontSize: CGFloat = 15.5,
+    fontSize: CGFloat? = nil,
     baseWeight: Font.Weight = .regular,
     isStreaming: Bool
   ) -> Text {
+    let resolvedSize = fontSize ?? (15.5 * fontScale)
     let entry = InlineMarkdownCache.prepare(
       raw,
-      fontSize: fontSize,
+      fontSize: resolvedSize,
       baseWeight: baseWeight,
       isDark: scheme == .dark,
       allowDocumentLinks: openDocument != nil,
@@ -1295,11 +1826,12 @@ struct ChatMarkdown: View {
   @ViewBuilder private func render(
     _ block: MarkdownBlock,
     isStreamingTail: Bool,
-    resolvedImage: UIImage?
+    resolvedImage: UIImage?,
+    scale: CGFloat
   ) -> some View {
     switch block {
     case .heading(_, let level, let text):
-      let hSize: CGFloat = [1: 20, 2: 18, 3: 16, 4: 15][level] ?? 14
+      let hSize: CGFloat = ([1: 20, 2: 18, 3: 16, 4: 15][level] ?? 14) * scale
       inlineView(text, fontSize: hSize, baseWeight: .bold, isStreaming: isStreamingTail)
         .font(.system(size: hSize, weight: .bold))
         .padding(.top, level <= 2 ? 6 : 2).padding(.bottom, 2)
@@ -1307,7 +1839,7 @@ struct ChatMarkdown: View {
     case .paragraph(_, let text):
       let entry = InlineMarkdownCache.prepare(
         text,
-        fontSize: 15.5,
+        fontSize: 15.5 * scale,
         baseWeight: .regular,
         isDark: scheme == .dark,
         allowDocumentLinks: openDocument != nil,
@@ -1337,7 +1869,7 @@ struct ChatMarkdown: View {
                 systemName: mark == "[x] "
                   ? "checkmark.square.fill" : mark == "[ ] " ? "square" : "minus.square"
               )
-              .font(.system(size: 14)).foregroundStyle(mark == "[x] " ? Color.green : .secondary)
+              .font(.system(size: 14 * scale)).foregroundStyle(mark == "[x] " ? Color.green : .secondary)
               .accessibilityLabel(mark == "[x] " ? "已完成" : mark == "[ ] " ? "待完成" : "进行中")
               inlineView(String(line.dropFirst(4)), isStreaming: lineStreaming)
             } else {
@@ -1359,20 +1891,20 @@ struct ChatMarkdown: View {
         }
       }
     case .codeBlock(_, let lang, let code):
-      codePanel(lang, code, isStreaming: isStreamingTail)
+      codePanel(lang, code, isStreaming: isStreamingTail, scale: scale)
     case .mathBlock(_, let latex):
-      codePanel("LaTeX", latex, isStreaming: isStreamingTail)
-    case .frontmatter(_, let text, _):
+      MathDisplayBlockView(latex: latex, fontScale: scale, exporting: exporting)
+    case .frontmatter(_, let text, let lineCount):
       if exporting {
-        codePanel("YAML", text, isStreaming: false)
+        codePanel("YAML", text, isStreaming: false, scale: scale)
       } else {
-        DisclosureGroup("元数据") { codePanel("YAML", text, isStreaming: false) }
+        FrontmatterCollapseView(content: text, lineCount: lineCount, fontScale: scale)
       }
     case .alert(_, let type, let content):
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 6) {
-          Image(systemName: type.systemImage).font(.system(size: 13, weight: .semibold))
-          Text(type.title).font(.system(size: 12.5, weight: .bold))
+          Image(systemName: type.systemImage).font(.system(size: 13 * scale, weight: .semibold))
+          Text(type.title).font(.system(size: 12.5 * scale, weight: .bold))
         }
         .foregroundStyle(type.accentColor)
         if !content.isEmpty {
@@ -1426,11 +1958,11 @@ struct ChatMarkdown: View {
               let alignment = alignments.indices.contains(col) ? alignments[col] : .leading
               inlineView(
                 row.indices.contains(col) ? row[col] : "",
-                fontSize: 13,
+                fontSize: 13 * scale,
                 baseWeight: isHeader ? .bold : .regular,
                 isStreaming: isTailRow
               )
-                .font(.system(size: 13, weight: isHeader ? .bold : .regular))
+                .font(.system(size: 13 * scale, weight: isHeader ? .bold : .regular))
                 .multilineTextAlignment(alignment.textAlignment)
                 .lineSpacing(2.5).padding(.horizontal, 12).padding(.vertical, 8)
                 .frame(
@@ -1582,22 +2114,28 @@ struct ChatMarkdown: View {
     case .agentEmbed(_, let text), .pluginCard(_, let text), .automationCard(_, let text):
       Label(text, systemImage: "rectangle.on.rectangle").font(.footnote).foregroundStyle(.secondary)
     case .carousel(_, let slides):
-      ForEach(slides) { slide in
-        if exporting {
+      if exporting {
+        ForEach(slides) { slide in
           inlineView(slide.title ?? "内容", isStreaming: false).bold()
           nested(slide.content, isStreaming: false)
-        } else {
-          DisclosureGroup(slide.title ?? "内容") { nested(slide.content, isStreaming: false) }
+        }
+      } else {
+        MarkdownCarouselView(slides: slides) { content in
+          nested(content, isStreaming: false)
         }
       }
     }
   }
 
-  private func codePanel(_ lang: String, _ code: String, isStreaming: Bool) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 8) {
-        Circle().fill(Color.indigo).frame(width: 7, height: 7)
-        Text(lang.isEmpty ? "代码" : lang).font(.system(size: 11, weight: .bold, design: .monospaced))
+  private func codePanel(_ lang: String, _ code: String, isStreaming: Bool, scale: CGFloat) -> some View {
+    let style = CodeLanguageStyle.resolve(lang)
+    return VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 7) {
+        Image(systemName: style.icon)
+          .font(.system(size: 11.5, weight: .semibold))
+          .foregroundStyle(style.accent)
+        Text(style.displayName)
+          .font(.system(size: 11, weight: .bold, design: .monospaced))
           .foregroundStyle(.secondary)
           .lineLimit(1)
         Spacer()
@@ -1620,7 +2158,8 @@ struct ChatMarkdown: View {
         language: lang,
         isDark: scheme == .dark,
         isStreaming: isStreaming,
-        isShareExport: exporting
+        isShareExport: exporting,
+        fontSize: 12.5 * scale
       )
       .fixedSize(horizontal: false, vertical: true)
     }.background(Color(uiColor: .tertiarySystemBackground).opacity(0.55))
@@ -1641,6 +2180,7 @@ private struct AsyncHighlightedCodeBodyView: View {
   let isDark: Bool
   let isStreaming: Bool
   let isShareExport: Bool
+  let fontSize: CGFloat
 
   @State private var asyncHighlighted: AttributedString?
   @State private var asyncHighlightKey = ""
@@ -1706,13 +2246,13 @@ private struct AsyncHighlightedCodeBodyView: View {
     ExportAwareHorizontalScroll {
       if chunks.count <= 1 {
         Text(displayed)
-          .font(.system(size: 12.5, design: .monospaced))
+          .font(.system(size: fontSize, design: .monospaced))
           .padding(12)
       } else {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
             Text(chunk)
-              .font(.system(size: 12.5, design: .monospaced))
+              .font(.system(size: fontSize, design: .monospaced))
           }
         }
         .padding(12)

@@ -356,52 +356,180 @@ struct ModelSelector: View {
   @Environment(\.dismiss) private var dismiss
   @State private var items: [Resource]?
   @State private var error: String?
+  @State private var search = ""
+
+  private var filteredItems: [Resource] {
+    guard let items else { return [] }
+    let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return items }
+    return items.filter { item in
+      let row = ModelPickerRow(item)
+      return row.title.localizedCaseInsensitiveContains(q)
+        || item.id.localizedCaseInsensitiveContains(q)
+        || item.name.localizedCaseInsensitiveContains(q)
+        || item.detail.localizedCaseInsensitiveContains(q)
+    }
+  }
+
   var body: some View {
     NavigationStack {
       List {
-        Button("沿用当前会话") {
-          model = ""
-          effort = ""
-          dismiss()
-        }
-        if let error {
-          Text(error)
-        } else if let items {
-          ForEach(items) { item in
-            let row = ModelPickerRow(item)
-            DisclosureGroup {
-              ForEach(row.variantsTopToBottom) { option in
-                Button {
-                  model = item.id
-                  effort = option.effort
-                  dismiss()
-                } label: {
-                  HStack {
-                    Text(option.effortLabel)
-                    Spacer()
-                    if model == item.id && effort == option.effort {
-                      Image(systemName: "checkmark")
-                    }
-                  }
+        if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          Section {
+            Button {
+              model = ""
+              effort = ""
+              dismiss()
+            } label: {
+              HStack {
+                Label("沿用当前会话", systemImage: "arrow.uturn.backward.circle")
+                  .foregroundStyle(.primary)
+                Spacer()
+                if model.isEmpty {
+                  Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.indigo)
                 }
               }
-            } label: {
-              VStack(alignment: .leading) {
-                Text(item.name).font(.headline)
-                Text(item.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+            }
+          }
+        }
+
+        if let error {
+          Section {
+            VStack(alignment: .leading, spacing: 8) {
+              Text(error).font(.footnote).foregroundStyle(.orange)
+              Button("重试") {
+                Task { await loadModels() }
+              }.buttonStyle(.borderedProminent).tint(.indigo)
+            }.padding(.vertical, 4)
+          }
+        } else if items != nil {
+          let matches = filteredItems
+          if matches.isEmpty {
+            ContentUnavailableView.search(text: search)
+          } else {
+            Section("可用模型 · \(matches.count)") {
+              ForEach(matches) { item in
+                let row = ModelPickerRow(item)
+                let isSelectedModel = model == item.id
+                DisclosureGroup {
+                  ForEach(row.variantsTopToBottom) { option in
+                    Button {
+                      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                      model = item.id
+                      effort = option.effort
+                      dismiss()
+                    } label: {
+                      HStack {
+                        Text(option.effortLabel)
+                          .foregroundStyle(.primary)
+                        if option.effort == item.preferred {
+                          Text("推荐")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.indigo.opacity(0.12), in: Capsule())
+                        }
+                        Spacer()
+                        if model == item.id && effort == option.effort {
+                          Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.indigo)
+                        }
+                      }
+                    }
+                  }
+                } label: {
+                  VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                      Text(row.title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(isSelectedModel ? Color.indigo : Color.primary)
+                        .lineLimit(1)
+                      if item.enabled {
+                        capabilityBadge("默认", icon: "checkmark.seal.fill", color: .green)
+                      }
+                    }
+                    HStack(spacing: 5) {
+                      if row.images == true {
+                        capabilityBadge("识图", icon: "photo", color: .teal)
+                      } else if row.images == false {
+                        capabilityBadge("纯文本", icon: "text.alignleft", color: .secondary)
+                      }
+                      if !row.speeds.isEmpty {
+                        capabilityBadge("多档加速", icon: "bolt.fill", color: .orange)
+                      }
+                      if row.hasSubmenu {
+                        capabilityBadge(
+                          "\(row.variantsTopToBottom.count) 档推理",
+                          icon: "slider.horizontal.3",
+                          color: .indigo
+                        )
+                      }
+                    }
+                    if !item.detail.isEmpty {
+                      Text(item.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    }
+                  }
+                  .padding(.vertical, 3)
+                }
               }
             }
           }
         } else {
-          ProgressView()
+          Section {
+            HStack {
+              Spacer()
+              ProgressView("正在加载模型列表…")
+              Spacer()
+            }
+            .padding(.vertical, 16)
+          }
         }
-      }.navigationTitle("选择模型").navigationBarTitleDisplayMode(.inline).presentationDragIndicator(
-        .visible)
-    }.modexPage().task {
-      do { items = try await API.library(device, "models") } catch {
-        self.error = error.localizedDescription
       }
+      .listStyle(.insetGrouped)
+      .searchable(
+        text: $search,
+        placement: .navigationBarDrawer(displayMode: .always),
+        prompt: "搜索模型名称或能力"
+      )
+      .navigationTitle("选择模型")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("关闭") { dismiss() }
+        }
+      }
+      .presentationDragIndicator(.visible)
+    }.modexPage().task {
+      await loadModels()
     }
+  }
+
+  private func loadModels() async {
+    error = nil
+    do { items = try await API.library(device, "models") } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func capabilityBadge(_ text: String, icon: String, color: Color) -> some View {
+    HStack(spacing: 3) {
+      Image(systemName: icon)
+        .font(.system(size: 9, weight: .semibold))
+      Text(text)
+        .font(.system(size: 10, weight: .semibold))
+    }
+    .foregroundStyle(color)
+    .padding(.horizontal, 6)
+    .padding(.vertical, 2)
+    .background(color.opacity(0.12), in: Capsule())
+    .fixedSize()
   }
 }
 struct BoardSearch: ViewModifier {

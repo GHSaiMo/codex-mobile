@@ -49,7 +49,10 @@ extension Conversation {
   }
 
   func cachedInlineImages(_ item: ChatItem, turnId: String) -> [String: UIImage] {
-    guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("](") else {
+    guard canReadDocuments, !denied,
+      item.role == "assistant" || item.role == "plan",
+      item.text.contains("](")
+    else {
       return [:]
     }
     let refs = DocumentLinkCache.shared.analyze(item.text).allImageRefs.prefix(16)
@@ -66,7 +69,9 @@ extension Conversation {
   // Load verified local Markdown images or image links at mobile preview resolution
   // with bounded concurrency, persistent disk cache, and request deduplication.
   func inlineImages(_ item: ChatItem) async -> [String: UIImage] {
-    guard canReadDocuments, !denied, item.role == "assistant", item.text.contains("]("),
+    guard canReadDocuments, !denied,
+      item.role == "assistant" || item.role == "plan",
+      item.text.contains("]("),
       let turn = turns.last(where: { $0.items.contains(item) })
     else { return [:] }
     let refs = Array(DocumentLinkCache.shared.analyze(item.text).allImageRefs.prefix(16))
@@ -197,17 +202,57 @@ struct LinkedDocumentSheet: View {
   }
 }
 
-private struct PortableDocument: UIViewRepresentable {
+private struct PortableDocument: View {
   let url: URL
+  @State private var enableTextSelection = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Toggle(isOn: $enableTextSelection) {
+          Label("文本选择", systemImage: "character.cursor.ibeam")
+            .font(.system(size: 12.5, weight: .medium))
+        }
+        .toggleStyle(.button)
+        .controlSize(.small)
+        .tint(.indigo)
+        Text(enableTextSelection ? "长按可选中 PDF 文字" : "关闭文本选择以流畅滚动")
+          .font(.system(size: 11.5))
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+        Spacer()
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 6)
+      .background(Color(uiColor: .secondarySystemBackground))
+
+      Divider()
+
+      PortableDocumentPDFView(url: url, enableTextSelection: enableTextSelection)
+    }
+  }
+}
+
+private struct PortableDocumentPDFView: UIViewRepresentable {
+  let url: URL
+  let enableTextSelection: Bool
   func makeUIView(context: Context) -> PDFView {
     let view = PDFView()
     view.autoScales = true
     view.displayMode = .singlePageContinuous
     view.displayDirection = .vertical
+    view.displaysPageBreaks = true
+    view.backgroundColor = .systemBackground
     view.document = PDFDocument(url: url)
+    view.documentView?.isUserInteractionEnabled = enableTextSelection
     return view
   }
-  func updateUIView(_ uiView: PDFView, context: Context) {}
+  func updateUIView(_ uiView: PDFView, context: Context) {
+    if uiView.document?.documentURL != url {
+      uiView.document = PDFDocument(url: url)
+    }
+    uiView.documentView?.isUserInteractionEnabled = enableTextSelection
+  }
 }
 
 private struct QuickLookContent: UIViewControllerRepresentable {

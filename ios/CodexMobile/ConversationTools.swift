@@ -61,6 +61,7 @@ extension Conversation {
     }
     do {
       let sentQuotes = quotes
+      let sentPhotoIDs = Set(photos.map(\.id))
       let composed = kind == "enqueue" ? composing(text) : text
       guard composed.utf8.count <= 64000 else {
         error = "内容过长，请缩短消息或移除部分引用。"
@@ -69,71 +70,52 @@ extension Conversation {
       let request = Mutation(
         kind: kind, thread: chat.id, turn: expected, text: composed, entry: entry?.id ?? "",
         version: order ?? entry?.version ?? "",
-        skills: kind == "enqueue" ? selectedSkills.map(\.id) : [])
+        skills: kind == "enqueue" ? selectedSkills.map(\.id) : [],
+        images: kind == "enqueue" ? photos.map(\.data) : [])
       let receipt = try await API.mutate(device, request)
       guard receipt.thread == chat.id else { throw LinkFailure.unknown }
-      if kind == "enqueue" { quotes.removeAll { sentQuotes.contains($0) } }
+      if kind == "enqueue" {
+        quotes.removeAll { sentQuotes.contains($0) }
+        photos.removeAll { sentPhotoIDs.contains($0.id) }
+      }
       if kind == "enqueue", draft == text {
         draft = ""
+        ModexDraftStore.clear(deviceID: device.id, threadID: chat.id)
         selectedSkills.removeAll { request.skills.contains($0.id) }
       }
     } catch { self.error = error.localizedDescription }
   }
 }
 
-// Queue rows adapted from Multigravity. See ../Multigravity-LICENSE.txt.
+// Queue rows adapted from Multigravity (stationary bottom header + main-composer edit).
+// See ../Multigravity-LICENSE.txt.
 struct QueueCard: View {
   @State private var contentHeight: CGFloat = 0
   @State private var preview: QueueItem?
   @ObservedObject var chat: Conversation
   let queue: PendingQueue
   @State private var expanded = true
-  @State private var editing: QueueItem?
   @State private var removing: QueueItem?
-  @State private var text = ""
+  @State private var keyboardVisible = false
+
+  private var listHeightLimit: CGFloat { keyboardVisible ? 96 : 180 }
+
   var body: some View {
     let expected = chat.current
     VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Button {
-          withAnimation { expanded.toggle() }
-        } label: {
-          HStack(spacing: 5) {
-            Image(systemName: "list.bullet.rectangle")
-            Text("队列").fontWeight(.semibold)
-            Text(String(queue.items.count) + (queue.more ? "+" : "")).monospacedDigit()
-              .padding(.horizontal, 7).padding(.vertical, 2).background(
-                Color(uiColor: .tertiarySystemFill), in: Capsule())
-            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2)
-          }
-        }.foregroundStyle(.primary)
-        Spacer()
-        if !chat.live, let first = queue.items.first {
-          Button {
-            Task { await chat.changeQueue("startQueued", expected: expected, entry: first) }
-          } label: {
-            Text("立即发送").font(.caption.weight(.medium)).padding(.horizontal, 10).padding(
-              .vertical, 5
-            ).background(Color.accentColor, in: Capsule()).foregroundStyle(.white)
-          }
-          .accessibilityIdentifier("queue.start")
-        }
-      }.font(.subheadline)
-      if !chat.live && queue.items.count > 1 {
-        Text("发送后，其余消息可能按顺序自动运行。").font(.caption).foregroundStyle(.secondary)
-      }
       if expanded {
         ScrollView {
           VStack(spacing: 8) {
             ForEach(Array(queue.items.enumerated()), id: \.element.id) { index, item in
+              let isBeingEdited = chat.editingQueueItem?.id == item.id
               HStack(alignment: .center, spacing: 9) {
                 Text("\(index+1)").font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                  .foregroundColor(index == 0 ? .accentColor : .secondary)
+                  .foregroundColor(index == 0 ? .indigo : .secondary)
                   .frame(width: 18, height: 18)
                   .background(
                     Circle().fill(
                       index == 0
-                        ? Color.accentColor.opacity(0.14) : Color(uiColor: .tertiarySystemFill)))
+                        ? Color.indigo.opacity(0.14) : Color(uiColor: .tertiarySystemFill)))
                 Button {
                   preview = item
                 } label: {
@@ -143,12 +125,21 @@ struct QueueCard: View {
                     ).lineSpacing(2).foregroundColor(
                       .primary
                     ).lineLimit(2).multilineTextAlignment(.leading)
-                    if index == 0 {
-                      Text("下一条").font(.system(size: 10, weight: .semibold)).foregroundColor(
-                        .accentColor
-                      )
-                      .padding(.horizontal, 5).padding(.vertical, 1).background(
-                        Color.accentColor.opacity(0.12), in: Capsule())
+                    HStack(spacing: 6) {
+                      if index == 0 {
+                        Text("下一条").font(.system(size: 10, weight: .semibold)).foregroundColor(
+                          .indigo
+                        )
+                        .padding(.horizontal, 5).padding(.vertical, 1).background(
+                          Color.indigo.opacity(0.12), in: Capsule())
+                      }
+                      if isBeingEdited {
+                        Text("编辑中").font(.system(size: 10, weight: .semibold)).foregroundColor(
+                          .orange
+                        )
+                        .padding(.horizontal, 5).padding(.vertical, 1).background(
+                          Color.orange.opacity(0.14), in: Capsule())
+                      }
                     }
                   }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.accessibilityHint("轻点预览消息并调整顺序").accessibilityIdentifier("queue.preview.\(index)")
@@ -156,21 +147,29 @@ struct QueueCard: View {
                   Button {
                     Task { await chat.changeQueue("startQueued", expected: expected, entry: item) }
                   } label: {
-                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(Color.accentColor)
+                    Image(systemName: "arrow.right.circle.fill").foregroundStyle(Color.indigo)
                   }.accessibilityLabel("立即发送第 \(index+1) 条")
                 }
                 if item.editable {
                   Button("编辑", systemImage: "pencil.circle.fill") {
-                    text = item.text
-                    editing = item
-                  }.foregroundStyle(.secondary)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    chat.beginEditingQueueItem(item, expectedTurn: expected)
+                  }.foregroundStyle(isBeingEdited ? Color.indigo : .secondary)
                 }
                 Button("移除", systemImage: "trash.circle.fill", role: .destructive) {
                   removing = item
                 }.foregroundStyle(Color.red.opacity(0.85))
               }.font(.system(size: 20)).labelStyle(.iconOnly).buttonStyle(.plain)
-                .padding(9).background(
-                  Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                .padding(9)
+                .background(
+                  isBeingEdited
+                    ? Color.indigo.opacity(0.10) : Color(uiColor: .tertiarySystemFill),
+                  in: RoundedRectangle(cornerRadius: 10)
+                )
+                .overlay(
+                  RoundedRectangle(cornerRadius: 10).stroke(
+                    isBeingEdited ? Color.indigo.opacity(0.35) : .clear, lineWidth: 0.8)
+                )
             }
           }.onGeometryChange(for: CGFloat.self) {
             $0.size.height.rounded(.up)
@@ -179,28 +178,70 @@ struct QueueCard: View {
           }
         }.frame(
           height: min(
-            180, contentHeight > 0 ? contentHeight : CGFloat(max(1, queue.items.count)) * 58)
+            listHeightLimit,
+            contentHeight > 0 ? contentHeight : CGFloat(max(1, queue.items.count)) * 58)
         ).layoutPriority(1)
           .scrollBounceBehavior(.basedOnSize)
+
+        if !chat.live && queue.items.count > 1 {
+          Text("发送后，其余消息可能按顺序自动运行。").font(.caption).foregroundStyle(.secondary)
+        }
+        Divider().opacity(0.35)
       }
+
+      // Stationary bottom header so expand/collapse grows upward without moving the tap target
+      HStack {
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          withAnimation(.snappy(duration: 0.22, extraBounce: 0)) { expanded.toggle() }
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "list.bullet.rectangle")
+              .foregroundStyle(.indigo)
+            Text("待发队列").fontWeight(.semibold)
+            Text(String(queue.items.count) + (queue.more ? "+" : "")).monospacedDigit()
+              .font(.caption.weight(.bold))
+              .foregroundStyle(.indigo)
+              .padding(.horizontal, 7).padding(.vertical, 2).background(
+                Color.indigo.opacity(0.12), in: Capsule())
+            Image(systemName: expanded ? "chevron.down" : "chevron.up")
+              .font(.caption2.bold())
+              .foregroundStyle(.secondary)
+          }
+          .contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(.primary)
+        Spacer()
+        if !chat.live, let first = queue.items.first {
+          Button {
+            Task { await chat.changeQueue("startQueued", expected: expected, entry: first) }
+          } label: {
+            Text("立即发送").font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(
+              .vertical, 5
+            ).background(Color.indigo, in: Capsule()).foregroundStyle(.white)
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("queue.start")
+        }
+      }.font(.subheadline)
     }.padding(.horizontal, 14).padding(.vertical, 10)
       .background(
         Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16)
       )
+      .overlay(
+        RoundedRectangle(cornerRadius: 16).stroke(Color.primary.opacity(0.06), lineWidth: 0.6)
+      )
       .padding(.horizontal, 12)
       .disabled(chat.busy || !chat.streaming)
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) {
+        _ in
+        keyboardVisible = true
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
+        _ in
+        keyboardVisible = false
+      }
       .sheet(item: $preview) { item in
         QueuePreview(chat: chat, queue: queue, item: item, expected: expected)
-      }
-      .alert(
-        "编辑队列消息", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } }),
-        presenting: editing
-      ) { item in
-        TextField("消息", text: $text)
-        Button("取消", role: .cancel) {}
-        Button("保存") {
-          Task { await chat.changeQueue("editQueued", expected: expected, entry: item, text: text) }
-        }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
       .confirmationDialog(
         "从电脑和手机的队列中移除这条消息？",

@@ -5,16 +5,19 @@ import SwiftUI
 
 enum TranscriptRowKind: Equatable {
   case timestamp(startedAt: Int)
+  case reasoning(item: ChatItem, streaming: Bool)
   case imageStrip(items: [ChatItem])
   case toolGroup(items: [ChatItem])
   case changes(item: ChatItem)
   case compaction(item: ChatItem, isActive: Bool, isFailed: Bool)
   case activity(item: ChatItem)
   case userPhotos(itemId: String, refs: [ChatImageRef], alignTrailing: Bool)
-  case message(item: ChatItem, streaming: Bool, canFork: Bool)
+  case message(item: ChatItem, streaming: Bool, canFork: Bool, canRevert: Bool)
   case planSteps(steps: [PlanStep], running: Bool)
   case activeStatus(turn: ChatTurn)
+  case errorRescue(errorKind: String)
   case interrupted
+  case optimisticSending(preview: SendingPreview)
 }
 
 struct TranscriptRow: Identifiable, Equatable {
@@ -39,7 +42,9 @@ enum TranscriptRowBuilder {
     tools: ToolDisplay,
     timestamps: Bool,
     canReadChanges: Bool,
-    canForkBase: Bool
+    canForkBase: Bool,
+    canRevertBase: Bool,
+    sendingPreview: SendingPreview?
   ) -> [TranscriptRow] {
     let pendingQuestionsByTurn: [String: Set<String>] = {
       guard !reviews.isEmpty else { return [:] }
@@ -53,7 +58,7 @@ enum TranscriptRowBuilder {
     }()
 
     var rows: [TranscriptRow] = []
-    rows.reserveCapacity(turns.count * 4)
+    rows.reserveCapacity(turns.count * 4 + 2)
 
     for turn in turns {
       let startIndex = rows.count
@@ -75,6 +80,19 @@ enum TranscriptRowBuilder {
       var idx = 0
       while idx < items.count {
         let item = items[idx]
+
+        if item.role == "reasoning" {
+          if !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let isStreaming = turn.status == "inProgress" && items.last?.id == item.id
+            rows.append(
+              TranscriptRow(
+                id: "reason|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
+                kind: .reasoning(item: item, streaming: isStreaming)))
+          }
+          idx += 1
+          continue
+        }
+
         let isSummarizableActivity =
           item.role == "activity"
           && !(canReadChanges && item.changes == true)
@@ -193,11 +211,15 @@ enum TranscriptRowBuilder {
             : !item.text.isEmpty
           if hasMessageBody {
             let isStreaming = turn.status == "inProgress" && items.last?.id == item.id
-            let canForkHere = canForkBase && turn.status == "completed" && item.role == "assistant"
+            let isAssistantLike = item.role == "assistant" || item.role == "plan"
+            let canForkHere = canForkBase && turn.status == "completed" && isAssistantLike
+            let canRevertHere = canRevertBase && turn.status == "completed"
             rows.append(
               TranscriptRow(
                 id: "msg|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
-                kind: .message(item: item, streaming: isStreaming, canFork: canForkHere)))
+                kind: .message(
+                  item: item, streaming: isStreaming, canFork: canForkHere, canRevert: canRevertHere
+                )))
           }
         }
         idx += 1
@@ -220,6 +242,11 @@ enum TranscriptRowBuilder {
           TranscriptRow(
             id: "int|\(turn.id)", turnId: turn.id, isTurnJumpTarget: false,
             kind: .interrupted))
+      } else if let ek = turn.errorKind, !ek.isEmpty {
+        rows.append(
+          TranscriptRow(
+            id: "err|\(turn.id)|\(ek)", turnId: turn.id, isTurnJumpTarget: false,
+            kind: .errorRescue(errorKind: ek)))
       }
 
       // Pin the turn jump anchor directly on the turn's user prompt bubble (matching Multigravity),
@@ -228,7 +255,7 @@ enum TranscriptRowBuilder {
         let slice = startIndex..<rows.count
         let targetIdx =
           slice.first(where: { idx in
-            if case .message(let item, _, _) = rows[idx].kind { return item.role == "user" }
+            if case .message(let item, _, _, _) = rows[idx].kind { return item.role == "user" }
             return false
           })
           ?? slice.first(where: { idx in
@@ -246,7 +273,75 @@ enum TranscriptRowBuilder {
       }
     }
 
+    if let preview = sendingPreview {
+      rows.append(
+        TranscriptRow(
+          id: "optimistic|\(preview.id)",
+          turnId: preview.turnId ?? "optimistic",
+          isTurnJumpTarget: false,
+          kind: .optimisticSending(preview: preview)
+        )
+      )
+    }
+
     return rows
+  }
+}
+
+// MARK: - Clamped Nav Bar Principal Layout & Centered Title Alignment (MGY Parity)
+
+private struct ClampedPrincipalLayout: Layout {
+  let maxWidth: CGFloat
+
+  private func clampedCap(for proposal: ProposedViewSize) -> CGFloat {
+    let hardMax = (maxWidth.isFinite && maxWidth > 0) ? maxWidth : 230
+    if let proposed = proposal.width, proposed.isFinite {
+      return max(0, min(proposed, hardMax))
+    }
+    return hardMax
+  }
+
+  func sizeThatFits(
+    proposal: ProposedViewSize,
+    subviews: Subviews,
+    cache: inout ()
+  ) -> CGSize {
+    let cap = clampedCap(for: proposal)
+    guard let child = subviews.first else {
+      return CGSize(width: cap, height: proposal.height ?? 0)
+    }
+    let childSize = child.sizeThatFits(ProposedViewSize(width: cap, height: proposal.height))
+    return CGSize(width: cap, height: childSize.height)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect,
+    proposal: ProposedViewSize,
+    subviews: Subviews,
+    cache: inout ()
+  ) {
+    guard let child = subviews.first else { return }
+    let hardMax = (maxWidth.isFinite && maxWidth > 0) ? maxWidth : 230
+    let cap = max(0, min(bounds.width, hardMax))
+    child.place(
+      at: CGPoint(x: bounds.midX, y: bounds.midY),
+      anchor: .center,
+      proposal: ProposedViewSize(width: cap, height: bounds.height)
+    )
+  }
+}
+
+private struct CenterToolbarTitleIfAvailable: ViewModifier {
+  func body(content: Content) -> some View {
+    #if compiler(>=6.4.4)
+      if #available(iOS 27.2, *) {
+        content.toolbarTitleAlignment(.center)
+      } else {
+        content
+      }
+    #else
+      content
+    #endif
   }
 }
 
@@ -263,6 +358,7 @@ struct ChatScreen: View {
   let openBranch: (Snapshot.Chat) -> Void
   let onMarkRead: () -> Void
   @State private var forkTurn: String?
+  @State private var revertTurnID: String?
   @State private var showPhotos = false
   @State private var selected: [PhotosPickerItem] = []
   @State private var gallery: GalleryPresentation?
@@ -277,9 +373,11 @@ struct ChatScreen: View {
   @State private var jump = false
   @State private var chooseModel = false
   @State private var showSkills = false
+  @State private var containerWidth: CGFloat = 390
   @AppStorage("chat.showContext") private var showMeter = true
   @AppStorage("chat.tools") private var tools = ToolDisplay.summary
   @AppStorage("chat.timestamps") private var timestamps = true
+  @AppStorage("ui.fontSizeScale") private var fontSizeScaleKey = "standard"
   @State private var target: String?
   @State private var expanded = false
   @Environment(\.scenePhase) private var phase
@@ -298,17 +396,33 @@ struct ChatScreen: View {
     self.openBranch = openBranch
     self.openTask = openTask
     self.onMarkRead = onMarkRead
-    let conversation = Conversation(device, item)
+    let conversation = Conversation(device, item, isArchived: isArchived)
     conversation.onMarkRead = onMarkRead
     _chat = StateObject(wrappedValue: conversation)
     self.full = full
     self.isArchived = isArchived
   }
 
+  private func openNewWorkspaceChat() {
+    guard full, !isArchived else { return }
+    let draftTitle = chat.chat.project.isEmpty ? "独立会话" : "新建会话"
+    openTask(
+      Snapshot.Chat(
+        id: UUID().uuidString,
+        title: draftTitle,
+        project: chat.chat.project,
+        active: false,
+        localDraft: true
+      )
+    )
+  }
+
   private func openDocumentOrImage(_ target: ReadingTarget) {
     if case .link(let ref) = target, ref.isImage {
       for turn in chat.turns.reversed() {
-        for item in turn.items.reversed() where item.role == "assistant" && item.text.contains("](") {
+        for item in turn.items.reversed()
+        where (item.role == "assistant" || item.role == "plan") && item.text.contains("](")
+        {
           let analysis = DocumentLinkCache.shared.analyze(item.text)
           if let idx = analysis.allImageRefs.firstIndex(where: { $0.path == ref.path }) {
             let items = analysis.allImageRefs.map { r in
@@ -343,6 +457,13 @@ struct ChatScreen: View {
     )
   }
 
+  private var principalMaxWidth: CGFloat {
+    let base = containerWidth > 0 ? containerWidth : 390
+    let hasBadge = !isArchived && !overview && chat.activeTaskCount > 0
+    let reserved: CGFloat = hasBadge ? 168 : 140
+    return max(160, min(base - reserved, 440))
+  }
+
   private var titledTranscript: some View {
     ChatTranscriptScrollView(
       chat: chat,
@@ -351,16 +472,21 @@ struct ChatScreen: View {
       cursor: chat.cursor,
       paging: chat.paging,
       hasError: chat.error != nil,
+      isArchived: isArchived,
+      archivedLoaded: chat.archivedLoaded,
       reviews: chat.reviews,
+      sendingPreview: chat.sendingPreview,
       canReadWorkspace: chat.canReadWorkspace,
       canReadDocuments: chat.canReadDocuments,
       canReadChanges: chat.canReadChanges,
       canFork: chat.canFork,
+      canCompact: chat.canCompact,
       streaming: chat.streaming,
       busy: chat.busy,
       full: full,
       tools: tools,
       timestamps: timestamps,
+      fontSizeScaleKey: fontSizeScaleKey,
       expanded: expanded,
       target: target,
       jump: jump,
@@ -370,16 +496,26 @@ struct ChatScreen: View {
       openGallery: { gallery = $0 },
       read: { openDocumentOrImage($0) },
       fork: { forkTurn = $0 },
-      viewChanges: { patch = $0 }
+      revert: { revertTurnID = $0 },
+      viewChanges: { patch = $0 },
+      openContext: { showContext = true },
+      openNewSession: { openNewWorkspaceChat() }
     )
     .equatable()
     .navigationBarTitleDisplayMode(.inline)
+    .modifier(CenterToolbarTitleIfAvailable())
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         Menu {
           Button("对话导航", systemImage: "list.bullet") {
             overview = false
             jump = true
+          }
+          if full && !isArchived {
+            Button("在此工作区新开会话", systemImage: "plus.bubble") {
+              overview = false
+              openNewWorkspaceChat()
+            }
           }
           Button("设置", systemImage: "gearshape") {
             overview = false
@@ -389,23 +525,18 @@ struct ChatScreen: View {
             UIPasteboard.general.string = chat.chat.id
             CopiedHUD.show("已复制会话 ID")
           }
-          if full {
+          if full && !isArchived {
             Button("打开插件与任务中心", systemImage: "puzzlepiece.extension") {
               overview = false
               showSkills = true
             }
           }
         } label: {
-          HStack(spacing: 4) {
-            if chat.live {
-              Circle()
-                .fill(Color.green)
-                .frame(width: 6.5, height: 6.5)
-            }
-            Image(systemName: "sidebar.trailing")
-              .font(.system(size: 16, weight: .medium))
-              .foregroundStyle(.indigo)
-          }
+          ChatTrailingOverviewLabel(
+            isExpanded: overview,
+            isLive: chat.live,
+            activeTaskCount: isArchived ? 0 : chat.activeTaskCount
+          )
         } primaryAction: {
           UIApplication.shared.sendAction(
             #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -416,41 +547,115 @@ struct ChatScreen: View {
         .accessibilityLabel(overview ? "收起概览" : "会话概览").accessibilityIdentifier("chat.overview")
       }
       ToolbarItem(placement: .principal) {
-        ChatToolbarPrincipal(
-          chat: chat,
-          transcript: chat.transcript,
-          scrollHUD: scrollHUD,
-          showMeter: showMeter,
-          onOpenJump: { jump = true },
-          onOpenContext: { showContext = true }
-        )
+        ClampedPrincipalLayout(maxWidth: principalMaxWidth) {
+          ChatToolbarPrincipal(
+            chat: chat,
+            transcript: chat.transcript,
+            scrollHUD: scrollHUD,
+            isArchived: isArchived,
+            showMeter: showMeter,
+            onOpenJump: { jump = true },
+            onOpenContext: { showContext = true }
+          )
+        }
       }
     }
   }
 
+  private var archivedReadOnlyBar: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "archivebox.fill")
+        .font(.system(size: 13, weight: .semibold))
+        .foregroundStyle(.secondary)
+      Text("已归档会话 · 只读预览")
+        .font(.system(size: 13.5, weight: .medium))
+        .foregroundStyle(.secondary)
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.vertical, 12)
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .stroke(Color.primary.opacity(0.08), lineWidth: 0.7)
+    )
+    .padding(.horizontal, 16)
+    .padding(.vertical, 8)
+    .frame(maxWidth: 820)
+    .frame(maxWidth: .infinity)
+    .accessibilityIdentifier("chat.archivedBar")
+  }
+
+  @ViewBuilder
+  private var forkOriginBanner: some View {
+    if !expanded, let parentId = chat.forkParentId, !parentId.isEmpty {
+      HStack(spacing: 6) {
+        Image(systemName: "arrow.triangle.branch")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(.indigo)
+        Text("分叉自原会话")
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(.secondary)
+        Spacer()
+        Text(String(parentId.prefix(8)))
+          .font(.system(size: 11, design: .monospaced))
+          .foregroundStyle(.tertiary)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 6)
+      .background(Color.indigo.opacity(0.07))
+      .overlay(alignment: .bottom) { Divider().opacity(0.35) }
+    }
+  }
+
   var body: some View {
+    let dockedApprovals = isArchived ? [] : chat.reviews.filter { $0.kind != "questions" }
     VStack(spacing: 0) {
+      forkOriginBanner
       titledTranscript
         .frame(height: expanded ? 0 : nil)
         .clipped()
         .accessibilityHidden(expanded)
-      if !expanded, chat.reviews.contains(where: { $0.kind == "questions" }) {
-        QuestionPanel(chat: chat)
-      }
-      ChatComposer(chat: chat, full: full, expanded: $expanded, follow: followBinding) { action in
-        switch action {
-        case .changes: showWorkspace = true
-        case .model: chooseModel = true
-        case .skills: showSkills = true
-        case .compact: showContext = true
-        case .tasks: showTasks = true
-        case .photos: showPhotos = true
-        case .plan: chat.changeMode()
-        case .search:
-          expanded = false
-          jump = true
+
+      if isArchived {
+        archivedReadOnlyBar
+      } else {
+        if !expanded && !dockedApprovals.isEmpty {
+          VStack(spacing: 6) {
+            ForEach(dockedApprovals) { prompt in
+              ReviewCard(chat: chat, prompt: prompt, docked: true)
+                .id(prompt.id + prompt.version)
+            }
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 5)
+          .frame(maxWidth: 820)
+          .frame(maxWidth: .infinity)
         }
+        if !expanded, chat.reviews.contains(where: { $0.kind == "questions" }) {
+          QuestionPanel(chat: chat)
+            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity)
+        }
+        ChatComposer(chat: chat, full: full, expanded: $expanded, follow: followBinding) { action in
+          switch action {
+          case .changes: showWorkspace = true
+          case .model: chooseModel = true
+          case .skills: showSkills = true
+          case .compact: showContext = true
+          case .tasks: showTasks = true
+          case .photos: showPhotos = true
+          case .plan: chat.changeMode()
+          case .search:
+            expanded = false
+            jump = true
+          }
+        }
+        .frame(maxWidth: 820)
+        .frame(maxWidth: .infinity)
       }
+    }
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+      if w > 0 && abs(containerWidth - w) > 1 { containerWidth = w }
     }
     .overlay(alignment: .topTrailing) {
       if overview && !expanded {
@@ -472,15 +677,31 @@ struct ChatScreen: View {
             read: {
               overview = false
               openDocumentOrImage($0)
-            }
+            },
+            onNewSession: (full && !isArchived) ? { openNewWorkspaceChat() } : nil
           )
           .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .topTrailing)))
         }
       }
     }
     .modifier(ModelMenu(chat: chat))
-    .task(id: chat.streaming) { if chat.streaming { await chat.indexEarlierTurns() } }
+    .task(id: chat.streaming) {
+      if !isArchived && chat.streaming {
+        await chat.indexEarlierTurns()
+        await chat.refreshHubSummary()
+      }
+    }
+    .task(id: chat.detailsRevision) {
+      if !isArchived && chat.streaming {
+        await chat.refreshHubSummary()
+      }
+    }
     .toolbar(expanded ? .hidden : .visible, for: .navigationBar)
+    .onChange(of: chat.requestedForkTurnID) { _, requested in
+      guard let requested else { return }
+      chat.requestedForkTurnID = nil
+      forkTurn = requested
+    }
     .confirmationDialog(
       "分叉新会话", isPresented: Binding(get: { forkTurn != nil }, set: { if !$0 { forkTurn = nil } }),
       titleVisibility: .visible, presenting: forkTurn
@@ -490,12 +711,22 @@ struct ChatScreen: View {
     } message: { _ in
       Text("将复制到选中轮次结束为止的对话，保留原会话。两个会话共用工作目录，文件不会回退。")
     }
+    .confirmationDialog(
+      "撤销到此轮？",
+      isPresented: Binding(get: { revertTurnID != nil }, set: { if !$0 { revertTurnID = nil } }),
+      titleVisibility: .visible, presenting: revertTurnID
+    ) { turnId in
+      Button("确认撤销到此轮", role: .destructive) {
+        Task { await chat.revertTurn(turnId) }
+      }
+      Button("取消", role: .cancel) {}
+    } message: { _ in
+      Text("将回退该轮及之后的对话状态，此操作同步影响电脑端会话且无法恢复。")
+    }
     .onDisappear {
-      // Keep warm Markdown / syntax / image LRU caches and live turn probes across
-      // modal presentations (e.g. full-screen image gallery); stop transient scroll
-      // animations and flush pending session writes cleanly.
       scrollHUD.gestureFreeze.setActive(false)
       scrollHUD.pinner?.stopChaseAnimation()
+      chat.flushDraftNow()
       ModexSessionCache.shared.flushPendingWrites()
     }
     .onChange(of: chat.denied) { _, denied in
@@ -521,12 +752,20 @@ struct ChatScreen: View {
     }
     .task(id: phase) {
       chat.onMarkRead = onMarkRead
-      if phase == .active { await chat.subscribe(while: isCurrent) }
+      if isArchived {
+        if phase == .active && !chat.archivedLoaded {
+          await chat.loadArchivedHistory()
+        }
+      } else if phase == .active {
+        await chat.subscribe(while: isCurrent)
+      }
     }
-    .task(id: chat.queueRevision) { await chat.refreshQueue() }
+    .task(id: chat.queueRevision) {
+      if !isArchived { await chat.refreshQueue() }
+    }
     .photosPicker(
       isPresented: $showPhotos, selection: $selected,
-      maxSelectionCount: max(1, 3 - chat.photos.count), matching: .images
+      maxSelectionCount: max(1, PhotoDraft.maxPhotos - chat.photos.count), matching: .images
     )
     .onChange(of: selected) { _, items in
       if !items.isEmpty {
@@ -547,20 +786,25 @@ struct ChatScreen: View {
     .fullScreenCover(
       item: $selecting,
       onDismiss: {
-        if let pendingQuote, !chat.denied { chat.addQuote(pendingQuote) }
+        if let pendingQuote, !chat.denied, !isArchived { chat.addQuote(pendingQuote) }
         pendingQuote = nil
       }
     ) { item in
-      let rich = item.role == "assistant" && item.text.utf8.count <= 64000
+      let rich = (item.role == "assistant" || item.role == "plan") && item.text.utf8.count <= 64000
       let plain = rich ? MarkdownPlainText.convert(item.text) : item.text
       TextSelectionSheet(
         content: plain.isEmpty ? item.text : plain, markdownContent: rich ? item.text : nil,
-        onQuote: chat.denied || chat.busy ? nil : { pendingQuote = $0 })
+        onQuote: (isArchived || chat.denied || chat.busy) ? nil : { pendingQuote = $0 })
     }
     .sheet(item: $patch) { ref in ChangesScreen(chat: chat, ref: ref) }
     .onChange(of: chat.canReadChanges) { _, enabled in if !enabled { patch = nil } }
     .sheet(isPresented: $showWorkspace) { WorkspaceSheet(chat: chat) }
-    .sheet(isPresented: $showContext) { ContextSheet(chat: chat) }
+    .sheet(isPresented: $showContext) {
+      ContextSheet(
+        chat: chat,
+        onNewSession: (full && !isArchived) ? { openNewWorkspaceChat() } : nil
+      )
+    }
     .sheet(isPresented: $showTasks) { ThreadTasks(chat: chat) }
     .sheet(isPresented: $chooseModel) {
       ModelSelector(device: chat.device, model: $chat.model, effort: $chat.effort)
@@ -593,7 +837,7 @@ struct ChatScreen: View {
   }
 
   private func forkConversation(_ id: String) async {
-    guard full, chat.canFork, chat.streaming, !chat.busy, !chat.denied,
+    guard full, !isArchived, chat.canFork, chat.streaming, !chat.busy, !chat.denied,
       chat.turns.contains(where: { $0.id == id && $0.status == "completed" })
     else { return }
     chat.busy = true
@@ -607,18 +851,63 @@ struct ChatScreen: View {
       else { throw LinkFailure.unknown }
       openBranch(
         .init(
-          id: receipt.thread, title: "分叉自「" + chat.chat.title + "」", project: chat.chat.project,
+          id: receipt.thread, title: "分叉自「" + chat.liveTitle + "」", project: chat.chat.project,
           active: false, updated: nil, model: nil))
     } catch { chat.error = error.localizedDescription }
   }
 }
 
-// MARK: - Isolated Toolbar & Floating Button Subviews (Zero Transcript Invalidation)
+// MARK: - Isolated Toolbar & Vertical Jump Stepper Subviews
+
+private struct ChatTrailingOverviewLabel: View {
+  let isExpanded: Bool
+  let isLive: Bool
+  let activeTaskCount: Int
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    if !isExpanded && activeTaskCount > 0 {
+      HStack(spacing: 4) {
+        Circle()
+          .fill(Color.green)
+          .frame(width: 6.5, height: 6.5)
+        Image(systemName: "terminal")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(.primary)
+        Text("\(activeTaskCount)")
+          .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 8)
+      .frame(height: 28)
+      .background(
+        Capsule().fill(Color.green.opacity(scheme == .light ? 0.14 : 0.16))
+      )
+      .overlay(
+        Capsule().strokeBorder(Color.green.opacity(scheme == .light ? 0.40 : 0.36), lineWidth: 0.8)
+      )
+      .fixedSize()
+    } else {
+      HStack(spacing: 4) {
+        if isLive && !isExpanded {
+          Circle()
+            .fill(Color.green)
+            .frame(width: 6.5, height: 6.5)
+        }
+        Image(systemName: "sidebar.trailing")
+          .font(.system(size: 16, weight: .medium))
+          .foregroundStyle(.indigo)
+      }
+    }
+  }
+}
 
 private struct ChatToolbarPrincipal: View {
   @ObservedObject var chat: Conversation
   let transcript: TranscriptState
   let scrollHUD: ModexScrollHUD
+  let isArchived: Bool
   let showMeter: Bool
   let onOpenJump: () -> Void
   let onOpenContext: () -> Void
@@ -628,7 +917,8 @@ private struct ChatToolbarPrincipal: View {
     let position = scrollHUD.positionTurnID(latestTurnID: turnIDs.last)
     VStack(spacing: 2) {
       Button(action: onOpenJump) {
-        Text(chat.chat.title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+        Text(chat.liveTitle).font(.system(size: 14.5, weight: .semibold)).lineLimit(1)
+          .truncationMode(.tail)
           .foregroundStyle(.primary)
       }.buttonStyle(.plain)
       HStack(spacing: 8) {
@@ -645,90 +935,169 @@ private struct ChatToolbarPrincipal: View {
           }.buttonStyle(.plain).accessibilityLabel(chat.turnLabel(at: position))
             .accessibilityIdentifier("chat.timeline")
         }
-        Button(action: onOpenContext) {
-          if let u = chat.usage, showMeter || u.fraction >= 0.70 {
-            ContextMeter(usage: u)
-          } else {
-            HStack(spacing: 4) {
-              if (transcript.isLive && chat.streaming && chat.reviews.isEmpty)
-                || (chat.isShowingCached && !chat.streaming && !chat.denied)
-              {
-                ProgressView()
-                  .controlSize(.mini)
-                  .tint(chat.streaming ? .green : .secondary)
-              } else {
-                Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
-                  .system(size: 6.5))
-              }
-              Text(
-                chat.denied
-                  ? "未授权"
-                  : !chat.streaming
-                    ? (chat.isShowingCached ? "同步中" : "连接中")
-                    : !chat.reviews.isEmpty ? "等待确认" : transcript.isLive ? "运行中" : "已连接")
-            }.font(.system(size: 10, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 1.5)
-              .background(
-                (chat.reviews.isEmpty ? Color.green : Color.orange).opacity(0.12), in: Capsule()
-              )
-              .foregroundStyle(
-                !chat.streaming
-                  ? Color.secondary : !chat.reviews.isEmpty ? Color.orange : Color.green)
+        if isArchived {
+          HStack(spacing: 3.5) {
+            Image(systemName: "archivebox.fill").font(.system(size: 8.5))
+            Text("已归档")
           }
-        }.buttonStyle(.plain).accessibilityIdentifier("context.meter").accessibilityHint(
-          "查看上下文用量与压缩选项")
-        if let usage = chat.usage, showMeter || usage.fraction >= 0.70,
-          transcript.isLive || !chat.reviews.isEmpty
-        {
-          Text(chat.reviews.isEmpty ? "运行中" : "等待确认").font(.caption2).foregroundStyle(
-            .secondary)
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 1.5)
+          .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        } else {
+          Button(action: onOpenContext) {
+            if let u = chat.usage, showMeter || u.fraction >= 0.70 {
+              ContextMeter(usage: u)
+            } else {
+              HStack(spacing: 4) {
+                if (transcript.isLive && chat.streaming && chat.reviews.isEmpty)
+                  || (chat.isShowingCached && !chat.streaming && !chat.denied)
+                {
+                  ProgressView()
+                    .controlSize(.mini)
+                    .tint(chat.streaming ? .green : .secondary)
+                } else {
+                  Image(systemName: chat.streaming ? "circle.fill" : "circle.dashed").font(
+                    .system(size: 6.5))
+                }
+                Text(
+                  chat.denied
+                    ? "未授权"
+                    : !chat.streaming
+                      ? (chat.isShowingCached ? "同步中" : "连接中")
+                      : !chat.reviews.isEmpty ? "等待确认" : transcript.isLive ? "运行中" : "已连接")
+              }.font(.system(size: 10, weight: .semibold)).padding(.horizontal, 7).padding(.vertical, 1.5)
+                .background(
+                  (chat.reviews.isEmpty ? Color.green : Color.orange).opacity(0.12), in: Capsule()
+                )
+                .foregroundStyle(
+                  !chat.streaming
+                    ? Color.secondary : !chat.reviews.isEmpty ? Color.orange : Color.green)
+            }
+          }.buttonStyle(.plain).accessibilityIdentifier("context.meter").accessibilityHint(
+            "查看上下文用量与压缩选项")
+          if let usage = chat.usage, showMeter || usage.fraction >= 0.70,
+            transcript.isLive || !chat.reviews.isEmpty
+          {
+            Text(chat.reviews.isEmpty ? "运行中" : "等待确认").font(.caption2).foregroundStyle(
+              .secondary)
+          }
         }
       }
     }
   }
 }
 
-private struct ChatJumpToBottomButton: View {
+private struct ChatJumpStepperOverlay: View {
   let scrollHUD: ModexScrollHUD
-  let hasTurns: Bool
-  let onTap: () -> Void
+  let orderedTurnIDs: [String]
+  let compactBottomOnly: Bool
+  let onJumpToTurn: (String, String) -> Void
+  let onJumpToBottom: () -> Void
 
   var body: some View {
-    if !scrollHUD.isNearBottom && hasTurns {
-      Button(action: onTap) {
-        Image(systemName: "chevron.down.2")
-          .font(.system(size: 15, weight: .semibold))
-          .foregroundStyle(.indigo)
-          .frame(width: 42, height: 42)
+    if !scrollHUD.isNearBottom && !orderedTurnIDs.isEmpty {
+      let currentID = scrollHUD.positionTurnID(latestTurnID: orderedTurnIDs.last)
+      let currentIdx = currentID.flatMap { orderedTurnIDs.firstIndex(of: $0) } ?? (orderedTurnIDs.count - 1)
+      let isAtTop = currentIdx <= 0
+      let isAtLast = currentIdx >= orderedTurnIDs.count - 1
+      let buttonSize: CGFloat = compactBottomOnly ? 38 : 40
+
+      VStack(spacing: 7) {
+        if !compactBottomOnly && !isAtTop, let firstID = orderedTurnIDs.first {
+          stepperCircle(
+            icon: "chevron.up.2", size: buttonSize, tint: .indigo,
+            borderColor: Color.indigo.opacity(0.36), label: "回到顶部"
+          ) {
+            onJumpToTurn(firstID, "第 1 轮")
+          }
+        }
+
+        if !compactBottomOnly && orderedTurnIDs.count >= 2 {
+          stepperCircle(
+            icon: "chevron.up", size: buttonSize,
+            tint: isAtTop ? Color.secondary.opacity(0.45) : Color.primary.opacity(0.9),
+            borderColor: Color.primary.opacity(0.15), label: "上一轮"
+          ) {
+            let prevIdx = max(0, currentIdx - 1)
+            onJumpToTurn(orderedTurnIDs[prevIdx], "第 \(prevIdx + 1) 轮")
+          }
+          .disabled(isAtTop)
+
+          if !isAtLast {
+            stepperCircle(
+              icon: "chevron.down", size: buttonSize,
+              tint: Color.primary.opacity(0.9),
+              borderColor: Color.primary.opacity(0.15), label: "下一轮"
+            ) {
+              let nextIdx = min(orderedTurnIDs.count - 1, currentIdx + 1)
+              onJumpToTurn(orderedTurnIDs[nextIdx], "第 \(nextIdx + 1) 轮")
+            }
+          }
+        }
+
+        stepperCircle(
+          icon: "chevron.down.2", size: buttonSize, tint: .indigo,
+          borderColor: Color.indigo.opacity(0.36), label: "直达最新"
+        ) {
+          onJumpToBottom()
+        }
       }
-      .mgyGlassCapsule()
-      .padding(15)
-      .accessibilityLabel("跳到最新")
+      .padding(14)
+      .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottomTrailing)))
     }
+  }
+
+  private func stepperCircle(
+    icon: String,
+    size: CGFloat,
+    tint: Color,
+    borderColor: Color,
+    label: String,
+    action: @escaping () -> Void
+  ) -> some View {
+    Button {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      action()
+    } label: {
+      Image(systemName: icon)
+        .font(.system(size: 13.5, weight: .bold))
+        .foregroundStyle(tint)
+        .frame(width: size, height: size)
+        .background(.regularMaterial, in: Circle())
+        .overlay(Circle().stroke(borderColor, lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.16), radius: 6, x: 0, y: 2.5)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(label)
   }
 }
 
 // MARK: - Isolated Transcript Scroll Container (Zero PreferenceKeys, Flat LazyVStack Rows)
 
 private struct ChatTranscriptScrollView: View, Equatable {
-  // Note: `chat` is passed as a plain reference (NOT `@ObservedObject`) and this view
-  // conforms to `Equatable`, so typing into `chat.draft` NEVER invalidates the transcript list.
-  // High-frequency updates come strictly from `@Observable transcript` inside `body`.
   let chat: Conversation
   let transcript: TranscriptState
   let scrollHUD: ModexScrollHUD
   let cursor: String
   let paging: Bool
   let hasError: Bool
+  let isArchived: Bool
+  let archivedLoaded: Bool
   let reviews: [ReviewPrompt]
+  let sendingPreview: SendingPreview?
   let canReadWorkspace: Bool
   let canReadDocuments: Bool
   let canReadChanges: Bool
   let canFork: Bool
+  let canCompact: Bool
   let streaming: Bool
   let busy: Bool
   let full: Bool
   let tools: ToolDisplay
   let timestamps: Bool
+  let fontSizeScaleKey: String
   let expanded: Bool
   let target: String?
   let jump: Bool
@@ -738,13 +1107,30 @@ private struct ChatTranscriptScrollView: View, Equatable {
   let openGallery: (GalleryPresentation) -> Void
   let read: (ReadingTarget) -> Void
   let fork: (String) -> Void
+  let revert: (String) -> Void
   let viewChanges: (ChangeReference) -> Void
+  let openContext: () -> Void
+  let openNewSession: () -> Void
+
   @State private var highlightedRowID: String? = nil
   @State private var highlightClearTask: Task<Void, Never>? = nil
+  @State private var keyboardVisible = false
+  @State private var jumpHUDLabel: String? = nil
+  @State private var jumpHUDTask: Task<Void, Never>? = nil
 
   private func jumpTargetRowID(for turnId: String, in rows: [TranscriptRow]) -> String? {
     rows.first(where: { $0.turnId == turnId && $0.isTurnJumpTarget })?.id
       ?? rows.first(where: { $0.turnId == turnId })?.id
+  }
+
+  private func flashJumpHUD(_ label: String) {
+    jumpHUDTask?.cancel()
+    withAnimation(.easeOut(duration: 0.16)) { jumpHUDLabel = label }
+    jumpHUDTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(1150))
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.25)) { jumpHUDLabel = nil }
+    }
   }
 
   static func == (lhs: Self, rhs: Self) -> Bool {
@@ -752,16 +1138,21 @@ private struct ChatTranscriptScrollView: View, Equatable {
       && lhs.cursor == rhs.cursor
       && lhs.paging == rhs.paging
       && lhs.hasError == rhs.hasError
+      && lhs.isArchived == rhs.isArchived
+      && lhs.archivedLoaded == rhs.archivedLoaded
       && lhs.reviews == rhs.reviews
+      && lhs.sendingPreview == rhs.sendingPreview
       && lhs.canReadWorkspace == rhs.canReadWorkspace
       && lhs.canReadDocuments == rhs.canReadDocuments
       && lhs.canReadChanges == rhs.canReadChanges
       && lhs.canFork == rhs.canFork
+      && lhs.canCompact == rhs.canCompact
       && lhs.streaming == rhs.streaming
       && lhs.busy == rhs.busy
       && lhs.full == rhs.full
       && lhs.tools == rhs.tools
       && lhs.timestamps == rhs.timestamps
+      && lhs.fontSizeScaleKey == rhs.fontSizeScaleKey
       && lhs.expanded == rhs.expanded
       && lhs.target == rhs.target
       && lhs.jump == rhs.jump
@@ -770,7 +1161,6 @@ private struct ChatTranscriptScrollView: View, Equatable {
   @ViewBuilder
   private func rowList(
     _ rows: [TranscriptRow],
-    reviews: [ReviewPrompt],
     scroll: ScrollViewProxy
   ) -> some View {
     if !cursor.isEmpty {
@@ -799,8 +1189,17 @@ private struct ChatTranscriptScrollView: View, Equatable {
       .disabled(paging).accessibilityIdentifier("chat.earlier")
     }
 
-    if transcript.turns.isEmpty && !hasError {
-      ProgressView().padding()
+    if transcript.turns.isEmpty && sendingPreview == nil && !hasError {
+      if isArchived && archivedLoaded {
+        ContentUnavailableView(
+          "暂无消息记录",
+          systemImage: "archivebox",
+          description: Text("这个已归档会话中没有可展示的历史消息。")
+        )
+        .padding(.top, 40)
+      } else {
+        ProgressView().padding()
+      }
     }
 
     ForEach(rows) { row in
@@ -811,20 +1210,22 @@ private struct ChatTranscriptScrollView: View, Equatable {
         threadId: chat.chat.id,
         canReadWorkspace: canReadWorkspace,
         canReadDocuments: canReadDocuments,
+        canCompact: canCompact,
+        canStartNewSession: full && !isArchived,
+        fontSizeScaleKey: fontSizeScaleKey,
         selectText: selectText,
         openGallery: openGallery,
         read: read,
         loadImages: { await chat.inlineImages($0) },
         fork: { fork(row.turnId) },
-        viewChanges: viewChanges
+        revert: { revert(row.turnId) },
+        viewChanges: viewChanges,
+        openContext: openContext,
+        openNewSession: openNewSession
       )
       .equatable()
       .background(ModexRowProbe(rowId: row.id, turnId: row.turnId, hud: scrollHUD))
       .id(row.id)
-    }
-
-    ForEach(reviews) { prompt in
-      ReviewCard(chat: chat, prompt: prompt).id(prompt.id + prompt.version)
     }
 
     Color.clear.frame(height: 2).id("bottom")
@@ -832,8 +1233,8 @@ private struct ChatTranscriptScrollView: View, Equatable {
 
   var body: some View {
     let turns = transcript.turns
-    let nonQuestionReviews = reviews.filter { $0.kind != "questions" }
-    let canForkBase = full && canFork && streaming && !busy
+    let canForkBase = full && !isArchived && canFork && streaming && !busy
+    let canRevertBase = full && !isArchived && streaming && !busy && !transcript.isLive
     let rows = TranscriptRowBuilder.build(
       turns: turns,
       reviews: reviews,
@@ -841,7 +1242,9 @@ private struct ChatTranscriptScrollView: View, Equatable {
       tools: tools,
       timestamps: timestamps,
       canReadChanges: canReadChanges,
-      canForkBase: canForkBase
+      canForkBase: canForkBase,
+      canRevertBase: canRevertBase,
+      sendingPreview: sendingPreview
     )
     let orderedTurnIDs = turns.map(\.id)
 
@@ -849,17 +1252,18 @@ private struct ChatTranscriptScrollView: View, Equatable {
       let bubbleWidth = max(min(geo.size.width, 820) - 88, 200)
       ScrollViewReader { scroll in
         ScrollView {
-          // Only use eager VStack for truly tiny (<= 6 rows) short conversations;
-          // long single-turn or multi-turn chats ALWAYS use LazyVStack virtualization.
+          // Center readable 820pt column on iPad / wide screens
           Group {
             if rows.count <= 6 && cursor.isEmpty {
-              VStack(spacing: 12) { rowList(rows, reviews: nonQuestionReviews, scroll: scroll) }
+              VStack(spacing: 12) { rowList(rows, scroll: scroll) }
             } else {
-              LazyVStack(spacing: 12) { rowList(rows, reviews: nonQuestionReviews, scroll: scroll) }
+              LazyVStack(spacing: 12) { rowList(rows, scroll: scroll) }
             }
           }
           .padding(.horizontal, 16)
           .padding(.bottom, 12)
+          .frame(maxWidth: 820)
+          .frame(maxWidth: .infinity)
           .environment(\.markdownAvailableWidth, bubbleWidth)
           .environment(\.modexGestureFreeze, scrollHUD.gestureFreeze)
           .background(
@@ -876,16 +1280,48 @@ private struct ChatTranscriptScrollView: View, Equatable {
         }
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
-        .overlay(alignment: .bottomTrailing) {
-          ChatJumpToBottomButton(scrollHUD: scrollHUD, hasTurns: !turns.isEmpty) {
-            setTarget(nil)
-            scrollHUD.enterFollowingBottom(rearmSettle: true)
-            if scrollHUD.pinner != nil {
-              scrollHUD.pinner?.snapToBottom(animated: true)
-            } else {
-              withAnimation { scroll.scrollTo("bottom", anchor: .bottom) }
-            }
+        .overlay(alignment: .top) {
+          if let jumpHUDLabel {
+            Text(jumpHUDLabel)
+              .font(.system(size: 12, weight: .semibold).monospacedDigit())
+              .foregroundStyle(.indigo)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 5)
+              .background(.regularMaterial, in: Capsule())
+              .overlay(Capsule().stroke(Color.indigo.opacity(0.28), lineWidth: 0.8))
+              .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+              .padding(.top, 10)
+              .allowsHitTesting(false)
+              .transition(.opacity.combined(with: .move(edge: .top)))
           }
+        }
+        .overlay(alignment: .bottomTrailing) {
+          ChatJumpStepperOverlay(
+            scrollHUD: scrollHUD,
+            orderedTurnIDs: orderedTurnIDs,
+            compactBottomOnly: keyboardVisible,
+            onJumpToTurn: { turnId, label in
+              flashJumpHUD(label)
+              setTarget(turnId)
+            },
+            onJumpToBottom: {
+              setTarget(nil)
+              scrollHUD.enterFollowingBottom(rearmSettle: true)
+              if scrollHUD.pinner != nil {
+                scrollHUD.pinner?.snapToBottom(animated: true)
+              } else {
+                withAnimation { scroll.scrollTo("bottom", anchor: .bottom) }
+              }
+            }
+          )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) {
+          _ in
+          keyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
+          _ in
+          keyboardVisible = false
         }
         .onChange(of: transcript.revision) { _, _ in
           guard scrollHUD.isAutoFollowing, !paging, !expanded else { return }
@@ -929,6 +1365,10 @@ private struct ChatTranscriptScrollView: View, Equatable {
           }
           scrollHUD.pinnedTurnId = id
           scrollHUD.visibleTurnId = id
+          if let turnIdx = transcript.turns.firstIndex(where: { $0.id == id }) {
+            let offset = chat.earlier?.count ?? 0
+            flashJumpHUD("第 \(turnIdx + 1 + offset) 轮")
+          }
           await Task.yield()
           guard !Task.isCancelled else { return }
 
@@ -939,14 +1379,14 @@ private struct ChatTranscriptScrollView: View, Equatable {
             tools: tools,
             timestamps: timestamps,
             canReadChanges: canReadChanges,
-            canForkBase: full && canFork && streaming && !busy
+            canForkBase: full && !isArchived && canFork && streaming && !busy,
+            canRevertBase: full && !isArchived && streaming && !busy && !transcript.isLive,
+            sendingPreview: sendingPreview
           )
           guard let targetRowID = jumpTargetRowID(for: id, in: latestRows) else { return }
 
-          // Pass 1: bring target user bubble into the LazyVStack viewport
           scroll.scrollTo(targetRowID, anchor: .top)
 
-          // Match Multigravity's indigo outer highlight ring for 1.8s after jumping to a turn
           highlightClearTask?.cancel()
           withAnimation(.easeIn(duration: 0.15)) {
             highlightedRowID = targetRowID
@@ -959,7 +1399,6 @@ private struct ChatTranscriptScrollView: View, Equatable {
             }
           }
 
-          // Pass 2 & 3: settle exact UIKit frame alignment once LazyVStack finishes layout measurement
           for delayMs in [60, 220] {
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled, !scrollHUD.isUserDragging else { return }
@@ -971,6 +1410,8 @@ private struct ChatTranscriptScrollView: View, Equatable {
         .onDisappear {
           highlightClearTask?.cancel()
           highlightClearTask = nil
+          jumpHUDTask?.cancel()
+          jumpHUDTask = nil
         }
         .sheet(isPresented: Binding(get: { jump }, set: { setJump($0) })) {
           TurnNavigator(
@@ -995,12 +1436,18 @@ private struct EquatableTranscriptRow: View, Equatable {
   let threadId: String
   let canReadWorkspace: Bool
   let canReadDocuments: Bool
+  let canCompact: Bool
+  let canStartNewSession: Bool
+  let fontSizeScaleKey: String
   let selectText: (ChatItem) -> Void
   let openGallery: (GalleryPresentation) -> Void
   let read: (ReadingTarget) -> Void
   let loadImages: (ChatItem) async -> [String: UIImage]
   let fork: () -> Void
+  let revert: () -> Void
   let viewChanges: (ChangeReference) -> Void
+  let openContext: () -> Void
+  let openNewSession: () -> Void
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.row == rhs.row
@@ -1009,6 +1456,9 @@ private struct EquatableTranscriptRow: View, Equatable {
       && lhs.threadId == rhs.threadId
       && lhs.canReadWorkspace == rhs.canReadWorkspace
       && lhs.canReadDocuments == rhs.canReadDocuments
+      && lhs.canCompact == rhs.canCompact
+      && lhs.canStartNewSession == rhs.canStartNewSession
+      && lhs.fontSizeScaleKey == rhs.fontSizeScaleKey
   }
 
   var body: some View {
@@ -1037,6 +1487,9 @@ private struct EquatableTranscriptRow: View, Equatable {
         .padding(.vertical, 4)
         .accessibilityIdentifier("turn." + row.turnId)
 
+    case .reasoning(let item, let streaming):
+      ReasoningAccordionRow(item: item, streaming: streaming).equatable()
+
     case .imageStrip(let items):
       ImageViewStripView(
         items: items, device: device, threadId: threadId, openGallery: openGallery
@@ -1050,7 +1503,7 @@ private struct EquatableTranscriptRow: View, Equatable {
         viewChanges(ChangeReference(turn: row.turnId, item: item.id))
       } label: {
         HStack(spacing: 8) {
-          Image(systemName: "doc.text.fill").foregroundStyle(Color.accentColor)
+          Image(systemName: "doc.text.fill").foregroundStyle(Color.indigo)
           Text(item.text).font(.subheadline.weight(.medium))
           Spacer()
           Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(
@@ -1105,15 +1558,18 @@ private struct EquatableTranscriptRow: View, Equatable {
         openGallery: openGallery
       ).equatable()
 
-    case .message(let item, let streaming, let canFork):
+    case .message(let item, let streaming, let canFork, let canRevert):
       MessageBubble(
         device: device, threadId: threadId, turnId: row.turnId,
         item: item, read: read, openGallery: openGallery, loadImages: loadImages,
         canReadWorkspace: canReadWorkspace,
         canReadDocuments: canReadDocuments,
+        fontSizeScaleKey: fontSizeScaleKey,
         selectText: { selectText(item) },
         fork: canFork ? fork : nil,
         hasFork: canFork,
+        revert: canRevert ? revert : nil,
+        hasRevert: canRevert,
         streaming: streaming
       ).equatable()
 
@@ -1123,14 +1579,288 @@ private struct EquatableTranscriptRow: View, Equatable {
     case .activeStatus(let turn):
       ActiveTurnStatusPill(turn: turn)
 
+    case .errorRescue(let errorKind):
+      TurnErrorRescueCard(
+        errorKind: errorKind,
+        canCompact: canCompact,
+        canStartNewSession: canStartNewSession,
+        onCompact: openContext,
+        onNewSession: openNewSession
+      )
+
     case .interrupted:
       Label("已中断", systemImage: "stop.circle").font(.caption).foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
+
+    case .optimisticSending(let preview):
+      OptimisticUserBubbleRow(preview: preview, fontSizeScaleKey: fontSizeScaleKey)
     }
   }
 }
 
-// MARK: - MessageBubble (Cached Link Analysis + Frame-0 Cached Images + Gesture Freeze)
+// MARK: - Thinking / Reasoning Accordion Row
+
+private struct ReasoningAccordionRow: View, Equatable {
+  let item: ChatItem
+  let streaming: Bool
+  @State private var expanded = false
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.item == rhs.item && lhs.streaming == rhs.streaming
+  }
+
+  private var cleanedText: String {
+    item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var previewLine: String {
+    cleanedText
+      .components(separatedBy: .newlines)
+      .reversed()
+      .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })?
+      .trimmingCharacters(in: .whitespaces) ?? ""
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Button {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy(duration: 0.24, extraBounce: 0)) { expanded.toggle() }
+      } label: {
+        HStack(spacing: 6) {
+          if streaming {
+            ProgressView().controlSize(.mini).tint(.indigo)
+          } else {
+            Image(systemName: "brain.head.profile")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(.indigo)
+          }
+          Text(streaming ? "正在思考…" : "已思考 · \(cleanedText.count) 字")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(streaming ? Color.indigo : Color.secondary)
+          Image(systemName: "chevron.down")
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(.secondary.opacity(0.75))
+            .rotationEffect(.degrees(expanded ? 180 : 0))
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5.5)
+        .background(Color.indigo.opacity(streaming ? 0.11 : 0.07), in: Capsule())
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityIdentifier("reasoning.toggle")
+
+      if streaming && !expanded && !previewLine.isEmpty {
+        Text(verbatim: previewLine)
+          .font(.system(size: 12.5))
+          .foregroundStyle(.secondary)
+          .lineLimit(2)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 6)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(
+            Color(uiColor: .secondarySystemBackground).opacity(0.65),
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+
+      if expanded {
+        ChatMarkdown(source: cleanedText, streaming: streaming)
+          .foregroundStyle(.secondary)
+          .padding(11)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(
+            Color(uiColor: .secondarySystemBackground).opacity(0.72),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+          )
+          .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .stroke(Color.indigo.opacity(0.16), lineWidth: 0.7)
+          )
+          .transition(.opacity.combined(with: .move(edge: .top)))
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+// MARK: - Context Overflow & Guided Turn Error Rescue Card
+
+private struct TurnErrorRescueCard: View {
+  let errorKind: String
+  let canCompact: Bool
+  let canStartNewSession: Bool
+  let onCompact: () -> Void
+  let onNewSession: () -> Void
+
+  var body: some View {
+    if errorKind == "context_overflow" {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.orange)
+          Text("上下文窗口已满")
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(.primary)
+          Spacer()
+        }
+        Text("本轮消息超出模型上下文上限。可先压缩历史上下文继续当前会话，或在同工作区开启全新会话。")
+          .font(.system(size: 12.5))
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+
+        HStack(spacing: 8) {
+          if canCompact {
+            Button {
+              UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+              onCompact()
+            } label: {
+              Label("一键压缩上下文", systemImage: "arrow.down.right.and.arrow.up.left")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(Color.orange, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+          }
+
+          if canStartNewSession {
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              onNewSession()
+            } label: {
+              Label("开启新会话", systemImage: "plus.bubble")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.indigo)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                  RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Color.indigo.opacity(0.28), lineWidth: 0.8)
+                )
+            }
+            .buttonStyle(.plain)
+          }
+        }
+      }
+      .padding(13)
+      .background(
+        Color.orange.opacity(0.08),
+        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .stroke(Color.orange.opacity(0.32), lineWidth: 0.9)
+      )
+      .accessibilityIdentifier("turn.overflowRescue")
+    } else if ["rate_limit", "auth_required", "network"].contains(errorKind) {
+      let info: (icon: String, title: String, detail: String, color: Color) = {
+        switch errorKind {
+        case "rate_limit":
+          return ("speedometer", "已触发请求速率限制", "请稍候片刻再重试，或切换其他可用模型。", .orange)
+        case "auth_required":
+          return ("person.crop.circle.badge.exclamationmark", "电脑端需要重新登录", "请在电脑端 Codex 客户端完成账号授权后再继续。", .red)
+        default:
+          return ("wifi.exclamationmark", "网络请求中断", "请检查电脑端网络连接与代理状态后重试。", .orange)
+        }
+      }()
+      HStack(alignment: .top, spacing: 9) {
+        Image(systemName: info.icon)
+          .font(.system(size: 14.5, weight: .semibold))
+          .foregroundStyle(info.color)
+          .padding(.top, 1)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(info.title)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(info.color)
+          Text(info.detail)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(12)
+      .background(info.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .stroke(info.color.opacity(0.26), lineWidth: 0.8)
+      )
+    }
+  }
+}
+
+// MARK: - Optimistic Sending User Bubble
+
+private struct OptimisticUserBubbleRow: View {
+  let preview: SendingPreview
+  let fontSizeScaleKey: String
+  @Environment(\.colorScheme) private var scheme
+  @AppStorage("chat.bubbleStyle") private var bubbleStyle = UserBubbleStyle.indigo
+
+  var body: some View {
+    let palette = bubbleStyle.palette(for: scheme)
+    let scale = ModexFontScale.multiplier(for: fontSizeScaleKey)
+    let parsed = QuotedText.extractLeadingQuotes(from: preview.text)
+    VStack(alignment: .trailing, spacing: 6) {
+      if !preview.thumbnails.isEmpty {
+        HStack {
+          Spacer(minLength: 32)
+          HStack(spacing: 6) {
+            ForEach(Array(preview.thumbnails.enumerated()), id: \.offset) { _, img in
+              Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .opacity(0.85)
+            }
+          }
+        }
+      }
+
+      if !preview.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        HStack {
+          Spacer(minLength: 32)
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(parsed.quotes.enumerated()), id: \.offset) { _, q in
+              UserBubbleQuotedTextCard(text: q, scale: scale, palette: palette)
+            }
+            if !parsed.body.isEmpty {
+              Text(verbatim: parsed.body)
+                .font(.system(size: 15.5 * scale))
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .foregroundStyle(palette.foreground)
+          .padding(.horizontal, 14)
+          .padding(.vertical, 10)
+          .background(palette.background.opacity(0.88), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          .overlay {
+            if let border = palette.borderColor {
+              RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(border, lineWidth: 0.6)
+            }
+          }
+        }
+      }
+
+      HStack(spacing: 5) {
+        ProgressView().controlSize(.mini).tint(.indigo)
+        Text(preview.confirming ? "同步确认中…" : "发送中…")
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(.secondary)
+      }
+      .padding(.trailing, 6)
+    }
+    .frame(maxWidth: .infinity, alignment: .trailing)
+  }
+}
+
+// MARK: - MessageBubble (Plan Badge, Long-Prompt Collapse, Quote Cards, Font Scaling, Cached Images)
 
 struct MessageBubble: View, Equatable {
   @Environment(\.colorScheme) private var scheme
@@ -1145,15 +1875,19 @@ struct MessageBubble: View, Equatable {
   let loadImages: (ChatItem) async -> [String: UIImage]
   let canReadWorkspace: Bool
   let canReadDocuments: Bool
+  let fontSizeScaleKey: String
   let selectText: () -> Void
   let fork: (() -> Void)?
   let hasFork: Bool
+  let revert: (() -> Void)?
+  let hasRevert: Bool
   let streaming: Bool
 
   @State private var images: [String: UIImage]
   @State private var loadingImages = false
   @State private var imageRetry = 0
   @State private var freezeToken = ModexGestureFreezeToken()
+  @State private var isLongPromptExpanded = false
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.device.id == rhs.device.id
@@ -1162,7 +1896,9 @@ struct MessageBubble: View, Equatable {
       && lhs.item == rhs.item
       && lhs.canReadWorkspace == rhs.canReadWorkspace
       && lhs.canReadDocuments == rhs.canReadDocuments
+      && lhs.fontSizeScaleKey == rhs.fontSizeScaleKey
       && lhs.hasFork == rhs.hasFork
+      && lhs.hasRevert == rhs.hasRevert
       && lhs.streaming == rhs.streaming
   }
 
@@ -1176,9 +1912,12 @@ struct MessageBubble: View, Equatable {
     loadImages: @escaping (ChatItem) async -> [String: UIImage],
     canReadWorkspace: Bool,
     canReadDocuments: Bool,
+    fontSizeScaleKey: String,
     selectText: @escaping () -> Void,
     fork: (() -> Void)?,
     hasFork: Bool,
+    revert: (() -> Void)?,
+    hasRevert: Bool,
     streaming: Bool
   ) {
     self.device = device
@@ -1190,14 +1929,17 @@ struct MessageBubble: View, Equatable {
     self.loadImages = loadImages
     self.canReadWorkspace = canReadWorkspace
     self.canReadDocuments = canReadDocuments
+    self.fontSizeScaleKey = fontSizeScaleKey
     self.selectText = selectText
     self.fork = fork
     self.hasFork = hasFork
+    self.revert = revert
+    self.hasRevert = hasRevert
     self.streaming = streaming
 
-    // Seed L1 cached images synchronously in init so warm scroll-back renders frame 0 without flashes.
     var initial: [String: UIImage] = [:]
-    if canReadDocuments && !streaming && item.role == "assistant" && item.text.contains("](") {
+    let assistantLike = item.role == "assistant" || item.role == "plan"
+    if canReadDocuments && !streaming && assistantLike && item.text.contains("](") {
       let analysis = DocumentLinkCache.shared.analyze(item.text)
       for ref in analysis.allImageRefs.prefix(16) {
         let src = GalleryImageSource.document(ref, turnId: turnId, itemId: item.id)
@@ -1210,6 +1952,8 @@ struct MessageBubble: View, Equatable {
   }
 
   var isUser: Bool { item.role == "user" }
+  var isPlan: Bool { item.role == "plan" }
+  var isAssistantLike: Bool { item.role == "assistant" || item.role == "plan" }
 
   private func openMessageImage(_ tapped: DocumentReference, analysis: AnalyzedMessageLinks) {
     let refs = analysis.allImageRefs.isEmpty ? [tapped] : analysis.allImageRefs
@@ -1239,11 +1983,18 @@ struct MessageBubble: View, Equatable {
     return seeded
   }
 
+  private static func estimatedVisualLines(in text: String) -> Int {
+    guard !text.isEmpty else { return 0 }
+    return text.components(separatedBy: "\n").reduce(0) { acc, line in
+      acc + max(1, Int(ceil(Double(line.count) / 22.0)))
+    }
+  }
+
   var body: some View {
     let palette = bubbleStyle.palette(for: scheme)
-    // Single O(1) LRU cache hit replacing 3 redundant full-text AttributedString(markdown:) scans.
+    let scale = ModexFontScale.multiplier(for: fontSizeScaleKey)
     let analysis: AnalyzedMessageLinks =
-      (item.role == "assistant" && !streaming)
+      (isAssistantLike && !streaming)
       ? DocumentLinkCache.shared.analyze(item.text)
       : .empty
     let showsImages = canReadDocuments && !streaming && !analysis.allImageRefs.isEmpty
@@ -1252,15 +2003,23 @@ struct MessageBubble: View, Equatable {
       if isUser { Spacer(minLength: 32) }
       Group {
         if isUser {
-          let userText = item.text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-          Text(verbatim: userText)
-            .font(.system(size: 15.5))
-            .fixedSize(horizontal: false, vertical: true)
+          userBubbleContent(palette: palette, scale: scale)
         } else {
           VStack(alignment: .leading, spacing: 10) {
+            if isPlan {
+              HStack(spacing: 5) {
+                Image(systemName: "checklist")
+                  .font(.system(size: 11, weight: .bold))
+                Text("执行计划")
+                  .font(.system(size: 11.5, weight: .semibold))
+              }
+              .foregroundStyle(.indigo)
+              .padding(.horizontal, 9)
+              .padding(.vertical, 3.5)
+              .background(Color.indigo.opacity(0.12), in: Capsule())
+              .accessibilityIdentifier("plan.badge")
+            }
+
             ChatMarkdown(
               source: item.text, streaming: streaming,
               openDocument: { ref in
@@ -1315,52 +2074,171 @@ struct MessageBubble: View, Equatable {
               }
             }
           }
-          .font(.body)
-          .lineSpacing(3)
-        }
-      }
-        .foregroundStyle(
-          isUser ? palette.foreground : item.role == "error" ? Color.orange : Color.primary
-        )
-        .padding(.horizontal, 14).padding(.vertical, isUser ? 10 : 12)
-        .background(
-          isUser ? palette.background : Color(uiColor: .secondarySystemBackground),
-          in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-        )
-        .overlay {
-          if isUser, let border = palette.borderColor {
-            RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(
-              border, lineWidth: 0.6)
-          }
-        }
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .contextMenu {
-          Button("选择文本", systemImage: "selection.pin.in.out", action: selectText)
-          Button("复制全文", systemImage: "doc.on.doc") {
-            let plain =
-              isUser || item.text.utf8.count > 64000
-              ? item.text : MarkdownPlainText.convert(item.text)
-            UIPasteboard.general.string = plain.isEmpty ? item.text : plain
-            CopiedHUD.show()
-          }
-          if !isUser {
-            Button("复制 Markdown", systemImage: "text.badge.checkmark") {
-              UIPasteboard.general.string = item.text
-              CopiedHUD.show("已复制 Markdown")
+          .font(.system(size: 15.5 * scale))
+          .lineSpacing(3 * scale)
+          .foregroundStyle(item.role == "error" ? Color.orange : Color.primary)
+          .padding(.horizontal, 14).padding(.vertical, 12)
+          .background(
+            Color(uiColor: .secondarySystemBackground),
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+          )
+          .overlay {
+            if isPlan {
+              RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.indigo.opacity(0.28), lineWidth: 1.0)
             }
           }
-          if !streaming && item.role == "assistant" {
-            Button("查看与分享文档", systemImage: "doc.richtext") { read(.reply(item)) }
-            Button("分享长图", systemImage: "photo.badge.plus") { read(.image(item)) }
-          }
-          if let fork { Button("分叉会话", systemImage: "arrow.triangle.branch", action: fork) }
         }
+      }
+      .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .contextMenu {
+        Button("选择文本", systemImage: "selection.pin.in.out", action: selectText)
+        Button("复制全文", systemImage: "doc.on.doc") {
+          let plain =
+            isUser || item.text.utf8.count > 64000
+            ? item.text : MarkdownPlainText.convert(item.text)
+          UIPasteboard.general.string = plain.isEmpty ? item.text : plain
+          CopiedHUD.show()
+        }
+        if !isUser {
+          Button("复制 Markdown", systemImage: "text.badge.checkmark") {
+            UIPasteboard.general.string = item.text
+            CopiedHUD.show("已复制 Markdown")
+          }
+        }
+        if isUser {
+          Button("分享长图", systemImage: "photo.badge.plus") { read(.image(item)) }
+          Button("导出 MD", systemImage: "doc.richtext") { read(.reply(item)) }
+        }
+        if !streaming && isAssistantLike {
+          Button("查看与分享文档", systemImage: "doc.richtext") { read(.reply(item)) }
+          Button("分享长图", systemImage: "photo.badge.plus") { read(.image(item)) }
+        }
+        if let fork { Button("分叉会话", systemImage: "arrow.triangle.branch", action: fork) }
+        if let revert {
+          Button("撤销到此轮", systemImage: "arrow.uturn.backward", role: .destructive, action: revert)
+        }
+      }
       if !isUser { Spacer(minLength: 28) }
+    }
+  }
+
+  @ViewBuilder
+  private func userBubbleContent(palette: UserBubblePalette, scale: CGFloat) -> some View {
+    let parsed = QuotedText.extractLeadingQuotes(from: item.text)
+    let rawLines = parsed.body.isEmpty ? 0 : parsed.body.components(separatedBy: "\n").count
+    let visualLines = Self.estimatedVisualLines(in: parsed.body)
+    let isLongPrompt = visualLines > 8 && parsed.body.count > 160
+
+    if isLongPrompt {
+      VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
+          ForEach(Array(parsed.quotes.enumerated()), id: \.offset) { _, q in
+            UserBubbleQuotedTextCard(text: q, scale: scale, palette: palette)
+          }
+          if !parsed.body.isEmpty {
+            if isLongPromptExpanded {
+              Text(verbatim: parsed.body)
+                .font(.system(size: 15.5 * scale))
+                .foregroundStyle(palette.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+              ZStack(alignment: .bottom) {
+                Text(verbatim: parsed.body)
+                  .font(.system(size: 15.5 * scale))
+                  .foregroundStyle(palette.foreground)
+                  .frame(maxWidth: .infinity, alignment: .topLeading)
+                  .frame(maxHeight: 146 * scale, alignment: .top)
+                  .clipped()
+
+                LinearGradient(
+                  stops: [
+                    .init(color: palette.background.opacity(0.0), location: 0.0),
+                    .init(color: palette.background.opacity(0.75), location: 0.58),
+                    .init(color: palette.background, location: 1.0),
+                  ],
+                  startPoint: .top,
+                  endPoint: .bottom
+                )
+                .frame(height: 44 * scale)
+                .allowsHitTesting(false)
+              }
+            }
+          }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, isLongPromptExpanded ? 10 : 4)
+
+        Rectangle()
+          .fill(palette.foreground.opacity(palette.isLightSurface ? 0.14 : 0.22))
+          .frame(height: 0.5)
+          .padding(.horizontal, 14)
+
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          withAnimation(.snappy(duration: 0.24, extraBounce: 0)) {
+            isLongPromptExpanded.toggle()
+          }
+        } label: {
+          HStack(spacing: 6) {
+            Text("\(max(rawLines, visualLines)) 行 · \(parsed.body.count) 字")
+              .font(.system(size: 11.5 * min(1.15, scale), weight: .medium).monospacedDigit())
+              .foregroundStyle(palette.foreground.opacity(0.74))
+              .lineLimit(1)
+            Spacer(minLength: 8)
+            HStack(spacing: 3.5) {
+              Text(isLongPromptExpanded ? "收起" : "展开全文")
+                .font(.system(size: 12 * min(1.15, scale), weight: .semibold))
+              Image(systemName: isLongPromptExpanded ? "chevron.up" : "chevron.down")
+                .font(.system(size: 9.5, weight: .bold))
+            }
+            .foregroundStyle(palette.foreground)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3.5)
+            .background(
+              palette.foreground.opacity(palette.isLightSurface ? 0.10 : 0.18),
+              in: Capsule()
+            )
+          }
+          .padding(.horizontal, 14)
+          .padding(.vertical, 8.5)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isLongPromptExpanded ? "收起提示词" : "展开全文")
+      }
+      .background(palette.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .overlay {
+        if let border = palette.borderColor {
+          RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(border, lineWidth: 0.6)
+        }
+      }
+    } else {
+      VStack(alignment: .leading, spacing: 8) {
+        ForEach(Array(parsed.quotes.enumerated()), id: \.offset) { _, q in
+          UserBubbleQuotedTextCard(text: q, scale: scale, palette: palette)
+        }
+        if !parsed.body.isEmpty {
+          Text(verbatim: parsed.body)
+            .font(.system(size: 15.5 * scale))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .foregroundStyle(palette.foreground)
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+      .background(palette.background, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .overlay {
+        if let border = palette.borderColor {
+          RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(border, lineWidth: 0.6)
+        }
+      }
     }
   }
 }
 
-// MARK: - Activity, Tool Summary, Active Status Pill
+// MARK: - Activity, Rich Expandable Tool Calls, Tool Summary & Active Status Pill
 
 private struct ActiveTurnStatusPill: View {
   let turn: ChatTurn
@@ -1380,6 +2258,7 @@ private struct ActiveTurnStatusPill: View {
   private var phaseLabel: String {
     guard let last = turn.items.last else { return "处理中" }
     if last.role == "compaction" { return "正在压缩上下文" }
+    if last.role == "reasoning" { return "正在深度思考" }
     if last.role == "activity" && last.status == "inProgress" {
       switch last.text {
       case "运行命令": return "正在运行命令"
@@ -1427,9 +2306,19 @@ private struct ActiveTurnStatusPill: View {
 extension ChatItem {
   fileprivate var activityFailed: Bool {
     ["failed", "declined", "denied", "error"].contains(status ?? "")
+      || (toolExitCode != nil && toolExitCode != 0)
   }
   fileprivate var activitySymbol: String {
     if changes == true { return "doc.text" }
+    if let kind = toolKind {
+      switch kind {
+      case "command", "commandExecution": return "terminal"
+      case "webSearch", "web": return "globe"
+      case "mcp", "mcpToolCall", "dynamicTool": return "puzzlepiece.extension"
+      case "subAgent", "subagent", "collabAgentToolCall", "subAgentActivity": return "person.2"
+      default: break
+      }
+    }
     switch text {
     case "运行命令": return "terminal"
     case "读取文件": return "doc.text.magnifyingglass"
@@ -1446,41 +2335,169 @@ extension ChatItem {
 
 private struct ActivityRow: View, Equatable {
   let item: ChatItem
+  @State private var outputExpanded = false
+
   static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item }
 
-  var body: some View {
-    HStack(spacing: 7) {
-      Image(systemName: item.activitySymbol)
-        .font(.system(size: 11.5, weight: .medium))
-        .foregroundStyle(item.activityFailed ? Color.orange : Color.secondary)
-        .frame(width: 15)
-      Text(verbatim: item.text)
-        .font(.system(size: 12.5))
-        .foregroundStyle(item.activityFailed ? Color.primary : Color.secondary)
-        .lineLimit(2)
-      if item.status == "inProgress" {
-        ProgressView().controlSize(.mini).tint(.indigo)
-      } else if item.activityFailed {
-        HStack(spacing: 3) {
-          Image(systemName: "exclamationmark.circle.fill").font(.system(size: 10.5))
-          Text(["declined", "denied"].contains(item.status ?? "") ? "已拒绝" : "失败")
-            .font(.system(size: 11, weight: .semibold))
-        }
-        .foregroundStyle(.orange)
-        .padding(.horizontal, 6.5)
-        .padding(.vertical, 2)
-        .background(Color.orange.opacity(0.12), in: Capsule())
-        .fixedSize()
-      } else if item.status == "completed" {
-        Image(systemName: "checkmark")
-          .font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(.green.opacity(0.8))
-          .accessibilityLabel("已完成")
-      }
-      Spacer()
+  private var subtitleText: String? {
+    if let q = item.toolQuery?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+      return q
     }
-    .padding(.horizontal, 8)
-    .padding(.vertical, 3)
+    if let d = item.toolDetail?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty {
+      return d
+    }
+    return nil
+  }
+
+  private var trimmedOutput: String {
+    item.toolOutput?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  }
+
+  private var hasExpandableOutput: Bool {
+    !trimmedOutput.isEmpty
+  }
+
+  private var durationText: String? {
+    guard let ms = item.toolDurationMs, ms >= 0 else { return nil }
+    if ms < 1000 { return "\(ms)ms" }
+    let secs = Double(ms) / 1000.0
+    if secs < 60 { return String(format: "%.1fs", secs) }
+    return "\(Int(secs / 60))m\(Int(secs) % 60)s"
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      let rowHeader = HStack(alignment: .center, spacing: 7) {
+        Image(systemName: item.activitySymbol)
+          .font(.system(size: 11.5, weight: .medium))
+          .foregroundStyle(item.activityFailed ? Color.orange : Color.secondary)
+          .frame(width: 15)
+
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) {
+            Text(verbatim: item.text)
+              .font(.system(size: 12.5, weight: subtitleText != nil ? .medium : .regular))
+              .foregroundStyle(item.activityFailed ? Color.primary : Color.secondary)
+              .lineLimit(1)
+
+            if let exitCode = item.toolExitCode {
+              Text("exit \(exitCode)")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(exitCode == 0 ? Color.green : Color.orange)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1)
+                .background(
+                  (exitCode == 0 ? Color.green : Color.orange).opacity(0.12), in: Capsule()
+                )
+                .fixedSize()
+            }
+
+            if let dur = durationText {
+              Text(dur)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .fixedSize()
+            }
+          }
+
+          if let subtitle = subtitleText {
+            Text(verbatim: subtitle)
+              .font(.system(size: 11.5, design: .monospaced))
+              .foregroundStyle(.secondary.opacity(0.9))
+              .lineLimit(outputExpanded ? 4 : 1)
+              .truncationMode(.middle)
+          }
+        }
+
+        Spacer(minLength: 4)
+
+        if item.status == "inProgress" {
+          ProgressView().controlSize(.mini).tint(.indigo)
+        } else if item.activityFailed {
+          HStack(spacing: 3) {
+            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 10.5))
+            Text(["declined", "denied"].contains(item.status ?? "") ? "已拒绝" : "失败")
+              .font(.system(size: 11, weight: .semibold))
+          }
+          .foregroundStyle(.orange)
+          .padding(.horizontal, 6.5)
+          .padding(.vertical, 2)
+          .background(Color.orange.opacity(0.12), in: Capsule())
+          .fixedSize()
+        } else if item.status == "completed" {
+          Image(systemName: "checkmark")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.green.opacity(0.8))
+            .accessibilityLabel("已完成")
+        }
+
+        if hasExpandableOutput {
+          Image(systemName: "chevron.down")
+            .font(.system(size: 9.5, weight: .bold))
+            .foregroundStyle(.secondary.opacity(0.75))
+            .rotationEffect(.degrees(outputExpanded ? 180 : 0))
+        }
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+      .contentShape(Rectangle())
+
+      if hasExpandableOutput {
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          withAnimation(.snappy(duration: 0.22, extraBounce: 0)) { outputExpanded.toggle() }
+        } label: {
+          rowHeader
+        }
+        .buttonStyle(.plain)
+      } else {
+        rowHeader
+      }
+
+      if outputExpanded && hasExpandableOutput {
+        VStack(alignment: .leading, spacing: 0) {
+          HStack {
+            Text("输出详情")
+              .font(.system(size: 10.5, weight: .semibold))
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+              UIPasteboard.general.string = trimmedOutput
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              CopiedHUD.show("已复制输出")
+            } label: {
+              Label("复制", systemImage: "doc.on.doc")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+          }
+          .padding(.horizontal, 10)
+          .padding(.vertical, 5)
+          .background(Color(uiColor: .tertiarySystemBackground))
+
+          Divider().opacity(0.35)
+
+          ScrollView([.horizontal, .vertical], showsIndicators: true) {
+            Text(verbatim: trimmedOutput)
+              .font(.system(size: 11.5, design: .monospaced))
+              .foregroundStyle(.primary.opacity(0.88))
+              .textSelection(.enabled)
+              .padding(10)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(maxHeight: 220)
+        }
+        .background(Color(uiColor: .secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .stroke(Color.primary.opacity(0.08), lineWidth: 0.7)
+        )
+        .padding(.horizontal, 8)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+      }
+    }
   }
 }
 

@@ -8,6 +8,82 @@ struct QuotedText: Identifiable, Equatable {
   var markdown: String {
     text.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
   }
+
+  /// Extracts leading Markdown quote blocks (`> ...`) composed by Modex so user bubbles can
+  /// display styled quote cards instead of raw `> ` lines.
+  static func extractLeadingQuotes(from raw: String) -> (quotes: [String], body: String) {
+    let normalized = raw
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard normalized.hasPrefix(">") else { return ([], normalized) }
+
+    let paragraphs = normalized.components(separatedBy: "\n\n")
+    var extracted: [String] = []
+    var bodyStartIndex = 0
+    for (idx, para) in paragraphs.enumerated() {
+      let lines = para.components(separatedBy: "\n")
+      let allQuoted = !lines.isEmpty && lines.allSatisfy { line in
+        let t = line.trimmingCharacters(in: .whitespaces)
+        return t == ">" || t.hasPrefix("> ")
+      }
+      if allQuoted {
+        let cleaned = lines.map { line -> String in
+          let t = line.trimmingCharacters(in: .whitespaces)
+          if t.hasPrefix("> ") { return String(t.dropFirst(2)) }
+          if t == ">" { return "" }
+          return t
+        }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleaned.isEmpty { extracted.append(cleaned) }
+        bodyStartIndex = idx + 1
+      } else {
+        break
+      }
+    }
+    guard !extracted.isEmpty else { return ([], normalized) }
+    let remaining = paragraphs[bodyStartIndex...].joined(separator: "\n\n")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return (extracted, remaining)
+  }
+}
+
+struct UserBubbleQuotedTextCard: View {
+  let text: String
+  let scale: CGFloat
+  let palette: UserBubblePalette
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 7) {
+      Capsule(style: .continuous)
+        .fill(palette.foreground.opacity(0.55))
+        .frame(width: 2.5)
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 4) {
+          Image(systemName: "quote.opening")
+            .font(.system(size: 9.5 * scale, weight: .semibold))
+          Text("引用")
+            .font(.system(size: 10.5 * scale, weight: .semibold))
+        }
+        .foregroundStyle(palette.foreground.opacity(0.76))
+        Text(verbatim: text)
+          .font(.system(size: 13 * scale))
+          .foregroundStyle(palette.foreground.opacity(0.90))
+          .lineLimit(4)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .padding(.horizontal, 9)
+    .padding(.vertical, 7)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      palette.foreground.opacity(palette.isLightSurface ? 0.08 : 0.14),
+      in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 10, style: .continuous)
+        .stroke(palette.foreground.opacity(palette.isLightSurface ? 0.12 : 0.18), lineWidth: 0.6)
+    )
+  }
 }
 
 extension Conversation {
