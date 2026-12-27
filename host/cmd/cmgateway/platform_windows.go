@@ -81,17 +81,68 @@ func verifyWindowsPeer(
 	return nil
 }
 func desktopPeer(pid int, dir string) bool {
-	parents, e := winlaunch.Parents()
-	if e != nil {
-		return false
+	ok, _ := verifyDesktopPeer(pid, dir)
+	return ok
+}
+
+func verifyDesktopPeer(pid int, dir string) (bool, error) {
+	return verifyWindowsDesktopPeer(pid, winlaunch.Adapter(dir), winlaunch.Parents, winlaunch.Image, winlaunch.Desktop)
+}
+
+func normalizeWindowsImagePath(p string) string {
+	p = strings.TrimPrefix(p, `\\?\`)
+	if p == "" {
+		return ""
+	}
+	return filepath.Clean(p)
+}
+
+func verifyWindowsDesktopPeer(
+	pid int,
+	expectedAdapter string,
+	parentsFn func() (map[int]int, error),
+	imageFn func(int) (string, error),
+	isDesktop func(string) bool,
+) (bool, error) {
+	if pid <= 1 {
+		return false, nil
+	}
+	parents, err := parentsFn()
+	if err != nil {
+		// Retry once on transient Windows Toolhelp32 snapshot errors while keeping
+		// a distinct probe error if the OS snapshot remains unavailable.
+		time.Sleep(20 * time.Millisecond)
+		parents, err = parentsFn()
+		if err != nil {
+			return false, err
+		}
 	}
 	parent := parents[pid]
-	adapter, e := winlaunch.Image(parent)
-	if e != nil || !strings.EqualFold(adapter, winlaunch.Adapter(dir)) {
-		return false
+	if parent <= 1 {
+		return false, nil
 	}
-	desktop, e := winlaunch.Image(parents[parent])
-	return e == nil && winlaunch.Desktop(desktop)
+	adapter, err := imageFn(parent)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !strings.EqualFold(normalizeWindowsImagePath(adapter), normalizeWindowsImagePath(expectedAdapter)) {
+		return false, nil
+	}
+	grandparent := parents[parent]
+	if grandparent <= 1 {
+		return false, nil
+	}
+	desktop, err := imageFn(grandparent)
+	if err != nil {
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return false, nil
+		}
+		return false, err
+	}
+	return isDesktop(desktop), nil
 }
 func desktopRunning() bool { running, _ := winlaunch.HasDesktop(); return running }
 

@@ -217,6 +217,8 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         private set
 
     var issue by mutableStateOf<String?>(null)
+    var issueFault by mutableStateOf<Fault?>(null)
+        private set
     var alert by mutableStateOf<String?>(null)
     var switchBannerText by mutableStateOf<String?>(null)
     var session by mutableStateOf<Session?>(null)
@@ -272,6 +274,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         session = null
         api = null
         issue = null
+        issueFault = null
         revoked = false
         isDemoMode = false
         demoDevice = null
@@ -414,6 +417,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 reset()
                 if (isDemoMode) refreshNow()
             } catch (e: Exception) {
+                issueFault = (e as? GatewayException)?.fault
                 issue = e.notice().loc
             } finally {
                 loading = false
@@ -425,6 +429,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         polling?.cancel()
         session = null
         issue = null
+        issueFault = null
         revoked = false
         api = active?.let(::Gateway)
         poll()
@@ -480,6 +485,12 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                         !rawNext.connected -> "网关在线，正在等待电脑端 Codex。".loc
                         else -> null
                     }
+                issueFault =
+                    when {
+                        rawNext.access.changed -> Fault.CHANGED
+                        !rawNext.connected -> Fault.SERVICE
+                        else -> null
+                    }
                 val canReuseInPlace =
                     previous != null &&
                         (previous.access == rawNext.access ||
@@ -522,10 +533,12 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 if (link === api) {
-                    if ((e as? GatewayException)?.fault in setOf(Fault.DENIED, Fault.REVOKED)) {
+                    val fault = (e as? GatewayException)?.fault
+                    if (fault in setOf(Fault.DENIED, Fault.REVOKED)) {
                         session = null
-                        revoked = e is GatewayException && e.fault == Fault.REVOKED
+                        revoked = fault == Fault.REVOKED
                     }
+                    issueFault = fault
                     issue = e.notice().loc
                 }
             } finally {
@@ -536,7 +549,8 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     fun invalidate(s: Session, fault: Fault) {
         if (s !== session) return
         session = null
-        issue = fault.note
+        issueFault = fault
+        issue = fault.note.loc
         if (fault == Fault.REVOKED) revoked = true else refreshNow()
     }
 

@@ -349,6 +349,86 @@ class HomeParityTest {
     }
 
     @Test
+    fun quotaStripStateHintDistinguishesServiceUnavailableFromOffline() {
+        // HTTP 503 (Fault.SERVICE): gateway is online, waiting for desktop Codex recovery.
+        assertEquals(
+            "等待共享桌面",
+            resolveQuotaStripStateHint(
+                accountChanged = false,
+                online = false,
+                issue = Fault.SERVICE.note,
+                issueFault = Fault.SERVICE,
+            ),
+        )
+        // True connectivity loss (Fault.OFFLINE / Fault.CERTIFICATE / unknown null fault) shows 网关离线.
+        assertEquals(
+            "网关离线",
+            resolveQuotaStripStateHint(
+                accountChanged = false,
+                online = false,
+                issue = Fault.OFFLINE.note,
+                issueFault = Fault.OFFLINE,
+            ),
+        )
+        assertEquals(
+            "网关离线",
+            resolveQuotaStripStateHint(
+                accountChanged = false,
+                online = false,
+                issue = Fault.CERTIFICATE.note,
+                issueFault = Fault.CERTIFICATE,
+            ),
+        )
+        assertEquals(
+            "网关离线",
+            resolveQuotaStripStateHint(
+                accountChanged = false,
+                online = false,
+                issue = "网络异常",
+                issueFault = null,
+            ),
+        )
+        // Account change takes precedence over transient issues.
+        assertEquals(
+            "账号已切换",
+            resolveQuotaStripStateHint(
+                accountChanged = true,
+                online = false,
+                issue = Fault.SERVICE.note,
+                issueFault = Fault.SERVICE,
+            ),
+        )
+        assertEquals(
+            "账号已切换",
+            resolveQuotaStripStateHint(
+                accountChanged = false,
+                online = false,
+                issue = Fault.CHANGED.note,
+                issueFault = Fault.CHANGED,
+            ),
+        )
+        // Online & idle-waiting states.
+        assertEquals(
+            "已连接共享服务",
+            resolveQuotaStripStateHint(
+                accountChanged = false,
+                online = true,
+                issue = null,
+                issueFault = null,
+            ),
+        )
+        assertEquals(
+            "等待共享桌面",
+            resolveQuotaStripStateHint(
+                accountChanged = false,
+                online = false,
+                issue = null,
+                issueFault = null,
+            ),
+        )
+    }
+
+    @Test
     fun codexPlanBadgesAndEmailMaskingMatchCockpitSpecs() {
         assertEquals("PRO 200", codexPlanDisplayLabel("pro"))
         assertEquals("PRO 200", codexPlanDisplayLabel("pro_200"))

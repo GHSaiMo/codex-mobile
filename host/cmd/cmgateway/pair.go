@@ -62,6 +62,12 @@ type gateway struct {
 	requests                  map[string]time.Time
 	cached                    Overview
 	updated                   time.Time
+	verifiedAt                time.Time
+	lastDegradedLog           time.Time
+	lastDegradedCode          string
+	probeSocket               func(path string, isControl bool) overviewProbeResult
+	checkSocketPrivate        func(path string) bool
+	nowFunc                   func() time.Time
 	e2eeID                    *e2ee.Identity
 	relayMu                   sync.RWMutex
 	relayPool                 *relay.PoolProvider
@@ -409,6 +415,9 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !ov.desktop || ov.account == "" {
+			if reason := ov.unavailableCode(); reason != "" {
+				w.Header().Set("X-Modex-Unavailable-Reason", reason)
+			}
 			fail(w, errDesktopUnavailable)
 			return
 		}

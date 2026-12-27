@@ -90,6 +90,7 @@ struct MainView: View {
   @State private var requestNumber = 0
   @State private var accessEpoch = 0
   @State private var message: String?
+  @State private var failureKind: LinkFailure?
   @State private var pairing = false
   @State private var settings = false
   @StateObject private var models = ModelDeck()
@@ -164,7 +165,7 @@ struct MainView: View {
   private var rootContent: some View {
     if isDemoMode, let peer {
       HomeView(
-        device: peer, snapshot: snapshot, error: message,
+        device: peer, snapshot: snapshot, error: message, errorKind: failureKind,
         open: { chat in
           guard self.peer?.id == peer.id else { return }
           if !chat.localDraft && chat.isArchived != true && chat.unread == true {
@@ -187,7 +188,7 @@ struct MainView: View {
       }
     } else if let peer {
       HomeView(
-        device: peer, snapshot: snapshot, error: message,
+        device: peer, snapshot: snapshot, error: message, errorKind: failureKind,
         open: { chat in
           guard self.peer?.id == peer.id else { return }
           if !chat.localDraft && chat.isArchived != true && chat.unread == true {
@@ -516,6 +517,7 @@ struct MainView: View {
       snapshot = nil
       overrideGrantVersion = nil
       message = nil
+      failureKind = nil
       picker.dismiss()
       navTitleCollapse.isCollapsed = false
       navTitleCollapse.isPressed = false
@@ -622,6 +624,7 @@ struct MainView: View {
     snapshot = nil
     overrideGrantVersion = nil
     message = nil
+    failureKind = nil
     picker.dismiss()
     navTitleCollapse.isCollapsed = false
     navTitleCollapse.isPressed = false
@@ -637,6 +640,7 @@ struct MainView: View {
     snapshot = nil
     overrideGrantVersion = nil
     message = nil
+    failureKind = nil
     picker.dismiss()
     navTitleCollapse.isCollapsed = false
     navTitleCollapse.isPressed = false
@@ -659,7 +663,10 @@ struct MainView: View {
     guard !pairing, catalog != nil else { return }
     pairing = true
     pairingMessage = nil
-    if peer == nil { message = nil }
+    if peer == nil {
+      message = nil
+      failureKind = nil
+    }
     defer { pairing = false }
     do {
       #if targetEnvironment(simulator)
@@ -684,6 +691,7 @@ struct MainView: View {
       if addingHost {
         pairingMessage = error.localizedDescription
       } else {
+        failureKind = error as? LinkFailure
         message = error.localizedDescription
       }
     }
@@ -834,8 +842,9 @@ struct MainView: View {
         snapshot = reconciled
       }
       AttachmentRules.syncUploadLimits(maxUploadMB: reconciled.maxUploadMB)
-      if message != nil {
+      if message != nil || failureKind != nil {
         message = nil
+        failureKind = nil
       }
       let activeThreadID = path.last?.owner == device.id ? path.last?.chat.id : nil
       let update = ModexSnapshotUpdate(
@@ -872,6 +881,7 @@ struct MainView: View {
         remove(device, notify: false)
         return
       }
+      failureKind = error as? LinkFailure
       message = error.localizedDescription
     }
   }

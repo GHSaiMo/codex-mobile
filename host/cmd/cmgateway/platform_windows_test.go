@@ -59,6 +59,64 @@ func TestVerifyWindowsPeerFallback(t *testing.T) {
 	}
 }
 
+func TestVerifyWindowsDesktopPeerResilienceAndBoundaries(t *testing.T) {
+	expectedAdapter := `C:\Users\MiUser\.codex-mobile\bin\cm-desktop.exe`
+	desktopImg := `C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe`
+	isDesktop := func(p string) bool { return p == desktopImg }
+	validImages := func(pid int) (string, error) {
+		switch pid {
+		case 200:
+			return `\\?\C:\Users\MiUser\.codex-mobile\bin\cm-desktop.exe`, nil
+		case 100:
+			return desktopImg, nil
+		default:
+			return "", os.ErrPermission
+		}
+	}
+
+	// Normal chain (including \\?\ extended path prefix) passes.
+	ok, err := verifyWindowsDesktopPeer(300, expectedAdapter, func() (map[int]int, error) {
+		return map[int]int{300: 200, 200: 100}, nil
+	}, validImages, isDesktop)
+	if !ok || err != nil {
+		t.Fatalf("expected verified desktop peer, got ok=%v err=%v", ok, err)
+	}
+
+	// Transient Toolhelp32 snapshot error on first call succeeds on retry.
+	attempts := 0
+	ok, err = verifyWindowsDesktopPeer(300, expectedAdapter, func() (map[int]int, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, fmt.Errorf("transient snapshot error")
+		}
+		return map[int]int{300: 200, 200: 100}, nil
+	}, validImages, isDesktop)
+	if !ok || err != nil || attempts != 2 {
+		t.Fatalf("expected retry recovery, got ok=%v err=%v attempts=%d", ok, err, attempts)
+	}
+
+	// Persistent snapshot error surfaces non-nil error so overview classifies probe_failed (not unverified_desktop).
+	ok, err = verifyWindowsDesktopPeer(300, expectedAdapter, func() (map[int]int, error) {
+		return nil, fmt.Errorf("snapshot busy")
+	}, validImages, isDesktop)
+	if ok || err == nil {
+		t.Fatalf("expected transient probe error, got ok=%v err=%v", ok, err)
+	}
+
+	// Non-adapter parent (headless codex.exe) is cleanly rejected with nil error (hard non-desktop).
+	ok, err = verifyWindowsDesktopPeer(300, expectedAdapter, func() (map[int]int, error) {
+		return map[int]int{300: 555, 555: 100}, nil
+	}, func(pid int) (string, error) {
+		if pid == 555 {
+			return `C:\Windows\System32\cmd.exe`, nil
+		}
+		return desktopImg, nil
+	}, isDesktop)
+	if ok || err != nil {
+		t.Fatalf("headless parent must be rejected with nil error, got ok=%v err=%v", ok, err)
+	}
+}
+
 func TestWindowsDocumentPaths(t *testing.T) {
 	const root = `D:\My Docs`
 	const ref = "D:/My Docs/图.png"

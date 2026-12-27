@@ -142,7 +142,7 @@ func (c *rpc) listSections() ([]ThreadSection, error) {
 			Data       []threadSectionRef `json:"data"`
 			NextCursor string             `json:"nextCursor"`
 		}
-		if err := c.call("threadSection/list", params, &page); err != nil {
+		if err := c.callWithTimeout("threadSection/list", params, &page, overviewEnrichTimeout); err != nil {
 			return nil, err
 		}
 		for _, item := range page.Data {
@@ -207,7 +207,11 @@ func (c *rpc) applySectionOrder(chats *[]Chat, sections []ThreadSection, project
 		seenSec[sec.ID] = true
 		sectionIDs = append(sectionIDs, sec.ID)
 	}
+	deadline := time.Now().Add(1500 * time.Millisecond)
 	for _, secID := range sectionIDs {
+		if time.Now().After(deadline) {
+			break
+		}
 		var page struct {
 			Data       []threadSummary        `json:"data"`
 			ReadStates map[string]readReceipt `json:"readStates"`
@@ -220,8 +224,8 @@ func (c *rpc) applySectionOrder(chats *[]Chat, sections []ThreadSection, project
 			"currentAccountOnly": true,
 			"archived":           false,
 		}
-		if err := c.call("thread/list", params, &page); err != nil {
-			if c.accountStale {
+		if err := c.callWithTimeout("thread/list", params, &page, overviewEnrichTimeout); err != nil {
+			if c.accountStale || !errors.Is(err, errRPC) {
 				return
 			}
 			continue
@@ -297,7 +301,7 @@ func (c *rpc) archivedCount() *int {
 	var page struct {
 		Data []struct{ ID string }
 	}
-	if c.call("thread/list", wire{"currentAccountOnly": true, "archived": true, "limit": 50}, &page) != nil {
+	if c.callWithTimeout("thread/list", wire{"currentAccountOnly": true, "archived": true, "limit": 50}, &page, overviewEnrichTimeout) != nil {
 		return nil
 	}
 	n := len(page.Data)

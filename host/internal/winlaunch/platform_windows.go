@@ -243,7 +243,11 @@ func Find() (string, error) {
 }
 func CLI(gui string) string { return filepath.Join(filepath.Dir(gui), "resources", "codex.exe") }
 
-func Parents() (map[int]int, error) {
+func isTransientSnapshotErr(err error) bool {
+	return errors.Is(err, windows.ERROR_BAD_LENGTH) || errors.Is(err, windows.ERROR_PARTIAL_COPY)
+}
+
+func snapshotParentsOnce() (map[int]int, error) {
 	h, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return nil, err
@@ -259,6 +263,22 @@ func Parents() (map[int]int, error) {
 		return nil, err
 	}
 	return parents, nil
+}
+
+func Parents() (map[int]int, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		parents, err := snapshotParentsOnce()
+		if err == nil {
+			return parents, nil
+		}
+		lastErr = err
+		if !isTransientSnapshotErr(err) || attempt == 2 {
+			return nil, err
+		}
+		time.Sleep(time.Duration(attempt+1) * 15 * time.Millisecond)
+	}
+	return nil, lastErr
 }
 
 func HasDesktop() (bool, error) {

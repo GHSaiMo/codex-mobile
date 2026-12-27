@@ -741,12 +741,12 @@ fun QuotaStrip(s: Session, open: () -> Unit) {
                 Label(s.host, 12, paint.ink, bold = true, lines = 1)
                 Spacer(Modifier.weight(1f))
                 val stateHint =
-                    when {
-                        s.access.changed -> "账号已切换".loc
-                        online -> "已连接共享服务".loc
-                        s.mobile.issue != null -> "网关离线".loc
-                        else -> "等待共享桌面".loc
-                    }
+                    resolveQuotaStripStateHint(
+                        accountChanged = s.access.changed,
+                        online = online,
+                        issue = s.mobile.issue,
+                        issueFault = s.mobile.issueFault,
+                    )
                 Label(stateHint, 12, paint.sub, lines = 1)
             }
             Box(
@@ -781,6 +781,20 @@ fun QuotaStrip(s: Session, open: () -> Unit) {
         }
     }
 }
+
+internal fun resolveQuotaStripStateHint(
+    accountChanged: Boolean,
+    online: Boolean,
+    issue: String?,
+    issueFault: Fault?,
+): String =
+    when {
+        accountChanged || issueFault == Fault.CHANGED -> "账号已切换".loc
+        online -> "已连接共享服务".loc
+        issueFault == Fault.SERVICE -> "等待共享桌面".loc
+        issue != null -> "网关离线".loc
+        else -> "等待共享桌面".loc
+    }
 
 internal fun remainingTime(epoch: Long?, now: Long): String {
     if (epoch == null || epoch <= 0) return ""

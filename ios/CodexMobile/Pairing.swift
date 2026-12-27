@@ -1,13 +1,15 @@
 import Foundation
 
 enum LinkFailure: LocalizedError {
-  case duplicate, code, expired, revoked, offline, keychain, certificate, denied, changed, rejected,
-    gitUnavailable, modelUnavailable, unknown, pairingUnconfirmed
+  case duplicate, code, expired, revoked, offline, serviceUnavailable, keychain, certificate,
+    denied, changed, rejected, gitUnavailable, modelUnavailable, unknown, pairingUnconfirmed
   var errorDescription: String? {
     switch self {
     case .denied: return String(localized: "当前操作或文件无法访问，请确认电脑端 Codex 正常运行后重试。")
     case .changed: return String(localized: "电脑端的任务已变化，请核对最新消息后再操作。")
     case .rejected: return String(localized: "Codex 暂时无法完成操作，请检查电脑端服务状态。")
+    case .serviceUnavailable:
+      return String(localized: "电脑上的 Codex 暂不可用，正在等待共享桌面恢复。")
     case .gitUnavailable: return String(localized: "网关未找到 Git。请在电脑上安装 Git，或检查安装位置后重启网关。")
     case .modelUnavailable: return String(localized: "当前模型或选项已不可用，请重新选择模型、强度或速度。")
     case .unknown: return String(localized: "没有收到回执。请先核对对话，避免重复发送。")

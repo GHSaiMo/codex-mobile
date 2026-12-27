@@ -40548,6 +40548,34 @@
         }
       }
     },
+    "电脑上的 Codex 暂不可用，正在等待共享桌面恢复。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codex on your computer is temporarily unavailable. Waiting for the shared desktop to recover."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC 上の Codex が一時的に利用できません。共有デスクトップの復旧を待っています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑上的 Codex 暂不可用，正在等待共享桌面恢复。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電腦上的 Codex 暫時無法使用，正在等待共享桌面恢復。"
+          }
+        }
+      }
+    },
     "电脑上的配置已变化，请核对后再操作。": {
       "localizations": {
         "en": {

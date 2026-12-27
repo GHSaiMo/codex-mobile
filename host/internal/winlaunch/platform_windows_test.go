@@ -110,6 +110,20 @@ func TestPeerPIDUnsupportedClassification(t *testing.T) {
 	}
 }
 
+func TestTransientSnapshotErrorClassification(t *testing.T) {
+	if !isTransientSnapshotErr(windows.ERROR_BAD_LENGTH) {
+		t.Fatal("expected ERROR_BAD_LENGTH to be transient")
+	}
+	if !isTransientSnapshotErr(windows.ERROR_PARTIAL_COPY) {
+		t.Fatal("expected ERROR_PARTIAL_COPY to be transient")
+	}
+	for _, err := range []error{nil, os.ErrPermission, windows.ERROR_ACCESS_DENIED, windows.ERROR_INVALID_PARAMETER} {
+		if isTransientSnapshotErr(err) {
+			t.Fatalf("unexpectedly classified %v as transient snapshot error", err)
+		}
+	}
+}
+
 func TestInstalledPackage(t *testing.T) {
 	if os.Getenv("MODEX_WINDOWS_INTEGRATION") != "1" {
 		t.Skip("requires installed Windows app")

@@ -9,6 +9,7 @@ struct HomeView: View {
   let device: Device
   let snapshot: Snapshot?
   let error: String?
+  var errorKind: LinkFailure? = nil
   let open: (Snapshot.Chat) -> Void
   let onBeginRename: (String, String) -> Void
   let onCommitRename: (String) -> Void
@@ -1583,6 +1584,19 @@ struct HomeView: View {
   }
 
   var online: Bool { snapshot?.connected == true && error == nil }
+  static func statusStripHint(
+    accountChanged: Bool,
+    isDemo: Bool,
+    online: Bool,
+    error: String?,
+    errorKind: LinkFailure?
+  ) -> LocalizedStringKey {
+    if accountChanged || errorKind == .changed { return "账号已切换" }
+    if isDemo { return "离线演示已就绪" }
+    if online { return "已连接共享服务" }
+    if errorKind == .serviceUnavailable || error == nil { return "等待共享桌面" }
+    return "网关离线"
+  }
   private var demoModeBanner: some View {
     HStack(spacing: 8) {
       Image(systemName: "play.circle.fill")
@@ -1696,11 +1710,13 @@ struct HomeView: View {
               .lineLimit(1)
             Spacer(minLength: 4)
             Text(
-              snapshot?.accountChanged == true
-                ? "账号已切换"
-                : device.isDemo
-                  ? "离线演示已就绪"
-                  : online ? "已连接共享服务" : (error != nil ? "网关离线" : "等待共享桌面")
+              Self.statusStripHint(
+                accountChanged: snapshot?.accountChanged == true,
+                isDemo: device.isDemo,
+                online: online,
+                error: error,
+                errorKind: errorKind
+              )
             )
             .font(.system(size: 11.5))
             .foregroundStyle(.secondary)

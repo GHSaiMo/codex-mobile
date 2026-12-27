@@ -139,6 +139,17 @@ struct PairingChecks {
       return reply(r, 200)
     }
     precondition(used == host.addresses[1])
+    do {
+      _ = try await read.send { r in reply(r, 503) }
+      preconditionFailure("503 read must throw serviceUnavailable")
+    } catch LinkFailure.serviceUnavailable {}
+    let write = GatewayRequest(
+      host: host, path: "action", method: "POST", body: Data("{}".utf8),
+      token: "test", grantVersion: "v1")
+    do {
+      _ = try await write.send { r in reply(r, r.httpMethod == "HEAD" ? 401 : 503) }
+      preconditionFailure("503 write must stay uncertain (unknown)")
+    } catch LinkFailure.unknown {}
   }
 
   static func pictures() {

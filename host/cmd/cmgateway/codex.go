@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -46,11 +47,12 @@ type Overview struct {
 	ActiveTerminals  int             `json:"activeTerminals,omitempty"`
 	PendingAttention int             `json:"pendingAttention,omitempty"`
 	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
-	pid             int
-	endpoint        string
-	desktop         bool
-	account         string
-	threadTerminals map[string]int
+	pid               int
+	endpoint          string
+	desktop           bool
+	account           string
+	unavailableReason string
+	threadTerminals   map[string]int
 	SkillAdmin      bool   `json:"skillAdmin"`
 	MCPAdmin        bool   `json:"mcpAdmin"`
 	MCPDetails      bool   `json:"mcpDetails"`
@@ -120,7 +122,43 @@ type rpc struct {
 var errRPC = errors.New("RPC failed")
 var errRetryableRename = errors.New("retryable rename")
 
+const (
+	overviewCacheTTL         = 4 * time.Second
+	overviewNegativeCacheTTL = 500 * time.Millisecond
+	overviewStaleGrace       = 12 * time.Second
+	overviewStaleRetryTTL    = 1 * time.Second
+	overviewEnrichTimeout    = 2 * time.Second
+
+	unavailableNoDesktop         = "no_desktop"
+	unavailableUnverifiedDesktop = "unverified_desktop"
+	unavailableEmptyAccount      = "empty_account"
+	unavailableProbeFailed       = "probe_failed"
+)
+
+func (ov Overview) unavailableCode() string {
+	if ov.desktop && ov.account != "" {
+		return ""
+	}
+	if ov.unavailableReason != "" {
+		return ov.unavailableReason
+	}
+	switch {
+	case !ov.Connected:
+		return unavailableNoDesktop
+	case !ov.desktop:
+		return unavailableUnverifiedDesktop
+	case ov.account == "":
+		return unavailableEmptyAccount
+	default:
+		return unavailableProbeFailed
+	}
+}
+
 func (c *rpc) call(method string, params, result any) error {
+	return c.callWithTimeout(method, params, result, 0)
+}
+
+func (c *rpc) callWithTimeout(method string, params, result any, timeout time.Duration) error {
 	if c.accountStale {
 		return errDesktopUnavailable
 	}
@@ -140,6 +178,9 @@ func (c *rpc) call(method string, params, result any) error {
 	if method == "fs/readFile" {
 		c.ws.SetReadLimit(128 << 20)
 		deadline = time.Now().Add(25 * time.Second)
+	}
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
 	}
 	c.ws.SetWriteDeadline(deadline)
 	c.ws.SetReadDeadline(deadline)
@@ -226,7 +267,7 @@ func dial(path string) (*rpc, error) {
 	if e != nil {
 		return nil, e
 	}
-	d := websocket.Dialer{HandshakeTimeout: 2 * time.Second, NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+	d := websocket.Dialer{HandshakeTimeout: 4 * time.Second, NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", real)
 	}}
 	ws, _, e := d.Dial("ws://localhost/rpc", nil)
@@ -253,17 +294,207 @@ func dial(path string) (*rpc, error) {
 	}
 	return c, nil
 }
+
+type overviewProbeResult struct {
+	ov             Overview
+	ready          bool
+	transientErr   bool
+	hardDesktopOff bool
+}
+
+func isTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func (g *gateway) now() time.Time {
+	if g.nowFunc != nil {
+		return g.nowFunc()
+	}
+	return time.Now()
+}
+
+func (g *gateway) isSocketPrivate(path string) bool {
+	if g.checkSocketPrivate != nil {
+		return g.checkSocketPrivate(path)
+	}
+	return private(path, os.ModeSocket)
+}
+
+func (g *gateway) logOverviewDegraded(code, endpoint string, now time.Time) {
+	if code == "" {
+		return
+	}
+	if g.lastDegradedCode == code && !g.lastDegradedLog.IsZero() && now.Sub(g.lastDegradedLog) < 30*time.Second {
+		return
+	}
+	g.lastDegradedCode = code
+	g.lastDegradedLog = now
+	log.Printf("overview: desktop status degraded (%s, endpoint=%s)", code, filepath.Base(filepath.Dir(endpoint)))
+}
+
+func (g *gateway) probeOverviewPath(path string, isControl bool) overviewProbeResult {
+	if g.probeSocket != nil {
+		return g.probeSocket(path, isControl)
+	}
+	maxAttempts := 1
+	if !isControl {
+		maxAttempts = 2
+	}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		c, err := dial(path)
+		if err != nil {
+			if !isControl && isTimeoutErr(err) {
+				return overviewProbeResult{transientErr: true}
+			}
+			return overviewProbeResult{}
+		}
+		res, retry := g.probeOverviewRPC(c, path, isControl)
+		_ = c.ws.Close()
+		if !retry || attempt+1 >= maxAttempts {
+			return res
+		}
+	}
+	return overviewProbeResult{}
+}
+
+func (g *gateway) probeOverviewRPC(c *rpc, path string, isControl bool) (overviewProbeResult, bool) {
+	account, accErr := c.readAccountKey()
+	if accErr != nil {
+		return overviewProbeResult{transientErr: !isControl}, false
+	}
+	c.watchingAccount = true
+	projects, partial, err := overviewProjects(c.call)
+	if err != nil {
+		if c.accountStale {
+			return overviewProbeResult{}, !isControl
+		}
+		return overviewProbeResult{transientErr: !isControl}, false
+	}
+	normalizeRoots(projects)
+	threads, err := c.browse("", "", false, projects)
+	if err != nil {
+		if c.accountStale {
+			return overviewProbeResult{}, !isControl
+		}
+		return overviewProbeResult{transientErr: !isControl}, false
+	}
+	confirmedCore, accErr := c.readAccountKey()
+	if c.accountStale {
+		return overviewProbeResult{}, !isControl
+	}
+	if accErr != nil {
+		return overviewProbeResult{transientErr: !isControl}, false
+	}
+	if confirmedCore != account {
+		return overviewProbeResult{}, !isControl
+	}
+
+	desktop := false
+	if !isControl {
+		var peerErr error
+		desktop, peerErr = verifyDesktopPeer(c.pid, g.dir)
+		if peerErr != nil {
+			return overviewProbeResult{transientErr: true}, false
+		}
+	}
+
+	chats := threads.Chats
+	var sections []ThreadSection
+	var archivedCount *int
+	activeTerminals := 0
+	var perThread map[string]int
+
+	if account != "" {
+		enrichedChats := append([]Chat(nil), threads.Chats...)
+		secs, secsErr := c.listSections()
+		if !c.accountStale && secsErr == nil {
+			c.applySectionOrder(&enrichedChats, secs, projects)
+		}
+		var arch *int
+		var terms int
+		var threadTerms map[string]int
+		if !c.accountStale {
+			arch = c.archivedCount()
+			terms, threadTerms = c.enrichOverview(enrichedChats)
+		}
+		confirmedAfter, afterErr := c.readAccountKey()
+		if c.accountStale || (afterErr == nil && confirmedAfter != account) {
+			return overviewProbeResult{}, !isControl
+		}
+		if afterErr == nil {
+			chats = enrichedChats
+			if secsErr == nil {
+				sections = secs
+			}
+			archivedCount = arch
+			activeTerminals = terms
+			perThread = threadTerms
+		}
+		// If optional enrichment failed with a transport error/timeout without
+		// account/updated, discard only the unverified enrichment data and keep
+		// the already-verified core snapshot.
+	}
+
+	ov := Overview{
+		Host:             g.hostname,
+		Platform:         runtime.GOOS,
+		GatewayVersion:   gatewayVersion,
+		Projects:         make([]Project, 0, len(projects)),
+		Sections:         sections,
+		Chats:            chats,
+		roots:            projects,
+		ProjectsPartial:  partial,
+		Cursor:           threads.Cursor,
+		account:          account,
+		Connected:        true,
+		PushReady:        true,
+		VoiceReady:       true,
+		ArchivedCount:    archivedCount,
+		ActiveTerminals:  activeTerminals,
+		threadTerminals:  perThread,
+		PendingAttention: countPendingAttention(chats),
+		pid:              c.pid,
+		endpoint:         path,
+		desktop:          desktop,
+	}
+	for _, p := range projects {
+		project := p.Project
+		project.Unavailable = partial || !p.canStart()
+		ov.Projects = append(ov.Projects, project)
+	}
+	if !ov.desktop {
+		ov.unavailableReason = unavailableUnverifiedDesktop
+	} else if ov.account == "" {
+		ov.unavailableReason = unavailableEmptyAccount
+	}
+	ready := ov.desktop && ov.account != ""
+	return overviewProbeResult{ov: ov, ready: ready, hardDesktopOff: !ready}, false
+}
+
 func (g *gateway) overview() Overview {
 	g.counter.Lock()
 	defer g.counter.Unlock()
-	if time.Since(g.updated) < 4*time.Second {
+	now := g.now()
+	prev := g.cached
+	prevHealthy := prev.desktop && prev.account != ""
+	ttl := overviewNegativeCacheTTL
+	if prevHealthy {
+		ttl = overviewCacheTTL
+	}
+	if !g.updated.IsZero() && now.Sub(g.updated) < ttl {
 		// Do not advertise a desktop which exited inside the cache window.
-		if g.cached.endpoint == "" || private(g.cached.endpoint, os.ModeSocket) {
+		if g.cached.endpoint == "" || g.isSocketPrivate(g.cached.endpoint) {
 			return g.cached
 		}
 	}
 	result := Overview{Host: g.hostname, Platform: runtime.GOOS, GatewayVersion: gatewayVersion, Projects: []Project{}, Chats: []Chat{}}
-	defer func() { g.cached = result; g.updated = time.Now() }()
 	paths, _ := filepath.Glob(filepath.Join(g.dir, "run", "run-*", "rpc.sock"))
 	sort.SliceStable(paths, func(i, j int) bool {
 		a, ea := os.Stat(paths[i])
@@ -272,58 +503,61 @@ func (g *gateway) overview() Overview {
 	})
 	control := filepath.Join(filepath.Dir(g.dir), ".codex", "app-server-control", "app-server-control.sock")
 	paths = append(paths, control)
+
+	var fallback *Overview
+	sawTransientOnPrev := false
+	sawTransientAny := false
+	prevHardRejected := false
+
 	for _, path := range paths {
-		c, e := dial(path)
-		if e != nil {
-			continue
+		probe := g.probeOverviewPath(path, path == control)
+		if probe.ready {
+			g.cached = probe.ov
+			g.updated = g.now()
+			g.verifiedAt = g.updated
+			g.lastDegradedCode = ""
+			return probe.ov
 		}
-		defer c.ws.Close()
-		account := c.accountKey()
-		c.watchingAccount = true
-		projects, partial, err := overviewProjects(c.call)
-		if err != nil {
-			continue
+		if probe.ov.Connected && fallback == nil {
+			cp := probe.ov
+			fallback = &cp
 		}
-		normalizeRoots(projects)
-		threads, err := c.browse("", "", false, projects)
-		if err != nil {
-			continue
-		}
-		sections, sectionsErr := c.listSections()
-		if c.accountStale {
-			continue
-		}
-		if sectionsErr == nil {
-			c.applySectionOrder(&threads.Chats, sections, projects)
-			if c.accountStale {
-				continue
+		if probe.transientErr {
+			sawTransientAny = true
+			if prevHealthy && path == prev.endpoint {
+				sawTransientOnPrev = true
 			}
-			result.Sections = sections
+		} else if probe.hardDesktopOff && prevHealthy && path == prev.endpoint {
+			prevHardRejected = true
 		}
-		archivedCount := c.archivedCount()
-		activeTerminals, perThread := c.enrichOverview(threads.Chats)
-		if account != c.accountKey() || c.accountStale {
-			continue
-		}
-		result.roots = projects
-		result.ProjectsPartial = partial
-		result.Cursor = threads.Cursor
-		result.account = account
-		result.Connected = true
-		result.PushReady = true
-		result.VoiceReady = true
-		result.ArchivedCount = archivedCount
-		result.ActiveTerminals = activeTerminals
-		result.threadTerminals = perThread
-		result.PendingAttention = countPendingAttention(threads.Chats)
-		result.pid, result.endpoint, result.desktop = c.pid, path, path != control && desktopPeer(c.pid, g.dir)
-		for _, p := range projects {
-			project := p.Project
-			project.Unavailable = partial || !p.canStart()
-			result.Projects = append(result.Projects, project)
-		}
-		result.Chats = threads.Chats
-		break
+	}
+
+	now = g.now()
+	if prevHealthy &&
+		!prevHardRejected &&
+		sawTransientOnPrev &&
+		!g.verifiedAt.IsZero() &&
+		now.Sub(g.verifiedAt) < overviewStaleGrace &&
+		prev.endpoint != "" &&
+		g.isSocketPrivate(prev.endpoint) {
+		g.cached = prev
+		g.updated = now.Add(-(overviewCacheTTL - overviewStaleRetryTTL))
+		g.logOverviewDegraded("transient_grace", prev.endpoint, now)
+		return prev
+	}
+
+	if fallback != nil {
+		result = *fallback
+	} else if sawTransientAny {
+		result.unavailableReason = unavailableProbeFailed
+	} else {
+		result.unavailableReason = unavailableNoDesktop
+	}
+	g.cached = result
+	g.updated = now
+	g.verifiedAt = time.Time{}
+	if prevHealthy {
+		g.logOverviewDegraded(result.unavailableCode(), prev.endpoint, now)
 	}
 	return result
 }

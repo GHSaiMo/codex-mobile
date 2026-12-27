@@ -24,7 +24,8 @@ func pruneDesktopRuns(string) {}
 const restartHint = "。检测到运行中的桌面，若启动完成后仍未连接，请在任务结束后用 ⌘Q 完全退出并重开。"
 const unconfirmedBackend = "已连接默认 daemon，尚未确认桌面是否使用它"
 
-func desktopPeer(int, string) bool { return true }
+func desktopPeer(int, string) bool                { return true }
+func verifyDesktopPeer(int, string) (bool, error) { return true, nil }
 func stateDir(dir string) string   { return dir }
 func prepareState(string) error    { return nil }
 func prepareGateway(dir string) error {

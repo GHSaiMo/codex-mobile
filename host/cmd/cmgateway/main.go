@@ -150,7 +150,11 @@ func main() {
 	}
 	if len(os.Args) == 2 && os.Args[1] == "diagnose" {
 		ov := (&gateway{dir: dir}).overview()
-		fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t pid=%d projects=%d threads=%d\n", ov.Connected, ov.desktop, ov.account != "", ov.pid, len(ov.Projects), len(ov.Chats))
+		if reason := ov.unavailableCode(); reason != "" {
+			fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t reason=%s pid=%d projects=%d threads=%d\n", ov.Connected, ov.desktop, ov.account != "", reason, ov.pid, len(ov.Projects), len(ov.Chats))
+		} else {
+			fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t pid=%d projects=%d threads=%d\n", ov.Connected, ov.desktop, ov.account != "", ov.pid, len(ov.Projects), len(ov.Chats))
+		}
 		return
 	}
 	if runtime.GOOS == "windows" && len(os.Args) >= 2 && os.Args[1] == "login" {

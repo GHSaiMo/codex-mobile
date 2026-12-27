@@ -1650,6 +1650,7 @@ struct NetworkDiagnosticsView: View {
     guard let failure = error as? LinkFailure else { return "network_error" }
     switch failure {
     case .offline: return "offline"
+    case .serviceUnavailable: return "service_unavailable"
     case .revoked: return "revoked"
     case .denied: return "denied"
     case .certificate: return "certificate"

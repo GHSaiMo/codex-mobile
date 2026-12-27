@@ -450,6 +450,7 @@ enum API {
     case 424: throw LinkFailure.gitUnavailable
     case 422: throw LinkFailure.modelUnavailable
     case 400, 404: throw LinkFailure.rejected
+    case 503: throw writing ? uncertain : LinkFailure.serviceUnavailable
     case 500...599: throw writing ? uncertain : LinkFailure.rejected
     default: throw LinkFailure.rejected
     }

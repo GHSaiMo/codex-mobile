@@ -325,8 +325,20 @@ func (c *rpc) identity() desktopAccount {
 	return reply.identity()
 }
 
+func (c *rpc) readAccountKey() (string, error) {
+	var reply accountReadReply
+	if err := c.call("account/read", map[string]bool{"refreshToken": false}, &reply); err != nil {
+		return "", err
+	}
+	return reply.identity().key(), nil
+}
+
 func (c *rpc) accountKey() string {
-	return c.identity().key()
+	key, err := c.readAccountKey()
+	if err != nil {
+		return ""
+	}
+	return key
 }
 
 const recentThreadTTL = 30 * time.Second
@@ -504,6 +516,7 @@ func (g *gateway) connectedArchived(a access, thread string) (*rpc, error) {
 func (g *gateway) invalidate() {
 	g.counter.Lock()
 	g.updated = time.Time{}
+	g.verifiedAt = time.Time{}
 	g.counter.Unlock()
 }
 
