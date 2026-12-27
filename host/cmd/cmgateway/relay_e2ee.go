@@ -293,12 +293,12 @@ func (g *gateway) startRelay(ctx context.Context) {
 			_ = listener.Close()
 		}
 		stopWatch := context.AfterFunc(ctx, cleanup)
-		onStarted := g.onRelayHTTPStarted
+		// Report the launch synchronously so it is observable when startRelay returns.
+		if g.onRelayHTTPStarting != nil {
+			g.onRelayHTTPStarting()
+		}
 		onStopped := g.onRelayHTTPStopped
 		go func() {
-			if onStarted != nil {
-				onStarted()
-			}
 			if onStopped != nil {
 				defer onStopped()
 			}

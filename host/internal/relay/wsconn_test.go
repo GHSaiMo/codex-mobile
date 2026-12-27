@@ -146,4 +146,3 @@ func TestWSNetConn_QueuedPongDoesNotRewindWriteDeadline(t *testing.T) {
 		t.Fatalf("queued pong rewound write deadline timestamp: got %d < preceding write %d", got, afterPrecedingWriteNs)
 	}
 }
-

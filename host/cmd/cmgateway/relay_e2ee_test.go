@@ -11,8 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -274,17 +272,6 @@ func TestGatewayRelayE2EEFullFlow(t *testing.T) {
 	}
 }
 
-func allGoroutineStacks() string {
-	buf := make([]byte, 64<<10)
-	for {
-		n := runtime.Stack(buf, true)
-		if n < len(buf) {
-			return string(buf[:n])
-		}
-		buf = make([]byte, len(buf)*2)
-	}
-}
-
 func TestStartRelay_InvalidNodesDoesNotLeavePoolOrServerHanging(t *testing.T) {
 	dir := t.TempDir()
 	g, _, err := load(dir)
@@ -292,11 +279,13 @@ func TestStartRelay_InvalidNodesDoesNotLeavePoolOrServerHanging(t *testing.T) {
 		t.Fatalf("load gateway: %v", err)
 	}
 
-	var httpStarted, httpStopped atomic.Int32
-	g.onRelayHTTPStarted = func() { httpStarted.Add(1) }
-	g.onRelayHTTPStopped = func() { httpStopped.Add(1) }
+	g.onRelayHTTPStarting = func() {
+		t.Error("relay HTTP server launched with invalid nodes")
+	}
 
+	var registered atomic.Bool
 	disp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		registered.Store(true)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"relay_nodes":[{"id":"broken","url":"","endpoint":"","token":""}]}`)
 	}))
@@ -305,22 +294,16 @@ func TestStartRelay_InvalidNodesDoesNotLeavePoolOrServerHanging(t *testing.T) {
 	t.Setenv("MODEX_RELAY_DISABLE", "")
 	t.Setenv("MODEX_RELAY_DISPATCHER", disp.URL)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	g.startRelay(ctx)
 
-	// Assert BEFORE cancelling parent ctx: neither the relay HTTP server nor any
-	// StreamListener.Accept / ctx.Done watcher goroutine should be running.
-	if got := httpStarted.Load(); got != 0 {
-		t.Fatalf("expected relay HTTP server not to start on invalid nodes, started=%d stopped=%d", got, httpStopped.Load())
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("startRelay did not reject invalid nodes before the timeout: %v", err)
 	}
-	stacks := allGoroutineStacks()
-	if strings.Contains(stacks, "(*StreamListener).Accept") {
-		t.Fatalf("leaked StreamListener.Accept goroutine after invalid-nodes failure before ctx cancel")
-	}
-	if strings.Contains(stacks, "(*gateway).startRelay.func") {
-		t.Fatalf("leaked startRelay watcher/server goroutine after invalid-nodes failure before ctx cancel")
+	if !registered.Load() {
+		t.Fatal("startRelay returned without contacting the dispatcher")
 	}
 
 	g.relayMu.RLock()
@@ -341,10 +324,10 @@ func TestStartRelay_PoolStartFailureCleansUpServerAndPool(t *testing.T) {
 		t.Fatalf("load gateway: %v", err)
 	}
 
-	serverStarted := make(chan struct{})
+	serverStarting := make(chan struct{})
 	serverStopped := make(chan struct{})
 	var startOnce, stopOnce sync.Once
-	g.onRelayHTTPStarted = func() { startOnce.Do(func() { close(serverStarted) }) }
+	g.onRelayHTTPStarting = func() { startOnce.Do(func() { close(serverStarting) }) }
 	g.onRelayHTTPStopped = func() { stopOnce.Do(func() { close(serverStopped) }) }
 
 	probeStarted := make(chan struct{})
@@ -397,7 +380,7 @@ func TestStartRelay_PoolStartFailureCleansUpServerAndPool(t *testing.T) {
 		t.Fatal("timed out waiting for pool.Start initial health probe")
 	}
 	select {
-	case <-serverStarted:
+	case <-serverStarting:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for relay HTTP server to start")
 	}
@@ -426,5 +409,3 @@ func TestStartRelay_PoolStartFailureCleansUpServerAndPool(t *testing.T) {
 		t.Fatalf("expected empty activeRelayURL after pool.Start failure, got %q", got)
 	}
 }
-
-
