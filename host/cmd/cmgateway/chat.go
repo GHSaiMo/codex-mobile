@@ -465,16 +465,24 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 	var reply response
 	var err error
 	var mode wire
-	var permission permissionPreset
-	changed := false
+	var permission checkedPermission
+	var changed map[string]bool
 	if req.Permission != nil {
-		// A desktop change while we are validating the preview invalidates
-		// the pending selection even if the latest turn ID stayed the same.
+		// A new thread can emit events before thread/start tells us its ID.
+		// Remember invalidations for this submission even if idle follows.
+		changed = make(map[string]bool)
 		c.observe = func(n notification) {
-			if req.Thread != "" && n.Params.ThreadID == req.Thread {
-				switch n.Method {
-				case "thread/settings/updated", "thread/queue/changed", "turn/started", "thread/archived":
-					changed = true
+			id := n.Params.ThreadID
+			if id == "" || (req.Thread != "" && id != req.Thread) {
+				return
+			}
+			switch n.Method {
+			case "thread/settings/updated", "thread/queue/changed", "turn/started", "thread/archived":
+				changed[id] = true
+			case "thread/status/changed":
+				var status struct{ Type string }
+				if json.Unmarshal(n.Params.Status, &status) != nil || status.Type != "idle" {
+					changed[id] = true
 				}
 			}
 		}
@@ -494,6 +502,13 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 		}
 		if err == nil {
 			err = g.checkOwner(c, device, a)
+		}
+		if err == nil && req.Permission != nil {
+			if !permission.target.matches(cwd) {
+				err = errChanged
+			} else {
+				args["cwd"] = permission.target.resolved
+			}
 		}
 		if err != nil {
 			if req.Kind == "standalone" {
@@ -522,10 +537,10 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 		// Require a fresh idle creation receipt and an empty queue.
 		if req.Permission != nil {
 			if len(created.ActivePermissionProfile) == 0 || len(created.ApprovalPolicy) == 0 ||
-				canonicalIfPresent(created.Cwd) != canonicalIfPresent(cwd) || created.Thread.Status.Type != "idle" ||
+				changed[req.Thread] || !permission.target.matches(created.Cwd) || created.Thread.Status.Type != "idle" ||
 				created.Thread.Turns == nil || len(created.Thread.Turns) > 0 {
 				g.invalidate()
-				return reply, errors.New("thread created but permission support not confirmed")
+				return reply, errChanged
 			}
 			err = c.requireEmptyQueue(req.Thread)
 		}
@@ -556,6 +571,9 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 		var latest struct{ Data []rawTurn }
 		query := wire{"threadId": req.Thread, "itemsView": "notLoaded", "limit": 1, "sortDirection": "desc"}
 		if req.Permission != nil {
+			if settings.status != "idle" {
+				return reply, errChanged
+			}
 			if permission, err = c.checkPermission(a, req, settings.permissionSettings); err != nil {
 				return reply, err
 			}
@@ -592,7 +610,8 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 	if g.access(device) != a {
 		return reply, errDenied
 	}
-	if changed {
+	if req.Permission != nil && (changed[req.Thread] || !permission.target.matches(permission.target.path)) {
+		g.invalidate()
 		return reply, errChanged
 	}
 	reply.Thread = req.Thread

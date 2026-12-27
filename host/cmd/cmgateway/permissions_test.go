@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -158,7 +159,9 @@ func TestPermissionCatalog(t *testing.T) {
 // Only the App Server side is synthetic. There must be no separate policy write.
 func TestPermissionSubmission(t *testing.T) {
 	for _, scenario := range []string{"start", "standalone", "create", "inherit", "stale", "wrongTarget", "revoked", "restricted", "busy", "queue", "settingsChanged", "otherAccount", "oldDesktop",
-		"newBusy", "newQueued", "newUnsupported", "standaloneStale", "missingQueue", "incompleteTurns", "unknownStatus", "movedTurn", "changedRoots"} {
+		"newBusy", "newQueued", "newUnsupported", "standaloneStale", "missingQueue", "incompleteTurns", "unknownStatus", "movedTurn", "changedRoots",
+		"resumeActive", "resumeMissing", "statusActive", "statusIdle", "statusOther", "statusMalformed",
+		"newStarted", "newOther", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect"} {
 		t.Run(scenario, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
@@ -168,14 +171,41 @@ func TestPermissionSubmission(t *testing.T) {
 			g := gateway{peers: []device{{ID: "phone", Access: a}}}
 			req := action{Kind: "start", Thread: "chat", Turn: "old", RequestID: random(16), Text: "hello"}
 			switch scenario {
-			case "standalone", "standaloneStale", "newBusy", "newQueued", "newUnsupported":
+			case "standalone", "standaloneStale", "newStarted", "newOther", "newStatus", "newBusy", "newQueued", "newUnsupported":
 				req.Kind, req.Thread, req.Turn = "standalone", "", ""
-			case "create":
+			case "create", "redirect", "broken", "newRedirect", "lateRedirect":
 				req.Kind, req.Thread, req.Turn, req.Project = "create", "", "", "project"
 			}
-			success := slices.Contains([]string{"start", "standalone", "create", "inherit"}, scenario)
+			root := home
+			if req.Kind == "create" && scenario != "create" {
+				root = filepath.Join(home, "current")
+				if err := os.Symlink(t.TempDir(), root); err != nil {
+					t.Skipf("directory symlinks unavailable: %v", err)
+				}
+			}
+			other := t.TempDir()
+			redirect := func() {
+				if err := os.Remove(root); err != nil {
+					t.Error(err)
+				} else if scenario != "broken" {
+					if err := os.Symlink(other, root); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			success := slices.Contains([]string{"start", "standalone", "create", "inherit", "statusIdle", "statusOther", "newOther"}, scenario)
 			withOwnerProbe(t, func(ws *websocket.Conn) {
-				resumes, lists := 0, 0
+				resumes, lists, starts := 0, 0, 0
+				defer func() {
+					if (success && starts != 1) || (!success && starts != 0) {
+						t.Errorf("sent %d turn/start RPCs, expected success=%t", starts, success)
+					}
+				}()
+				notify := func(method, thread string, status any) {
+					if err := ws.WriteJSON(wire{"method": method, "params": wire{"threadId": thread, "status": status}}); err != nil {
+						t.Error(err)
+					}
+				}
 				for {
 					var q struct {
 						ID     int
@@ -189,7 +219,16 @@ func TestPermissionSubmission(t *testing.T) {
 					switch q.Method {
 					case "thread/resume":
 						resumes++
-						settings := wire{"thread": wire{"id": "chat"}, "cwd": home, "approvalPolicy": "on-request", "activePermissionProfile": wire{"id": ":read-only"}}
+						thread := wire{"id": "chat", "status": wire{"type": "idle"}}
+						if resumes > 1 {
+							switch scenario {
+							case "resumeActive":
+								thread["status"] = wire{"type": "active"}
+							case "resumeMissing":
+								delete(thread, "status")
+							}
+						}
+						settings := wire{"thread": thread, "cwd": home, "approvalPolicy": "on-request", "activePermissionProfile": wire{"id": ":read-only"}}
 						if scenario == "stale" && resumes > 1 {
 							settings["approvalPolicy"] = "never"
 						}
@@ -201,8 +240,18 @@ func TestPermissionSubmission(t *testing.T) {
 						}
 						result = settings
 					case "project/list":
-						result = wire{"data": []wire{{"id": "project", "roots": []wire{{"path": home}}}}}
+						result = wire{"data": []wire{{"id": "project", "roots": []wire{{"path": root}}}}}
 					case "thread/start":
+						switch scenario {
+						case "newStarted":
+							notify("turn/started", "chat", nil)
+						case "newOther":
+							notify("turn/started", "other", nil)
+						case "newStatus":
+							notify("thread/status/changed", "chat", wire{"type": "active"})
+						case "newRedirect":
+							redirect()
+						}
 						if (!success && !strings.HasPrefix(scenario, "new")) || q.Params["permissions"] != nil || q.Params["approvalPolicy"] != nil {
 							t.Error("unexpected early override")
 						}
@@ -232,12 +281,27 @@ func TestPermissionSubmission(t *testing.T) {
 							result = wire{"data": []wire{{"id": "job", "input": []wire{{"type": "text", "text": "pending"}}}}}
 						}
 					case "account/read":
+						if scenario == "lateRedirect" && lists == 2 {
+							redirect()
+							lists++
+						}
 						who := account
 						if scenario == "otherAccount" {
 							who.ID = "other"
 						}
 						result = wire{"account": who}
 					case "thread/turns/list":
+						switch scenario {
+						case "statusActive":
+							notify("thread/status/changed", "chat", wire{"type": "active"})
+							notify("thread/status/changed", "chat", wire{"type": "idle"})
+						case "statusIdle":
+							notify("thread/status/changed", "chat", wire{"type": "idle"})
+						case "statusOther":
+							notify("thread/status/changed", "other", wire{"type": "active"})
+						case "statusMalformed":
+							notify("thread/status/changed", "chat", "unknown")
+						}
 						if scenario == "revoked" {
 							g.mu.Lock()
 							g.peers[0].Access.FullAccess = false
@@ -262,6 +326,7 @@ func TestPermissionSubmission(t *testing.T) {
 							result = wire{}
 						}
 					case "turn/start":
+						starts++
 						if !success || q.Params["threadId"] != "chat" || q.Params["sandboxPolicy"] != nil || q.Params["approvalsReviewer"] != nil {
 							t.Error("wrong destination or policy")
 						}
@@ -294,6 +359,9 @@ func TestPermissionSubmission(t *testing.T) {
 						t.Fatal(preview, err)
 					}
 					req.Permission = &permissionChange{Mode: "full", Version: preview.Version}
+					if scenario == "redirect" || scenario == "broken" {
+						redirect()
+					}
 					if scenario == "wrongTarget" || scenario == "standaloneStale" {
 						req.Permission.Version = strings.Repeat("0", 64)
 					}
@@ -305,6 +373,12 @@ func TestPermissionSubmission(t *testing.T) {
 				receipt, err := g.submit(c, "phone", a, req, input)
 				if success && (err != nil || receipt.Turn != "new" || receipt.Thread != "chat") {
 					t.Fatal(receipt, err)
+				}
+				switch scenario {
+				case "resumeActive", "resumeMissing", "statusActive", "statusMalformed", "newStarted", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect":
+					if err != errChanged {
+						t.Errorf("want stale preview, got %v", err)
+					}
 				}
 				if !success && err == nil {
 					t.Fatal("unsafe submission")

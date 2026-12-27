@@ -9,6 +9,7 @@ type modeChange struct {
 type threadSettings struct {
 	permissionSettings
 	isFork            bool
+	status            string
 	ModelProvider     string
 	ServiceTier       string
 	Model             string
@@ -56,7 +57,10 @@ func (c *rpc) supportsModes() bool {
 }
 func (c *rpc) resumeSettings(tid string) (threadSettings, error) {
 	var res struct {
-		Thread struct{ ID, ForkedFromID string }
+		Thread struct {
+			ID, ForkedFromID string
+			Status           struct{ Type string }
+		}
 		threadSettings
 	}
 	if err := c.call("thread/resume", wire{"threadId": tid, "excludeTurns": true}, &res); err != nil {
@@ -65,6 +69,7 @@ func (c *rpc) resumeSettings(tid string) (threadSettings, error) {
 	if res.Thread.ID != tid {
 		return threadSettings{}, errChanged
 	}
+	res.status = res.Thread.Status.Type
 	res.isFork = res.Thread.ForkedFromID != ""
 	return res.threadSettings, nil
 }

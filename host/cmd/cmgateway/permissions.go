@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 )
@@ -84,7 +85,37 @@ type permissionChange struct {
 	Version string `json:"version"`
 }
 
+// Only the digest crosses the device boundary. Keep the resolved directory
+// fixed through the last owner check and the creation receipt.
+type permissionTarget struct{ path, resolved string }
+
+func resolvePermissionTarget(path string) (permissionTarget, error) {
+	if !filepath.IsAbs(path) {
+		return permissionTarget{}, errChanged
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return permissionTarget{}, errChanged
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return permissionTarget{}, errChanged
+	}
+	return permissionTarget{path, resolved}, nil
+}
+
+func (t permissionTarget) matches(path string) bool {
+	current, err := resolvePermissionTarget(path)
+	return err == nil && sameHostPath(current.resolved, t.resolved)
+}
+
+type checkedPermission struct {
+	permissionPreset
+	target permissionTarget
+}
+
 type permissionOptions struct {
+	target  permissionTarget
 	Choices []string `json:"choices"`
 	Current string   `json:"current,omitempty"`
 	Version string   `json:"version"`
@@ -185,16 +216,25 @@ func (c *rpc) permissionOptions(a access, thread, project string, s permissionSe
 		((thread != "" || project != "") && !filepath.IsAbs(s.Cwd)) {
 		return out, errChanged
 	}
-	choices, err := permissionChoices(c.call, s.Cwd, a.FullAccess)
+	if s.Cwd != "" {
+		target, err := resolvePermissionTarget(s.Cwd)
+		if err != nil {
+			return out, err
+		}
+		out.target = target
+	}
+	choices, err := permissionChoices(c.call, out.target.resolved, a.FullAccess)
 	if err != nil {
 		return out, err
 	}
+	resolved := out.target.resolved
 	if thread == "" && project == "" {
+		resolved = ""
 		s.Cwd = ""
 	}
 	out.Choices = choices
 	out.Current = s.currentPermission()
-	data, err := json.Marshal([]any{c.pid, a.Account, a.version(), thread, project, s, choices})
+	data, err := json.Marshal([]any{c.pid, a.Account, a.version(), thread, project, s, resolved, choices})
 	if err != nil {
 		return out, errChanged
 	}
@@ -226,18 +266,18 @@ func (c *rpc) previewPermissions(a access, thread, project string) (permissionOp
 	return c.permissionOptions(a, thread, project, s)
 }
 
-func (c *rpc) checkPermission(a access, req action, s permissionSettings) (permissionPreset, error) {
+func (c *rpc) checkPermission(a access, req action, s permissionSettings) (checkedPermission, error) {
 	options, err := c.permissionOptions(a, req.Thread, req.Project, s)
 	if err != nil {
-		return permissionPreset{}, err
+		return checkedPermission{}, err
 	}
 	if options.Version != req.Permission.Version || options.Current == req.Permission.Mode {
-		return permissionPreset{}, errChanged
+		return checkedPermission{}, errChanged
 	}
 	for _, p := range permissionPresets {
 		if p.mode == req.Permission.Mode && slices.Contains(options.Choices, p.mode) {
-			return p, nil
+			return checkedPermission{p, options.target}, nil
 		}
 	}
-	return permissionPreset{}, errDenied
+	return checkedPermission{}, errDenied
 }
