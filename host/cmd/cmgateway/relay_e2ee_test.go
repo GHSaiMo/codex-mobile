@@ -11,6 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -269,3 +273,158 @@ func TestGatewayRelayE2EEFullFlow(t *testing.T) {
 		t.Fatalf("smuggled /v1/e2ee/upgrade got %d, want 400", badResp.StatusCode)
 	}
 }
+
+func allGoroutineStacks() string {
+	buf := make([]byte, 64<<10)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return string(buf[:n])
+		}
+		buf = make([]byte, len(buf)*2)
+	}
+}
+
+func TestStartRelay_InvalidNodesDoesNotLeavePoolOrServerHanging(t *testing.T) {
+	dir := t.TempDir()
+	g, _, err := load(dir)
+	if err != nil {
+		t.Fatalf("load gateway: %v", err)
+	}
+
+	var httpStarted, httpStopped atomic.Int32
+	g.onRelayHTTPStarted = func() { httpStarted.Add(1) }
+	g.onRelayHTTPStopped = func() { httpStopped.Add(1) }
+
+	disp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"relay_nodes":[{"id":"broken","url":"","endpoint":"","token":""}]}`)
+	}))
+	defer disp.Close()
+
+	t.Setenv("MODEX_RELAY_DISABLE", "")
+	t.Setenv("MODEX_RELAY_DISPATCHER", disp.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	g.startRelay(ctx)
+
+	// Assert BEFORE cancelling parent ctx: neither the relay HTTP server nor any
+	// StreamListener.Accept / ctx.Done watcher goroutine should be running.
+	if got := httpStarted.Load(); got != 0 {
+		t.Fatalf("expected relay HTTP server not to start on invalid nodes, started=%d stopped=%d", got, httpStopped.Load())
+	}
+	stacks := allGoroutineStacks()
+	if strings.Contains(stacks, "(*StreamListener).Accept") {
+		t.Fatalf("leaked StreamListener.Accept goroutine after invalid-nodes failure before ctx cancel")
+	}
+	if strings.Contains(stacks, "(*gateway).startRelay.func") {
+		t.Fatalf("leaked startRelay watcher/server goroutine after invalid-nodes failure before ctx cancel")
+	}
+
+	g.relayMu.RLock()
+	pool := g.relayPool
+	g.relayMu.RUnlock()
+	if pool != nil {
+		t.Fatalf("expected nil relayPool when NewPoolProvider fails, got %v", pool)
+	}
+	if got := g.activeRelayURL(); got != "" {
+		t.Fatalf("expected empty activeRelayURL, got %q", got)
+	}
+}
+
+func TestStartRelay_PoolStartFailureCleansUpServerAndPool(t *testing.T) {
+	dir := t.TempDir()
+	g, _, err := load(dir)
+	if err != nil {
+		t.Fatalf("load gateway: %v", err)
+	}
+
+	serverStarted := make(chan struct{})
+	serverStopped := make(chan struct{})
+	var startOnce, stopOnce sync.Once
+	g.onRelayHTTPStarted = func() { startOnce.Do(func() { close(serverStarted) }) }
+	g.onRelayHTTPStopped = func() { stopOnce.Do(func() { close(serverStopped) }) }
+
+	probeStarted := make(chan struct{})
+	var probeOnce sync.Once
+	var disp *httptest.Server
+	disp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			probeOnce.Do(func() { close(probeStarted) })
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]any{
+			"relay_nodes": []map[string]any{
+				{
+					"id":         "node-a",
+					"url":        "https://a.example.test",
+					"endpoint":   "wss://a.example.test/ws",
+					"token":      "tok-a",
+					"health_url": disp.URL + "/healthz",
+				},
+				{
+					"id":         "node-b",
+					"url":        "https://b.example.test",
+					"endpoint":   "wss://b.example.test/ws",
+					"token":      "tok-b",
+					"health_url": disp.URL + "/healthz",
+				},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer disp.Close()
+
+	t.Setenv("MODEX_RELAY_DISABLE", "")
+	t.Setenv("MODEX_RELAY_DISPATCHER", disp.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.startRelay(ctx)
+	}()
+
+	select {
+	case <-probeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for pool.Start initial health probe")
+	}
+	select {
+	case <-serverStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for relay HTTP server to start")
+	}
+
+	// Cancel context while pool.Start is probing so pool.Start returns an error.
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for startRelay to return after pool.Start failure")
+	}
+	select {
+	case <-serverStopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay HTTP server did not exit after pool.Start failure")
+	}
+
+	g.relayMu.RLock()
+	pool := g.relayPool
+	g.relayMu.RUnlock()
+	if pool != nil {
+		t.Fatalf("expected relayPool cleared after pool.Start failure, got %v", pool)
+	}
+	if got := g.activeRelayURL(); got != "" {
+		t.Fatalf("expected empty activeRelayURL after pool.Start failure, got %q", got)
+	}
+}
+
+
