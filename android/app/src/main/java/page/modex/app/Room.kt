@@ -378,7 +378,10 @@ class Room(val s: Session, val row: Obj) {
     internal fun unsent(): MessageDraft {
         val textToSave =
             if (editingQueueItem != null) savedDraftBeforeQueueEdit else draft
-        return MessageDraft(textToSave, quotes, photos, files, skills)
+        return MessageDraft(
+            textToSave, quotes, photos, files, skills,
+            checkPermission = permissionDraft != PermissionDraft.Inherit,
+        )
     }
 
     internal fun restore(value: MessageDraft) {
@@ -387,6 +390,11 @@ class Room(val s: Session, val row: Obj) {
                 appContext?.let { ModexDraftStore.load(it, s.device.id, id) }.orEmpty()
             } else ""
         draft = value.text.ifEmpty { diskDraft }
+        val confirm =
+            value.checkPermission ||
+                (diskDraft.isNotEmpty() &&
+                    appContext?.let { ModexDraftStore.needsConfirmation(it, s.device.id, id) } == true)
+        permissionDraft = if (confirm) PermissionDraft.Expired else PermissionDraft.Inherit
         quotes = value.quotes
         photos = value.photos
         files = value.files
@@ -399,7 +407,7 @@ class Room(val s: Session, val row: Obj) {
     fun persistDraftToDisk() {
         if (local || archived || id.isBlank() || editingQueueItem != null) return
         val ctx = appContext ?: return
-        ModexDraftStore.save(ctx, s.device.id, id, draft)
+        ModexDraftStore.save(ctx, s.device.id, id, draft, permissionDraft != PermissionDraft.Inherit)
     }
 
     fun clearDiskDraft() {
@@ -461,6 +469,7 @@ class Room(val s: Session, val row: Obj) {
 
     var mode by mutableStateOf("")
     var speed by mutableStateOf("")
+    internal var permissionDraft by mutableStateOf<PermissionDraft>(PermissionDraft.Inherit)
     var follow by mutableStateOf(true)
     var revision by mutableIntStateOf(0)
     var target by mutableStateOf<Document?>(null)
@@ -485,7 +494,7 @@ class Room(val s: Session, val row: Obj) {
 
     val canSend
         get() =
-            ready &&
+            ready && permissionDraft != PermissionDraft.Expired &&
                 !hasUploadingFiles &&
                 !hasFailedFiles &&
                 (draft.isNotBlank() || photos.isNotEmpty() || files.isNotEmpty())
@@ -572,6 +581,11 @@ class Room(val s: Session, val row: Obj) {
                     timeline.turns.firstOrNull()?.id != old.turns.firstOrNull()?.id)
         )
             earlier = null
+        if (
+            timeline.current != old.current ||
+                timeline.live ||
+                old.settings.str("permission") != timeline.settings.str("permission")
+        ) permissionDraft = permissionDraft.invalidate()
         if (event.str("kind") in listOf("snapshot", "settings")) {
             if (timeline.settings.str("mode") == mode) mode = ""
             if (
@@ -704,11 +718,13 @@ class Room(val s: Session, val row: Obj) {
                     error = if (fault == Fault.CERTIFICATE) fault.note else "连接中断，正在恢复…".loc
                 }
                 reconcile?.cancel()
+                permissionDraft = permissionDraft.invalidate()
                 timeline = timeline.disconnected()
                 retry = (retry + 1).coerceAtMost(5)
                 delay(1000L * retry)
             }
         } finally {
+            permissionDraft = permissionDraft.invalidate()
             reconcile?.cancel()
             timeline = timeline.disconnected()
         }
@@ -836,7 +852,7 @@ class Room(val s: Session, val row: Obj) {
                 s.notify("有附件上传失败，请点按重试或移除后再发送。".loc)
                 return
             }
-            if (!canSend) return
+            if (!canSend || (!start && permissionDraft != PermissionDraft.Inherit)) return
         }
         if (pending && queue.isEmpty()) {
             s.notify("当前队列暂不可用。".loc)
@@ -872,6 +888,13 @@ class Room(val s: Session, val row: Obj) {
                 }
                 fields("tier" to speed, "model" to selected?.model)
             } else null
+        val changePermission =
+            try {
+                permissionDraft.change?.forMessage(kind, s.access)
+            } catch (e: GatewayException) {
+                s.notify(e.notice())
+                return
+            }
         val msg = draft
         val selectedPhotos = photos
         val selectedFiles = if (stop) emptyList() else files
@@ -891,12 +914,19 @@ class Room(val s: Session, val row: Obj) {
                 "effort" to choice?.effort,
                 "mode" to modeChange,
                 "speed" to tier,
+                "permission" to changePermission,
                 "skills" to
                     selectedSkills.map { it.id }.takeIf { !stop && !local && it.isNotEmpty() },
                 "images" to selectedPhotos.map { it.jpeg }.takeIf { !stop && it.isNotEmpty() },
                 "attachments" to attachmentIds.takeIf { !stop && it.isNotEmpty() },
             )
-        if (start) speed = ""
+        if (start) {
+            speed = ""
+            if (changePermission != null) {
+                permissionDraft = PermissionDraft.Expired
+                persistDraftToDisk()
+            }
+        }
         if (op == "start" || op == "steer") {
             stopGuardUntilMs = SystemClock.elapsedRealtime() + 650L
             if (!local) {
@@ -923,6 +953,7 @@ class Room(val s: Session, val row: Obj) {
         }
         s.post(change) { result ->
             if (!current) return@post
+            if (changePermission != null) permissionDraft = PermissionDraft.Inherit
             if (local) {
                 val fallbackTitle = selectedFiles.firstOrNull()?.name ?: "图片".loc
                 restore(MessageDraft())
@@ -966,6 +997,7 @@ class Room(val s: Session, val row: Obj) {
         if (!valid("revert", timeline.current)) return
         s.post(action("revert", "thread" to id, "turn" to turnId)) {
             if (!current) return@post
+            permissionDraft = permissionDraft.invalidate()
             timeline = timeline.truncatedBefore(turnId)
             sendingPreview = null
             onDone()

@@ -21,6 +21,22 @@ type pending struct {
 	More  bool            `json:"more"`
 }
 
+// A permission change or compaction needs proof of an empty queue. A
+// missing data field is not proof, and no message contents are needed.
+func (c *rpc) requireEmptyQueue(thread string) error {
+	var page struct {
+		Data       []json.RawMessage
+		NextCursor string
+	}
+	if err := c.call("thread/queue/list", wire{"threadId": thread, "limit": 1}, &page); err != nil {
+		return err
+	}
+	if page.Data == nil || len(page.Data) > 0 || page.NextCursor != "" {
+		return errChanged
+	}
+	return nil
+}
+
 func (c *rpc) queue(thread string) (pending, error) {
 	var raw struct {
 		Data []struct {

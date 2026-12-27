@@ -32,11 +32,21 @@ enum ModexDraftStore {
       ?? ""
   }
 
-  static func save(_ text: String, deviceID: String, threadID: String) {
+  static func needsConfirmation(deviceID: String, threadID: String) -> Bool {
+    UserDefaults.standard.bool(forKey: storageKey(deviceID: deviceID, threadID: threadID) + ".confirm")
+  }
+
+  // Never persist a permission preset or a reusable preview version.
+  static func save(_ text: String, deviceID: String, threadID: String, confirm: Bool = false) {
     guard !deviceID.isEmpty, !threadID.isEmpty else { return }
     let key = storageKey(deviceID: deviceID, threadID: threadID)
     let defaults = UserDefaults.standard
-    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if confirm {
+      defaults.set(true, forKey: key + ".confirm")
+    } else {
+      defaults.removeObject(forKey: key + ".confirm")
+    }
+    if !confirm && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       defaults.removeObject(forKey: key)
       var keys = defaults.stringArray(forKey: indexKey) ?? []
       if let idx = keys.firstIndex(of: key) {
@@ -52,6 +62,7 @@ enum ModexDraftStore {
     while keys.count > maxStoredDrafts {
       let oldest = keys.removeFirst()
       defaults.removeObject(forKey: oldest)
+      defaults.removeObject(forKey: oldest + ".confirm")
     }
     defaults.set(keys, forKey: indexKey)
   }
@@ -180,6 +191,7 @@ struct TurnItemsPage: Decodable {
 struct ChatSettings: Codable, Equatable {
   let mode, model, effort: String
   var speed: String?
+  var permission: String?
 }
 struct ModeChange: Encodable { let from, to: String }
 struct ChatEvent: Decodable, @unchecked Sendable {
@@ -221,6 +233,7 @@ struct Mutation: Encodable {
   var mode: ModeChange? = nil
   var goal: GoalMutation? = nil
   var speed: TurnSpeed? = nil
+  var permission: PermissionChange? = nil
   let requestId = UUID().uuidString
 }
 struct Receipt: Decodable {
@@ -460,7 +473,14 @@ final class Conversation: ObservableObject {
   let transcript = TranscriptState()
   var turns: [ChatTurn] {
     get { transcript.turns }
-    set { transcript.turns = newValue }
+    set {
+      if permissionDraft.change != nil,
+        newValue.last?.id != current || newValue.last?.status == "inProgress"
+      {
+        permissionDraft.invalidate()
+      }
+      transcript.turns = newValue
+    }
   }
   var steps: [String: [PlanStep]] {
     get { transcript.steps }
@@ -531,6 +551,11 @@ final class Conversation: ObservableObject {
   @Published var canFork = false
   @Published var canSwitchMode = false
   @Published var proposedMode: String?
+  @Published var permissionDraft = PermissionDraft.inherit {
+    didSet {
+      if permissionDraft != oldValue { flushDraftNow() }
+    }
+  }
   @Published var nextSpeed: TurnSpeed?
   var effectiveMode: String { proposedMode ?? settings?.mode ?? "" }
   var modelLabel: String {
@@ -546,6 +571,7 @@ final class Conversation: ObservableObject {
     proposedMode = next == current ? nil : next
   }
   private func updateSettings(_ s: ChatSettings?) {
+    if settings?.permission != s?.permission { permissionDraft.invalidate() }
     if let s, s.mode == proposedMode { proposedMode = nil }
     if let s, !model.isEmpty, s.model == model, s.effort == effort {
       model = ""
@@ -585,6 +611,11 @@ final class Conversation: ObservableObject {
         self._draft = Published(initialValue: savedDraft)
       }
       let restoredFiles = DraftFileStore.shared.loadMetadata(key: "\(device.id)_\(chat.id)")
+      if (!savedDraft.isEmpty || !restoredFiles.isEmpty),
+        ModexDraftStore.needsConfirmation(deviceID: device.id, threadID: chat.id)
+      {
+        self._permissionDraft = Published(initialValue: .expired)
+      }
       if !restoredFiles.isEmpty {
         self._files = Published(initialValue: restoredFiles)
       }
@@ -814,12 +845,13 @@ final class Conversation: ObservableObject {
   private func scheduleDraftPersist() {
     draftPersistTask?.cancel()
     let text = draft
+    let confirm = permissionDraft != .inherit
     let devID = device.id
     let tid = chat.id
     draftPersistTask = Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(250))
       guard !Task.isCancelled else { return }
-      ModexDraftStore.save(text, deviceID: devID, threadID: tid)
+      ModexDraftStore.save(text, deviceID: devID, threadID: tid, confirm: confirm)
     }
   }
 
@@ -827,7 +859,7 @@ final class Conversation: ObservableObject {
     draftPersistTask?.cancel()
     draftPersistTask = nil
     guard !chat.localDraft, !isArchived, !denied, editingQueueItem == nil else { return }
-    ModexDraftStore.save(draft, deviceID: device.id, threadID: chat.id)
+    ModexDraftStore.save(draft, deviceID: device.id, threadID: chat.id, confirm: permissionDraft != .inherit)
   }
 
   func beginEditingQueueItem(_ item: QueueItem, expectedTurn: String) {
@@ -1189,6 +1221,7 @@ final class Conversation: ObservableObject {
   func receive(_ event: ChatEvent) {
     if event.kind == "delta" {
       guard let tid = event.turnId, let item = event.item else { return }
+      if tid != current && permissionDraft.change != nil { permissionDraft.invalidate() }
       streamCoalescer.enqueueDelta(turnId: tid, item: item)
       return
     }
@@ -1440,6 +1473,7 @@ final class Conversation: ObservableObject {
     }
   }
   private func disconnected() {
+    permissionDraft.invalidate()
     streamCoalescer.reset()
     reconciliation?.cancel()
     reconciliation = nil
@@ -1556,7 +1590,9 @@ final class Conversation: ObservableObject {
     }
   }
   func submit(_ kind: String, expected: String) async {
-    guard current == expected, live == (kind != "start") else {
+    guard kind == "interrupt" || permissionDraft == .inherit || (kind == "start" && permissionDraft.change != nil),
+      current == expected, live == (kind != "start")
+    else {
       error = LinkFailure.changed.localizedDescription
       return
     }
@@ -1586,11 +1622,13 @@ final class Conversation: ObservableObject {
       let req = Mutation(
         kind: chat.project.isEmpty ? "standalone" : "create", text: text,
         model: choice?.model ?? "", effort: choice?.effort ?? "", project: chat.project,
-        images: photos.map(\.data), attachments: attachmentIDs, speed: nextSpeed)
+        images: photos.map(\.data), attachments: attachmentIDs, speed: nextSpeed,
+        permission: permissionDraft.change)
       nextSpeed = nil
       do {
         let receipt = try await API.mutate(device, req)
         guard !receipt.thread.isEmpty, !receipt.turn.isEmpty else { throw LinkFailure.unknown }
+        permissionDraft = .inherit
         files.removeAll { sentFileIDs.contains($0.id) }
         DraftFileStore.shared.clearDraft(key: draftStorageKey)
         let fallbackTitle = sentFiles.first?.name ?? String(localized: "图片")
@@ -1600,7 +1638,10 @@ final class Conversation: ObservableObject {
             title: text.isEmpty ? fallbackTitle : String(text.prefix(48)),
             project: chat.project, active: true, updated: Int(Date().timeIntervalSince1970),
             model: choice?.model))
-      } catch { self.error = error.localizedDescription }
+      } catch {
+        if req.permission != nil { permissionDraft = .expired }
+        self.error = error.localizedDescription
+      }
       return
     }
     let prev = current
@@ -1627,7 +1668,8 @@ final class Conversation: ObservableObject {
       images: kind == "interrupt" ? [] : photos.map(\.data),
       attachments: kind == "interrupt" ? [] : attachmentIDs,
       mode: mode,
-      speed: kind == "start" ? nextSpeed : nil)
+      speed: kind == "start" ? nextSpeed : nil,
+      permission: kind == "start" ? permissionDraft.change : nil)
     if kind == "start" { nextSpeed = nil }
     busy = true
     error = nil
@@ -1659,12 +1701,14 @@ final class Conversation: ObservableObject {
       guard ok.thread == chat.id, kind == "start" ? !ok.turn.isEmpty : ok.turn == prev else {
         throw LinkFailure.changed
       }
+      if request.permission != nil { permissionDraft = .inherit }
       if let mode {
         if let s = settings, s.mode == mode.from {
           updateSettings(
             ChatSettings(
               mode: mode.to, model: request.model.isEmpty ? s.model : request.model,
-              effort: request.effort.isEmpty ? s.effort : request.effort, speed: s.speed))
+              effort: request.effort.isEmpty ? s.effort : request.effort, speed: s.speed,
+              permission: s.permission))
         }
         proposedMode = nil
       }
@@ -1707,6 +1751,7 @@ final class Conversation: ObservableObject {
         }
       }
     } catch {
+      if request.permission != nil { permissionDraft = .expired }
       if sendingPreview?.id == previewID { sendingPreview = nil }
       self.error = error.localizedDescription
     }

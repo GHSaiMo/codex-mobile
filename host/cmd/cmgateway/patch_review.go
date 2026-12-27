@@ -24,9 +24,13 @@ func (a access) canReply(r *reviewReply) bool {
 // requires a separate replay. The desktop retains directory/session grants.
 func (n notification) patchPrompt(r review, a access, pid int) review {
 	p := n.Params
-	if !a.canApproveFiles() || p.ItemID == "" || len(p.ItemID) > 300 || p.StartedAtMs <= 0 ||
+	if p.ItemID == "" || len(p.ItemID) > 300 || p.StartedAtMs <= 0 ||
 		specified(p.GrantRoot) || specified(p.AdditionalPermissions) || specified(p.NetworkApprovalContext) ||
 		p.EnvironmentID != "" && p.EnvironmentID != "local" || p.Reason != "" && !printable(p.Reason) || len(p.AvailableDecisions) != 0 {
+		return r
+	}
+	if !a.canApproveFiles() {
+		r.MissingGrant = "patch"
 		return r
 	}
 	r.patchItemID = p.ItemID

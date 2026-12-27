@@ -24,6 +24,12 @@ select,.route input[type=text]{max-width:255px;padding:9px;border-radius:9px;bor
 <div class=q>{{if .Code}}<img alt="一次性配对码" src="{{.Code}}"><small>单次有效 · {{.Expires}} 到期</small>{{else if or .IPs .RelayURL}}<h2>{{if .Peers}}已配对 {{len .Peers}} 台设备{{else}}等待生成配对码{{end}}</h2><p>配对码有效期为 5 分钟，请勿分享。</p>{{else}}请连接局域网{{end}}</div></section>
 <section><div class=row><h2>已配对设备</h2><small>{{.IPs}}</small></div><p>已配对设备可直接操控当前电脑的 Codex，沿用电脑端的工具与沙箱规则。请仅配对本人可信设备，如需断开可随时移除。</p>{{range .Peers}}<hr><div class=row><span>{{.Name}} · <small>{{.Created.Format "01-02 15:04"}} 配对{{with index $.Last .ID}}{{if not .IsZero}} · 最近同步 {{.Format "15:04:05"}} · {{if .Relay}}E2EE 中继{{else if .Tailscale}}Tailscale 子网{{else}}局域网来源{{end}}{{end}}{{end}}</small></span>
 <form method=post><input type=hidden name=id value="{{.ID}}"><button name=action value=drop class=alt>移除设备</button></form>
+<details class=route><summary>切换会话权限 · {{if and .PermissionRevision (eq .PermissionAccount $.Account)}}{{if .FullAccess}}含完全访问{{else}}已开启{{end}}{{else}}已关闭{{end}}</summary>
+<form method=post><input type=hidden name=id value="{{.ID}}"><input type=hidden name=account value="{{$.Account}}">
+<label><input type=checkbox name=permissions value=switch {{if and .PermissionRevision (eq .PermissionAccount $.Account)}}checked{{end}}>允许切换会话权限</label>
+<label><input type=checkbox name=fullAccess value=allow {{if and .FullAccess .PermissionRevision (eq .PermissionAccount $.Account)}}checked{{end}}>另允许选择完全访问（可读写任意文件、联网、执行命令，无需逐次审批）</label>
+<button class=alt name=action value=permissionModes>保存权限</button></form>
+<small>仅对当前账号和此设备生效。发送后会改变共享会话的后续权限。关闭开关不会重置已更改的会话。</small></details>
 <details class=route><summary>Tailscale 子网路由 · {{if .TailscaleIP}}{{.TailscaleIP}}{{else}}未绑定{{end}}</summary>
 <form method=post><input type=hidden name=id value="{{.ID}}">
 <label>手机的 Tailscale IPv4 地址 <input type=text name=ip maxlength=15 autocomplete=off placeholder="100.x.x.x" value="{{.TailscaleIP}}"></label>

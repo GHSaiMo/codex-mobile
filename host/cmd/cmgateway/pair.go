@@ -34,10 +34,13 @@ import (
 )
 
 type device struct {
-	ID, Name, Digest string
-	TailscaleIP      string `json:",omitempty"`
-	E2EEKey          string `json:",omitempty"`
-	Created          time.Time
+	ID, Name, Digest   string
+	PermissionAccount  string `json:",omitempty"`
+	PermissionRevision string `json:",omitempty"`
+	FullAccess         bool   `json:",omitempty"`
+	TailscaleIP        string `json:",omitempty"`
+	E2EEKey            string `json:",omitempty"`
+	Created            time.Time
 }
 type grant struct {
 	Code  string
@@ -407,7 +410,11 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			fail(w, errDesktopUnavailable)
 			return
 		}
-		a := fullAccess(ov.account)
+		a := g.accessFor(id, ov.account)
+		if a.Scope == "" {
+			w.WriteHeader(401)
+			return
+		}
 		ov.Scope = a.Scope
 		ov.GrantVersion = a.version()
 		ov.Review = a.Review
@@ -421,6 +428,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		ov.MCPAdmin = a.MCPAdmin
 		ov.MCPDetails = a.MCPDetails
 		ov.TurnSpeed = a.TurnSpeed
+		ov.PermissionModes, ov.FullAccess = a.PermissionModes, a.FullAccess
 		ov.CockpitQuotas = a.CockpitQuotas
 		ov.UsageHistory = a.UsageHistory
 		ov.PluginLifecycle = a.PluginLifecycle

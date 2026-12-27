@@ -9,7 +9,7 @@ This guide uses the Simplified Chinese labels shown on iPhone, Android and in Mo
 1. Sign in to the Codex desktop app. From the mobile welcome screen, copy the install prompt or tap **发送到电脑** to share it with the AI assistant on your computer. If the gateway is already installed, choose the platform under **手动命令** and use the launch command below the install command.
 2. Connect both devices to the same LAN. Tap **扫描电脑端配对二维码** to scan, or choose a screenshot from Photos. Crop screenshots with several pairing codes to keep just the intended one.
 3. If scanning is unavailable, tap **粘贴配对链接或手动输入**. Follow the instructions for your platform. You can paste terminal output containing a single complete invitation. Check the addresses and port before tapping **配对这台电脑**. Keep the five-minute invitation private.
-4. Paired devices immediately receive full mobile control with no separate authorization page. If confirmation is lost, check the **已配对设备** list on the computer and remove any unusable entry before issuing another code.
+4. Pairing immediately enables the standard mobile controls. Changing the conversation permission preset requires a separate opt-in. If confirmation is lost, check the **已配对设备** list on the computer and remove any unusable entry before issuing another code.
 
 ## Switch hosts and check allowances
 
@@ -82,14 +82,24 @@ When leaving a conversation, the Android preview keeps up to eight recent drafts
 - Open **右上角概览 → 任务与记忆** for the conversation goal, memory summary, and background task counts.
 - Tap **技能** to open the tools board. Open a skill and tap **添加到输入栏** to add a removable chip. The host resolves it against the current workspace before sending. In **定时**, select **通过提示词创建** to prepare a chat draft, or **手动新建** to specify the time on the host and preview or save a paused proposal. Verify changes in the desktop app before relying on a schedule.
 
+### Conversation permissions
+
+On the computer, expand **切换会话权限** under **已配对设备** for your phone. Enable **允许切换会话权限** and click **保存权限**. To allow full access, also enable **另允许选择完全访问**. Both switches start off, including for existing devices. They apply to the selected device and current desktop account.
+
+Refresh Home, then tap the shield beside the model in a new or idle chat with an empty queue. Select read-only or workspace access. Full access requires confirmation and allows commands, network access and file writes without individual prompts. Undo the choice before sending or switch back by sending a new message with a more restrictive preset.
+
+Sending changes the shared conversation for subsequent turns on all devices. Turning off the switches does not reset that conversation or answer pending approvals. If the directory or conversation changes during validation, keep the draft and reselect a preset or explicitly accept the current permissions. Check the desktop before resending if delivery is uncertain.
+
 ## Capabilities and boundaries
 
-Modex Gateway has no per-feature authorization page or permission checklist: **paired devices immediately receive full mobile control**, inheriting the desktop Codex session's tool and sandbox policies. Pair only trusted personal devices and click **移除设备** under **已配对设备** anytime to unpair a device. A missing option only means the desktop version lacks that feature.
+Pairing enables the standard controls under the desktop tool and sandbox policies. Only pair devices you trust. Click **移除设备** under **已配对设备** to disconnect a device. Available options depend on the desktop version.
 
 ### Commands and files
 
 | Permission on the computer | What it allows |
 | --- | --- |
+| **Conversation permissions**<br>允许切换会话权限 | Allows selecting read-only and workspace presets on a new message. |
+| **Full access preset**<br>另允许选择完全访问 | Requires the preceding grant. Allows removing sandbox restrictions and command approval prompts for this conversation. Both grants default to off. |
 | **Command approval and questions**<br>允许一次性命令审批及回答问题 | It lets the phone answer supported questions and review a pending local command. Open **查看详情** to check the full command, working directory and reason. Confirming **仅允许这一次** may run the command outside the sandbox. The desktop can resolve the request while you are reviewing it. |
 | **Patch preview**<br>允许只读预览文件改动 | It lets the phone read file names and patches from the conversation. They can include sensitive code. Tap a change to inspect it. Rejected patches are labeled and large previews are limited. |
 | **One-time file approval**<br>允许一次性文件审批 | It also requires patch previews. It exposes full target paths, including move destinations. Review the entire request in **预览改动**, then confirm one approval, decline the changes or cancel the turn. Allowing a request can overwrite, move or delete files. Verify the resulting activity on the computer if the status is unclear. |

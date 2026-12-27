@@ -7,6 +7,7 @@ type modeChange struct {
 	To   string `json:"to"`
 }
 type threadSettings struct {
+	permissionSettings
 	isFork            bool
 	forkedFromID      string
 	itemsRevision     string
@@ -31,6 +32,9 @@ func (s threadSettings) visible() wire {
 		mode = ""
 	}
 	values := wire{"mode": mode, "model": s.Model, "effort": s.ReasoningEffort}
+	if permission := s.currentPermission(); permission != "" {
+		values["permission"] = permission
+	}
 	switch s.ServiceTier {
 	case "priority", "ultrafast", "default":
 		values["speed"] = s.ServiceTier

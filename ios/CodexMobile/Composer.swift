@@ -464,7 +464,7 @@ struct ChatComposer: View {
   private var isSendDisabled: Bool {
     !chat.streaming || chat.busy || chat.importing || selection.marked || !hasSendableDraft
       || (!chat.photos.isEmpty && !allowsImages)
-      || chat.hasUploadingFiles || chat.hasFailedFiles
+      || chat.hasUploadingFiles || chat.hasFailedFiles || chat.permissionDraft == .expired
   }
 
   private var isWeChatFeatureEnabled: Bool {
@@ -957,6 +957,7 @@ struct ChatComposer: View {
       }
       .onChange(of: phase) { _, next in
         if next != .active {
+          if next == .background { chat.permissionDraft.invalidate() }
           chat.flushDraftNow()
           more = false
           popoverBridge?.presentation = nil
@@ -1185,6 +1186,7 @@ struct ChatComposer: View {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(alignment: .center, spacing: 6) {
             model
+            if full { PermissionChip(chat: chat) }
             if let speedRow, !chat.live { TurnSpeedMenu(chat: chat, row: speedRow) }
             skillChips
             modeButton
@@ -1749,6 +1751,7 @@ struct ChatComposer: View {
       HStack(alignment: .top, spacing: 8) {
         plus
         model
+        if full { PermissionChip(chat: chat) }
         if let speedRow, !chat.live { TurnSpeedMenu(chat: chat, row: speedRow) }
         skillChips
         modeButton
@@ -1763,6 +1766,24 @@ struct ChatComposer: View {
     if !allowsImages && !chat.photos.isEmpty {
       Text("当前模型不支持图片，请移除图片或选择支持图片的模型。")
         .font(.footnote).foregroundStyle(.orange).padding(.horizontal, 16)
+    }
+    if chat.permissionDraft == .expired {
+      HStack {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        Text("权限选择已失效，请重新选择。")
+        Spacer()
+        Button("沿用当前权限") { chat.permissionDraft = .inherit }
+          .buttonStyle(.bordered).controlSize(.small)
+          .disabled(chat.busy || !chat.streaming).accessibilityIdentifier("permission.inherit")
+      }.font(.footnote).padding(.horizontal, 16)
+    } else if let change = chat.permissionDraft.change, !chat.live {
+      HStack {
+        Label("发送后本会话将使用\(change.mode.title)", systemImage: change.mode.icon)
+        Spacer()
+        Button("撤销") { chat.permissionDraft = .inherit }.disabled(chat.busy)
+          .accessibilityIdentifier("permission.undo")
+      }.font(.footnote).foregroundStyle(change.mode == .full ? Color.orange : Color.indigo)
+        .padding(.horizontal, 16)
     }
     if let choice = chat.nextSpeed, !chat.live {
       HStack {

@@ -323,6 +323,7 @@ private final class DraftSessionHolder: ObservableObject {
     replacement.photos = old.photos
     replacement.quotes = old.quotes
     replacement.nextSpeed = old.nextSpeed
+    if old.permissionDraft != .inherit { replacement.permissionDraft = .expired }
     replacement.streaming = authorized
     replacement.draftDefault = draftDefault
     replacement.onCreated = onCreated

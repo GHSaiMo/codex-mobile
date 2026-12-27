@@ -11,6 +11,7 @@ type notification struct {
 	Method string
 	Params struct {
 		reviewFields
+		Status                                      json.RawMessage
 		ThreadSettings                              threadSettings
 		Plan                                        []planStep
 		ThreadID, TurnID, ItemID, Delta, ThreadName string

@@ -463,6 +463,7 @@ struct MainView: View {
     content
       .environment(navTitleCollapse)
       .environmentObject(models)
+      .environment(\.permissionAccess, PermissionAccess(snapshot))
       .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
       .task(id: snapshot?.full == true ? peer : nil) {
         await models.load(snapshot?.full == true ? peer : nil)
@@ -797,6 +798,8 @@ struct MainView: View {
         || (snapshot?.accountSwitch == true && next.accountSwitch != true)
         || (snapshot?.resetCredit == true && next.resetCredit != true)
         || (snapshot?.turnSpeed == true && next.turnSpeed != true)
+        || (snapshot?.permissionModes == true && next.permissionModes != true)
+        || (snapshot?.fullAccess == true && next.fullAccess != true)
         || (snapshot?.usageHistory == true && next.usageHistory != true)
         || (snapshot?.pluginLifecycle == true && next.pluginLifecycle != true)
         || (snapshot?.pluginAdmin == true && next.pluginAdmin != true)

@@ -198,3 +198,28 @@ func TestReviewReplayAndResolution(t *testing.T) {
 		})
 	}
 }
+
+func TestMissingGrantReminder(t *testing.T) {
+	n := sampleApproval()
+	p := pendingFile()
+	for _, item := range []struct {
+		request notification
+		grant   string
+	}{{n, "review"}, {p, "patch"}} {
+		r, ok := item.request.prompt("chat", access{}, 10)
+		if !ok || r.Kind != "desktop" || r.MissingGrant != item.grant || r.Version != "" || r.Reason != "" || r.Command != "" || r.Directory != "" || len(r.Choices)+len(r.Questions) != 0 {
+			t.Fatal("unprivileged reminder", r)
+		}
+	}
+	n.Params.NetworkApprovalContext = json.RawMessage(`{}`)
+	p.Params.GrantRoot = json.RawMessage(`"/root"`)
+	q := sampleApproval()
+	q.Method = questionReview
+	q.Params.Questions = []question{{ID: "q", Question: "secret", IsSecret: true}}
+	for _, request := range []notification{n, p, q} {
+		r, ok := request.prompt("chat", access{}, 10)
+		if !ok || r.Kind != "desktop" || r.MissingGrant != "" || len(r.Questions) > 0 {
+			t.Fatal("suggested a useless grant", r)
+		}
+	}
+}

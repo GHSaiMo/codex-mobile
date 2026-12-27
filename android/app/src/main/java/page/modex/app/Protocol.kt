@@ -350,6 +350,8 @@ data class Access(
                 "usageHistory",
                 "cockpitQuotas",
                 "turnSpeed",
+                "permissionModes",
+                "fullAccess",
                 "pluginLifecycle",
                 "pluginAdmin",
                 "compact",

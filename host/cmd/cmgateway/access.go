@@ -9,11 +9,10 @@ import (
 	"codex-mobile/host/internal/e2ee"
 )
 
-// Every paired device unconditionally receives full access to the active
-// desktop account (Multigravity parity). The gateway has no per-device
-// permission checklist or scope-restriction model; access is controlled solely
-// by pairing and removing devices.
+// Pairing grants the standard desktop features. Changing the sandbox of a
+// shared conversation additionally requires an explicit local opt-in.
 type access struct {
+	PermissionModes, FullAccess                           bool
 	TurnSpeed                                             bool
 	Workspace                                             bool
 	PatchApproval                                         bool
@@ -121,10 +120,16 @@ func (g *gateway) peerEntry(id string) (device, bool) {
 // accessFor resolves a paired device's full access against a known desktop
 // account without triggering overview discovery I/O.
 func (g *gateway) accessFor(id, account string) access {
-	if _, ok := g.peerEntry(id); !ok {
+	peer, ok := g.peerEntry(id)
+	if !ok {
 		return access{}
 	}
-	return fullAccess(account)
+	a := fullAccess(account)
+	if account != "" && peer.PermissionAccount == account && peer.PermissionRevision != "" {
+		a.PermissionModes, a.FullAccess = true, peer.FullAccess
+		a.Binding = digest([]byte(a.Binding + "\x00" + peer.PermissionRevision))[:22]
+	}
+	return a
 }
 
 // resolveAccess resolves full access for an incoming mobile request.
@@ -138,18 +143,43 @@ func (g *gateway) resolveAccess(id string) (access, error) {
 	if !ov.desktop || ov.account == "" {
 		return access{}, errDesktopUnavailable
 	}
-	return fullAccess(ov.account), nil
+	a := g.accessFor(id, ov.account)
+	if a.Scope == "" {
+		return access{}, errDenied
+	}
+	return a, nil
 }
 
 func (g *gateway) access(id string) access {
-	if _, ok := g.peerEntry(id); !ok {
-		return access{}
+	a, _ := g.resolveAccess(id)
+	return a
+}
+
+// Only the loopback panel can grant these capabilities. Never transfer
+// them to a different account or revive an old preview on regrant.
+func (g *gateway) setPermissionModes(id, account string, modes, full bool) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	peers := append([]device(nil), g.peers...)
+	for i := range peers {
+		p := &peers[i]
+		if p.ID != id {
+			continue
+		}
+		if !modes {
+			p.PermissionAccount, p.PermissionRevision, p.FullAccess = "", "", false
+		} else {
+			if account == "" {
+				return errDenied
+			}
+			if p.PermissionAccount == account && p.FullAccess == full && p.PermissionRevision != "" {
+				return nil
+			}
+			p.PermissionAccount, p.PermissionRevision, p.FullAccess = account, random(16), full
+		}
+		return g.persist(peers)
 	}
-	ov := g.overview()
-	if !ov.desktop || ov.account == "" {
-		return access{}
-	}
-	return fullAccess(ov.account)
+	return errDenied
 }
 
 // authorizeActiveGrant verifies X-Modex-Grant (409 on mismatch), active desktop
@@ -194,10 +224,14 @@ func (g *gateway) rebindDeviceAccount(id string, expected access, newAccount str
 	if _, ok := g.peerEntry(id); !ok {
 		return access{}, errDenied
 	}
-	if fullAccess(expected.Account) != expected {
+	if g.accessFor(id, expected.Account) != expected {
 		return access{}, errDenied
 	}
-	return fullAccess(newAccount), nil
+	a := g.accessFor(id, newAccount)
+	if a.Scope == "" {
+		return access{}, errDenied
+	}
+	return a, nil
 }
 
 // Project extended full-scope flags and strip private section metadata for
