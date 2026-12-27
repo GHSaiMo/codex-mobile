@@ -1401,8 +1401,14 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 		if err == nil {
 			err = g.checkOwner(c, device, a)
 		}
+		if req.Permission != nil && err == nil && !permission.target.matches(created.Cwd) {
+			err = errChanged
+		}
 		if err != nil {
 			g.invalidate()
+			if err == errChanged {
+				return reply, errChanged
+			}
 			return reply, errors.New("thread created but first message not submitted")
 		}
 		g.rememberThread(req.Thread, a.Account)
@@ -1426,7 +1432,7 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 		var latest struct{ Data []rawTurn }
 		query := wire{"threadId": req.Thread, "itemsView": "notLoaded", "limit": 1, "sortDirection": "desc"}
 		if req.Permission != nil {
-			if settings.status != "idle" {
+			if settings.threadStatus != "idle" {
 				return reply, errChanged
 			}
 			if permission, err = c.checkPermission(a, req, settings.permissionSettings); err != nil {

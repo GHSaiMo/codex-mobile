@@ -103,6 +103,7 @@ private fun DockedReviewCard(
             )
             Label(
                 when {
+                    isDesktop && prompt.str("missingGrant").isNotBlank() -> "手机缺少审批权限".loc
                     isDesktop -> "请在电脑上处理".loc
                     isPatch -> "文件改动审批".loc
                     else -> "命令执行审批".loc
@@ -149,7 +150,14 @@ private fun DockedReviewCard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     isDesktop -> {
-                        Label("此请求需要桌面确认，请在电脑端 Codex 中处理。".loc, 12, paint.sub)
+                        Label(
+                            when (prompt.str("missingGrant")) {
+                                "review" -> "这部手机未获一次性命令审批及回答问题权限，请在电脑上处理。".loc
+                                "patch" -> "这部手机缺少改动预览或文件审批权限，请在电脑上处理。".loc
+                                else -> "此请求需要桌面确认，请在电脑端 Codex 中处理。".loc
+                            },
+                            12, paint.sub,
+                        )
                     }
                     isPatch -> {
                         Label("查看本次改动的完整路径和差异后，再决定是否允许写入。".loc, 12, paint.sub)

@@ -132,13 +132,13 @@ The model catalog bounds traversal to eight pages of 100, rejects a repeated cur
 
 ## Device capabilities and safeguards
 
-Paired devices receive full access to all capabilities below without per-feature toggles on the host panel. Removing a device from the panel (or unpairing from mobile) revokes access immediately.
+Pairing enables standard desktop controls. Changing the sandbox preset requires an additional opt-in for the device and current account. Removing a device from the panel (or unpairing from mobile) revokes access immediately.
 
 **Conversation permissions** require all-chat scope and a per-device `permissionModes` grant. The dependent `fullAccess` grant controls selection of the unrestricted preset. Both default to false. They grant no ability to respond to pending approvals. Conversely, a review grant cannot change a permission preset.
 
 Request the catalog with a visible `thread`, a `project` for a project draft, or neither for a standalone draft. The gateway filters [built-in profiles](https://learn.chatgpt.com/docs/permissions) by the host's profile catalog, allowed approval policies and device grants. Only `choices`, an optional `current` and an opaque `version` cross the connection. A snapshot or settings event can also report `settings.permission`. User-defined profile identifiers, working directories and raw policy data stay on the host.
 
-Only `create`, `standalone` and `start` accept a `permission` object containing `mode` and the preview `version`. Omission preserves desktop behavior. The gateway verifies the process, account, binding, target, settings and choices again, including the actual directory of a new standalone draft. Existing conversations require the same idle turn and an empty queue. A concurrent desktop change can still win after the last check. No automatic retry follows an uncertain write.
+Only `create`, `standalone` and `start` accept a `permission` object containing `mode` and the preview `version`. Omission preserves desktop behavior. The gateway verifies the process, account, binding, target, settings and choices again, including the actual directory of a new standalone draft. A project preview binds the resolved directory. The gateway checks that target again before creation and against the creation receipt. Permission changes require an explicit idle thread receipt and an empty queue. For an existing thread, the latest turn must also match and be settled. The gateway retains invalidating events by thread ID during validation, including events that precede a creation receipt. A stale selection fails before `turn/start` and requires confirmation again. A concurrent desktop change can still win after the last check. No automatic retry follows an uncertain write.
 
 | Mobile mode | App Server `permissions` | `approvalPolicy` |
 | --- | --- | --- |

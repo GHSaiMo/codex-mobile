@@ -61,7 +61,7 @@ On the computer running Codex, send this to an AI agent with local terminal acce
 
 The agent downloads the matching gateway from GitHub Releases, checks SHA-256, sets up automatic startup at sign-in and verifies the shared desktop. No Go installation or manual PowerShell commands are needed.
 
-If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on your phone. It works once within five minutes. Paired devices immediately receive full mobile control with no separate authorization step, and you can remove a device anytime under 已配对设备.
+If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on your phone. It works once within five minutes. Paired devices can immediately control chats under the desktop policy. To allow permission changes or remove a device, open **已配对设备**.
 
 [install.md](https://modex.page/install.md) · [Versioned installation guide](https://github.com/GHSaiMo/codex-mobile/releases/latest/download/install.md)
 
@@ -119,7 +119,7 @@ For remote updates on a registered iPhone, see [Private installation over Tailsc
 
 1. On the Mac, run `modex` or click **生成配对码** (generate pairing code) on the panel. Use `modex open` for the panel alone and `modex status` to check the default launch setting.
 2. On the phone, tap **扫描电脑端配对二维码** (scan to pair). Allow network access when prompted. Scan with the camera or pick a QR image from your gallery. For manual pairing, tap **粘贴配对链接或手动输入** and choose your computer's platform. Run `~/.local/bin/modex link` in Terminal on macOS or `& "$HOME\.codex-mobile\bin\modex.exe" link` in Windows PowerShell. Paste the single-use link on your phone. Keep both the link and the QR code private.
-3. **Once paired, full mobile control is enabled immediately** (conversations, approvals, workspace search, models, tools/skills/plugins/memory/schedules, and quotas — matching Multigravity's zero-friction flow) with no authorization page or permission checklist. Works with ChatGPT accounts, OpenAI API keys, and custom model providers. Click **移除设备** on the panel anytime to unpair a device.
+3. **Pairing enables the standard mobile controls** (conversations, approvals, workspace search, models, tools/skills/plugins/memory/schedules, and quotas — matching Multigravity's zero-friction flow). Changing a conversation’s permission preset requires a separate opt-in on the computer. Works with ChatGPT accounts, OpenAI API keys, and custom model providers. Click **移除设备** on the panel anytime to unpair a device.
 
 > [!IMPORTANT]
 > Messages and approvals from your phone inherit the desktop Codex session's tool and sandbox policies. Pair only trusted personal devices.
@@ -143,7 +143,7 @@ These instructions describe the current source tree. If you use a release, check
 - **Account and quotas** · Tap the quota strip to check the plan, remaining allowances and reset times. [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) supplies read-only local backup quotas and optional account switching. See the [user guide](docs/GUIDE.md#switch-hosts-and-check-allowances).
 - **New chat** · Tap **+** on the home screen to choose a project. A project filter takes you directly to its draft. Hold **+** for an independent conversation. The host creates the conversation on first send.
 - **Model and effort** · Choose two favorites in **设置 → 模型**. Tap the model chip to switch. Hold and slide up to a model, then right to a reasoning level. Release to select. Changing it mid-turn applies to the next new turn.
-- **Conversation permissions** · Tap the shield beside the model in a draft or idle chat. With all-chat scope and the separate **允许切换会话权限** grant, choose read-only or workspace access. Full access requires a second grant and confirmation. Sending applies the choice to this chat and subsequent turns on both devices. [See the risks and how to switch back](docs/GUIDE.md#conversation-permissions).
+- **Conversation permissions** · Tap the shield beside the model in a draft or idle chat. After enabling **允许切换会话权限** under **已配对设备**, choose read-only or workspace access. Full access requires a second grant and confirmation. Sending applies the choice to this chat and subsequent turns on both devices. [See the risks and how to switch back](docs/GUIDE.md#conversation-permissions).
 - **Long conversations** · Tap the turn counter below the title. In **设置 → 对话界面 → 工具执行详情** choose a one-line summary, expanded steps or hidden tool activity. Failures and approval prompts remain visible.
 - **Steer or queue** · The curved arrow adds to the active turn. **加入队列** queues a separate message that may run automatically. The red square interrupts the displayed turn. A background command can continue after interruption.
 
@@ -179,7 +179,7 @@ The official desktop and the gateway connect to the same App Server through a pr
 | The gateway is online but the desktop is missing | Check **共享桌面**. If macOS restored the desktop before the agent, choose **重新应用** if offered, then quit and reopen after work finishes. For a custom CLI or WebSocket configuration, try **单次启动共享桌面** and quit within 15 minutes. |
 | The camera works but pairing fails | Generate a fresh code. Check Local Network permission, the Mac firewall and Wi-Fi client isolation. Both devices need the same private IPv4 subnet. |
 | Modex works at home but fails over Tailscale | Check the [subnet route and phone address binding](#away-from-home-with-tailscale). If the Wi-Fi subnet overlaps your home network, try cellular with Tailscale connected. |
-| Titles appear but chats will not open, or API-key login is blocked | Update Modex Gateway to the latest version: paired devices now get full access by default, and API-key / custom-provider logins are supported. |
+| Titles appear but chats will not open, or API-key login is blocked | Update Modex Gateway to the latest version: paired devices now have access to all chats by default, and API-key / custom-provider logins are supported. |
 | A reply stopped updating | Bring Modex to the foreground. The list refreshes about every six seconds. The transcript uses a separate event stream and reloads recent turns after reconnecting. |
 | A send or approval has no receipt | Check the latest desktop activity first. Retrying an uncertain write could repeat an action. |
 

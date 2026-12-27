@@ -100,6 +100,13 @@ fun ComposeBar(
     val scope = rememberCoroutineScope()
     val expected = t.current
 
+    val currentPermission = t.settings.str("permission")
+    var permissionSheet by remember(room, t.live, expected, currentPermission, t.online, s.mobile.foreground) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(s.mobile.foreground) {
+        if (!s.mobile.foreground) room.permissionDraft = room.permissionDraft.invalidate()
+    }
     var speedMenu by remember { mutableStateOf(false) }
     var speedPick by remember(t.live, expected, room.selected) { mutableStateOf("") }
     var slashMenu by remember { mutableStateOf(false) }
@@ -126,7 +133,7 @@ fun ComposeBar(
     }
 
     // 250ms debounced disk draft persistence
-    LaunchedEffect(room.draft, room.id) {
+    LaunchedEffect(room.draft, room.id, room.permissionDraft) {
         if (room.local || room.archived || room.editingQueueItem != null) return@LaunchedEffect
         delay(250L)
         room.persistDraftToDisk()
@@ -514,6 +521,7 @@ fun ComposeBar(
             }
 
         Column(containerModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PermissionNotice(room)
             if (!compact) {
                 if (room.quotes.isNotEmpty()) QuoteStrip(room)
 
@@ -800,6 +808,19 @@ fun ComposeBar(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         ModelChip(room)
+                        if (room.full && !s.isDemo && "permissionModes" in s.snapshot.raw) {
+                            Chip(
+                                room.permissionDraft.change?.mode?.title ?: permissionTitle(currentPermission),
+                                RI.Security,
+                                room.permissionDraft.change != null,
+                                room.ready,
+                                desc = "会话权限",
+                                warning = (room.permissionDraft.change?.mode?.key ?: currentPermission) == "full",
+                            ) {
+                                focus.clearFocus()
+                                permissionSheet = true
+                            }
+                        }
 
                         if (!t.live && s.access.allows("turnSpeed") && room.speeds.isNotEmpty()) {
                             Box {
@@ -1045,6 +1066,7 @@ fun ComposeBar(
         }
     }
 
+    if (permissionSheet) PermissionSheet(room) { permissionSheet = false }
     if (speedPick.isNotBlank()) {
         Confirm(
             "本轮使用%s速度？".loc(speedName(speedPick)),
@@ -1380,13 +1402,14 @@ internal fun PermissionNotice(room: Room) {
     if (room.s.busy || pending == null && !expired) return
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Label(
-            if (expired) "权限选择已失效，请重新选择或沿用当前权限。" else "发送后本会话将使用" + pending?.mode?.title,
+            if (expired) "权限选择已失效，请重新选择或沿用当前权限。".loc
+            else "发送后本会话将使用%s".loc(pending?.mode?.title.orEmpty()),
             12,
             if (expired || pending?.mode == PermissionMode.Full) paint.orange else paint.accent,
             modifier = Modifier.weight(1f),
         )
         Pill(
-            if (expired) "沿用当前权限" else "撤销",
+            if (expired) "沿用当前权限".loc else "撤销".loc,
             click = if (room.ready) ({ room.permissionDraft = PermissionDraft.Inherit }) else null,
         )
     }
@@ -1414,7 +1437,7 @@ private fun Chip(
     Row(
         Modifier.height(32.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) paint.accent.copy(.13f) else paint.soft)
+            .background(if (active) color.copy(.13f) else paint.soft)
             .combinedClickable(
                 enabled = enabled,
                 onClick = onClick,

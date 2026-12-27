@@ -35,7 +35,9 @@ class PermissionTest {
         val row = fields("id" to "chat")
         val drafts = Drafts()
         drafts.save(row, MessageDraft("draft", checkPermission = true))
-        assertTrue(drafts.take(row).checkPermission)
+        val restored = drafts.take(row)
+        assertEquals("draft", restored.text)
+        assertTrue(restored.checkPermission)
         assertFalse(drafts.take(row).checkPermission)
     }
 

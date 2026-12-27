@@ -100,7 +100,11 @@ object ModexDraftStore {
         return prefs.getString(storageKey(deviceId, threadId), "").orEmpty()
     }
 
-    fun save(context: Context, deviceId: String, threadId: String, text: String) {
+    fun needsConfirmation(context: Context, deviceId: String, threadId: String): Boolean =
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(storageKey(deviceId, threadId) + ".confirm", false)
+
+    fun save(context: Context, deviceId: String, threadId: String, text: String, confirm: Boolean = false) {
         if (deviceId.isBlank() || threadId.isBlank()) return
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val key = storageKey(deviceId, threadId)
@@ -114,6 +118,7 @@ object ModexDraftStore {
         if (text.trim().isEmpty()) {
             prefs.edit {
                 remove(key)
+                remove("$key.confirm")
                 putString(INDEX_KEY, existingKeys.joinToString("\u001e"))
             }
             return
@@ -124,7 +129,11 @@ object ModexDraftStore {
             evicted.add(existingKeys.removeAt(0))
         }
         prefs.edit {
-            evicted.forEach { remove(it) }
+            evicted.forEach {
+                remove(it)
+                remove("$it.confirm")
+            }
+            if (confirm) putBoolean("$key.confirm", true) else remove("$key.confirm")
             putString(key, text)
             putString(INDEX_KEY, existingKeys.joinToString("\u001e"))
         }

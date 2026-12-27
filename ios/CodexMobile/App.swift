@@ -463,6 +463,7 @@ struct MainView: View {
     content
       .environment(navTitleCollapse)
       .environmentObject(models)
+      .environment(\.permissionAccess, PermissionAccess(snapshot))
       .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
       .task(id: snapshot?.full == true ? peer : nil) {
         await models.load(snapshot?.full == true ? peer : nil)

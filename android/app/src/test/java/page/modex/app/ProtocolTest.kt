@@ -190,8 +190,10 @@ class ProtocolTest {
     }
 
     @Test
-    fun accessFlagsIncludeAccountSwitchAndResetCreditWith23Total() {
-        assertEquals(23, Access.allFlags.size)
+    fun accessFlagsIncludeAccountSwitchAndResetCreditWith25Total() {
+        assertEquals(25, Access.allFlags.size)
+        assertTrue("permissionModes" in Access.allFlags)
+        assertTrue("fullAccess" in Access.allFlags)
         assertTrue("accountSwitch" in Access.allFlags)
         assertTrue("resetCredit" in Access.allFlags)
         val grant =

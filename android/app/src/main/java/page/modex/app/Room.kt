@@ -378,7 +378,10 @@ class Room(val s: Session, val row: Obj) {
     internal fun unsent(): MessageDraft {
         val textToSave =
             if (editingQueueItem != null) savedDraftBeforeQueueEdit else draft
-        return MessageDraft(textToSave, quotes, photos, files, skills)
+        return MessageDraft(
+            textToSave, quotes, photos, files, skills,
+            checkPermission = permissionDraft != PermissionDraft.Inherit,
+        )
     }
 
     internal fun restore(value: MessageDraft) {
@@ -387,6 +390,11 @@ class Room(val s: Session, val row: Obj) {
                 appContext?.let { ModexDraftStore.load(it, s.device.id, id) }.orEmpty()
             } else ""
         draft = value.text.ifEmpty { diskDraft }
+        val confirm =
+            value.checkPermission ||
+                (diskDraft.isNotEmpty() &&
+                    appContext?.let { ModexDraftStore.needsConfirmation(it, s.device.id, id) } == true)
+        permissionDraft = if (confirm) PermissionDraft.Expired else PermissionDraft.Inherit
         quotes = value.quotes
         photos = value.photos
         files = value.files
@@ -399,7 +407,7 @@ class Room(val s: Session, val row: Obj) {
     fun persistDraftToDisk() {
         if (local || archived || id.isBlank() || editingQueueItem != null) return
         val ctx = appContext ?: return
-        ModexDraftStore.save(ctx, s.device.id, id, draft)
+        ModexDraftStore.save(ctx, s.device.id, id, draft, permissionDraft != PermissionDraft.Inherit)
     }
 
     fun clearDiskDraft() {
@@ -486,7 +494,7 @@ class Room(val s: Session, val row: Obj) {
 
     val canSend
         get() =
-            ready &&
+            ready && permissionDraft != PermissionDraft.Expired &&
                 !hasUploadingFiles &&
                 !hasFailedFiles &&
                 (draft.isNotBlank() || photos.isNotEmpty() || files.isNotEmpty())
@@ -844,7 +852,7 @@ class Room(val s: Session, val row: Obj) {
                 s.notify("有附件上传失败，请点按重试或移除后再发送。".loc)
                 return
             }
-            if (!canSend) return
+            if (!canSend || (!start && permissionDraft != PermissionDraft.Inherit)) return
         }
         if (pending && queue.isEmpty()) {
             s.notify("当前队列暂不可用。".loc)
@@ -912,7 +920,13 @@ class Room(val s: Session, val row: Obj) {
                 "images" to selectedPhotos.map { it.jpeg }.takeIf { !stop && it.isNotEmpty() },
                 "attachments" to attachmentIds.takeIf { !stop && it.isNotEmpty() },
             )
-        if (start) speed = ""
+        if (start) {
+            speed = ""
+            if (changePermission != null) {
+                permissionDraft = PermissionDraft.Expired
+                persistDraftToDisk()
+            }
+        }
         if (op == "start" || op == "steer") {
             stopGuardUntilMs = SystemClock.elapsedRealtime() + 650L
             if (!local) {
@@ -983,6 +997,7 @@ class Room(val s: Session, val row: Obj) {
         if (!valid("revert", timeline.current)) return
         s.post(action("revert", "thread" to id, "turn" to turnId)) {
             if (!current) return@post
+            permissionDraft = permissionDraft.invalidate()
             timeline = timeline.truncatedBefore(turnId)
             sendingPreview = null
             onDone()

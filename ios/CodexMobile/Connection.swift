@@ -101,6 +101,7 @@ struct Snapshot: Codable, Equatable {
   let mcpAdmin, memoryAdmin: Bool?
   let schedules, scheduleAdmin: Bool?
   let usageHistory, cockpitQuotas, turnSpeed: Bool?
+  let permissionModes, fullAccess: Bool?
   let accountSwitch, resetCredit: Bool?
   let pushReady, voiceReady: Bool?
   let pluginLifecycle: Bool?

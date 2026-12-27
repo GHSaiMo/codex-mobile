@@ -74,7 +74,6 @@ func (c *rpc) resumeSettings(tid string) (threadSettings, error) {
 	if res.Thread.ID != tid {
 		return threadSettings{}, errChanged
 	}
-	res.status = res.Thread.Status.Type
 	res.isFork = res.Thread.ForkedFromID != ""
 	res.forkedFromID = res.Thread.ForkedFromID
 	res.itemsRevision = res.ItemsRevision

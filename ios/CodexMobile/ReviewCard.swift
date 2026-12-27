@@ -70,6 +70,10 @@ struct ReviewCard: View {
   private var patch: Bool { prompt.kind == "patch" }
   private var command: Bool { prompt.kind == "command" }
   private var desktop: Bool { prompt.kind == "desktop" }
+  private var title: LocalizedStringKey {
+    if desktop { return prompt.missingGrant == nil ? "请在电脑上处理" : "手机缺少审批权限" }
+    return patch ? "文件改动审批" : "命令执行审批"
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: collapsed ? 0 : 10) {
@@ -82,7 +86,7 @@ struct ReviewCard: View {
               : "shield.lefthalf.filled"
         )
         .font(docked ? .body.weight(.semibold) : .title3).foregroundStyle(Color.indigo)
-        Text(desktop ? "请在电脑上处理" : patch ? "文件改动审批" : "命令执行审批").font(
+        Text(title).font(
           .subheadline.weight(.semibold))
         Spacer()
         if pending {
@@ -112,7 +116,13 @@ struct ReviewCard: View {
       }
       if !collapsed {
         if desktop {
-          Text("此请求需要桌面确认，请在电脑端 Codex 中处理。").font(.footnote).foregroundStyle(.secondary)
+          Group {
+            switch prompt.missingGrant {
+            case "review": Text("这部手机未获一次性命令审批及回答问题权限，请在电脑上处理。")
+            case "patch": Text("这部手机缺少改动预览或文件审批权限，请在电脑上处理。")
+            default: Text("此请求需要桌面确认，请在电脑端 Codex 中处理。")
+            }
+          }.font(.footnote).foregroundStyle(.secondary)
         } else if patch {
           Text("查看本次改动的完整路径和差异后，再决定是否允许写入。")
             .font(.footnote).foregroundStyle(.secondary)

@@ -7,16 +7,16 @@ enum ConversationPermission: String, CaseIterable, Encodable {
 
   var title: String {
     switch self {
-    case .readOnly: "只读"
-    case .workspace: "默认权限"
-    case .full: "完全访问"
+    case .readOnly: String(localized: "只读")
+    case .workspace: String(localized: "默认权限")
+    case .full: String(localized: "完全访问")
     }
   }
   var detail: String {
     switch self {
-    case .readOnly: "本地命令默认只能读取。写入或联网时按需审批。"
-    case .workspace: "可在工作区和临时目录内写入。访问其他位置或联网时按需审批。"
-    case .full: "可读写电脑上的任意文件、联网和运行命令，无需逐次审批。"
+    case .readOnly: String(localized: "本地命令默认只能读取。写入或联网时按需审批。")
+    case .workspace: String(localized: "可在工作区和临时目录内写入。访问其他位置或联网时按需审批。")
+    case .full: String(localized: "可读写电脑上的任意文件、联网和运行命令，无需逐次审批。")
     }
   }
   var icon: String {
@@ -89,7 +89,7 @@ struct PermissionChip: View {
     if access != .unavailable {
       let pending = chat.permissionDraft.change?.mode
       let mode = pending ?? current
-      let title = mode?.title ?? (chat.settings?.permission == "custom" ? "自定义权限" : "")
+      let title = mode?.title ?? (chat.settings?.permission == "custom" ? String(localized: "自定义权限") : "")
       let tint: Color = mode == .full ? .orange : pending != nil ? .indigo : .secondary
       Button {
         presenting = true
@@ -97,7 +97,7 @@ struct PermissionChip: View {
         HStack(spacing: 5) {
           Image(systemName: mode?.icon ?? "shield")
             .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(tint)
-          Text(title.isEmpty ? "会话权限" : title)
+          Text(title.isEmpty ? String(localized: "会话权限") : title)
             .font(.system(size: 13, weight: pending == nil ? .medium : .semibold))
             .foregroundStyle(mode == .full ? Color.orange : Color.primary)
           if pending != nil { Circle().fill(tint).frame(width: 5, height: 5) }
@@ -152,7 +152,7 @@ private struct PermissionSheet: View {
     NavigationStack {
       List {
         if let raw = chat.settings?.permission {
-          LabeledContent("当前权限", value: ConversationPermission(rawValue: raw)?.title ?? "自定义权限")
+          LabeledContent("当前权限", value: ConversationPermission(rawValue: raw)?.title ?? String(localized: "自定义权限"))
         }
         if access == .locked {
           Text("在电脑的 Modex 网关打开「已配对设备」，勾选「允许切换会话权限」并保存，然后在手机首页下拉刷新。")
@@ -164,7 +164,7 @@ private struct PermissionSheet: View {
               chat.permissionDraft = .inherit
               dismiss()
             } label: {
-              Label(chat.chat.localDraft ? "沿用桌面设置" : "保持当前权限", systemImage: "desktopcomputer")
+              Label(chat.chat.localDraft ? String(localized: "沿用桌面设置") : String(localized: "保持当前权限"), systemImage: "desktopcomputer")
             }
             ForEach(ConversationPermission.allCases, id: \.self) { mode in
               if options.choices.contains(mode.rawValue) && (mode != .full || access == .full) {

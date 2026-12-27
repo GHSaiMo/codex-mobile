@@ -69,6 +69,14 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+		case "permissionModes":
+			ov := g.overview()
+			modes := r.PostFormValue("permissions") == "switch"
+			if (modes && (!ov.desktop || ov.account == "" || r.PostFormValue("account") != ov.account)) ||
+				g.setPermissionModes(r.PostFormValue("id"), ov.account, modes, r.PostFormValue("fullAccess") == "allow") != nil {
+				http.Error(w, "设备或账号已改变，请刷新后重新确认。", http.StatusConflict)
+				return
+			}
 		case "drop":
 			if g.revoke(r.PostFormValue("id")) != nil {
 				w.WriteHeader(500)
@@ -116,7 +124,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "RelayURL": relayURL, "Note": g.note, "Waiting": g.switching, "Launch": profile, "Windows": windowsHost})
+	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Account": ov.account, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "RelayURL": relayURL, "Note": g.note, "Waiting": g.switching, "Launch": profile, "Windows": windowsHost})
 }
 func server(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 28 * time.Second, MaxHeaderBytes: 4096}

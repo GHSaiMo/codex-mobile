@@ -464,7 +464,7 @@ struct ChatComposer: View {
   private var isSendDisabled: Bool {
     !chat.streaming || chat.busy || chat.importing || selection.marked || !hasSendableDraft
       || (!chat.photos.isEmpty && !allowsImages)
-      || chat.hasUploadingFiles || chat.hasFailedFiles
+      || chat.hasUploadingFiles || chat.hasFailedFiles || chat.permissionDraft == .expired
   }
 
   private var isWeChatFeatureEnabled: Bool {
@@ -957,6 +957,7 @@ struct ChatComposer: View {
       }
       .onChange(of: phase) { _, next in
         if next != .active {
+          if next == .background { chat.permissionDraft.invalidate() }
           chat.flushDraftNow()
           more = false
           popoverBridge?.presentation = nil
@@ -1185,6 +1186,7 @@ struct ChatComposer: View {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(alignment: .center, spacing: 6) {
             model
+            if full { PermissionChip(chat: chat) }
             if let speedRow, !chat.live { TurnSpeedMenu(chat: chat, row: speedRow) }
             skillChips
             modeButton

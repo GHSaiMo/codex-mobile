@@ -23,13 +23,13 @@ func TestPermissionGrantAndActions(t *testing.T) {
 	if req.validate() != nil {
 		t.Fatal("valid change")
 	}
-	for _, a := range []access{
-		{Account: "a", Scope: "*", Review: true, PatchApproval: true},
-		{Account: "a", Scope: "*", PermissionModes: true},
-		{Account: "a", Scope: "*", FullAccess: true},
-		{Account: "a", Scope: "chat", PermissionModes: true, FullAccess: true},
+	for _, peer := range []device{
+		{ID: "phone"},
+		{ID: "phone", PermissionAccount: "a", PermissionRevision: "r"},
+		{ID: "phone", PermissionAccount: "other", PermissionRevision: "r", FullAccess: true},
 	} {
-		g := gateway{peers: []device{{ID: "phone", Access: a}}}
+		g := gateway{peers: []device{peer}}
+		a := g.accessFor("phone", "a")
 		if _, err := g.mutate("phone", a, req); err != errDenied {
 			t.Fatal("unexpected permission", err)
 		}
@@ -161,19 +161,19 @@ func TestPermissionSubmission(t *testing.T) {
 	for _, scenario := range []string{"start", "standalone", "create", "inherit", "stale", "wrongTarget", "revoked", "restricted", "busy", "queue", "settingsChanged", "otherAccount", "oldDesktop",
 		"newBusy", "newQueued", "newUnsupported", "standaloneStale", "missingQueue", "incompleteTurns", "unknownStatus", "movedTurn", "changedRoots",
 		"resumeActive", "resumeMissing", "statusActive", "statusIdle", "statusOther", "statusMalformed",
-		"newStarted", "newOther", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect"} {
+		"newStarted", "newOther", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect", "newWrongReceipt", "newReceiptMoved"} {
 		t.Run(scenario, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
 			account := desktopAccount{Email: "example@example.test"}
-			a := access{Account: account.key(), Scope: "*", PermissionModes: true, FullAccess: true, Binding: "first"}
-			g := gateway{peers: []device{{ID: "phone", Access: a}}}
+			g := gateway{peers: []device{{ID: "phone", PermissionAccount: account.key(), PermissionRevision: "first", FullAccess: true}}}
+			a := g.accessFor("phone", account.key())
 			req := action{Kind: "start", Thread: "chat", Turn: "old", RequestID: random(16), Text: "hello"}
 			switch scenario {
 			case "standalone", "standaloneStale", "newStarted", "newOther", "newStatus", "newBusy", "newQueued", "newUnsupported":
 				req.Kind, req.Thread, req.Turn = "standalone", "", ""
-			case "create", "redirect", "broken", "newRedirect", "lateRedirect":
+			case "create", "redirect", "broken", "newRedirect", "lateRedirect", "newWrongReceipt", "newReceiptMoved":
 				req.Kind, req.Thread, req.Turn, req.Project = "create", "", "", "project"
 			}
 			root := home
@@ -184,6 +184,16 @@ func TestPermissionSubmission(t *testing.T) {
 				}
 			}
 			other := t.TempDir()
+			receiptAlias := filepath.Join(home, "receipt")
+			if scenario == "newReceiptMoved" {
+				target, err := filepath.EvalSymlinks(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = os.Symlink(target, receiptAlias); err != nil {
+					t.Fatal(err)
+				}
+			}
 			redirect := func() {
 				if err := os.Remove(root); err != nil {
 					t.Error(err)
@@ -260,6 +270,12 @@ func TestPermissionSubmission(t *testing.T) {
 							status = "active"
 						}
 						created := wire{"thread": wire{"id": "chat", "status": wire{"type": status}, "turns": []wire{}}, "cwd": q.Params["cwd"], "activePermissionProfile": nil, "approvalPolicy": "on-request"}
+						switch scenario {
+						case "newWrongReceipt":
+							created["cwd"] = other
+						case "newReceiptMoved":
+							created["cwd"] = receiptAlias
+						}
 						if scenario == "newUnsupported" {
 							delete(created, "activePermissionProfile")
 						}
@@ -273,6 +289,14 @@ func TestPermissionSubmission(t *testing.T) {
 						}
 						result = wire{"data": []wire{{"id": ":workspace", "allowed": true}, {"id": ":read-only", "allowed": true}, {"id": ":danger-full-access", "allowed": lists == 1 || scenario != "restricted"}}}
 					case "thread/queue/list":
+						if scenario == "newReceiptMoved" {
+							if err := os.Remove(receiptAlias); err != nil {
+								t.Error(err)
+							}
+							if err := os.Symlink(other, receiptAlias); err != nil {
+								t.Error(err)
+							}
+						}
 						result = wire{"data": []wire{}}
 						if scenario == "missingQueue" {
 							result = wire{}
@@ -281,9 +305,8 @@ func TestPermissionSubmission(t *testing.T) {
 							result = wire{"data": []wire{{"id": "job", "input": []wire{{"type": "text", "text": "pending"}}}}}
 						}
 					case "account/read":
-						if scenario == "lateRedirect" && lists == 2 {
+						if scenario == "lateRedirect" {
 							redirect()
-							lists++
 						}
 						who := account
 						if scenario == "otherAccount" {
@@ -304,7 +327,7 @@ func TestPermissionSubmission(t *testing.T) {
 						}
 						if scenario == "revoked" {
 							g.mu.Lock()
-							g.peers[0].Access.FullAccess = false
+							g.peers[0].FullAccess = false
 							g.mu.Unlock()
 						}
 						if scenario == "settingsChanged" {
@@ -375,7 +398,7 @@ func TestPermissionSubmission(t *testing.T) {
 					t.Fatal(receipt, err)
 				}
 				switch scenario {
-				case "resumeActive", "resumeMissing", "statusActive", "statusMalformed", "newStarted", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect":
+				case "newQueued", "resumeActive", "resumeMissing", "statusActive", "statusMalformed", "newStarted", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect", "newWrongReceipt", "newReceiptMoved":
 					if err != errChanged {
 						t.Errorf("want stale preview, got %v", err)
 					}
@@ -396,20 +419,20 @@ func TestPermissionSubmission(t *testing.T) {
 
 func TestPermissionGrantsAreOptIn(t *testing.T) {
 	var old device
-	if json.Unmarshal([]byte(`{"Access":{"Scope":"*","Review":true,"Changes":true,"PatchApproval":true}}`), &old) != nil || old.Access.PermissionModes || old.Access.FullAccess {
+	if json.Unmarshal([]byte(`{"Access":{"Scope":"*","Review":true,"Changes":true,"PatchApproval":true}}`), &old) != nil || old.PermissionRevision != "" || old.FullAccess {
 		t.Fatal("legacy grant expanded")
 	}
 	g := gateway{peers: []device{{ID: "phone"}}, dir: t.TempDir(), updated: time.Now(), cached: Overview{desktop: true, account: "user"}}
 	for _, grant := range []access{{Scope: "*", FullAccess: true}, {Scope: "*", PermissionModes: true, FullAccess: true}, {Scope: "*", PermissionModes: true}, {}} {
-		if err := g.grantAccess("phone", grant); err != nil {
+		if err := g.setPermissionModes("phone", "user", grant.PermissionModes, grant.FullAccess); err != nil {
 			t.Fatal(err)
 		}
 		loaded, _, err := load(g.dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := loaded.access("phone")
-		if got.PermissionModes != grant.PermissionModes || got.FullAccess != (grant.PermissionModes && grant.FullAccess) || got.Review {
+		got := loaded.accessFor("phone", "user")
+		if got.PermissionModes != grant.PermissionModes || got.FullAccess != (grant.PermissionModes && grant.FullAccess) || !got.Review || loaded.accessFor("phone", "other").PermissionModes {
 			t.Fatal("incorrect saved permissions", got)
 		}
 	}
@@ -426,7 +449,7 @@ func TestPermissionPanelRegrant(t *testing.T) {
 	}
 	saveGrant := func(switchMode, full bool) access {
 		t.Helper()
-		fields := url.Values{"action": {"access"}, "scope": {"*"}, "review": {"once"}, "id": {id}}
+		fields := url.Values{"action": {"permissionModes"}, "account": {"user"}, "id": {id}}
 		if switchMode {
 			fields.Set("permissions", "switch")
 		}

@@ -4,10 +4,13 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 
-internal enum class PermissionMode(val key: String, val title: String, val detail: String) {
+internal enum class PermissionMode(val key: String, private val labelKey: String, private val detailKey: String) {
     ReadOnly("readOnly", "只读", "本地命令默认只能读取。写入或联网时按需审批。"),
     Workspace("workspace", "默认权限", "可在工作区和临时目录内写入。访问其他位置或联网时按需审批。"),
     Full("full", "完全访问", "可读写电脑上的任意文件、联网和运行命令，无需逐次审批。");
+
+    val title: String get() = labelKey.loc
+    val detail: String get() = detailKey.loc
 
     fun allowed(access: Access) =
         access.full && access.allows("permissionModes") && (this != Full || access.allows("fullAccess"))
@@ -37,7 +40,7 @@ internal sealed interface PermissionDraft {
 
 internal fun permissionTitle(key: String) =
     PermissionMode.entries.find { it.key == key }?.title
-        ?: if (key == "custom") "自定义权限" else "会话权限"
+        ?: if (key == "custom") "自定义权限".loc else "会话权限".loc
 
 @Composable
 internal fun PermissionSheet(room: Room, close: () -> Unit) {
@@ -80,18 +83,18 @@ internal fun PermissionSheet(room: Room, close: () -> Unit) {
             else PermissionDraft.Pending(PermissionChange(mode, preview.str("version")))
         close()
     }
-    Sheet("会话权限", close, full = false) {
+    Sheet("会话权限".loc, close, full = false) {
         ScrollBody {
-            if (current.isNotBlank()) Foot("当前权限 · " + permissionTitle(current))
+            if (current.isNotBlank()) Foot("当前权限".loc + " · " + permissionTitle(current))
             when {
-                !allowed -> Foot("在电脑的 Modex 网关打开「已配对设备」，勾选「允许切换会话权限」并保存，然后在手机首页下拉刷新。")
-                blocked -> Foot("任务结束且队列清空后，才能切换会话权限。")
+                !allowed -> Foot("在电脑的 Modex 网关打开「已配对设备」，勾选「允许切换会话权限」并保存，然后在手机首页下拉刷新。".loc)
+                blocked -> Foot("任务结束且队列清空后，才能切换会话权限。".loc)
                 error != null -> Foot(error.orEmpty())
-                options == null -> Foot("正在核对电脑权限…")
+                options == null -> Foot("正在核对电脑权限…".loc)
                 else -> {
-                    Foot("发送后，本轮及后续轮次都使用所选权限，电脑和手机同步生效。")
+                    Foot("发送后，本轮及后续轮次都使用所选权限，电脑和手机同步生效。".loc)
                     Panel {
-                        Line(if (room.local) "沿用桌面设置" else "保持当前权限", icon = RI.DesktopWindows) {
+                        Line(if (room.local) "沿用桌面设置".loc else "保持当前权限".loc, icon = RI.DesktopWindows) {
                             choose(null)
                         }
                         val selected = room.permissionDraft.change?.mode?.key ?: current
@@ -112,18 +115,18 @@ internal fun PermissionSheet(room: Room, close: () -> Unit) {
                         }
                     }
                     if (options.obj().strings("choices").isEmpty())
-                        Foot("电脑策略未提供可切换的权限。")
+                        Foot("电脑策略未提供可切换的权限。".loc)
                     if (!access.allows("fullAccess"))
-                        Foot("如需在手机上选择完全访问，请在电脑上勾选「另允许选择完全访问」。")
+                        Foot("如需在手机上选择完全访问，请在电脑上勾选「另允许选择完全访问」。".loc)
                 }
             }
         }
     }
     if (confirm && !blocked)
         Confirm(
-            "允许本会话完全访问电脑？",
-            "发送后，本轮及后续轮次可读写任意文件、联网和执行命令，无需逐次审批。其他能控制本会话的设备也能使用这些权限。撤销手机授权不会重置会话权限。",
-            "选择完全访问",
+            "允许本会话完全访问电脑？".loc,
+            "发送后，本轮及后续轮次可读写任意文件、联网和执行命令，无需逐次审批。其他能控制本会话的设备也能使用这些权限。撤销手机授权不会重置会话权限。".loc,
+            "选择完全访问".loc,
             { confirm = false },
             danger = true,
         ) { choose(PermissionMode.Full) }
