@@ -47,10 +47,14 @@ const (
 	compressMinBytes = 512
 	flateLevel       = 4
 
-	// MaxEncryptedRPCBytes caps outer encrypted RPC request bodies (covers 7 MiB action uploads + overhead).
-	MaxEncryptedRPCBytes = 16 << 20
-	// MaxResponseBytes caps buffered inner RPC responses (covers Android's 20 MiB payload limit + headroom).
-	MaxResponseBytes = 24 << 20
+	// MaxRelayPayloadBytes is the max plaintext payload transported via E2EE relay RPC (64 MiB).
+	MaxRelayPayloadBytes = 64 << 20
+	// RelayEnvelopeHeadroom reserves framing, metadata, and GCM tag overhead on top of MaxRelayPayloadBytes.
+	RelayEnvelopeHeadroom = 64 << 10
+	// MaxEncryptedRPCBytes caps outer encrypted RPC request bodies (covers 64 MiB attachment uploads + framing overhead).
+	MaxEncryptedRPCBytes = MaxRelayPayloadBytes + RelayEnvelopeHeadroom
+	// MaxResponseBytes caps buffered inner RPC responses (covers 64 MiB attachment/archive downloads).
+	MaxResponseBytes = 64 << 20
 
 	defaultPairRateLimitPerIP     = 12
 	defaultPairRateLimitGlobal    = 60
@@ -144,11 +148,17 @@ type InnerHTTPMeta struct {
 
 // StreamOpenRequest is the decrypted plaintext of POST /v1/e2ee/stream.
 type StreamOpenRequest struct {
-	Thread string `json:"thread"`
-	Grant  string `json:"grant,omitempty"`
-	Auth   string `json:"auth"`
-	TSMs   int64  `json:"ts"`
-	ReqID  string `json:"id"`
+	Thread     string `json:"thread,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Grant      string `json:"grant,omitempty"`
+	ItemWindow int    `json:"itemWindow,omitempty"`
+	SinceRev   string `json:"sinceRev,omitempty"`
+	AnchorTurn string `json:"anchorTurn,omitempty"`
+	AnchorItem string `json:"anchorItem,omitempty"`
+	Auth       string `json:"auth"`
+	TSMs       int64  `json:"ts"`
+	ReqID      string `json:"id"`
 }
 
 // EncryptedPairEnvelope is the outer JSON envelope for POST /v1/e2ee/pair.
@@ -346,8 +356,8 @@ func validateInnerPath(rawPath string) (*url.URL, bool) {
 		return nil, false
 	}
 	cleaned := strings.ToLower(path.Clean(parsed.Path))
-	// Forbid recursive E2EE re-entry and plaintext pairing/upgrade endpoints inside RPC.
-	if cleaned == "/v1/e2ee" || strings.HasPrefix(cleaned, "/v1/e2ee/") || cleaned == "/v1/pair" || cleaned == "/v1/events" {
+	// Forbid recursive E2EE re-entry and plaintext pairing/upgrade or streaming endpoints inside RPC.
+	if cleaned == "/v1/e2ee" || strings.HasPrefix(cleaned, "/v1/e2ee/") || cleaned == "/v1/pair" || cleaned == "/v1/events" || cleaned == "/v1/realtime/events" {
 		return nil, false
 	}
 	return parsed, true
@@ -600,7 +610,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(60 * time.Second))
+	_ = rc.SetReadDeadline(time.Now().Add(180 * time.Second))
 	encBody, err := io.ReadAll(io.LimitReader(r.Body, MaxEncryptedRPCBytes+1))
 	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil {
@@ -759,7 +769,42 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var openReq StreamOpenRequest
-	if err := json.Unmarshal(plain, &openReq); err != nil || strings.TrimSpace(openReq.Thread) == "" {
+	if err := json.Unmarshal(plain, &openReq); err != nil {
+		writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
+		return
+	}
+	reqPath := strings.TrimSpace(openReq.Path)
+	threadID := strings.TrimSpace(openReq.Thread)
+	sessionID := strings.TrimSpace(openReq.Session)
+	var innerURL string
+	switch {
+	case sessionID != "":
+		if reqPath != "" && reqPath != "/v1/realtime/events" {
+			writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
+			return
+		}
+		q := url.Values{"session": {sessionID}}
+		innerURL = "https://localhost/v1/realtime/events?" + q.Encode()
+	case threadID != "":
+		if reqPath != "" && reqPath != "/v1/events" {
+			writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
+			return
+		}
+		q := url.Values{"thread": {threadID}}
+		if openReq.ItemWindow > 0 {
+			q.Set("itemWindow", strconv.Itoa(openReq.ItemWindow))
+		}
+		if sr := strings.TrimSpace(openReq.SinceRev); sr != "" {
+			q.Set("sinceRev", sr)
+		}
+		if at := strings.TrimSpace(openReq.AnchorTurn); at != "" {
+			q.Set("anchorTurn", at)
+		}
+		if ai := strings.TrimSpace(openReq.AnchorItem); ai != "" {
+			q.Set("anchorItem", ai)
+		}
+		innerURL = "https://localhost/v1/events?" + q.Encode()
+	default:
 		writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
 		return
 	}
@@ -779,9 +824,8 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	q := url.Values{"thread": {openReq.Thread}}
 	innerCtx := WithE2EEDecrypted(r.Context(), deviceID)
-	innerReq, err := http.NewRequestWithContext(innerCtx, http.MethodGet, "https://localhost/v1/events?"+q.Encode(), nil)
+	innerReq, err := http.NewRequestWithContext(innerCtx, http.MethodGet, innerURL, nil)
 	if err != nil {
 		writeE2EEError(w, http.StatusBadRequest, "build_inner_request_failed")
 		return

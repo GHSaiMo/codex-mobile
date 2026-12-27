@@ -84,6 +84,123 @@ class TimelineTest {
     }
 
     @Test
+    fun reasoningAndActivityToolOutputDeltasMergeCleanly() {
+        val r1 = event("delta", "now", msg("r1", "reasoning", "Step 1"))
+        val r2 = event("delta", "now", msg("r1", "reasoning", " -> Step 2"))
+        val aStart =
+            event(
+                "item",
+                "now",
+                fields(
+                    "id" to "act1",
+                    "role" to "activity",
+                    "text" to "运行命令",
+                    "toolKind" to "command",
+                    "toolDetail" to "./gradlew test",
+                    "status" to "inProgress",
+                ),
+            )
+        val aDelta1 =
+            event(
+                "delta",
+                "now",
+                fields(
+                    "id" to "act1",
+                    "role" to "activity",
+                    "toolKind" to "command",
+                    "toolOutput" to "line1\n",
+                ),
+            )
+        val aDelta2 =
+            event(
+                "delta",
+                "now",
+                fields(
+                    "id" to "act1",
+                    "role" to "activity",
+                    "toolKind" to "command",
+                    "toolOutput" to "line2\n",
+                    "toolQuery" to "query-a",
+                ),
+            )
+        val aDone =
+            event(
+                "item",
+                "now",
+                fields(
+                    "id" to "act1",
+                    "role" to "activity",
+                    "text" to "运行命令",
+                    "toolKind" to "command",
+                    "toolDetail" to "./gradlew test",
+                    "status" to "completed",
+                    "toolExitCode" to 0,
+                    "toolDurationMs" to 1250,
+                ),
+            )
+        val t =
+            connected()
+                .receive(r1)
+                .receive(r2)
+                .receive(aStart)
+                .receive(aDelta1)
+                .receive(aDelta2)
+                .receive(aDone)
+        val reasoning = t.turns.last().items.first { it.id == "r1" }
+        assertEquals("Step 1 -> Step 2", reasoning.str("text"))
+        val activity = t.turns.last().items.first { it.id == "act1" }
+        assertEquals("line1\nline2\n", activity.str("toolOutput"))
+        assertEquals("command", activity.str("toolKind"))
+        assertEquals("./gradlew test", activity.str("toolDetail"))
+        assertEquals("query-a", activity.str("toolQuery"))
+        assertEquals(0L, activity.int("toolExitCode"))
+        assertEquals(1250L, activity.int("toolDurationMs"))
+        assertEquals("completed", activity.str("status"))
+    }
+
+    @Test
+    fun planRoleErrorKindChangedTitleForkParentAndRevertWork() {
+        val planTurn =
+            fields(
+                "id" to "t_plan",
+                "status" to "completed",
+                "startedAt" to 200,
+                "errorKind" to "context_overflow",
+                "items" to listOf(msg("u1", "user", "make plan"), msg("p1", "plan", "1. Build")),
+            )
+        val snap =
+            Obj(
+                snapshot(saved, planTurn) +
+                    fields("title" to "Initial Title", "forkParentId" to "parent-12345678")
+            )
+        val t = Timeline().receive(snap)
+        assertEquals("Initial Title", t.liveTitle)
+        assertEquals("parent-12345678", t.forkParentId)
+        assertEquals("1. Build", t.turns.last().reply)
+        assertEquals("context_overflow", t.turns.last().errorKind)
+
+        val renamed = t.receive(fields("kind" to "changed", "title" to "Live Updated Title"))
+        assertEquals("Live Updated Title", renamed.liveTitle)
+
+        // Revert requires idle & non-empty turn
+        renamed.validate("revert", "t_plan")
+        val truncated = renamed.truncatedBefore("t_plan")
+        assertEquals(listOf("old"), truncated.turns.map { it.id })
+
+        // Live turn blocks revert
+        denied(Fault.CHANGED) { connected().validate("revert", "now") }
+
+        // Archived timeline loads read-only and blocks mutations
+        val archived =
+            Timeline().archived(fields("turns" to listOf(saved), "cursor" to "c1"))
+        assertTrue(archived.online)
+        assertTrue(archived.archived)
+        assertEquals("c1", archived.cursor)
+        denied(Fault.CHANGED) { archived.validate("start", "old") }
+        denied(Fault.CHANGED) { archived.validate("revert", "old") }
+    }
+
+    @Test
     fun settledPartialEventsPreservePriorMessages() {
         val t =
             connected().receive(update(turn("now", "completed", msg("same", "assistant", "done"))))
@@ -154,7 +271,7 @@ class TimelineTest {
                     .receive(update(turn("next", "inProgress")))
             denied(Fault.CHANGED) { advanced.validate(kind, "now") }
         }
-        for (kind in listOf("start", "startQueued", "compact", "fork")) denied(Fault.CHANGED) {
+        for (kind in listOf("start", "startQueued", "compact", "fork", "revert")) denied(Fault.CHANGED) {
             t.validate(kind, "now")
         }
     }

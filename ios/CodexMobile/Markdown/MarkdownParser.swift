@@ -9,6 +9,110 @@ public nonisolated enum MarkdownParser {
         options: [.caseInsensitive]
     )
 
+    private static let htmlHrRegex = try? NSRegularExpression(
+        pattern: #"^<hr\b[^>]*\/?>$"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let htmlHeadingRegex = try? NSRegularExpression(
+        pattern: #"^<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>$"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let htmlContainerOnlyLineRegex = try? NSRegularExpression(
+        pattern: #"^(?:<\/?(?:p|div|center|section|article|header|footer|figure|figcaption|picture|source|table|thead|tbody|tfoot|tr|td|th)\b[^>]*>\s*)+$"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let htmlWrappedContainerLineRegex = try? NSRegularExpression(
+        pattern: #"^<(p|div|center|section|article|header|footer|figure|figcaption|td|th|tr)\b[^>]*>([\s\S]*?)<\/\1>$"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let htmlStandaloneImgRegex = try? NSRegularExpression(
+        pattern: #"^<img\b([^>]*?)\/?>$"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let htmlSrcAttrRegex = try? NSRegularExpression(
+        pattern: #"\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let htmlAltAttrRegex = try? NSRegularExpression(
+        pattern: #"\balt\s*=\s*(?:"([^"]*)"|'([^']*)')"#,
+        options: [.caseInsensitive]
+    )
+
+    private static func isHtmlHorizontalRule(_ trimmed: String) -> Bool {
+        guard trimmed.hasPrefix("<"), trimmed.count <= 64, let regex = htmlHrRegex else { return false }
+        let range = NSRange(location: 0, length: (trimmed as NSString).length)
+        return regex.firstMatch(in: trimmed, options: [], range: range) != nil
+    }
+
+    private static func parseHtmlHeading(_ trimmed: String) -> (level: Int, text: String)? {
+        guard trimmed.hasPrefix("<"), let regex = htmlHeadingRegex else { return nil }
+        let ns = trimmed as NSString
+        guard let m = regex.firstMatch(in: trimmed, options: [], range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges >= 3,
+              let level = Int(ns.substring(with: m.range(at: 1))) else { return nil }
+        let inner = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !inner.isEmpty else { return nil }
+        return (level, inner)
+    }
+
+    private static func isHtmlContainerOnlyLine(_ trimmed: String) -> Bool {
+        guard trimmed.hasPrefix("<"), trimmed.hasSuffix(">"), let regex = htmlContainerOnlyLineRegex else { return false }
+        let range = NSRange(location: 0, length: (trimmed as NSString).length)
+        return regex.firstMatch(in: trimmed, options: [], range: range) != nil
+    }
+
+    private static func unwrapSingleLineHtmlContainer(_ trimmed: String) -> String? {
+        guard trimmed.hasPrefix("<"), trimmed.hasSuffix(">"), let regex = htmlWrappedContainerLineRegex else { return nil }
+        let ns = trimmed as NSString
+        guard let m = regex.firstMatch(in: trimmed, options: [], range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges >= 3 else { return nil }
+        return ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func parseStandaloneLocalHtmlImage(_ trimmed: String) -> (alt: String, url: String)? {
+        guard trimmed.hasPrefix("<"), let regex = htmlStandaloneImgRegex else { return nil }
+        let ns = trimmed as NSString
+        guard let m = regex.firstMatch(in: trimmed, options: [], range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges >= 2 else { return nil }
+        let attrs = ns.substring(with: m.range(at: 1))
+        let attrsNS = attrs as NSString
+        let attrsRange = NSRange(location: 0, length: attrsNS.length)
+        guard let srcRegex = htmlSrcAttrRegex,
+              let srcMatch = srcRegex.firstMatch(in: attrs, options: [], range: attrsRange) else { return nil }
+        let rawSrc: String
+        if srcMatch.range(at: 1).location != NSNotFound {
+            rawSrc = attrsNS.substring(with: srcMatch.range(at: 1))
+        } else if srcMatch.range(at: 2).location != NSNotFound {
+            rawSrc = attrsNS.substring(with: srcMatch.range(at: 2))
+        } else {
+            return nil
+        }
+        let cleanSrc = cleanImageURL(decodeHtmlAttributeEntities(rawSrc))
+        let lowerSrc = cleanSrc.lowercased()
+        guard !cleanSrc.isEmpty,
+              !lowerSrc.hasPrefix("http://"),
+              !lowerSrc.hasPrefix("https://"),
+              !lowerSrc.hasPrefix("data:") else {
+            return nil
+        }
+        var alt = ""
+        if let altRegex = htmlAltAttrRegex,
+           let altMatch = altRegex.firstMatch(in: attrs, options: [], range: attrsRange) {
+            if altMatch.range(at: 1).location != NSNotFound {
+                alt = decodeHtmlAttributeEntities(attrsNS.substring(with: altMatch.range(at: 1)))
+            } else if altMatch.range(at: 2).location != NSNotFound {
+                alt = decodeHtmlAttributeEntities(attrsNS.substring(with: altMatch.range(at: 2)))
+            }
+        }
+        return (alt.trimmingCharacters(in: .whitespacesAndNewlines), cleanSrc)
+    }
+
     public static func parse(_ text: String) -> [MarkdownBlock] {
         parse(text, startBlockIdx: 0, isStreaming: false)
     }
@@ -210,9 +314,73 @@ public nonisolated enum MarkdownParser {
                 continue
             }
 
-            // Divider
-            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            // Divider (Markdown or HTML <hr>)
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" || Self.isHtmlHorizontalRule(trimmed) {
                 blocks.append(.divider(id: "block-\(blockIdx)"))
+                blockIdx += 1
+                i += 1
+                continue
+            }
+
+            // HTML comment <!-- ... --> outside fenced code blocks
+            if trimmed.hasPrefix("<!--") {
+                if let endRange = trimmed.range(of: "-->") {
+                    let after = String(trimmed[endRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    if after.isEmpty {
+                        i += 1
+                    } else {
+                        lines[i] = after
+                    }
+                    continue
+                }
+                var commentEnd = i + 1
+                var foundEnd = false
+                while commentEnd < lines.count {
+                    if let endRange = lines[commentEnd].range(of: "-->") {
+                        let after = String(lines[commentEnd][endRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                        if after.isEmpty {
+                            i = commentEnd + 1
+                        } else {
+                            lines[commentEnd] = after
+                            i = commentEnd
+                        }
+                        foundEnd = true
+                        break
+                    }
+                    commentEnd += 1
+                }
+                if foundEnd {
+                    continue
+                }
+            }
+
+            // HTML container-only wrapper lines (<p align="center">, </p>, <div>, </center>, etc.)
+            if Self.isHtmlContainerOnlyLine(trimmed) {
+                i += 1
+                continue
+            }
+
+            // Single-line wrapped HTML container (<p align="center">...</p>) -> unwrap & re-parse line
+            if let unwrapped = Self.unwrapSingleLineHtmlContainer(trimmed) {
+                if unwrapped.isEmpty {
+                    i += 1
+                } else {
+                    lines[i] = unwrapped
+                }
+                continue
+            }
+
+            // HTML headings (<h1..6>...</h1..6>)
+            if let htmlH = Self.parseHtmlHeading(trimmed) {
+                blocks.append(.heading(id: "block-\(blockIdx)", level: htmlH.level, text: htmlH.text))
+                blockIdx += 1
+                i += 1
+                continue
+            }
+
+            // Standalone local HTML <img src="..." alt="...">
+            if let htmlImg = Self.parseStandaloneLocalHtmlImage(trimmed) {
+                blocks.append(.image(id: "block-\(blockIdx)", alt: htmlImg.alt, url: htmlImg.url))
                 blockIdx += 1
                 i += 1
                 continue
@@ -455,7 +623,7 @@ public nonisolated enum MarkdownParser {
             }
 
             // Paragraph
-            var paraLines: [String] = [line]
+            var paraLines: [String] = [trimmed]
             var openMathClose = Self.updateOpenDisplayMathToken(in: line, currentCloseToken: nil)
             if let closeTok = openMathClose, !Self.hasClosingMathTokenAhead(lines: lines, from: i + 1, closeToken: closeTok) {
                 openMathClose = nil
@@ -476,10 +644,10 @@ public nonisolated enum MarkdownParser {
                     i += 1
                     continue
                 }
-                if nTrimmed.isEmpty || nTrimmed.hasPrefix(">") || nTrimmed.hasPrefix("```") || nTrimmed.hasPrefix("~~~") || nTrimmed.hasPrefix("$$") || nTrimmed.hasPrefix(#"\["#) || LaTeXDocumentConverter.matchTopLevelMathEnvOpen(nTrimmed) != nil || nTrimmed.hasPrefix("#") || nTrimmed == "---" || nTrimmed == "***" || nTrimmed == "___" || MarkdownDetailsScanner.isDetailsTagStart(nTrimmed) || (nTrimmed.hasPrefix("|") && nTrimmed.hasSuffix("|")) || (nTrimmed.contains("|") && (i + 1 < lines.count) && isTableSeparatorLine(lines[i + 1])) || isBulletListItem(nTrimmed) || parseOrderedListItem(nTrimmed) != nil || parseStandaloneImage(nTrimmed) != nil || parseStandaloneAgentEmbed(nTrimmed) != nil || parseStandalonePluginCard(nTrimmed) != nil || parseStandaloneAutomationCard(nTrimmed) != nil {
+                if nTrimmed.isEmpty || nTrimmed.hasPrefix(">") || nTrimmed.hasPrefix("```") || nTrimmed.hasPrefix("~~~") || nTrimmed.hasPrefix("$$") || nTrimmed.hasPrefix(#"\["#) || LaTeXDocumentConverter.matchTopLevelMathEnvOpen(nTrimmed) != nil || nTrimmed.hasPrefix("#") || nTrimmed == "---" || nTrimmed == "***" || nTrimmed == "___" || Self.isHtmlHorizontalRule(nTrimmed) || nTrimmed.hasPrefix("<!--") || Self.isHtmlContainerOnlyLine(nTrimmed) || Self.unwrapSingleLineHtmlContainer(nTrimmed) != nil || Self.parseHtmlHeading(nTrimmed) != nil || Self.parseStandaloneLocalHtmlImage(nTrimmed) != nil || MarkdownDetailsScanner.isDetailsTagStart(nTrimmed) || (nTrimmed.hasPrefix("|") && nTrimmed.hasSuffix("|")) || (nTrimmed.contains("|") && (i + 1 < lines.count) && isTableSeparatorLine(lines[i + 1])) || isBulletListItem(nTrimmed) || parseOrderedListItem(nTrimmed) != nil || parseStandaloneImage(nTrimmed) != nil || parseStandaloneAgentEmbed(nTrimmed) != nil || parseStandalonePluginCard(nTrimmed) != nil || parseStandaloneAutomationCard(nTrimmed) != nil {
                     break
                 }
-                paraLines.append(nextLine)
+                paraLines.append(nTrimmed)
                 openMathClose = Self.updateOpenDisplayMathToken(in: nextLine, currentCloseToken: nil)
                 if let closeTok = openMathClose, !Self.hasClosingMathTokenAhead(lines: lines, from: i + 1, closeToken: closeTok) {
                     openMathClose = nil

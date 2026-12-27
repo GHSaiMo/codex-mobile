@@ -32,7 +32,7 @@ cd android
 
 1. 按[电脑端安装说明](../README_ZH.md#快速开始)准备 Mac 或 [Windows](../docs/WINDOWS.md)，确认网关已显示共享桌面。联调时优先使用与客户端同一版仓库的网关。
 2. 两端接入同一可信局域网。扫码、从相册选一张只含目标二维码的图片，或粘贴网关生成的配对链接。相机权限只在扫码时使用。请勿转发二维码、终端中的链接或设备凭据。
-3. 新设备默认仅可看概览。请在电脑的「已配对设备」中选择一条测试对话并保存授权。下拉刷新手机，点开该对话。指定对话权限已包含回复文档和图片的只读预览。新建、归档、模型列表和工具看板需要全部对话权限。审批、工作区文件、定时任务管理和账号用量等由电脑单独授权。
+3. 配对成功后即可直接控制当前电脑上的全部对话与工具能力（包括文档与图片预览、工作区检索、审批、模型、定时任务与账号配额），无需再到电脑端单独勾选授权。下拉刷新手机即可点开任意对话。
 4. 用电脑发起一项无害的测试任务。手机切到后台再返回，核对输出、轮次和当前任务，追加一条指令或点红色方块中断。手机会在回到前台时重新订阅。若回执不明，请先回到电脑核对。客户端不会自动重发写操作。
 
 ### 常用操作和边界
@@ -42,9 +42,9 @@ cd android
 - 模型旁的盾牌可查看会话权限。需电脑授权全部对话及权限切换，完全访问另需授权并确认。发送前可撤销，发送后本会话后续轮次也会沿用。
 - 短按底部胶囊切换两个常用模型。长按上滑选模型，再右滑选强度。运行中预选仅影响下一次手动发起的新轮次。追加、排队和中断均不会替换当前模型。
 - 「＋」支持选图、导入 UTF-8 文本或代码、全屏编辑。长按回复可以选词引用或生成分享长图。使用系统文件选择器保存文件，无需授予整个存储空间的权限。Markdown、文本、PNG、JPEG 和 PDF 可在应用内预览。Office 文件可以保存或交给兼容应用查看。
-- 邀请内的证书指纹固定电脑身份。应用使用 TLS 1.3，配对资料由 Android Keystore 密钥加密，保存在应用私有目录，排除系统备份。草稿只在内存中短暂保留。切换电脑、账号或授权变化、进程退出都会清空草稿。撤销授权不会删除已导出的文件。
+- 邀请内的证书指纹固定电脑身份。应用使用 TLS 1.3，配对资料由 Android Keystore 密钥加密，保存在应用私有目录，排除系统备份。草稿只在内存中短暂保留。切换电脑、账号变化或进程退出都会清空草稿。移除设备不会删除已导出的文件。
 - 支持配对时提供的私网 IPv4 地址。Android 模拟器已与两类主机完成局域网联调。经 Tailscale 子网路由访问 Mac 需能到达配对地址，安卓真机异地连接尚待验证。当前不接收裸公网地址、MagicDNS 名称或直接的 `100.x` 地址。
-- 可用的模型、工具、额度和控制项由网关及授权决定。Cockpit Tools 仅提供获准读取的额度信息。Codex 的用量记录提供每日总数，历史图表显示每日趋势和热力图，无法按模型拆分。手机不能切换电脑登录账号。当前仅前台实时更新，不提供后台推送。
+- 可用的模型、工具、额度和控制项由电脑端 Codex 与网关版本决定。Cockpit Tools 提供本地备用账号额度信息。Codex 的用量记录提供每日总数，历史图表显示每日趋势和热力图，无法按模型拆分。
 
 完整操作见[使用指南](../docs/GUIDE_ZH.md)。请勿将安装包、签名、主机名、二维码、真实对话和测试截图提交到仓库。
 
@@ -67,10 +67,9 @@ Use `.\gradlew.bat` in PowerShell. Set `ANDROID_SERIAL` when more than one devic
 ### Pair and verify
 
 - Set up a [Mac](../README.md#quick-start) or [Windows](../docs/WINDOWS.md) host with the corresponding gateway version and a shared desktop. Start on a trusted IPv4 LAN. Scan the QR, import a picture of one QR or paste a single pairing link. Do not share invitations.
-- Grant access on the computer. Start with one disposable conversation. A fresh device can only see the overview. A conversation grant includes read-only access to linked documents. Other sensitive capabilities need separate grants. See the [user guide](../docs/GUIDE.md).
-- With all-chat scope and permission switching enabled, tap the shield beside the model. Full access needs a separate grant and confirmation. Verify cancellation before sending and persistence in later turns of the same chat.
+- Once paired, the device immediately has full mobile control (conversations, linked documents, approvals, workspace search, schedules, and quotas) with no separate authorization page. See the [user guide](../docs/GUIDE.md).
 - Start a harmless task on the computer. Check streaming and background recovery on the phone. Verify thread and turn IDs on both sides before claiming a successful steer or interrupt. A timeout after submitting a change requires checking the desktop before trying again.
-- The phone verifies the pinned certificate over TLS 1.3. Android Keystore protects the local pairing record. Backups exclude device credentials. Drafts are memory-only. Host, account or authorization changes discard pending drafts. Revocation cannot recall files already exported.
+- The phone verifies the pinned certificate over TLS 1.3. Android Keystore protects the local pairing record. Backups exclude device credentials. Drafts are memory-only. Switching hosts or accounts clears pending drafts. Removing a device cannot recall files already exported.
 - Android emulator tests cover LAN connections to macOS and Windows. Remote access via a Tailscale subnet route to a Mac still needs verification on physical Android hardware. There is no public relay, direct tailnet address entry or background push service.
 
 ### Code map

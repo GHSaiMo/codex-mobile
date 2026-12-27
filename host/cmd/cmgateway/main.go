@@ -29,6 +29,8 @@ var panel = template.Must(template.New("gateway").Parse(page))
 
 var port = "47357"
 
+var gatewayVersion = "0.3.0"
+
 func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -65,33 +67,6 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := g.setTailscaleIP(r.PostFormValue("id"), r.PostFormValue("ip")); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-		case "access":
-			if g.grantAccess(r.PostFormValue("id"), access{
-				Scope:       r.PostFormValue("scope"),
-				MemoryAdmin: r.PostFormValue("memory") == "manage",
-				Schedules:   r.PostFormValue("schedules") == "read", ScheduleAdmin: r.PostFormValue("scheduleAdmin") == "manage",
-				TerminalCommands: r.PostFormValue("terminals") == "commands", TerminalStop: r.PostFormValue("terminate") == "allow",
-				PatchApproval:   r.PostFormValue("patch") == "once",
-				Review:          r.PostFormValue("review") == "once",
-				PermissionModes: r.PostFormValue("permissions") == "switch",
-				FullAccess:      r.PostFormValue("fullAccess") == "allow",
-				Changes:         r.PostFormValue("changes") == "read",
-				Goals:           r.PostFormValue("goals") == "manage",
-				Workspace:       r.PostFormValue("workspace") == "read",
-				Files:           r.PostFormValue("files") == "search",
-				SkillAdmin:      r.PostFormValue("skills") == "manage",
-				MCPAdmin:        r.PostFormValue("mcpAdmin") == "manage",
-				MCPDetails:      r.PostFormValue("mcp") == "details",
-				TurnSpeed:       r.PostFormValue("speed") == "turn",
-				CockpitQuotas:   r.PostFormValue("cockpit") == "quota",
-				UsageHistory:    r.PostFormValue("usage") == "history",
-				PluginLifecycle: r.PostFormValue("packages") == "manage",
-				PluginAdmin:     r.PostFormValue("plugins") == "manage",
-				Compact:         r.PostFormValue("compact") == "allow",
-			}) != nil {
-				http.Error(w, "请刷新后重新选择已连接的桌面对话", 409)
 				return
 			}
 		case "drop":
@@ -141,7 +116,7 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Chats": ov.Chats, "Shared": ov.desktop && ov.account != "", "Account": ov.account, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "RelayURL": relayURL, "Note": g.note, "Waiting": g.switching, "Launch": profile, "Windows": windowsHost})
+	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "RelayURL": relayURL, "Note": g.note, "Waiting": g.switching, "Launch": profile, "Windows": windowsHost})
 }
 func server(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 28 * time.Second, MaxHeaderBytes: 4096}
@@ -213,6 +188,11 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	if tcpAddr, ok := local.Addr().(*net.TCPAddr); ok {
+		g.mu.Lock()
+		g.localPort = tcpAddr.Port
+		g.mu.Unlock()
+	}
 	if err := save(urlFile, []byte("http://"+local.Addr().String()+"/"+g.admin)); err != nil {
 		log.Fatal(err)
 	}
@@ -223,6 +203,8 @@ func main() {
 		}
 	}
 	go g.watchDesktop(context.Background())
+	go g.watchNotifications(context.Background())
+	go g.watchAttachmentsInbox(context.Background())
 	go g.startRelay(context.Background())
 	go func() { log.Fatal(server(http.HandlerFunc(g.control)).Serve(local)) }()
 	tlsLAN := tls.NewListener(localNets{Listener: lan, g: g}, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{identity}})

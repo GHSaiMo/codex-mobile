@@ -6,18 +6,27 @@ import SwiftUI
 enum TokenExportKind: String, Identifiable {
   case report, poster
   var id: Self { self }
-  var title: String { self == .poster ? "分享 Token 海报" : "分享 Token 报告" }
+  var title: String {
+    self == .poster ? String(localized: "分享 Token 海报") : String(localized: "分享 Token 报告")
+  }
 }
 
 private enum TokenTheme: String, CaseIterable, Identifiable {
-  case dusk = "暮云"
-  case day = "晴空"
-  case night = "极夜"
+  case dusk
+  case day
+  case night
   var id: Self { self }
+  var title: String {
+    switch self {
+    case .dusk: return String(localized: "暮云")
+    case .day: return String(localized: "晴空")
+    case .night: return String(localized: "极夜")
+    }
+  }
   var scheme: ColorScheme { self == .day ? .light : .dark }
   var accent: Color {
     switch self {
-    case .dusk: Color(red: 0.75, green: 0.72, blue: 1)
+    case .dusk: Color(red: 0.96, green: 0.74, blue: 0.34)
     case .day: Color(red: 0.16, green: 0.26, blue: 0.83)
     case .night: Color(red: 0.32, green: 0.92, blue: 0.85)
     }
@@ -26,8 +35,9 @@ private enum TokenTheme: String, CaseIterable, Identifiable {
     switch self {
     case .dusk:
       [
-        Color(red: 0.075, green: 0.08, blue: 0.24),
-        Color(red: 0.23, green: 0.22, blue: 0.61), Color(red: 0.95, green: 0.56, blue: 0.68),
+        Color(red: 0.06, green: 0.10, blue: 0.25),
+        Color(red: 0.12, green: 0.31, blue: 0.52),
+        Color(red: 0.86, green: 0.57, blue: 0.24),
       ]
     case .day:
       [
@@ -49,7 +59,7 @@ struct TokenExportSheet: View {
   let history: TokenHistory
   let date: String?
   let chart: TokenHistoryChartType
-  @State private var theme: TokenTheme = .dusk
+  @AppStorage("usage.exportTheme") private var theme: TokenTheme = .dusk
   @State private var saving = false
   @State private var saveError: String?
 
@@ -125,7 +135,7 @@ struct TokenExportSheet: View {
           } label: {
             HStack(spacing: 5) {
               Circle().fill(option.accent).frame(width: 7, height: 7)
-              Text(option.rawValue).font(
+              Text(option.title).font(
                 .system(size: 13, weight: option == theme ? .semibold : .medium))
             }.padding(.horizontal, 13).frame(height: 36)
               .background(Color.primary.opacity(option == theme ? 0.1 : 0), in: Capsule())
@@ -136,7 +146,7 @@ struct TokenExportSheet: View {
       HStack {
         Menu {
           Picker("报告配色", selection: $theme) {
-            ForEach(TokenTheme.allCases) { Text($0.rawValue).tag($0) }
+            ForEach(TokenTheme.allCases) { Text($0.title).tag($0) }
           }
         } label: {
           HStack(spacing: 7) {
@@ -146,10 +156,13 @@ struct TokenExportSheet: View {
                   Circle().stroke(Color.secondary.opacity(0.25)))
               }
             }
-            Text(theme.rawValue).font(.subheadline.weight(.semibold))
+            Text(theme.title).font(.subheadline.weight(.semibold))
             Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
           }.padding(.horizontal, 14).frame(height: 44)
         }.buttonStyle(.plain).mgyGlassCapsule().accessibilityIdentifier("usage.theme")
+          .onChange(of: theme) { _, _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          }
         Spacer()
       }.padding(.horizontal, 16).padding(.bottom, 8)
     }
@@ -172,22 +185,22 @@ struct TokenExportSheet: View {
     saving = true
     defer { saving = false }
     guard let png = rendered(scale: 3)?.pngData() else {
-      saveError = "无法生成图片，请稍后重试。"
+      saveError = String(localized: "无法生成图片，请稍后重试。")
       return
     }
     let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
     guard !Task.isCancelled else { return }
     guard status == .authorized || status == .limited else {
-      saveError = "请在系统设置中允许 Modex 添加照片，或点右上角分享以保存到文件。"
+      saveError = String(localized: "请在系统设置中允许 Modex 添加照片，或点右上角分享以保存到文件。")
       return
     }
     do {
       try await PHPhotoLibrary.shared().performChanges {
         PHAssetCreationRequest.forAsset().addResource(with: .photo, data: png, options: nil)
       }
-      CopiedHUD.show("已保存到相册")
+      CopiedHUD.show(String(localized: "已保存到相册"))
     } catch {
-      saveError = "未能保存到相册，请检查可用空间。"
+      saveError = String(localized: "未能保存到相册，请检查可用空间。")
     }
   }
 }
@@ -218,7 +231,7 @@ private struct TokenExportCard: View {
         metric(
           "记录中活跃日",
           history.dailyUsageBuckets.isEmpty
-            ? nil : "\(history.dailyUsageBuckets.filter { $0.total > 0 }.count) 天")
+            ? nil : String(localized: "\(history.dailyUsageBuckets.filter { $0.total > 0 }.count) 天"))
       }
       if kind == .poster {
         Spacer(minLength: 0)
@@ -227,7 +240,7 @@ private struct TokenExportCard: View {
           graph
           if let selected {
             HStack {
-              Text(selected.date + " 用量").font(.system(size: 13, weight: .medium))
+              Text("\(selected.date) 用量").font(.system(size: 13, weight: .medium))
               Spacer()
               Text(selected.total.formatted()).lineLimit(1).minimumScaleFactor(0.6)
                 .font(.system(size: 16, weight: .bold, design: .monospaced)).foregroundStyle(
@@ -260,15 +273,21 @@ private struct TokenExportCard: View {
 
   private var hero: some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(history.summary.lifetimeTokens == nil ? (selected?.date ?? "") + " 用量" : "累计总 Token")
-        .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+      Group {
+        if history.summary.lifetimeTokens == nil {
+          Text("\(selected?.date ?? "") 用量")
+        } else {
+          Text("累计总 Token")
+        }
+      }
+      .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
       if let total = history.summary.lifetimeTokens ?? selected?.total {
         Text(TokenHistory.compact(total)).font(.system(size: 55, weight: .heavy, design: .rounded))
           .lineLimit(1).minimumScaleFactor(0.58)
       }
     }
   }
-  private func metric(_ title: String, _ value: String?) -> some View {
+  private func metric(_ title: LocalizedStringKey, _ value: String?) -> some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(value ?? "—").font(.system(size: 16, weight: .bold, design: .rounded)).lineLimit(1)
         .minimumScaleFactor(0.65)

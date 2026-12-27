@@ -21,7 +21,7 @@ def notes(commit):
 | iOS 17+ | [{IPA}]({base}/{IPA}) · 需自行签名后安装 · Requires signing before installation |
 | macOS · Apple silicon | [modex-darwin-arm64.tar.gz]({base}/modex-darwin-arm64.tar.gz) |
 | macOS · Intel | [modex-darwin-amd64.tar.gz]({base}/modex-darwin-amd64.tar.gz) |
-| Windows 11 x64 · 预览版 | [modex-windows-amd64.zip]({base}/modex-windows-amd64.zip) |
+| Windows 10 (2004+) / Windows 11 x64 · 预览版 | [modex-windows-amd64.zip]({base}/modex-windows-amd64.zip) |
 
 安卓正式包 `page.modex.app` 和本地预览包 `.preview` 分开安装。首次切换需要重新配对。请保留已有配对，直到确认新应用可用。
 

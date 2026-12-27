@@ -21,27 +21,42 @@ def run(*args, **kwargs):
     subprocess.run(args, check=True, **kwargs)
 
 
+def verify_and_strip_ios_binary(binary, tmp):
+    require(read("lipo", "-archs", binary) == "arm64" and
+            re.search(r"\bplatform IOS\b", read("xcrun", "vtool", "-show-build", binary)),
+            f"Expected an arm64 iOS device build for {binary.name}")
+    # A plain xcodebuild build can retain local source and DerivedData paths.
+    run("xcrun", "strip", "-S", binary)
+    body = binary.read_bytes()
+    require(all(os.fsencode(p) not in body for p in (ROOT, tmp, Path.home())),
+            f"Build paths remain in the device binary {binary.name}")
+    require("LC_CODE_SIGNATURE" not in read("otool", "-l", binary),
+            f"Unexpected iOS signature in {binary.name}")
+
+
 def ios(tmp):
     require(not (ROOT / "ios/Local.xcconfig").exists(), "Use a clean checkout without Local.xcconfig")
     run("xcodebuild", "-quiet", "-project", ROOT / "ios/CodexMobile.xcodeproj",
         "-scheme", "CodexMobile", "-configuration", "Release", "-derivedDataPath", tmp,
         "-destination", "generic/platform=iOS", "CODE_SIGNING_ALLOWED=NO",
         "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=", "DEVELOPMENT_TEAM=",
-        "PRODUCT_BUNDLE_IDENTIFIER=page.modex.app", "build")
+        "MODEX_BASE_BUNDLE_ID=page.modex.app", "build")
     app = tmp / "Build/Products/Release-iphoneos/CodexMobile.app"
     info = plistlib.loads((app / "Info.plist").read_bytes())
-    require((info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"])
-            == ("page.modex.app", VERSION, BUILD), "Wrong IPA identity or version")
-    binary = app / info["CFBundleExecutable"]
-    require(read("lipo", "-archs", binary) == "arm64" and
-            re.search(r"\bplatform IOS\b", read("xcrun", "vtool", "-show-build", binary)),
-            "Expected an arm64 iOS device build")
-    # A plain xcodebuild build can retain local source and DerivedData paths.
-    run("xcrun", "strip", "-S", binary)
-    body = binary.read_bytes()
-    require(all(os.fsencode(p) not in body for p in (ROOT, tmp, Path.home())),
-            "Build paths remain in the device binary")
-    require("LC_CODE_SIGNATURE" not in read("otool", "-l", binary), "Unexpected iOS signature")
+    require((info["CFBundleIdentifier"], info["CFBundleShortVersionString"], info["CFBundleVersion"],
+             info.get("ModexAppGroupIdentifier"))
+            == ("page.modex.app", VERSION, BUILD, "group.page.modex.app"),
+            "Wrong IPA identity, app group, or version")
+    verify_and_strip_ios_binary(app / info["CFBundleExecutable"], tmp)
+
+    ext = app / "PlugIns/ShareExtension.appex"
+    ext_info = plistlib.loads((ext / "Info.plist").read_bytes())
+    require((ext_info["CFBundleIdentifier"], ext_info["CFBundleShortVersionString"],
+             ext_info["CFBundleVersion"], ext_info.get("ModexAppGroupIdentifier"))
+            == ("page.modex.app.ShareExtension", VERSION, BUILD, "group.page.modex.app"),
+            "Wrong ShareExtension identity, app group, or version")
+    verify_and_strip_ios_binary(ext / ext_info["CFBundleExecutable"], tmp)
+
     with zipfile.ZipFile(OUT / IPA, "w", zipfile.ZIP_DEFLATED) as archive:
         for file in sorted(app.rglob("*")):
             require(not file.is_symlink() and file.name not in ("_CodeSignature", "CodeResources")

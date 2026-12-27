@@ -1,6 +1,7 @@
 package page.modex.app
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
@@ -40,19 +42,177 @@ class Palette(val dark: Boolean) {
     val accent = if (dark) Color(0xff959aff) else Color(0xff5151df)
     val brand = if (dark) Color(0xff5259e3) else Color(0xff4a4fd9)
     val blue = if (dark) Color(0xff5cabff) else Color(0xff0576e9)
+    val teal = if (dark) Color(0xff2dd4bf) else Color(0xff0d9488)
     val green = if (dark) Color(0xff3cd781) else Color(0xff1baf58)
+    val amber = if (dark) Color(0xfffbbf24) else Color(0xffd97706)
     val orange = if (dark) Color(0xffffab51) else Color(0xffdd710b)
     val red = if (dark) Color(0xffff726b) else Color(0xffdf3038)
+    val slate = if (dark) Color(0xff94a3b8) else Color(0xff64748b)
+
+    /**
+     * Maps Codex section color labels onto Modex's approved accent palette
+     * (Indigo, Blue, Teal, Emerald, Amber/Orange, Red, Slate — strictly zero magenta/purple/pink).
+     */
+    fun sectionTint(name: String?): Color =
+        when (name?.trim()?.lowercase()) {
+            "blue", "sky" -> blue
+            "teal", "cyan", "mint" -> teal
+            "green", "emerald" -> green
+            "orange", "amber", "yellow" -> orange
+            "red" -> red
+            "gray", "grey", "slate" -> slate
+            else -> accent
+        }
+}
+
+enum class FontSizeScale(val key: String, val multiplier: Float, val displayName: String) {
+    COMPACT("compact", 0.90f, "紧凑 (90%)"),
+    STANDARD("standard", 1.00f, "标准 (100%)"),
+    COMFORTABLE("comfortable", 1.15f, "舒适 (115%)"),
+    LARGE("large", 1.30f, "大号 (130%)");
+
+    companion object {
+        fun fromKey(raw: String?): FontSizeScale =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: STANDARD
+    }
+}
+
+@Immutable
+data class UserBubbleColors(
+    val background: Color,
+    val foreground: Color,
+    val border: Color?,
+    val isLightSurface: Boolean,
+)
+
+/** Seven zero-magenta user-message bubble presets aligned with Modex iOS `UserBubbleStyle`. */
+enum class UserBubbleStyle(val key: String, val displayName: String) {
+    INDIGO("indigo", "经典靛蓝"),
+    GRAY("gray", "柔和灰"),
+    BLUE("blue", "沉稳蓝"),
+    ICEBLUE("iceblue", "雾蓝灰"),
+    SAGE("sage", "松雾绿"),
+    TEAL("teal", "深松石"),
+    WARM("warm", "暖沙纸");
+
+    fun colors(dark: Boolean): UserBubbleColors =
+        when (this) {
+            INDIGO ->
+                UserBubbleColors(
+                    background = if (dark) Color(0xff5e5ce6) else Color(0xff5856d6),
+                    foreground = Color.White,
+                    border = null,
+                    isLightSurface = false,
+                )
+            GRAY ->
+                if (dark)
+                    UserBubbleColors(
+                        background = Color(0xff2c2c2e),
+                        foreground = Color(0xfff5f5f7),
+                        border = Color.White.copy(alpha = 0.09f),
+                        isLightSurface = false,
+                    )
+                else
+                    UserBubbleColors(
+                        background = Color(0xffe5e5ea),
+                        foreground = Color(0xff1c1c1e),
+                        border = Color.Black.copy(alpha = 0.06f),
+                        isLightSurface = true,
+                    )
+            BLUE ->
+                UserBubbleColors(
+                    background = if (dark) Color(0xff2356c8) else Color(0xff2563eb),
+                    foreground = Color.White,
+                    border = null,
+                    isLightSurface = false,
+                )
+            ICEBLUE ->
+                if (dark)
+                    UserBubbleColors(
+                        background = Color(0xff1e2e44),
+                        foreground = Color(0xffeaf2fd),
+                        border = Color(0xff93c5fd).copy(alpha = 0.16f),
+                        isLightSurface = false,
+                    )
+                else
+                    UserBubbleColors(
+                        background = Color(0xffdce9fa),
+                        foreground = Color(0xff13294b),
+                        border = Color(0xff2563eb).copy(alpha = 0.13f),
+                        isLightSurface = true,
+                    )
+            SAGE ->
+                if (dark)
+                    UserBubbleColors(
+                        background = Color(0xff1d3c31),
+                        foreground = Color(0xffe9f5ee),
+                        border = Color(0xff86efac).copy(alpha = 0.15f),
+                        isLightSurface = false,
+                    )
+                else
+                    UserBubbleColors(
+                        background = Color(0xffdcefe3),
+                        foreground = Color(0xff132b1e),
+                        border = Color(0xff15803d).copy(alpha = 0.12f),
+                        isLightSurface = true,
+                    )
+            TEAL ->
+                if (dark)
+                    UserBubbleColors(
+                        background = Color(0xff15575c),
+                        foreground = Color.White,
+                        border = Color(0xff5eead4).copy(alpha = 0.12f),
+                        isLightSurface = false,
+                    )
+                else
+                    UserBubbleColors(
+                        background = Color(0xff0e7478),
+                        foreground = Color.White,
+                        border = null,
+                        isLightSurface = false,
+                    )
+            WARM ->
+                if (dark)
+                    UserBubbleColors(
+                        background = Color(0xff322b23),
+                        foreground = Color(0xfff5efe6),
+                        border = Color(0xfffde68a).copy(alpha = 0.13f),
+                        isLightSurface = false,
+                    )
+                else
+                    UserBubbleColors(
+                        background = Color(0xffefe8dc),
+                        foreground = Color(0xff2a221a),
+                        border = Color(0xff785a32).copy(alpha = 0.12f),
+                        isLightSurface = true,
+                    )
+        }
+
+    companion object {
+        fun fromKey(raw: String?): UserBubbleStyle =
+            when (raw?.trim()?.lowercase()) {
+                "indigo", "靛蓝" -> INDIGO
+                "gray", "grey", "浅灰", "柔和灰" -> GRAY
+                "blue", "沉稳蓝" -> BLUE
+                "iceblue", "雾蓝灰" -> ICEBLUE
+                "sage", "松雾绿" -> SAGE
+                "teal", "深松石" -> TEAL
+                "warm", "暖沙纸" -> WARM
+                else -> INDIGO
+            }
+    }
 }
 
 private val LocalPaint = staticCompositionLocalOf { Palette(false) }
+val LocalFontScale = compositionLocalOf { 1.0f }
+val LocalAppLanguage = compositionLocalOf { L10n.AppLang.SYSTEM }
 val paint: Palette
     @Composable get() = LocalPaint.current
 val RI
     get() = Icons.Rounded
 
 @Composable
-fun ModexStyle(dark: Boolean, content: @Composable () -> Unit) {
+fun ModexStyle(dark: Boolean, fontScale: Float = 1.0f, content: @Composable () -> Unit) {
     val p = remember(dark) { Palette(dark) }
     val colors =
         (if (dark) darkColorScheme() else lightColorScheme()).copy(
@@ -72,6 +232,7 @@ fun ModexStyle(dark: Boolean, content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = colors) {
         CompositionLocalProvider(
             LocalPaint provides p,
+            LocalFontScale provides fontScale,
             LocalContentColor provides p.ink,
             content = content,
         )
@@ -361,7 +522,7 @@ fun Input(
             )
         }
         if (search && value.isNotEmpty())
-            Glyph(RI.Cancel, paint.muted, 20, "清空", Modifier.clickable { onChange("") })
+            Glyph(RI.Cancel, paint.muted, 20, "清空".loc, Modifier.clickable { onChange("") })
         trailing?.invoke()
     }
 }
@@ -377,6 +538,93 @@ internal fun compactEditing(): Boolean =
     shortWindow() &&
         WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
 
+/**
+ * Safe-top-inset body wrapper for Modex Android bottom sheets (adapted from Multigravity's
+ * `TallSheetBody`).
+ *
+ * The enclosing [ModalBottomSheet] runs edge-to-edge (`fillMaxSize()`, transparent container,
+ * `RectangleShape`, `dragHandle = null`, `contentWindowInsets = { WindowInsets(0, 0, 0, 0) }`).
+ * This body reserves a guaranteed transparent dismiss gap at the top that always clears the status
+ * bar and display cutout (`maxOf(minTopInset, safeDrawingTop, 24.dp) + 10.dp`), draws the rounded
+ * sheet card flush to the bottom edge, and applies safe navigation-bar + IME insets to the card's
+ * inner content.
+ */
+@Composable
+fun TallSheetBody(
+    containerColor: Color,
+    onDismiss: () -> Unit,
+    minTopInset: Dp = 0.dp,
+    minBottomInset: Dp = 0.dp,
+    full: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dialogTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    val dialogBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topGap = maxOf(minTopInset, dialogTopInset, 24.dp) + 10.dp
+    val bottomInset = maxOf(minBottomInset, dialogBottomInset)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Transparent top safe-inset strip: always clears status bar & display cutout and dismisses on tap.
+        Box(
+            modifier =
+                Modifier.fillMaxWidth()
+                    .height(topGap)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    )
+        )
+        if (full) {
+            Column(
+                modifier =
+                    Modifier.align(Alignment.BottomCenter)
+                        .fillMaxSize()
+                        .padding(top = topGap)
+                        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        .background(containerColor)
+                        .padding(bottom = bottomInset)
+                        .imePadding(),
+                content = content,
+            )
+        } else {
+            Column(modifier = Modifier.fillMaxSize().padding(top = topGap)) {
+                Box(
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .weight(1f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss,
+                            )
+                )
+                Column(
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .heightIn(max = 560.dp)
+                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                            .background(containerColor)
+                            .padding(bottom = bottomInset)
+                            .imePadding(),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+/** Crisp top grab handle matching Multigravity Android's safe-inset bottom sheets. */
+@Composable
+fun SheetGrabHandle(color: Color = paint.muted.copy(alpha = 0.42f)) {
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(modifier = Modifier.width(36.dp).height(5.dp).clip(CircleShape).background(color))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Sheet(
@@ -388,30 +636,31 @@ fun Sheet(
     leading: (@Composable () -> Unit)? = null,
     body: @Composable ColumnScope.() -> Unit,
 ) {
+    val hostTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    val hostBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = dismiss,
         sheetState = state,
-        containerColor = paint.group,
+        sheetMaxWidth = Dp.Unspecified,
+        containerColor = Color.Transparent,
         contentColor = paint.ink,
+        shape = RectangleShape,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        dragHandle = {
-            Box(
-                Modifier.padding(top = 8.dp, bottom = 4.dp)
-                    .size(48.dp, 4.dp)
-                    .clip(CircleShape)
-                    .background(paint.muted.copy(.55f))
-            )
-        },
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Column(
-            Modifier.fillMaxWidth()
-                .then(if (full) Modifier.fillMaxHeight(.966f) else Modifier.heightIn(max = 520.dp))
-                .imePadding()
+        TallSheetBody(
+            containerColor = paint.group,
+            onDismiss = dismiss,
+            minTopInset = hostTopInset,
+            minBottomInset = hostBottomInset,
+            full = full,
         ) {
+            SheetGrabHandle()
             if (!immersive || !shortWindow())
-                Box(Modifier.fillMaxWidth().height(47.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().height(45.dp), contentAlignment = Alignment.Center) {
                     if (leading != null)
                         Box(Modifier.align(Alignment.CenterStart).padding(start = 16.dp)) {
                             leading()
@@ -466,7 +715,7 @@ fun Confirm(
                 Label(accept, 15, if (danger) paint.red else paint.accent, true)
             }
         },
-        dismissButton = { TextButton(onClick = cancel) { Label("取消", 15, paint.sub) } },
+        dismissButton = { TextButton(onClick = cancel) { Label("取消".loc, 15, paint.sub) } },
     )
 }
 
@@ -492,10 +741,10 @@ fun EditDialog(
                 onClick = { onSave(v.trim()) },
                 enabled = v.isNotBlank() && v.trim() != old,
             ) {
-                Text("保存")
+                Text("保存".loc)
             }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消".loc) } },
     )
 }
 
@@ -514,7 +763,7 @@ fun EmptyView(
         Glyph(icon, paint.muted, 35)
         Label(text, 16, paint.sub, true, center = true)
         if (detail.isNotEmpty()) Label(detail, 13, paint.sub, center = true)
-        if (retry != null) TextButton(onClick = retry) { Text("重新加载") }
+        if (retry != null) TextButton(onClick = retry) { Text("重新加载".loc) }
     }
 }
 
@@ -535,11 +784,11 @@ fun Fetch(key: Any?, load: suspend () -> Value, content: @Composable (Value) -> 
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         }
     }
     when {
-        error != null -> EmptyView("暂时无法加载", error.orEmpty(), RI.CloudOff) { serial++ }
+        error != null -> EmptyView("暂时无法加载".loc, error.orEmpty(), RI.CloudOff) { serial++ }
         result == null -> Busy()
         else -> content(requireNotNull(result))
     }

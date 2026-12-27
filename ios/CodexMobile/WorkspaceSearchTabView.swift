@@ -98,7 +98,7 @@ struct WorkspaceSearchTabView: View {
       } else if term.utf8.count > 128 {
         Text("关键词过长，请缩短后重试。").font(.footnote).foregroundStyle(.secondary).padding(8)
       } else if !chat.canReadWorkspace {
-        Text("仅能搜索文件名。可长按选择路径，查看正文需在电脑上单独授权。").font(.footnote).foregroundStyle(.secondary).padding(
+        Text("仅能搜索文件名。可长按选择路径，更新电脑端网关后可预览正文。").font(.footnote).foregroundStyle(.secondary).padding(
           8)
       }
 
@@ -163,7 +163,9 @@ struct WorkspaceSearchTabView: View {
         } else if hits.isEmpty {
           emptyHint(
             !searched
-              ? (chat.canReadWorkspace ? "点击搜索浏览或按文件名定位" : "输入路径或文件名搜索")
+              ? (chat.canReadWorkspace
+                ? String(localized: "点击搜索浏览或按文件名定位")
+                : String(localized: "输入路径或文件名搜索"))
               : String(localized: "未找到匹配文件"))
         } else {
           List(hits) { hit in
@@ -252,9 +254,12 @@ struct WorkspaceSearchTabView: View {
     } catch {
       guard !Task.isCancelled, request == id else { return }
       switch error {
-      case LinkFailure.rejected where isRegex: errorMessage = "无法搜索，请检查正则表达式和 Git 工作区。"
-      case LinkFailure.rejected: errorMessage = "无法搜索，请在电脑上检查项目与 Git 工作区。"
-      case LinkFailure.changed: errorMessage = "工作区正在更新或检索中，请稍后重试。"
+      case LinkFailure.rejected where isRegex:
+        errorMessage = String(localized: "无法搜索，请检查正则表达式和 Git 工作区。")
+      case LinkFailure.rejected:
+        errorMessage = String(localized: "无法搜索，请在电脑上检查项目与 Git 工作区。")
+      case LinkFailure.changed:
+        errorMessage = String(localized: "工作区正在更新或检索中，请稍后重试。")
       default: errorMessage = error.localizedDescription
       }
     }
@@ -306,6 +311,22 @@ struct WorkspaceFilePreviewSheet: View {
     _isLoading = State(initialValue: false)
   }
 
+  private func resolvedNestedReference(_ ref: DocumentReference) -> DocumentReference {
+    if isReply || ref.path.hasPrefix("/")
+      || ref.path.range(of: #"^[A-Za-z]:/"#, options: .regularExpression) != nil
+    {
+      return ref
+    }
+    let dir = (item.relativePath as NSString).deletingLastPathComponent
+    guard !dir.isEmpty && dir != "." else { return ref }
+    let joined = ((dir as NSString).appendingPathComponent(ref.path) as NSString).standardizingPath
+    let clean = joined.hasPrefix("./") ? String(joined.dropFirst(2)) : joined
+    if let line = ref.line, let resolved = DocumentReference(raw: "\(clean)#L\(line)") {
+      return resolved
+    }
+    return DocumentReference(raw: clean) ?? ref
+  }
+
   private func fetch() async {
     guard !isReply else { return }
     isLoading = true
@@ -313,6 +334,7 @@ struct WorkspaceFilePreviewSheet: View {
     defer { isLoading = false }
     do {
       guard canRead else { return }
+      var linkedDocumentFailed = false
       if let link, link.textDocument, chat.canReadDocuments {
         do {
           let file = try await chat.linkedFile(link)
@@ -320,25 +342,43 @@ struct WorkspaceFilePreviewSheet: View {
             throw LinkFailure.changed
           }
           content = text
+          return
+        } catch LinkFailure.rejected where chat.canReadWorkspace {
+          // Document link came from inside another Markdown file (e.g. sibling README link);
+          // fall through to workspace resolve + preview when workspace preview is available.
+        } catch LinkFailure.changed {
+          self.error = String(localized: "无法读取此文件。请确认文件仍在电脑上，且为不超过 128 KiB 的 UTF-8 文档。")
+          return
         } catch LinkFailure.gitUnavailable {
           error = LinkFailure.gitUnavailable.localizedDescription
+          return
         } catch LinkFailure.offline {
           error = LinkFailure.offline.localizedDescription
+          return
         } catch {
-          self.error = "请核对原始回复和文件位置。仅支持当前 Git 工作目录中不超过 128 KiB 的 UTF-8 文档。"
+          linkedDocumentFailed = true
+          if !chat.canReadWorkspace {
+            self.error = String(localized: "请核对原始回复和文件位置。仅支持不超过 128 KiB 的 UTF-8 文档。")
+            return
+          }
         }
-        return
       }
       guard chat.canReadWorkspace else { return }
       var hit = item
       if item.uri.isEmpty {
-        let matches = try await API.fetch(
-          WorkspacePage.self, chat.device,
-          API.path(
-            "workspace", ["thread": chat.chat.id, "kind": "resolve", "q": item.relativePath]))
+        let matches: WorkspacePage
+        do {
+          matches = try await API.fetch(
+            WorkspacePage.self, chat.device,
+            API.path(
+              "workspace", ["thread": chat.chat.id, "kind": "resolve", "q": item.relativePath]))
+        } catch LinkFailure.denied where linkedDocumentFailed {
+          self.error = String(localized: "无法读取此文件。请确认文件仍在电脑上，且为不超过 128 KiB 的 UTF-8 文档。")
+          return
+        }
         guard !Task.isCancelled, chat.canReadWorkspace, !chat.denied else { return }
         guard matches.items.count == 1, let match = matches.items.first else {
-          error = "无法在当前 Git 工作目录中预览此文件。请确认路径、文件类型和大小，或在电脑上打开。"
+          error = String(localized: "无法在当前 Git 工作目录中预览此文件。请确认路径、文件类型和大小，或在电脑上打开。")
           return
         }
         hit = match
@@ -349,7 +389,7 @@ struct WorkspaceFilePreviewSheet: View {
       guard !Task.isCancelled, chat.canReadWorkspace, !chat.denied else { return }
       guard page.relativePath == hit.relativePath else { throw LinkFailure.changed }
       content = page.content
-    } catch LinkFailure.changed { error = "文件内容或路径已变化，请重新搜索。" } catch {
+    } catch LinkFailure.changed { error = String(localized: "文件内容或路径已变化，请重新搜索。") } catch {
       self.error = error.localizedDescription
     }
   }
@@ -358,15 +398,11 @@ struct WorkspaceFilePreviewSheet: View {
     NavigationStack {
       Group {
         if chat.denied {
-          ContentUnavailableView("已失去此对话的访问权限", systemImage: "lock")
-        } else if !canRead && link?.textDocument == true {
+          ContentUnavailableView("当前对话已不可用", systemImage: "doc")
+        } else if !canRead {
           ContentUnavailableView(
             "暂时无法预览", systemImage: "doc",
             description: Text("请更新电脑上的 Modex 网关，再重新打开此对话。"))
-        } else if !canRead {
-          ContentUnavailableView(
-            "需要项目内容预览权限", systemImage: "lock",
-            description: Text("请在 Modex 网关中为此设备勾选文件名搜索、搜索代码和预览项目文件内容，保存后刷新。"))
         } else if isLoading {
           ProgressView("正在读取文件...")
         } else if let err = error {
@@ -380,7 +416,9 @@ struct WorkspaceFilePreviewSheet: View {
         } else if isMarkdownFile && !showRawSource {
           ScrollView(.vertical, showsIndicators: true) {
             ChatMarkdown(
-              source: content, streaming: false, openDocument: isReply ? { nestedLink = $0 } : nil,
+              source: content, streaming: false,
+              openDocument: (isReply || chat.canReadWorkspace)
+                ? { nestedLink = resolvedNestedReference($0) } : nil,
               images: chat.canReadDocuments ? images : [:]
             )
             .textSelection(.enabled)

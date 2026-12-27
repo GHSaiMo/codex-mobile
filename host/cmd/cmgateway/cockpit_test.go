@@ -66,21 +66,21 @@ func TestCockpitFilterAndProjection(t *testing.T) {
 		{"--refresh", "flag@invalid", "free"},
 	}}
 	report, e := readCockpit(t.Context(), f, "a@example.test")
-	if e != nil || !report.Partial || len(report.Backups) != 3 || f.quotaCalls.Load() != 3 || report.CurrentLabel == "" {
+	if e != nil || !report.Partial || len(report.Backups) != 3 || f.quotaCalls.Load() != 3 || report.CurrentLabel != "a@example.test" {
 		t.Fatal("wrong snapshot", e)
 	}
 	first := report.Backups[0]
-	if first.Plan != "free" || first.Status != "available" || first.Primary.Used != 59 || first.Primary.Duration != 43200 || first.Secondary.Used != 100 || *first.Resets != 2 || first.Updated != 1769990000 {
+	if first.Label != "trial@example.test" || first.Plan != "free" || first.Status != "available" || first.Primary.Used != 59 || first.Primary.Duration != 43200 || first.Secondary.Used != 100 || *first.Resets != 2 || first.Updated != 1769990000 {
 		t.Fatal("quota values changed", first)
 	}
-	if report.Backups[1].Status != "unavailable" || report.Backups[2].Status != "failed" {
+	if report.Backups[1].Status != "unavailable" || report.Backups[1].Label != "missing@demo.invalid" || report.Backups[2].Status != "failed" || report.Backups[2].Label != "" {
 		t.Fatal("failure states collapsed")
 	}
 	b, e := json.Marshal(report)
 	if e != nil || !bytes.Contains(b, []byte(`"primary"`)) {
 		t.Fatal("missing windows", e)
 	}
-	for _, bad := range []string{"privacy sentinel", "example.test", "trial", "personal-identifier", "bad input", "--refresh", "missing@"} {
+	for _, bad := range []string{"privacy sentinel", "personal-identifier", "bad input", "--refresh"} {
 		if bytes.Contains(b, []byte(bad)) {
 			t.Fatalf("unexpected field forwarded: %s", bad)
 		}
@@ -145,6 +145,37 @@ func TestQuotaValidity(t *testing.T) {
 	for _, v := range []string{"invalid", "current@email.test", "personal-account", "unknown"} {
 		if planName(v) != "" {
 			t.Fatal("unknown label")
+		}
+	}
+	for raw, want := range map[string]string{
+		"API_KEY":        "api",
+		"api":            "api",
+		"pro":            "pro",
+		"pro_200":        "pro",
+		"pro-20x":        "pro",
+		"prolite":        "prolite",
+		"pro-100":        "prolite",
+		"pro_5x":         "prolite",
+		"promax":         "promax",
+		"pro_500":        "promax",
+		"chatgptpromax":  "promax",
+		"PLUS":           "plus",
+		"FREE":           "free",
+	} {
+		if got := planName(raw); got != want {
+			t.Fatalf("planName(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	for raw, want := range map[string]string{
+		"  user.name+tag@Example.COM  ": "user.name+tag@Example.COM",
+		"bad input":                     "",
+		"no-at-sign":                    "",
+		"a@b@c.com":                     "",
+		"line\nbreak@example.com":       "",
+		"":                              "",
+	} {
+		if got := cleanEmail(raw); got != want {
+			t.Fatalf("cleanEmail(%q) = %q, want %q", raw, got, want)
 		}
 	}
 	for _, s := range []string{`{}`, `{"usedPercent":null}`, `{"usedPercent":-1}`, `{"usedPercent":101}`} {

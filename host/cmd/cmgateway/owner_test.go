@@ -77,8 +77,8 @@ func TestOwnerChangeDuringCheck(t *testing.T) {
 	} {
 		t.Run(tc.variant, func(t *testing.T) {
 			owner := desktopAccount{Email: "user@example.test", ID: "A"}
-			grant := access{Account: owner.key(), Scope: "*"}
-			g := gateway{updated: time.Now(), peers: []device{{ID: "device", Access: grant}}}
+			grant := fullAccess(owner.key())
+			g := gateway{updated: time.Now(), peers: []device{{ID: "device"}}}
 			withOwnerProbe(t, func(ws *websocket.Conn) {
 				var req struct {
 					ID     int

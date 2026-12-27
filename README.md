@@ -23,7 +23,7 @@ Imagine you asked Codex to investigate a failing test and stepped away from your
 | iPhone | Native SwiftUI app for iOS 17+. Sign the unsigned IPA before installation or build with Xcode. Simplified Chinese interface. |
 | [Android](android/README.md) | Native Kotlin and Jetpack Compose app for Android 10+ phones and tablets. Install the signed APK. Simplified Chinese interface. |
 | Mac | Go gateway and a compatible, signed-in Codex desktop inside `/Applications/ChatGPT.app` |
-| Windows (experimental) | Windows 11 x64 and the official `OpenAI.Codex` package. Follow the [Windows gateway guide](docs/WINDOWS.md). |
+| Windows (experimental) | Windows 10 (2004+) / Windows 11 x64 and the official `OpenAI.Codex` package. Follow the [Windows gateway guide](docs/WINDOWS.md). |
 | Connection | Both devices on the same trusted private IPv4 subnet for pairing. Keep the host awake and the desktop open. |
 
 Modex is an independent, experimental project. It has no affiliation with OpenAI. The repository retains the name `codex-mobile`. The Mac host supports LAN and Tailscale subnet routing. On Windows, the gateway starts at user sign-in, enables sharing for normal desktop launches and reconnects when the desktop restarts. The Android preview uses both gateways over a trusted LAN. Modex has no public relay.
@@ -35,11 +35,11 @@ Modex is an independent, experimental project. It has no affiliation with OpenAI
 | Follow a long task | Watch streamed replies and plan steps. Tap the turn count under the title to search the outline and jump to an earlier exchange. |
 | Change direction | Steer the active turn, queue a follow-up or interrupt. The gateway checks the turn ID before steering or stopping. |
 | Start the next task | Pick a project or an independent chat. Switch between two favorite models, or hold and slide to change reasoning effort. |
-| Share a result | Hold a reply to share Markdown or a long image. Tap a linked document or image in an authorized chat to preview or save the original. |
+| Share a result | Hold a reply to share Markdown or a long image. Tap a linked document or image in a chat to preview or save the original. |
 | Review code | Inspect patches across turns, search a Git working directory and preview source or Markdown. Approve eligible commands and file changes once. |
 | Manage ongoing work | Check context and token usage, goals, budgets, schedules and background commands. Inspect skills, MCP servers, plugins and memory settings. |
 
-Some features depend on your desktop build and require separate permission on the Mac. See the [controls and permission guide](docs/GUIDE.md) for every switch.
+Some features depend on your desktop Codex version. See the [user guide](docs/GUIDE.md) for details.
 
 ## Quick start
 
@@ -49,11 +49,11 @@ Some features depend on your desktop build and require separate permission on th
 
 - **Android** · Install `Modex-vX.Y.Z.apk`. It uses the permanent release signature and installs alongside the local `.preview` build. Pair it separately on first use.
 - **iPhone** · Download `Modex-vX.Y.Z-unsigned.ipa` and sign it for your device before installing. You can also [build with Xcode](#iphone).
-- **Computer** · The same release includes prebuilt gateways for Apple silicon, Intel Macs and Windows 11 x64. Verify the matching file against `checksums.txt` before installation.
+- **Computer** · The same release includes prebuilt gateways for Apple silicon, Intel Macs and Windows 10 (2004+) / Windows 11 x64. Verify the matching file against `checksums.txt` before installation.
 
 ### Recommended gateway setup with AI
 
-For macOS and Windows 11 x64 (preview). Sign in to the official Codex desktop first. The installer sets up the computer.
+For macOS and Windows 10 (2004+) / Windows 11 x64 (preview). Sign in to the official Codex desktop first. The installer sets up the computer.
 
 On the computer running Codex, send this to an AI agent with local terminal access, such as Codex, Claude Code or Antigravity.
 
@@ -61,7 +61,7 @@ On the computer running Codex, send this to an AI agent with local terminal acce
 
 The agent downloads the matching gateway from GitHub Releases, checks SHA-256, sets up automatic startup at sign-in and verifies the shared desktop. No Go installation or manual PowerShell commands are needed.
 
-If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on your phone. It works once within five minutes. New devices start with overview access. Choose conversation access on the computer under 已配对设备.
+If already shared, continue. For a private desktop, finish active work, then fully quit and reopen ChatGPT once (⌘Q on Mac, Ctrl+Q on Windows). Scan the code in Modex on your phone. It works once within five minutes. Paired devices immediately receive full mobile control with no separate authorization step, and you can remove a device anytime under 已配对设备.
 
 [install.md](https://modex.page/install.md) · [Versioned installation guide](https://github.com/GHSaiMo/codex-mobile/releases/latest/download/install.md)
 
@@ -115,24 +115,14 @@ Set `DEVELOPMENT_TEAM` and a unique `PRODUCT_BUNDLE_IDENTIFIER` in `ios/Local.xc
 
 For remote updates on a registered iPhone, see [Private installation over Tailscale](docs/IOS_OTA.md#english). The optional installer serves one signed build for up to 30 minutes. You confirm the update in Safari.
 
-### 4. Pair and choose access
+### 4. Pair and start using immediately
 
 1. On the Mac, run `modex` or click **生成配对码** (generate pairing code) on the panel. Use `modex open` for the panel alone and `modex status` to check the default launch setting.
 2. On the phone, tap **扫描电脑端配对二维码** (scan to pair). Allow network access when prompted. Scan with the camera or pick a QR image from your gallery. For manual pairing, tap **粘贴配对链接或手动输入** and choose your computer's platform. Run `~/.local/bin/modex link` in Terminal on macOS or `& "$HOME\.codex-mobile\bin\modex.exe" link` in Windows PowerShell. Paste the single-use link on your phone. Keep both the link and the QR code private.
-3. In **已配对设备** (paired devices), choose what this phone can do, click **保存权限** (save permissions) and pull down to refresh on the phone.
-
-| Gateway setting | What the phone can access |
-| --- | --- |
-| **仅概览** · Overview, the default | Project names, conversation titles or short previews, and activity status |
-| **仅控制 · …** · One chat | History, linked document and image previews, sharing, sending, steering and interruption in the selected chat |
-| **对话控制 · 全部** · All chats | Visible conversations for the signed-in account, new chats, search, organization, models and the tools board |
-
-One-chat and all-chat access both include [linked document and image previews](docs/GUIDE.md#from-a-prompt-to-a-shared-file) by default. Existing pairings pick this up when you update the gateway and app. No need to pair again.
-
-**For a first test, grant control of one disposable chat.** Start a task on the computer, open the same chat on your phone and watch the reply stream. While it is running, use the curved arrow to add a short instruction. The new instruction should appear in the same turn on both screens.
+3. **Once paired, full mobile control is enabled immediately** (conversations, approvals, workspace search, models, tools/skills/plugins/memory/schedules, and quotas — matching Multigravity's zero-friction flow) with no authorization page or permission checklist. Works with ChatGPT accounts, OpenAI API keys, and custom model providers. Click **移除设备** on the panel anytime to unpair a device.
 
 > [!IMPORTANT]
-> A message can cause Codex to run tools and change files with the desktop conversation’s permissions. Limiting the phone to one chat does not limit those tools. Command approvals, project search, source previews, file approvals and management controls still require separate grants.
+> Messages and approvals from your phone inherit the desktop Codex session's tool and sandbox policies. Pair only trusted personal devices.
 
 ### Away from home with Tailscale
 
@@ -150,14 +140,14 @@ These instructions describe the current source tree. If you use a release, check
 - **Multiple hosts** · Pair another computer in **设置 → 已配对主机**. Tap or swipe the Home title to switch. Each host has its own pins, project order and model favorites.
 - **Organize chats** · Group by project or status. Swipe right to pin locally or left to archive an idle chat. Archiving and restoring sync with the desktop.
 - **Share token usage** · In **账户与配额 → Token 历史**, preview a poster at the upper left or a report at the upper right. Images are generated on the phone.
-- **Account and quotas** · Tap the quota strip to check the plan, remaining allowances and reset times. [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) supplies read-only local backup quotas. Backup quotas, token history and per-turn speed are separate opt-ins. See the [user guide](docs/GUIDE.md#switch-hosts-and-check-allowances).
+- **Account and quotas** · Tap the quota strip to check the plan, remaining allowances and reset times. [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) supplies read-only local backup quotas and optional account switching. See the [user guide](docs/GUIDE.md#switch-hosts-and-check-allowances).
 - **New chat** · Tap **+** on the home screen to choose a project. A project filter takes you directly to its draft. Hold **+** for an independent conversation. The host creates the conversation on first send.
 - **Model and effort** · Choose two favorites in **设置 → 模型**. Tap the model chip to switch. Hold and slide up to a model, then right to a reasoning level. Release to select. Changing it mid-turn applies to the next new turn.
 - **Conversation permissions** · Tap the shield beside the model in a draft or idle chat. With all-chat scope and the separate **允许切换会话权限** grant, choose read-only or workspace access. Full access requires a second grant and confirmation. Sending applies the choice to this chat and subsequent turns on both devices. [See the risks and how to switch back](docs/GUIDE.md#conversation-permissions).
 - **Long conversations** · Tap the turn counter below the title. In **设置 → 对话界面 → 工具执行详情** choose a one-line summary, expanded steps or hidden tool activity. Failures and approval prompts remain visible.
 - **Steer or queue** · The curved arrow adds to the active turn. **加入队列** queues a separate message that may run automatically. The red square interrupts the displayed turn. A background command can continue after interruption.
 
-See the [user guide](docs/GUIDE.md) for photos, quotes, branches, file review, approvals and the full permission list.
+See the [user guide](docs/GUIDE.md) for photos, quotes, branches, file review, approvals and desktop boundaries.
 
 ## How it works
 
@@ -173,14 +163,14 @@ flowchart LR
   phone <-->|TLS over LAN or Tailscale subnet| gateway
 ```
 
-The official desktop and the gateway connect to the same App Server through a private Unix socket. The adapter translates the desktop’s standard I/O. The Mac runs the tools and keeps the signed-in session. The phone receives scoped data from the gateway. The [protocol notes](docs/PROTOCOL.md) describe the checks on processes, accounts and turn IDs.
+The official desktop and the gateway connect to the same App Server through a private Unix socket. The adapter translates the desktop’s standard I/O. The Mac runs the tools and keeps the signed-in session. The [protocol notes](docs/PROTOCOL.md) describe the checks on processes, accounts and turn IDs.
 
 ### Privacy and pairing
 
 - A pairing QR code carries a one-time invitation and the gateway certificate fingerprint. It expires after five minutes or one successful use. Keep it, the local panel URL and `~/.codex-mobile` private.
 - The phone pins the certificate and connects over TLS on TCP `47357`. iOS stores the device credential in Keychain. Android uses a private, backup-excluded file encrypted with an Android Keystore key. The gateway stores a hash of the device credential. The raw App Server endpoint stays on the Mac.
 - Modex provides no public relay. Keep the port off the public internet. Codex and its tools can still contact their usual external services.
-- Choose **仅概览** to withdraw chat control or **撤销访问** to revoke the device. Review the [optional permissions](docs/GUIDE.md#optional-permissions) before granting access to sensitive projects.
+- Click **移除设备** anytime to unpair a device. Pair only trusted personal devices.
 
 ## Troubleshooting
 
@@ -189,7 +179,7 @@ The official desktop and the gateway connect to the same App Server through a pr
 | The gateway is online but the desktop is missing | Check **共享桌面**. If macOS restored the desktop before the agent, choose **重新应用** if offered, then quit and reopen after work finishes. For a custom CLI or WebSocket configuration, try **单次启动共享桌面** and quit within 15 minutes. |
 | The camera works but pairing fails | Generate a fresh code. Check Local Network permission, the Mac firewall and Wi-Fi client isolation. Both devices need the same private IPv4 subnet. |
 | Modex works at home but fails over Tailscale | Check the [subnet route and phone address binding](#away-from-home-with-tailscale). If the Wi-Fi subnet overlaps your home network, try cellular with Tailscale connected. |
-| Titles appear but a chat will not open | Check the selected conversation, account and permission on the Mac. Overview access only shows metadata. Save and refresh. |
+| Titles appear but chats will not open, or API-key login is blocked | Update Modex Gateway to the latest version: paired devices now get full access by default, and API-key / custom-provider logins are supported. |
 | A reply stopped updating | Bring Modex to the foreground. The list refreshes about every six seconds. The transcript uses a separate event stream and reloads recent turns after reconnecting. |
 | A send or approval has no receipt | Check the latest desktop activity first. Retrying an uncertain write could repeat an action. |
 

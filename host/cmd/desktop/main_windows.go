@@ -128,7 +128,17 @@ func sharedWindows(cli, root string, args []string, in io.Reader, out io.Writer)
 	}
 	defer ws.Close()
 	pid, err := winlaunch.PeerPID(ws.UnderlyingConn())
-	if err != nil || pid != cmd.Process.Pid {
+	if err != nil {
+		if !errors.Is(err, winlaunch.ErrPeerPIDUnsupported) {
+			return errors.New("unexpected server PID")
+		}
+		// Adapter created the private run directory, holds owner.lock, and owns cmd
+		// in its Job Object. On Windows 10 builds lacking SIO_AF_UNIX_GETPEERPID,
+		// still verify the spawned process is our same-user signed Codex backend.
+		if image, imgErr := winlaunch.Image(cmd.Process.Pid); imgErr != nil || !winlaunch.Backend(image) {
+			return errors.New("unexpected server PID")
+		}
+	} else if pid != cmd.Process.Pid {
 		return errors.New("unexpected server PID")
 	}
 	done := make(chan error, 2)

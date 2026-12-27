@@ -11,7 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func TestAccountChangeClearsOverview(t *testing.T) {
+func TestAccountChangeSeamlessFullAccess(t *testing.T) {
 	owner := desktopAccount{Type: "chatgpt", Email: "a@example.test", WorkspaceName: "ws", ID: "one"}
 	if owner.key() != digest([]byte("chatgpt\x00a@example.test\x00ws\x00one")) ||
 		(desktopAccount{}).key() != "" {
@@ -20,9 +20,9 @@ func TestAccountChangeClearsOverview(t *testing.T) {
 	other := owner
 	other.ID = "two"
 	g := gateway{last: make(map[string]lastSync), dir: t.TempDir(), updated: time.Now()}
-	g.cached = Overview{Connected: true, desktop: true, account: owner.key(), Chats: []Chat{{ID: "test"}}}
+	g.cached = Overview{Connected: true, desktop: true, account: owner.key(), Projects: []Project{}, Chats: []Chat{{ID: "test"}}}
 	g.issue()
-	token, id, err := g.pair(g.offer.Code, "phone")
+	token, _, err := g.pair(g.offer.Code, "phone")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,28 +39,16 @@ func TestAccountChangeClearsOverview(t *testing.T) {
 		}
 		return s
 	}
-	for _, scope := range []string{"test", "*"} {
-		if err := g.grantAccess(id, access{Scope: scope, CockpitQuotas: true, TurnSpeed: true, PermissionModes: true, FullAccess: true}); err != nil {
-			t.Fatal(err)
-		}
-		grant := g.access(id)
-		g.cached.account = other.key()
-		g.cached.Projects = []Project{{ID: "other", Name: "private project"}}
-		g.cached.Chats = []Chat{{ID: "other", Title: "private title"}}
-		g.cached.Cursor = "private cursor"
-		g.cached.ProjectsPartial = true
-		s := state()
-		if !s.AccountChanged || s.Scope != "" || s.Connected || s.Cursor != "" || s.CockpitQuotas || s.TurnSpeed || s.PermissionModes || s.FullAccess ||
-			s.ProjectsPartial || len(s.Chats) != 0 || len(s.Projects) != 0 || g.access(id) != grant {
-			t.Fatal("data or capabilities exposed after account change")
-		}
-		g.cached = Overview{Connected: true, desktop: true, account: owner.key(), Projects: []Project{}, Chats: []Chat{{ID: "test"}}}
-		s = state()
-		if s.AccountChanged || !s.Connected || s.Scope != scope || len(s.Chats) != 1 ||
-			s.CockpitQuotas != (scope == "*") || s.TurnSpeed != (scope == "*") ||
-			s.PermissionModes != (scope == "*") || s.FullAccess != (scope == "*") {
-			t.Fatal("did not restore original scope")
-		}
+	s1 := state()
+	if s1.AccountChanged || !s1.Connected || s1.Scope != "*" || !s1.CockpitQuotas || !s1.TurnSpeed || len(s1.Chats) != 1 {
+		t.Fatalf("unexpected initial state: %+v", s1)
+	}
+	g.cached.account = other.key()
+	g.cached.Projects = []Project{{ID: "other", Name: "other project"}}
+	g.cached.Chats = []Chat{{ID: "other", Title: "other title"}}
+	s2 := state()
+	if s2.AccountChanged || !s2.Connected || s2.Scope != "*" || s2.GrantVersion == "" || s2.GrantVersion == s1.GrantVersion || len(s2.Chats) != 1 || s2.Chats[0].ID != "other" {
+		t.Fatalf("expected seamless full access on account switch with rotated GrantVersion: %+v", s2)
 	}
 }
 
@@ -90,22 +78,18 @@ func TestRepeatedScopeAfterRebinding(t *testing.T) {
 		}
 		return s.GrantVersion
 	}
-	if err = g.setAccess(id, "*"); err != nil {
-		t.Fatal(err)
-	}
 	first := version()
-	if err = g.grantAccess(id, access{Scope: "*", CockpitQuotas: true}); err != nil || version() != first {
-		t.Fatal("same owner lost the binding")
-	}
-	// A simulated restart must keep the revision stable.
+	// A simulated restart must keep the revision deterministic for the same desktop account.
 	other, _, err := load(g.dir)
-	if err != nil || other.access(id).version() != first {
+	if err != nil {
+		t.Fatal("reload failed", err)
+	}
+	other.cached = Overview{Connected: true, desktop: true, account: "owner-A"}
+	other.updated = time.Now()
+	if other.access(id).version() != first {
 		t.Fatal("lost version on restart", err)
 	}
 	g.cached.account = "owner-B"
-	if err = g.grantAccess(id, access{Scope: "*", CockpitQuotas: true}); err != nil {
-		t.Fatal(err)
-	}
 	next := version()
 	if first == next || next == "legacy" {
 		t.Fatal("reused another owner's token")
@@ -126,7 +110,7 @@ func TestRepeatedScopeAfterRebinding(t *testing.T) {
 			t.Fatal("incorrect precondition result", w.Code)
 		}
 	}
-	if err = g.setAccess(id, ""); err != nil || g.access(id).version() != "" {
+	if err = g.revoke(id); err != nil || g.access(id).version() != "" {
 		t.Fatal("grant version survived removal")
 	}
 	if (access{Account: "owner", Scope: "*"}).version() != "legacy" {
@@ -155,17 +139,10 @@ func TestConversationPermissions(t *testing.T) {
 			t.Fatalf("%s: got %d, want %d", path, w.Code, want)
 		}
 	}
-	check("history?thread=one", 403)
-	check("outline?thread=one", 403)
-	if g.setAccess(id, "missing") == nil {
-		t.Fatal("unknown thread allowed")
-	}
-	if err := g.setAccess(id, "one"); err != nil {
-		t.Fatal(err)
-	}
-	scoped := g.access(id)
-	if !scoped.permits("one") || scoped.permits("") || scoped.permits("two") {
-		t.Fatal("thread access scope")
+	// Every paired device unconditionally receives full access.
+	def := g.access(id)
+	if def.Scope != "*" || !def.Review || !def.Workspace || !def.AccountSwitch || !def.permits("one") || !def.permits("") {
+		t.Fatalf("expected unconditional full access after pair, got %+v", def)
 	}
 	live := g.cached
 	for _, offline := range []Overview{{}, {desktop: true}, {Connected: true, account: "owner"}} {
@@ -173,56 +150,18 @@ func TestConversationPermissions(t *testing.T) {
 		check("state", 503)
 		check("events?thread=one", 503)
 		check("history?thread=one", 503)
-		check("events?thread=two", 403)
 	}
 	g.cached = live
-	if g.access(id) != scoped {
-		t.Fatal("lost grant on reconnect")
+	if g.access(id) != def {
+		t.Fatal("lost full access on reconnect")
 	}
 	check("state", 200)
-	check("history?thread=two", 403)
-	check("outline?thread=two", 403)
-	if _, err := g.mutate(id, scoped, action{Kind: "standalone", Text: "Hi", RequestID: random(16)}); err != errDenied {
-		t.Fatal("standalone requires all conversations", err)
-	}
-	check("changes?thread=one", 403)
-	if scoped.Goals || scoped.Review || scoped.Changes {
-		t.Fatal("implicit grant")
-	}
-	if err := g.grantAccess(id, access{Scope: "one", Changes: true}); err != nil || !g.access(id).Changes || g.access(id).Review {
-		t.Fatal("separate read access")
-	}
-	check("changes?thread=two", 403)
-	if err := g.grantAccess(id, access{Scope: "one", Review: true}); err != nil || !g.access(id).Review || g.access(id).Changes {
-		t.Fatal("separate review access")
-	}
-	if err := g.setAccess(id, "one"); err != nil || g.access(id) != scoped {
-		t.Fatal("revocation")
-	}
-	check("library?kind=skills", 403)
-	check("events?thread=two", 403)
-	request := action{Kind: "start", Text: "test", Thread: "two", RequestID: random(16)}
-	if _, e := g.mutate(id, scoped, request); e != errDenied {
-		t.Fatal(e)
-	}
-	if err := g.setAccess(id, "*"); err != nil {
-		t.Fatal(err)
-	}
-	if !g.access(id).permits("") {
-		t.Fatal("missing library access")
-	}
-	g.cached.account = "someone else"
-	check("events?thread=one", 403)
-	check("library?kind=skills", 403)
-	if err := g.setAccess(id, ""); err != nil {
-		t.Fatal(err)
-	}
-	check("history?thread=one", 403)
-	check("outline?thread=one", 403)
+	// Revoking the device immediately rejects all requests with 401.
 	if err := g.revoke(id); err != nil {
 		t.Fatal(err)
 	}
 	check("history?thread=one", 401)
+	check("outline?thread=one", 401)
 }
 func TestMutationTurnGuard(t *testing.T) {
 	one := rawTurn{ID: "one", Status: "inProgress"}
@@ -276,9 +215,17 @@ func TestPublicNotifications(t *testing.T) {
 	if n.event("b") != nil || n.event("a")["kind"] != "delta" {
 		t.Fatal("delta scope")
 	}
-	n.Method = "item/reasoning/textDelta"
+	for _, method := range []string{"item/reasoning/textDelta", "item/reasoning/summaryTextDelta"} {
+		n.Method = method
+		evt := n.event("a")
+		item, ok := evt["item"].(entry)
+		if evt == nil || evt["kind"] != "delta" || !ok || item.Role != "reasoning" || item.Text != "partial" {
+			t.Fatalf("%s: unexpected event %+v", method, evt)
+		}
+	}
+	n.Method = "item/commandExecution/outputDelta"
 	if n.event("a") != nil {
-		t.Fatal("reasoning leaked")
+		t.Fatal("command output delta leaked without grant")
 	}
 	n.Method = "item/completed"
 	for _, raw := range []string{
@@ -329,5 +276,124 @@ func TestHistoryAcrossRPC(t *testing.T) {
 	h, err := c.history("chat", "page")
 	if err != nil || h.Cursor != "next" || len(h.Turns) != 2 || h.Turns[0].ID != "earlier" || h.Turns[1].Status != "interrupted" || len(h.Turns[0].Items) != 1 || h.Turns[0].Items[0].Text != "hello" {
 		t.Fatal(h, err)
+	}
+}
+
+func TestDisplayActivitySummaries(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`{"type":"imageView","id":"i1","path":"/private/secret/shot.png"}`, "查看图像"},
+		{`{"type":"imageGeneration","id":"i2","savedPath":"/private/out.png","status":"completed"}`, "生成图像"},
+		{`{"type":"sleep","id":"i3","durationMs":1500}`, "等待"},
+		{`{"type":"commandExecution","id":"c1","command":"cat /private","commandActions":[{"type":"read","path":"/private"}]}`, "读取文件"},
+		{`{"type":"commandExecution","id":"c2","command":"ls /private","commandActions":[{"type":"listFiles","path":"/private"}]}`, "浏览目录"},
+		{`{"type":"commandExecution","id":"c3","command":"rg secret","commandActions":[{"type":"search","query":"secret"}]}`, "搜索代码"},
+		{`{"type":"commandExecution","id":"c4","command":"mix","commandActions":[{"type":"read"},{"type":"search"}]}`, "运行命令"},
+	}
+	for _, tc := range cases {
+		e, ok := display(json.RawMessage(tc.raw), "t1")
+		if !ok || e.Role != "activity" || e.Text != tc.want {
+			t.Fatalf("raw=%s got=(%v,%+v) want=%q", tc.raw, ok, e, tc.want)
+		}
+		out, _ := json.Marshal(e)
+		if strings.Contains(string(out), "private") || strings.Contains(string(out), "secret") {
+			t.Fatalf("leaked private detail: %s", out)
+		}
+	}
+}
+
+func TestDisplayUserMessageTrimsTrailingBlankLines(t *testing.T) {
+	raw := `{"type":"userMessage","id":"u1","content":[{"type":"text","text":"看看 readme\n\n"},{"type":"text","text":"   \n"}]}`
+	e, ok := display(json.RawMessage(raw), "t1")
+	if !ok || e.Role != "user" || e.Text != "看看 readme" {
+		t.Fatalf("got=(%v,%q) want=(true,%q)", ok, e.Text, "看看 readme")
+	}
+}
+
+func TestCheckThreadVisibleBridgesFreshThreadLag(t *testing.T) {
+	acct := desktopAccount{Type: "chatgpt", Email: "owner@example.test"}.key()
+	otherAcct := desktopAccount{Type: "chatgpt", Email: "other@example.test"}.key()
+
+	makeRPC := func(t *testing.T, archived bool, accountEmail string) (*rpc, func()) {
+		t.Helper()
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			up := websocket.Upgrader{}
+			ws, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer ws.Close()
+			for {
+				var req struct {
+					Method string
+					Params wire
+					ID     int
+				}
+				if ws.ReadJSON(&req) != nil {
+					return
+				}
+				switch req.Method {
+				case "thread/list":
+					ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{}}})
+				case "thread/read":
+					ws.WriteJSON(wire{"id": req.ID, "result": wire{"thread": wire{"id": req.Params["threadId"], "archived": archived}}})
+				case "account/read":
+					ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": wire{"type": "chatgpt", "email": accountEmail}}})
+				}
+			}
+		}))
+		ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+		if err != nil {
+			s.Close()
+			t.Fatal(err)
+		}
+		return &rpc{ws: ws}, func() { ws.Close(); s.Close() }
+	}
+
+	g := &gateway{}
+	fullGrant := access{Scope: "*", Account: acct}
+	singleGrant := access{Scope: "fresh-1", Account: acct}
+
+	// Unregistered thread must stay denied when thread/list returns empty.
+	c1, close1 := makeRPC(t, false, "owner@example.test")
+	defer close1()
+	if err := g.checkThreadVisible(c1, fullGrant, "unknown-1"); err != errDenied {
+		t.Fatalf("unknown thread got %v, want errDenied", err)
+	}
+
+	// Recently created thread under the same full-scope account bridges indexing lag.
+	g.rememberThread("fresh-1", acct)
+	if err := g.checkThreadVisible(c1, fullGrant, "fresh-1"); err != nil {
+		t.Fatalf("fresh thread got %v, want nil", err)
+	}
+
+	// Single-thread scope or different account must remain denied.
+	if err := g.checkThreadVisible(c1, singleGrant, "fresh-1"); err != errDenied {
+		t.Fatalf("single scope got %v, want errDenied", err)
+	}
+	if err := g.checkThreadVisible(c1, access{Scope: "*", Account: otherAcct}, "fresh-1"); err != errDenied {
+		t.Fatalf("other account got %v, want errDenied", err)
+	}
+
+	// Archived thread must be rejected even if remembered.
+	c2, close2 := makeRPC(t, true, "owner@example.test")
+	defer close2()
+	if err := g.checkThreadVisible(c2, fullGrant, "fresh-1"); err != errDenied {
+		t.Fatalf("archived thread got %v, want errDenied", err)
+	}
+
+	// Account switch on desktop must be rejected even if remembered.
+	c3, close3 := makeRPC(t, false, "other@example.test")
+	defer close3()
+	if err := g.checkThreadVisible(c3, fullGrant, "fresh-1"); err != errDenied {
+		t.Fatalf("switched account got %v, want errDenied", err)
+	}
+
+	// Forgetting a thread immediately revokes the temporary bridge.
+	g.forgetThread("fresh-1")
+	if err := g.checkThreadVisible(c1, fullGrant, "fresh-1"); err != errDenied {
+		t.Fatalf("forgotten thread got %v, want errDenied", err)
 	}
 }

@@ -14,19 +14,13 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func TestWorkspaceReadGrants(t *testing.T) {
-	for _, scope := range []string{"one", "*"} {
-		for _, a := range []access{{}, {Changes: true, Files: true}, {Workspace: true}, {Review: true, PatchApproval: true, Changes: true}} {
-			a.Scope = scope
-			a.Account = "acct"
-			g := gateway{peers: []device{{ID: "phone", Access: a}}}
-			for _, kind := range []string{"files", "code", "preview", "resolve"} {
-				w := httptest.NewRecorder()
-				g.conversations(w, httptest.NewRequest("GET", "/v1/workspace?thread=one&kind="+kind, nil), "phone")
-				if w.Code != 403 {
-					t.Fatal(a, kind, w.Code)
-				}
-			}
+func TestWorkspaceReadRequiresPairedDevice(t *testing.T) {
+	g := gateway{}
+	for _, kind := range []string{"files", "code", "preview", "resolve", "document"} {
+		w := httptest.NewRecorder()
+		g.conversations(w, httptest.NewRequest("GET", "/v1/workspace?thread=one&kind="+kind, nil), "unpaired")
+		if w.Code != 403 {
+			t.Fatal(kind, w.Code)
 		}
 	}
 }

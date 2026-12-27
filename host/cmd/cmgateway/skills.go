@@ -134,7 +134,7 @@ func (g *gateway) updateSkill(c *rpc, device string, a access, req action) (resp
 		if s.revision() == "" || s.revision() != req.Version || s.Enabled == enabled {
 			return response{}, errChanged
 		}
-		if c.accountKey() != a.Account || g.access(device) != a {
+		if c.accountKey() != a.Account || g.accessFor(device, a.Account) != a {
 			return response{}, errDenied
 		}
 		var result struct{ EffectiveEnabled *bool }
@@ -143,7 +143,7 @@ func (g *gateway) updateSkill(c *rpc, device string, a access, req action) (resp
 		}
 		if result.EffectiveEnabled != nil && *result.EffectiveEnabled == enabled {
 			fresh, err := c.skillCatalog(req.Thread, true)
-			if err == nil && g.access(device) == a {
+			if err == nil && g.accessFor(device, a.Account) == a {
 				for _, after := range fresh {
 					if after.key() == req.Entry && after.revision() != "" && after.Enabled == enabled {
 						return response{Thread: req.Thread}, nil

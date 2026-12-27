@@ -1921,42 +1921,10 @@ object MarkdownParser {
         }
     }
 
-    private val TOP_LEVEL_MATH_ENV_NAMES: Set<String> = setOf(
-        "equation", "equation*",
-        "align", "align*", "aligned",
-        "alignat", "alignat*", "alignedat",
-        "gather", "gather*", "gathered",
-        "multline", "multline*",
-        "flalign", "flalign*",
-        "eqnarray", "eqnarray*",
-        "subequations", "split",
-        "cases", "dcases", "rcases",
-        "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix"
-    )
-    private fun matchTopLevelMathEnvOpen(trimmed: String): String? {
-        if (!trimmed.startsWith("\\begin{")) return null
-        val closeBrace = trimmed.indexOf('}', 7)
-        if (closeBrace <= 7) return null
-        val envName = trimmed.substring(7, closeBrace).trim()
-        return if (TOP_LEVEL_MATH_ENV_NAMES.contains(envName)) envName else null
-    }
+    private fun matchTopLevelMathEnvOpen(trimmed: String): String? =
+        LaTeXDocumentConverter.matchTopLevelMathEnvOpen(trimmed)
 
-    private fun countMathEnvDelta(line: String, envName: String): Int {
-        if (line.isEmpty() || envName.isEmpty() || !line.contains(envName)) return 0
-        val openToken = "\\begin{$envName}"
-        val closeToken = "\\end{$envName}"
-        var delta = 0
-        var idx = line.indexOf(openToken)
-        while (idx != -1) {
-            delta++
-            idx = line.indexOf(openToken, idx + openToken.length)
-        }
-        idx = line.indexOf(closeToken)
-        while (idx != -1) {
-            delta--
-            idx = line.indexOf(closeToken, idx + closeToken.length)
-        }
-        return delta
-    }
+    private fun countMathEnvDelta(line: String, envName: String): Int =
+        LaTeXDocumentConverter.countMathEnvDelta(line, envName)
 
 }

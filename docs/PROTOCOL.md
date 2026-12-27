@@ -30,11 +30,11 @@ Windows can terminate the adapter before normal cleanup runs. Each adapter holds
 
 The iPhone can keep several paired hosts in its device-only Keychain entry. An older entry with one pairing remains readable. The Android preview stores multiple host profiles in a single atomic file in `noBackupFilesDir`. The app encrypts it with AES-GCM and a key held by Android Keystore. A different host has its own certificate, bearer, model favorites, pin and workspace order keys. The picker only fetches peer summaries while in use. Switching hosts or losing permissions clears protected navigation and invalidates stale responses. Drafts and actions are never transferred to another host.
 
-For an authorized conversation, a missing desktop or unavailable account identity during startup returns an empty HTTP 503 on the state and conversation reads. A lost connection during a visibility check is also transient. The client can retain the last view and reconnect with the original credentials. Each new stream must pass the peer, account, device and visibility checks before it returns data. A known account mismatch, denied scope or invisible thread prevents access. Revocation remains effective while the desktop is offline. The gateway never replays a send, steer, interrupt or approval. A restored history after desktop exit does not imply a running turn survived.
+For a paired device, a missing desktop or unavailable account identity during startup returns an empty HTTP 503 on the state and conversation reads. A lost connection during a visibility check is also transient. The client can retain the last view and reconnect with the original credentials. Each new stream must pass the peer, account, device and visibility checks before it returns data. Revocation (removing the device) remains effective while the desktop is offline and returns HTTP 401. The gateway never replays a send, steer, interrupt or approval. A restored history after desktop exit does not imply a running turn survived.
 
-For a conversation grant bound to a different account, `GET /v1/state` returns an empty snapshot with `accountChanged=true`, empty scope and no quota, project or conversation data. The grant itself remains on the computer. A fresh overview-only pairing has no account binding and retains its normal summary access.
+Every paired device unconditionally receives full access (`scope="*"` and all capability flags enabled) for the active desktop account — there is no gateway authorization page, per-feature checkbox, or overview-only state. When the desktop switches Codex accounts, paired devices seamlessly follow the new active account on refresh without triggering an `accountChanged` lockout.
 
-A scoped snapshot contains a per-pairing `grantVersion`. It is a random revision, independent of the account ID, or `legacy` for an existing grant without a revision. It survives a restart. A change of account, withdrawal followed by a new grant, or a change to either conversation permission switch rotates it. Each client keeps it in memory and supplies `X-Modex-Grant` on scoped reads, streams and actions. The gateway rejects a mismatched revision with HTTP 409 before reading or applying the action. It still validates the bearer and all grants for every request, including older clients that omit this header. A revision alone grants no access.
+Each state snapshot includes a `grantVersion` derived from the active desktop account. Each client keeps it in memory and supplies `X-Modex-Grant` on reads, streams and actions. When the desktop switches accounts while a stale request or draft is in flight, the gateway rejects the mismatched revision with HTTP 409 before reading or applying the action. It still validates the bearer token and active desktop ownership on every request, including older clients that omit this header. A revision alone grants no access.
 
 An `account/updated` notification during a guarded RPC invalidates the connection for subsequent calls. The in-flight response is consumed to avoid losing a receipt. The phone discards private views, previous pages and pending drafts on an account change. An ordinary return from a chat preserves loaded rows and the pagination cursor.
 
@@ -52,7 +52,7 @@ A [Tailscale subnet router](https://tailscale.com/docs/features/subnet-routers) 
 
 Changing or clearing a binding stops subsequent requests and stream updates from the old address. Revoking the device also removes its binding. Both clients continue to use the pinned LAN endpoint. No discovery service, client update or change to the router’s NAT settings is required for an existing subnet route.
 
-A new or migrated device has overview access. A local user can grant one thread or full access associated with the signed-in account. The gateway checks the desktop identity and current account visibility before opening a conversation. A scope change invalidates a stream on its next send, including the periodic heartbeat. Revocation cannot retract content already received or undo an accepted action. Selecting one thread restricts the API surface, while tools used inside that thread retain their existing capabilities.
+Every paired device immediately receives full access to the signed-in desktop account. The gateway checks the desktop identity and current account visibility before opening a conversation. Removing a device invalidates its credentials immediately and stops active streams and realtime sessions. Removal cannot retract content already received or undo an accepted action.
 
 ## Operation map
 
@@ -130,9 +130,9 @@ The model catalog bounds traversal to eight pages of 100, rejects a repeated cur
 
 **Backup quotas** require full scope and a separate per-device opt-in. On demand the gateway calls the installed [Cockpit Tools CLI](https://github.com/jlcodes99/cockpit-tools/blob/main/skills/cockpit-local/SKILL.md) with the read-only Codex list and quota commands, without a refresh flag. It excludes the desktop email across workspaces and reads up to 32 other records with two workers. No raw email, account identifier, credential, CLI output or error detail is sent to the phone. Only masked labels, recognized plans, cache status, times and quota figures are retained. The local in-memory report is bound to the desktop account for 60 seconds, or ten seconds on incomplete results. It does not switch accounts, read credential stores or change Cockpit settings. The reported data can be older than this cache.
 
-## Optional device permissions
+## Device capabilities and safeguards
 
-Each grant is independent of conversation scope and defaults to off. The panel restricts these grants to devices with conversation access. Removing a grant invalidates the event stream on its next delivery.
+Paired devices receive full access to all capabilities below without per-feature toggles on the host panel. Removing a device from the panel (or unpairing from mobile) revokes access immediately.
 
 **Conversation permissions** require all-chat scope and a per-device `permissionModes` grant. The dependent `fullAccess` grant controls selection of the unrestricted preset. Both default to false. They grant no ability to respond to pending approvals. Conversely, a review grant cannot change a permission preset.
 
@@ -200,6 +200,6 @@ Saving, pausing, enabling, editing and setting notification preferences require 
 
 ## Version-specific behavior
 
-These interfaces are based on a locally installed build, including experimental capabilities. They may change independently of the mobile app. The host targets macOS and Windows 11 x64 (preview). The clients target iOS 17+ and Android 10+. Host launch, process identification, Unix socket transport and service registration are separate portability concerns.
+These interfaces are based on a locally installed build, including experimental capabilities. They may change independently of the mobile app. The host targets macOS and Windows 10 (2004+) / Windows 11 x64 (preview). The clients target iOS 17+ and Android 10+. Host launch, process identification, Unix socket transport and service registration are separate portability concerns.
 
 The gateway does not expose arbitrary shell commands, RPC forwarding, general tool arguments or full memory stores. Schedule proposals require the desktop to advertise support for the heartbeat and proposal schema. Submitting a proposal cannot confirm that a desktop user later saved it. Unsupported attachments are represented as placeholders. Remote media embedded in Markdown is not fetched automatically.

@@ -5,12 +5,23 @@ import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.Base64
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -27,29 +38,49 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.createBitmap
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.net.URLDecoder
 import java.nio.ByteBuffer
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 
 private val drive = Regex("^/?[A-Za-z]:[/\\\\]")
 private val markdownExt = setOf("md", "mdx", "markdown", "rmd")
-private val textExt = markdownExt + setOf("rst", "txt", "csv", "tsv", "htm", "html")
+private val htmlExt = setOf("htm", "html")
+private val textExt = markdownExt + setOf("rst", "txt", "csv", "tsv")
+private val imageExt = setOf("png", "jpg", "jpeg", "gif", "webp")
+private const val HTML_DOCUMENT_LIMIT = 64 * 1024 * 1024
+private const val HTML_STRICT_CSP =
+    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob: https:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';"
 private val binaryTypes =
     mapOf(
         "jpg" to "image/jpeg",
         "jpeg" to "image/jpeg",
         "png" to "image/png",
+        "gif" to "image/gif",
+        "webp" to "image/webp",
         "pdf" to "application/pdf",
         "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -80,13 +111,20 @@ fun documentPath(raw: String): String? {
     val windows = drive.containsMatchIn(decoded)
     if (windows) decoded = decoded.removePrefix("/").replace('\\', '/')
     val name = decoded.substringAfterLast('/')
+    val segments = decoded.split('/')
+    val blockedDot =
+        segments.withIndex().any { (idx, part) ->
+            part.startsWith('.') &&
+                (idx == segments.lastIndex ||
+                    part.lowercase() !in setOf(".codex", ".gemini", ".claude"))
+        }
     return decoded.takeIf {
         it.toByteArray().size in 1..1024 &&
             it.none { c -> c.isISOControl() || c == '\ufffd' } &&
             '\\' !in it &&
             "//" !in it &&
             ':' !in it.drop(if (windows) 2 else 0) &&
-            it.split('/').none { part -> part.startsWith('.') } &&
+            !blockedDot &&
             '.' in name &&
             !name.endsWith('.')
     }
@@ -106,44 +144,83 @@ private data class Payload(val name: String, val bytes: ByteArray, val literal: 
             binaryTypes[ext]
                 ?: when (ext) {
                     in markdownExt -> "text/markdown"
+                    in htmlExt -> "text/html"
                     "csv" -> "text/csv"
                     else -> "text/plain"
                 }
 }
 
-private suspend fun Room.payload(target: Document, hit: Obj?): Payload {
+private suspend fun Room.payload(target: Document, hit: Obj?, size: String? = null): Payload {
     if (!current || !timeline.online) fail(Fault.OFFLINE)
     val source = target.source
     val ext = target.path.substringAfterLast('.').lowercase()
     val name = target.path.substringAfterLast('/')
     if (
         source != null ||
-            (hit == null && feature("canReadDocuments") && (ext in binaryTypes || ext in textExt))
+            (hit == null &&
+                feature("canReadDocuments") &&
+                (ext in binaryTypes || ext in textExt || ext in htmlExt))
     ) {
+        if (source == null && ext in htmlExt) {
+            val params =
+                buildMap {
+                    put("thread", id)
+                    put("kind", "document")
+                    put("q", target.path)
+                    put("turn", target.turn)
+                    put("item", target.item)
+                    put("raw", "1")
+                }
+            val raw = s.requestRaw("workspace", method = "GET", params = params, timeoutSec = 120L)
+            val bytes =
+                if (raw.firstOrNull() == '{'.code.toByte()) {
+                    val unwrapped =
+                        withContext(Dispatchers.Default) {
+                            runCatching {
+                                    val obj = Json.parseToJsonElement(raw.decodeToString()).jsonObject
+                                    if (
+                                        obj.str("name").equals(name, ignoreCase = true) &&
+                                            "data" in obj
+                                    ) {
+                                        Base64.decode(obj.str("data"), Base64.NO_WRAP)
+                                    } else {
+                                        null
+                                    }
+                                }
+                                .getOrNull()
+                        }
+                    unwrapped ?: raw
+                } else {
+                    raw
+                }
+            if (bytes.isEmpty() || bytes.size > HTML_DOCUMENT_LIMIT) fail(Fault.INVALID)
+            return Payload(name, bytes)
+        }
         val data =
-            if (source != null)
-                s.read(
-                        "image",
-                        "thread" to id,
-                        "turn" to target.turn,
-                        "item" to target.item,
-                        "source" to source.str("sourceKey"),
-                        "index" to source.str("index"),
-                    )
-                    .obj()
-                    .str("image")
-            else {
-                val file =
-                    s.read(
-                            "workspace",
-                            "thread" to id,
-                            "kind" to "document",
-                            "q" to target.path,
-                            "turn" to target.turn,
-                            "item" to target.item,
-                        )
-                        .obj()
-                if (file.str("name") != name || "data" !in file) fail(Fault.CHANGED)
+            if (source != null) {
+                val args =
+                    buildList {
+                        add("thread" to id)
+                        add("turn" to target.turn)
+                        add("item" to target.item)
+                        add("source" to source.str("sourceKey"))
+                        add("index" to source.str("index"))
+                        if (!size.isNullOrEmpty()) add("size" to size)
+                    }
+                s.read("image", *args.toTypedArray()).obj().str("image")
+            } else {
+                val args =
+                    buildList {
+                        add("thread" to id)
+                        add("kind" to "document")
+                        add("q" to target.path)
+                        add("turn" to target.turn)
+                        add("item" to target.item)
+                        if (!size.isNullOrEmpty()) add("size" to size)
+                    }
+                val file = s.read("workspace", *args.toTypedArray()).obj()
+                if (!file.str("name").equals(name, ignoreCase = true) || "data" !in file)
+                    fail(Fault.CHANGED)
                 file.str("data")
             }
         val text = source == null && ext in textExt
@@ -185,19 +262,39 @@ private suspend fun Payload.decode(max: Int) =
         }
     }
 
+internal suspend fun Room.loadCachedBitmap(
+    doc: Document,
+    size: String? = null,
+    maxDimension: Int = 1440,
+): Bitmap? {
+    val key = ModexImageCache.cacheKey(s.device.id, doc, size)
+    return ModexImageCache.getOrLoad(
+        deviceId = s.device.id,
+        cacheKey = key,
+        maxDimension = maxDimension,
+        persistDisk = !archived,
+    ) {
+        payload(doc, null, size = size).bytes
+    }
+}
+
 internal suspend fun Room.imageForCard(file: Document): Bitmap {
     if (!feature("canReadDocuments") || file.source != null) fail(Fault.DENIED)
-    return payload(file, null).decode(1024)
+    return loadCachedBitmap(file, size = null, maxDimension = 1024) ?: fail(Fault.INVALID)
 }
 
 @Composable
 fun InlinePhoto(room: Room, file: Document) {
-    var bitmap by remember(file) { mutableStateOf<Bitmap?>(null) }
-    var failed by remember(file) { mutableStateOf(false) }
-    LaunchedEffect(file) {
+    val key = remember(room.s.device.id, file) { ModexImageCache.cacheKey(room.s.device.id, file, "preview") }
+    var bitmap by remember(key) { mutableStateOf(ModexImageCache.peekMemory(key)) }
+    var failed by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key) {
+        if (bitmap != null) return@LaunchedEffect
         try {
-            val thumb = room.payload(file, null).decode(960)
-            if (room.current && room.feature("canReadDocuments")) bitmap = thumb
+            val thumb = room.loadCachedBitmap(file, size = "preview", maxDimension = 960)
+            if (room.current) {
+                if (thumb != null) bitmap = thumb else failed = true
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -205,18 +302,590 @@ fun InlinePhoto(room: Room, file: Document) {
         }
     }
     val image = bitmap
-    if (image == null)
-        Pill(if (failed) "查看图片" else "正在加载图片…", icon = RI.Image) { room.target = file }
-    else
+    val name = file.path.substringAfterLast('/').ifBlank { "图片".loc }
+    if (image == null) {
+        Pill(if (failed) "查看图片".loc else "正在加载图片…".loc, icon = RI.Image) {
+            room.galleryState = GalleryState(listOf(GalleryItem(name, file)), 0)
+        }
+    } else {
         Image(
             image.asImageBitmap(),
-            file.path.substringAfterLast('/'),
+            name,
             Modifier.fillMaxWidth()
                 .heightIn(max = 310.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable { room.target = file },
+                .clickable {
+                    room.galleryState = GalleryState(listOf(GalleryItem(name, file, image)), 0)
+                },
             contentScale = ContentScale.Fit,
         )
+    }
+}
+
+private val markdownLinkImageRegex = Regex("""(?<!!)\[([^\]]{1,120})]\(([^)\s]{1,1024})\)""")
+
+/**
+ * Extracts markdown-linked local images (`[label](path.png)`) inside assistant/plan replies and
+ * displays them as a clean cached thumbnail strip opening `FullScreenImageGallery`.
+ */
+@Composable
+fun InlineLinkedImagesRow(room: Room, turnId: String, itemId: String, text: String) {
+    if (!room.feature("canReadDocuments") || !room.s.prefs.bool("inline", true)) return
+    val linkedDocs =
+        remember(text, turnId, itemId) {
+            markdownLinkImageRegex
+                .findAll(text)
+                .mapNotNull { m ->
+                    val raw = m.groupValues[2]
+                    if (raw.startsWith("http://") || raw.startsWith("https://")) return@mapNotNull null
+                    val path = documentPath(raw) ?: return@mapNotNull null
+                    val ext = path.substringAfterLast('.').lowercase()
+                    if (ext !in imageExt) return@mapNotNull null
+                    val label = m.groupValues[1].ifBlank { path.substringAfterLast('/') }
+                    label to Document(path, turnId, itemId)
+                }
+                .distinctBy { it.second.path }
+                .take(8)
+                .toList()
+        }
+    if (linkedDocs.isEmpty()) return
+
+    val galleryItems = remember(linkedDocs) { linkedDocs.map { GalleryItem(it.first, it.second) } }
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        itemsIndexed(linkedDocs, key = { _, pair -> pair.second.path }) { idx, (label, doc) ->
+            val key = remember(room.s.device.id, doc) { ModexImageCache.cacheKey(room.s.device.id, doc, "thumb") }
+            var thumb by remember(key) { mutableStateOf(ModexImageCache.peekMemory(key)) }
+            LaunchedEffect(key) {
+                if (thumb != null) return@LaunchedEffect
+                runCatching { room.loadCachedBitmap(doc, size = "thumb", maxDimension = 360) }
+                    .getOrNull()
+                    ?.let { if (room.current) thumb = it }
+            }
+            Box(
+                Modifier.size(84.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(paint.card)
+                    .border(0.6.dp, paint.line, RoundedCornerShape(12.dp))
+                    .clickable { room.galleryState = GalleryState(galleryItems, idx) },
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = thumb
+                if (bmp != null) {
+                    Image(
+                        bmp.asImageBitmap(),
+                        label,
+                        Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Glyph(RI.Image, paint.muted, 20)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Renders user bubble attached images inline:
+ * - Single photo: aspect-fit bounded to max 240x220.dp
+ * - Multiple photos: horizontal 92x92.dp strip
+ * Tap opens `FullScreenImageGallery`; long-press opens Save/Copy/Share/View menu.
+ */
+@Composable
+fun UserBubblePhotos(
+    room: Room,
+    turnId: String,
+    itemId: String,
+    photos: List<Obj>,
+) {
+    if (photos.isEmpty()) return
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val docs =
+        remember(photos, turnId, itemId) {
+            photos.mapIndexed { idx, src ->
+                val title = if (photos.size == 1) "图片".loc else "图片 %d".loc(idx + 1)
+                title to Document("", turnId, itemId, src)
+            }
+        }
+    val galleryItems = remember(docs) { docs.map { GalleryItem(it.first, it.second) } }
+
+    if (docs.size == 1) {
+        val (title, doc) = docs.first()
+        UserPhotoTile(
+            room = room,
+            title = title,
+            doc = doc,
+            single = true,
+            onTap = { room.galleryState = GalleryState(galleryItems, 0) },
+            onSave = {
+                scope.launch {
+                    val full = runCatching { room.loadCachedBitmap(doc, size = null, maxDimension = 2880) }.getOrNull()
+                    ModexImageCache.saveBitmapToGallery(ctx, full)
+                }
+            },
+            onCopy = {
+                scope.launch {
+                    val full = runCatching { room.loadCachedBitmap(doc, size = null, maxDimension = 2880) }.getOrNull()
+                    ModexImageCache.copyBitmapToClipboard(ctx, full)
+                }
+            },
+            onShare = {
+                scope.launch {
+                    val full = runCatching { room.loadCachedBitmap(doc, size = null, maxDimension = 2880) }.getOrNull()
+                    ModexImageCache.shareBitmap(ctx, full)
+                }
+            },
+            onLongPressFeedback = {
+                if (room.s.prefs.bool("haptic", true)) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            },
+        )
+    } else {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            contentPadding = PaddingValues(vertical = 2.dp),
+        ) {
+            itemsIndexed(docs) { index, (title, doc) ->
+                UserPhotoTile(
+                    room = room,
+                    title = title,
+                    doc = doc,
+                    single = false,
+                    onTap = { room.galleryState = GalleryState(galleryItems, index) },
+                    onSave = {
+                        scope.launch {
+                            val full = runCatching { room.loadCachedBitmap(doc, size = null, maxDimension = 2880) }.getOrNull()
+                            ModexImageCache.saveBitmapToGallery(ctx, full)
+                        }
+                    },
+                    onCopy = {
+                        scope.launch {
+                            val full = runCatching { room.loadCachedBitmap(doc, size = null, maxDimension = 2880) }.getOrNull()
+                            ModexImageCache.copyBitmapToClipboard(ctx, full)
+                        }
+                    },
+                    onShare = {
+                        scope.launch {
+                            val full = runCatching { room.loadCachedBitmap(doc, size = null, maxDimension = 2880) }.getOrNull()
+                            ModexImageCache.shareBitmap(ctx, full)
+                        }
+                    },
+                    onLongPressFeedback = {
+                        if (room.s.prefs.bool("haptic", true)) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserPhotoTile(
+    room: Room,
+    title: String,
+    doc: Document,
+    single: Boolean,
+    onTap: () -> Unit,
+    onSave: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onLongPressFeedback: () -> Unit,
+) {
+    val sizeArg = if (single) "preview" else "thumb"
+    val maxPx = if (single) 720 else 360
+    val cacheKey = remember(room.s.device.id, doc, sizeArg) { ModexImageCache.cacheKey(room.s.device.id, doc, sizeArg) }
+    var bmp by remember(cacheKey) { mutableStateOf(ModexImageCache.peekMemory(cacheKey)) }
+    var menu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(cacheKey) {
+        if (bmp != null) return@LaunchedEffect
+        runCatching { room.loadCachedBitmap(doc, size = sizeArg, maxDimension = maxPx) }
+            .getOrNull()
+            ?.let { if (room.current) bmp = it }
+    }
+
+    val shape = RoundedCornerShape(if (single) 14.dp else 12.dp)
+    Box {
+        val loaded = bmp
+        val boxModifier =
+            if (single) {
+                Modifier.widthIn(min = 120.dp, max = 240.dp).heightIn(min = 90.dp, max = 220.dp)
+            } else {
+                Modifier.size(92.dp)
+            }
+        Box(
+            boxModifier
+                .clip(shape)
+                .background(paint.soft)
+                .border(0.6.dp, paint.line, shape)
+                .pointerInput(cacheKey) {
+                    detectTapGestures(
+                        onTap = { onTap() },
+                        onLongPress = {
+                            onLongPressFeedback()
+                            menu = true
+                        },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (loaded != null) {
+                Image(
+                    loaded.asImageBitmap(),
+                    title,
+                    if (single) Modifier.wrapContentSize() else Modifier.fillMaxSize(),
+                    contentScale = if (single) ContentScale.Fit else ContentScale.Crop,
+                )
+            } else {
+                Glyph(RI.Image, paint.muted, 22)
+            }
+        }
+        DropdownMenu(menu, { menu = false }, containerColor = paint.card) {
+            MenuEntry("查看大图".loc, RI.ZoomIn) {
+                menu = false
+                onTap()
+            }
+            MenuEntry("保存到相册".loc, RI.Download) {
+                menu = false
+                onSave()
+            }
+            MenuEntry("复制图片".loc, RI.ContentCopy) {
+                menu = false
+                onCopy()
+            }
+            MenuEntry("分享".loc, RI.IosShare) {
+                menu = false
+                onShare()
+            }
+        }
+    }
+}
+
+@Composable
+fun ImageViewStrip(room: Room, turn: String, entries: List<Obj>) {
+    var expanded by remember { mutableStateOf(true) }
+    val allGenerated = entries.isNotEmpty() && entries.all { it.str("text") == "生成图像" }
+    val running = entries.any { it.str("status") == "inProgress" }
+    val title =
+        when {
+            running && allGenerated -> "正在生成图像…".loc
+            running -> "正在查看图像…".loc
+            allGenerated -> "已生成 %d 张图像".loc(entries.size)
+            else -> "已查看 %d 张图像".loc(entries.size)
+        }
+    val galleryItems =
+        remember(entries, turn) {
+            entries.mapIndexedNotNull { idx, item ->
+                val src = item["images"].rows().firstOrNull() ?: return@mapIndexedNotNull null
+                GalleryItem(
+                    title = if (allGenerated) "生成图像 %d".loc(idx + 1) else "查看图像 %d".loc(idx + 1),
+                    document = Document("", turn, item.id, src),
+                )
+            }
+        }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Glyph(RI.Image, paint.muted, 16)
+            Label(title, 13, paint.sub)
+            Glyph(if (expanded) RI.ExpandMore else RI.ChevronRight, paint.muted, 15)
+        }
+        if (expanded) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(entries, key = { _, it -> it.id }) { idx, item ->
+                    val source = item["images"].rows().firstOrNull() ?: return@itemsIndexed
+                    val doc = Document("", turn, item.id, source)
+                    val key = remember(room.s.device.id, doc) { ModexImageCache.cacheKey(room.s.device.id, doc, "thumb") }
+                    var thumb by remember(key) { mutableStateOf(ModexImageCache.peekMemory(key)) }
+                    LaunchedEffect(key) {
+                        if (thumb != null) return@LaunchedEffect
+                        runCatching { room.loadCachedBitmap(doc, size = "thumb", maxDimension = 420) }
+                            .getOrNull()
+                            ?.let { if (room.current) thumb = it }
+                    }
+                    Box(
+                        Modifier.size(width = 112.dp, height = 80.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(paint.soft)
+                            .border(0.6.dp, paint.line, RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (galleryItems.isNotEmpty()) {
+                                    room.galleryState =
+                                        GalleryState(galleryItems, idx.coerceIn(0, galleryItems.lastIndex))
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val bmp = thumb
+                        if (bmp != null) {
+                            Image(
+                                bmp.asImageBitmap(),
+                                "查看图像".loc,
+                                Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        } else {
+                            Glyph(RI.Image, paint.muted, 18)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen dark Image Gallery viewer matching Modex iOS `ImageGalleryViewer.swift`:
+ * - `HorizontalPager` swiping across images
+ * - Pinch + double-tap zoom (1x..5x) & vertical pull-to-dismiss at 1x
+ * - Top `1 / N` counter pill + caption + Close
+ * - Bottom direct MediaStore `保存`, clipboard `复制`, and FileProvider `分享`!
+ */
+@Composable
+fun FullScreenImageGallery(
+    room: Room,
+    state: GalleryState,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pagerState =
+        rememberPagerState(
+            initialPage = state.initialIndex.coerceIn(0, (state.items.size - 1).coerceAtLeast(0)),
+            pageCount = { state.items.size.coerceAtLeast(1) },
+        )
+    val loadedBitmaps = remember(state) { mutableStateMapOf<Int, Bitmap>() }
+    val failedPages = remember(state) { mutableStateMapOf<Int, Boolean>() }
+    var busyAction by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties =
+            DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+    ) {
+        val currentPage = pagerState.currentPage.coerceIn(0, (state.items.size - 1).coerceAtLeast(0))
+        val currentItem = state.items.getOrNull(currentPage)
+        val currentBitmap = loadedBitmaps[currentPage] ?: currentItem?.bitmap
+
+        Box(Modifier.fillMaxSize().background(Color(0xFF06070A)).systemBarsPadding()) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val item = state.items.getOrNull(page)
+                LaunchedEffect(item, page) {
+                    if (item == null || loadedBitmaps[page] != null) return@LaunchedEffect
+                    if (item.bitmap != null && item.document == null) {
+                        loadedBitmaps[page] = item.bitmap
+                        return@LaunchedEffect
+                    }
+                    val doc = item.document ?: return@LaunchedEffect
+                    try {
+                        val bmp = room.loadCachedBitmap(doc, size = null, maxDimension = 2880)
+                        if (bmp != null) loadedBitmaps[page] = bmp else failedPages[page] = true
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        failedPages[page] = true
+                    }
+                }
+                val bmp = loadedBitmaps[page] ?: item?.bitmap
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    when {
+                        failedPages[page] == true ->
+                            EmptyView("图片加载失败".loc, icon = RI.BrokenImage)
+                        bmp == null ->
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                        else ->
+                            GalleryZoomableImage(bmp, item?.title.orEmpty(), onDismiss = onDismiss)
+                    }
+                }
+            }
+
+            // Top bar: page pill + title + close
+            Row(
+                Modifier.align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (state.items.size > 1) {
+                    Box(
+                        Modifier.clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Label("${currentPage + 1} / ${state.items.size}", 12, Color.White, bold = true, mono = true)
+                    }
+                }
+                Label(
+                    currentItem?.title.orEmpty(),
+                    14,
+                    Color.White.copy(0.92f),
+                    bold = true,
+                    modifier = Modifier.weight(1f),
+                    lines = 1,
+                )
+                Box(
+                    Modifier.size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(RI.Close, Color.White, 19, "关闭".loc)
+                }
+            }
+
+            // Bottom action bar: Save to Gallery / Copy / Share
+            Row(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GalleryActionButton(
+                    icon = RI.Download,
+                    label = "保存".loc,
+                    enabled = currentBitmap != null && !busyAction,
+                ) {
+                    busyAction = true
+                    scope.launch {
+                        try {
+                            ModexImageCache.saveBitmapToGallery(ctx, currentBitmap)
+                        } finally {
+                            busyAction = false
+                        }
+                    }
+                }
+                GalleryActionButton(
+                    icon = RI.ContentCopy,
+                    label = "复制".loc,
+                    enabled = currentBitmap != null && !busyAction,
+                ) {
+                    busyAction = true
+                    scope.launch {
+                        try {
+                            ModexImageCache.copyBitmapToClipboard(ctx, currentBitmap)
+                        } finally {
+                            busyAction = false
+                        }
+                    }
+                }
+                GalleryActionButton(
+                    icon = RI.IosShare,
+                    label = "分享".loc,
+                    enabled = currentBitmap != null && !busyAction,
+                ) {
+                    busyAction = true
+                    scope.launch {
+                        try {
+                            ModexImageCache.shareBitmap(ctx, currentBitmap)
+                        } finally {
+                            busyAction = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.clip(CircleShape)
+            .background(Color.White.copy(alpha = if (enabled) 0.16f else 0.07f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Glyph(icon, if (enabled) Color.White else Color.White.copy(0.4f), 18)
+        Label(label, 13, if (enabled) Color.White else Color.White.copy(0.4f), bold = true)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GalleryZoomableImage(
+    bitmap: Bitmap,
+    name: String,
+    onDismiss: () -> Unit,
+) {
+    var zoom by remember(bitmap) { mutableFloatStateOf(1f) }
+    var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    var pullY by remember(bitmap) { mutableFloatStateOf(0f) }
+    var bounds by remember { mutableStateOf(Offset.Zero) }
+    val state = rememberTransformableState { change, shift, _ ->
+        zoom = (zoom * change).coerceIn(1f, 5f)
+        if (zoom <= 1f) {
+            offset = Offset.Zero
+        } else {
+            val edge = bounds * ((zoom - 1f) / 2f)
+            offset =
+                Offset(
+                    (offset.x + shift.x).coerceIn(-edge.x, edge.x),
+                    (offset.y + shift.y).coerceIn(-edge.y, edge.y),
+                )
+        }
+    }
+    Image(
+        bitmap.asImageBitmap(),
+        name,
+        Modifier.fillMaxSize()
+            .clip(RectangleShape)
+            .onSizeChanged { bounds = Offset(it.width.toFloat(), it.height.toFloat()) }
+            .transformable(state, canPan = { zoom > 1f })
+            .pointerInput(bitmap, zoom) {
+                if (zoom <= 1.01f) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount -> pullY += dragAmount },
+                        onDragEnd = {
+                            if (abs(pullY) > 160f) onDismiss() else pullY = 0f
+                        },
+                        onDragCancel = { pullY = 0f },
+                    )
+                }
+            }
+            .pointerInput(bitmap) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        zoom = if (zoom > 1f) 1f else 2.5f
+                        offset = Offset.Zero
+                        pullY = 0f
+                    }
+                )
+            }
+            .graphicsLayer {
+                scaleX = zoom
+                scaleY = zoom
+                translationX = offset.x
+                translationY = offset.y + pullY
+                alpha = (1f - abs(pullY) / 700f).coerceIn(0.45f, 1f)
+            },
+        contentScale = ContentScale.Fit,
+    )
 }
 
 @Composable
@@ -238,25 +907,25 @@ fun DocumentSheet(room: Room, target: Document, hit: Obj? = null, dismiss: () ->
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         }
     }
     val file = loaded
     val md = file?.ext in markdownExt
     Sheet(
-        target.path.substringAfterLast('/').ifBlank { "图片" },
+        target.path.substringAfterLast('/').ifBlank { "图片".loc },
         dismiss,
         trailing = {
             if (md)
-                RoundButton(if (raw) RI.Description else RI.Code, if (raw) "预览" else "查看源码") {
+                RoundButton(if (raw) RI.Description else RI.Code, if (raw) "预览".loc else "查看源码".loc) {
                     raw = !raw
                 }
         },
     ) {
         when {
-            !permitted -> EmptyView("预览已暂停", "请检查连接与对话权限。", RI.Lock)
+            !permitted -> EmptyView("预览已暂停".loc, "请检查连接或更新电脑端 Modex 网关。".loc, RI.Lock)
             error != null ->
-                EmptyView("无法读取此文件", error.orEmpty(), Icons.AutoMirrored.Rounded.InsertDriveFile) {
+                EmptyView("无法读取此文件".loc, error.orEmpty(), Icons.AutoMirrored.Rounded.InsertDriveFile) {
                     serial++
                 }
             file == null -> Busy()
@@ -271,6 +940,7 @@ fun DocumentSheet(room: Room, target: Document, hit: Obj? = null, dismiss: () ->
                         when {
                             file.mime.startsWith("image/") -> PhotoPage(file)
                             file.ext == "pdf" && !file.literal -> PdfPage(file)
+                            file.ext in htmlExt && !file.literal -> HtmlPage(file)
                             file.mime.startsWith("text/") ->
                                 TextPage(
                                     file,
@@ -278,7 +948,7 @@ fun DocumentSheet(room: Room, target: Document, hit: Obj? = null, dismiss: () ->
                                     md && !raw,
                                     hit?.int("lineNumber")?.toInt() ?: target.line,
                                 )
-                            else -> EmptyView(file.name, "可通过分享菜单选取支持该格式的应用。", RI.Description)
+                            else -> EmptyView(file.name, "可通过分享菜单选取支持该格式的应用。".loc, RI.Description)
                         }
                     }
                     FileButtons(file.name, file.mime, file.bytes)
@@ -291,15 +961,15 @@ fun DocumentSheet(room: Room, target: Document, hit: Obj? = null, dismiss: () ->
 private fun TextPage(file: Payload, room: Room, formatted: Boolean, line: Int?) {
     val text = remember(file) { file.bytes.decodeToString() }
     val ctx = LocalContext.current
-    val font = room.s.prefs.bodySize()
+    val font = (16f * LocalFontScale.current).roundToInt()
     var url by remember { mutableStateOf("") }
-    if (text.isEmpty()) EmptyView("空文件", icon = Icons.AutoMirrored.Rounded.Article)
+    if (text.isEmpty()) EmptyView("空文件".loc, icon = Icons.AutoMirrored.Rounded.Article)
     else if (formatted)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
             SelectionContainer {
                 RichText(text, font, selectCode = false) { raw ->
                     if (raw.startsWith("https://") || raw.startsWith("http://")) url = raw
-                    else room.s.notify("请从原对话或工作区打开相关文件。")
+                    else room.s.notify("请从原对话或工作区打开相关文件。".loc)
                 }
             }
         }
@@ -339,7 +1009,7 @@ private fun TextPage(file: Payload, room: Room, formatted: Boolean, line: Int?) 
         }
     }
     if (url.isNotBlank())
-        Confirm("在浏览器中打开链接？", url, "打开", { url = "" }) {
+        Confirm("在浏览器中打开链接？".loc, url, "打开".loc, { url = "" }) {
             ctx.openSite(url)
             url = ""
         }
@@ -358,7 +1028,7 @@ private fun PhotoPage(file: Payload) {
             failed = true
         }
     }
-    if (failed) EmptyView("图片格式无法读取", icon = RI.BrokenImage)
+    if (failed) EmptyView("图片格式无法读取".loc, icon = RI.BrokenImage)
     else bitmap?.let { Zoom(it, file.name) } ?: Busy()
 }
 
@@ -416,8 +1086,7 @@ private fun PdfPage(file: Payload) {
                     val temp = File.createTempFile("view-", ".pdf", cache)
                     try {
                         temp.writeBytes(file.bytes)
-                        ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use {
-                            fd ->
+                        ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
                             temp.delete()
                             PdfRenderer(fd).use { pdf ->
                                 pdf.pageCount to
@@ -455,7 +1124,7 @@ private fun PdfPage(file: Payload) {
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
-            if (failed) EmptyView("无法显示此页", "请在电脑上检查文件或密码保护。", RI.PictureAsPdf)
+            if (failed) EmptyView("无法显示此页".loc, "请在电脑上检查文件或密码保护。".loc, RI.PictureAsPdf)
             else bitmap?.let { Zoom(it, file.name) } ?: Busy()
         }
         if (count > 1)
@@ -464,9 +1133,221 @@ private fun PdfPage(file: Payload) {
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RoundButton(RI.ChevronLeft, "上一页", enabled = index > 0) { index-- }
-                Label("${index+1} / $count", 14, paint.sub)
-                RoundButton(RI.ChevronRight, "下一页", enabled = index < count - 1) { index++ }
+                RoundButton(RI.ChevronLeft, "上一页".loc, enabled = index > 0) { index-- }
+                Label("${index + 1} / $count", 14, paint.sub)
+                RoundButton(RI.ChevronRight, "下一页".loc, enabled = index < count - 1) { index++ }
             }
+    }
+}
+
+/**
+ * Streams self-contained HTML previews (including large base64 galleries up to 64 MiB) from an
+ * isolated temp file via `WebViewClient.shouldInterceptRequest` on a synthetic origin, avoiding
+ * `loadDataWithBaseURL` Binder/JNI size limits while keeping file/content access disabled and
+ * enforcing a strict CSP header.
+ */
+@Composable
+private fun HtmlPage(file: Payload) {
+    val ctx = LocalContext.current
+    val token = remember(file) { UUID.randomUUID().toString().lowercase() }
+    val previewHost = "modex-preview.invalid"
+    val previewPath = "/$token/index.html"
+    val previewUrl = "https://$previewHost$previewPath"
+    var tempFile by remember(file) { mutableStateOf<File?>(null) }
+    var failed by remember(file) { mutableStateOf(false) }
+    var renderCrashed by remember(file) { mutableStateOf(false) }
+    var reloadGen by remember(file) { mutableIntStateOf(0) }
+    var pendingUrl by remember(file) { mutableStateOf("") }
+
+    LaunchedEffect(file) {
+        try {
+            val out =
+                withContext(Dispatchers.IO) {
+                    val f = File.createTempFile("html-preview-", ".html", ctx.cacheDir)
+                    f.writeBytes(file.bytes)
+                    f
+                }
+            tempFile = out
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            failed = true
+        }
+    }
+    DisposableEffect(tempFile) {
+        val toDelete = tempFile
+        onDispose { runCatching { toDelete?.delete() } }
+    }
+
+    val readyFile = tempFile
+    when {
+        failed -> EmptyView("无法读取此文件".loc, "可通过分享菜单选取支持该格式的应用。".loc, RI.Description)
+        renderCrashed ->
+            EmptyView("网页渲染已重置，点击重新加载".loc, icon = RI.Description) {
+                renderCrashed = false
+                reloadGen++
+            }
+        readyFile == null -> Busy()
+        else -> {
+            key(reloadGen) {
+                var webViewRef by remember { mutableStateOf<WebView?>(null) }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        val wv = webViewRef
+                        webViewRef = null
+                        if (wv != null) {
+                            runCatching {
+                                wv.stopLoading()
+                                wv.webViewClient = WebViewClient()
+                                wv.webChromeClient = null
+                                wv.loadUrl("about:blank")
+                                wv.clearHistory()
+                                wv.removeAllViews()
+                                wv.destroy()
+                            }
+                        }
+                    }
+                }
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { viewCtx ->
+                        runCatching {
+                            WebView(viewCtx).apply {
+                                webViewRef = this
+                                layoutParams =
+                                    ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    )
+                                @Suppress("ClickableViewAccessibility")
+                                setOnTouchListener { v, event ->
+                                    when (event?.actionMasked) {
+                                        MotionEvent.ACTION_DOWN,
+                                        MotionEvent.ACTION_MOVE ->
+                                            v.parent?.requestDisallowInterceptTouchEvent(true)
+                                        MotionEvent.ACTION_UP,
+                                        MotionEvent.ACTION_CANCEL ->
+                                            v.parent?.requestDisallowInterceptTouchEvent(false)
+                                    }
+                                    false
+                                }
+                                webChromeClient = WebChromeClient()
+                                webViewClient =
+                                    object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                        ): Boolean {
+                                            val uri = request?.url ?: return true
+                                            val scheme = uri.scheme?.lowercase().orEmpty()
+                                            if (
+                                                scheme == "https" &&
+                                                    uri.host.equals(previewHost, ignoreCase = true) &&
+                                                    uri.path == previewPath
+                                            ) {
+                                                return false
+                                            }
+                                            if (uri.toString() == "about:blank" || scheme == "about") {
+                                                return false
+                                            }
+                                            if (
+                                                request.isForMainFrame &&
+                                                    request.hasGesture() &&
+                                                    (scheme == "http" || scheme == "https")
+                                            ) {
+                                                pendingUrl = uri.toString()
+                                            }
+                                            return true
+                                        }
+
+                                        override fun shouldInterceptRequest(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                        ): WebResourceResponse? {
+                                            val uri = request?.url ?: return null
+                                            val scheme = uri.scheme?.lowercase().orEmpty()
+                                            if (
+                                                scheme == "https" &&
+                                                    uri.host.equals(previewHost, ignoreCase = true) &&
+                                                    uri.path == previewPath
+                                            ) {
+                                                return try {
+                                                    WebResourceResponse(
+                                                        "text/html",
+                                                        "UTF-8",
+                                                        200,
+                                                        "OK",
+                                                        mapOf(
+                                                            "Cache-Control" to "no-store",
+                                                            "Content-Security-Policy" to HTML_STRICT_CSP,
+                                                        ),
+                                                        FileInputStream(readyFile),
+                                                    )
+                                                } catch (_: Throwable) {
+                                                    WebResourceResponse(
+                                                        "text/plain",
+                                                        "UTF-8",
+                                                        404,
+                                                        "Not Found",
+                                                        emptyMap(),
+                                                        ByteArrayInputStream(ByteArray(0)),
+                                                    )
+                                                }
+                                            }
+                                            if (scheme == "data" || scheme == "blob") {
+                                                return super.shouldInterceptRequest(view, request)
+                                            }
+                                            if (
+                                                scheme == "https" &&
+                                                    !uri.host.equals(previewHost, ignoreCase = true)
+                                            ) {
+                                                return super.shouldInterceptRequest(view, request)
+                                            }
+                                            return WebResourceResponse(
+                                                "text/plain",
+                                                "UTF-8",
+                                                403,
+                                                "Forbidden",
+                                                emptyMap(),
+                                                ByteArrayInputStream(ByteArray(0)),
+                                            )
+                                        }
+
+                                        override fun onRenderProcessGone(
+                                            view: WebView?,
+                                            detail: RenderProcessGoneDetail?,
+                                        ): Boolean {
+                                            renderCrashed = true
+                                            return true
+                                        }
+                                    }
+                                settings.apply {
+                                    @Suppress("SetJavaScriptEnabled")
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = false
+                                    databaseEnabled = false
+                                    allowFileAccess = false
+                                    allowContentAccess = false
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = true
+                                    builtInZoomControls = true
+                                    displayZoomControls = false
+                                }
+                                loadUrl(previewUrl)
+                            }
+                        }.getOrElse {
+                            failed = true
+                            android.widget.FrameLayout(viewCtx)
+                        }
+                    },
+                )
+            }
+        }
+    }
+    if (pendingUrl.isNotBlank()) {
+        Confirm("在浏览器中打开链接？".loc, pendingUrl, "打开".loc, { pendingUrl = "" }) {
+            ctx.openSite(pendingUrl)
+            pendingUrl = ""
+        }
     }
 }

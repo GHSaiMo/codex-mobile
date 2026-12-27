@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestQuotaBuckets(t *testing.T) {
@@ -78,5 +80,42 @@ func TestCockpitEnvironmentIgnoresCredentials(t *testing.T) {
 		if strings.Contains(variable, "hidden-value") {
 			t.Fatal("unexpected CLI environment")
 		}
+	}
+}
+
+func TestCurrentQuotaIncludesFullEmailAndPlan(t *testing.T) {
+	c, cleanup := dialTestWS(t, func(ws *websocket.Conn) {
+		for {
+			var req struct {
+				ID     int
+				Method string
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "account/rateLimits/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{
+					"rateLimits": wire{
+						"planType": "pro",
+						"limitId":  "codex",
+						"primary":  wire{"windowDurationMins": 10080, "usedPercent": 22},
+					},
+				}})
+			case "account/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{
+					"account": wire{"type": "chatgpt", "email": "alice.pro@example.com", "planType": "pro"},
+				}})
+			}
+		}
+	})
+	defer cleanup()
+
+	q, err := c.currentQuota()
+	if err != nil {
+		t.Fatalf("currentQuota() failed: %v", err)
+	}
+	if q.Email != "alice.pro@example.com" || q.Plan != "pro" || q.Primary == nil || q.Primary.Used != 22 {
+		t.Fatalf("unexpected currentQuota summary: %+v", q)
 	}
 }

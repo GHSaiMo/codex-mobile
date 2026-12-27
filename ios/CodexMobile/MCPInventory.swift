@@ -4,10 +4,24 @@ import SwiftUI
 private enum MCPAdminKey: EnvironmentKey {
   static let defaultValue = false
 }
+private enum MCPDeviceKey: EnvironmentKey {
+  static let defaultValue: Device? = nil
+}
 extension EnvironmentValues {
   var mcpAdmin: Bool {
     get { self[MCPAdminKey.self] }
     set { self[MCPAdminKey.self] = newValue }
+  }
+  var mcpDevice: Device? {
+    get { self[MCPDeviceKey.self] }
+    set { self[MCPDeviceKey.self] = newValue }
+  }
+}
+
+private struct MCPTabActivePreferenceKey: PreferenceKey {
+  static let defaultValue = false
+  static func reduce(value: inout Bool, nextValue: () -> Bool) {
+    value = value || nextValue()
   }
 }
 
@@ -37,14 +51,16 @@ struct MCPServerSection: View {
   private var state: String { item.server?.state ?? "unknown" }
   private var status: String {
     switch state {
-    case "connected": return "已连接"
-    case "starting": return "连接中"
-    case "notStarted": return "未启动"
-    case "authenticationRequired": return "需要登录"
-    case "failed": return "连接失败"
-    case "cancelled": return "已取消"
-    case "disabled": return "已停用"
-    default: return item.server?.configured == false ? "配置已停用" : "未报告状态"
+    case "connected": return String(localized: "已连接")
+    case "starting": return String(localized: "连接中")
+    case "notStarted": return String(localized: "未启动")
+    case "authenticationRequired": return String(localized: "需要登录")
+    case "failed": return String(localized: "连接失败")
+    case "cancelled": return String(localized: "已取消")
+    case "disabled": return String(localized: "已停用")
+    default:
+      return item.server?.configured == false
+        ? String(localized: "配置已停用") : String(localized: "未报告状态")
     }
   }
   private var badgeColor: Color {
@@ -108,7 +124,7 @@ struct MCPServerSection: View {
             .labelsHidden()
             .scaleEffect(0.85)
             .disabled(busy)
-            .accessibilityLabel("启用 " + item.name)
+            .accessibilityLabel("启用 \(item.name)")
             .accessibilityIdentifier("mcp.toggle." + item.name)
           }
         }
@@ -146,6 +162,7 @@ struct MCPServerSection: View {
         }
       }
     }
+    .preference(key: MCPTabActivePreferenceKey.self, value: true)
   }
   func toolItemView(_ tool: MCPInventory.Tool) -> some View {
     let isExpanded = expandedToolIds.contains(tool.name)
@@ -251,22 +268,93 @@ struct MCPServerSection: View {
 
 struct MCPConfirmation: ViewModifier {
   @Binding var target: Resource?
+  var isMCPTab: Bool? = nil
+  var onReloaded: (() async -> Void)? = nil
   let apply: (Resource) -> Void
+  @Environment(\.mcpAdmin) private var mcpAdmin
+  @Environment(\.mcpDevice) private var envDevice
+  @State private var isMCPTabActive = false
+  @State private var reloading = false
+  @State private var reloadError: String?
+
+  private var showsReloadAction: Bool {
+    mcpAdmin && (isMCPTab ?? isMCPTabActive)
+  }
+
   func body(content: Content) -> some View {
-    content.alert(
-      target?.server?.configured == true ? "停用 MCP 服务？" : "启用 MCP 服务？",
-      isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
-      presenting: target
-    ) { item in
-      Button(item.server?.configured == true ? "确认停用" : "确认启用") { apply(item) }
-        .accessibilityIdentifier("mcp.confirm")
-      Button("取消", role: .cancel) {}
-    } message: { item in
-      if item.server?.configured == true {
-        Text("将从电脑的个人配置中停用 \(item.name)。已运行的服务可能保持连接，其他对话也会受到影响。")
-      } else {
-        Text("将在电脑的个人配置中启用 \(item.name)。此服务可能启动程序、访问网络或读取数据。仅启用你信任的服务。")
+    content
+      .onPreferenceChange(MCPTabActivePreferenceKey.self) { isMCPTabActive = $0 }
+      .toolbar {
+        if showsReloadAction {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button {
+              UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              Task { await reloadMCP() }
+            } label: {
+              if reloading {
+                ProgressView().controlSize(.small)
+              } else {
+                Image(systemName: "arrow.clockwise")
+              }
+            }
+            .disabled(reloading)
+            .accessibilityLabel("重载 MCP 服务")
+            .accessibilityIdentifier("mcp.reload")
+          }
+        }
       }
+      .alert(
+        target?.server?.configured == true ? "停用 MCP 服务？" : "启用 MCP 服务？",
+        isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+        presenting: target
+      ) { item in
+        Button(item.server?.configured == true ? "确认停用" : "确认启用") { apply(item) }
+          .accessibilityIdentifier("mcp.confirm")
+        Button("取消", role: .cancel) {}
+      } message: { item in
+        if item.server?.configured == true {
+          Text("将从电脑的个人配置中停用 \(item.name)。已运行的服务可能保持连接，其他对话也会受到影响。")
+        } else {
+          Text("将在电脑的个人配置中启用 \(item.name)。此服务可能启动程序、访问网络或读取数据。仅启用你信任的服务。")
+        }
+      }
+      .alert(
+        "重载 MCP 失败",
+        isPresented: Binding(get: { reloadError != nil }, set: { if !$0 { reloadError = nil } })
+      ) {
+        Button("知道了", role: .cancel) {}
+      } message: {
+        Text(reloadError ?? "")
+      }
+  }
+
+  @MainActor private func reloadMCP() async {
+    guard mcpAdmin, !reloading else { return }
+    guard let device = envDevice ?? (try? Keychain.read().current) else {
+      reloadError = String(localized: "未找到当前已配对主机，请返回重试。")
+      return
+    }
+    reloading = true
+    defer { reloading = false }
+    do {
+      _ = try await API.mutate(device, Mutation(kind: "reloadMCP"))
+      if let onReloaded {
+        await onReloaded()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        CopiedHUD.show(String(localized: "已重载 MCP 服务"))
+      } else {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        CopiedHUD.show(String(localized: "已重载 MCP，下拉可刷新状态"))
+      }
+    } catch LinkFailure.denied {
+      UINotificationFeedbackGenerator().notificationOccurred(.warning)
+      reloadError = String(localized: "当前无法重载 MCP 服务，请更新电脑端 Modex 网关后重试。")
+    } catch LinkFailure.rejected {
+      UINotificationFeedbackGenerator().notificationOccurred(.warning)
+      reloadError = String(localized: "当前桌面网关暂不支持远程重载 MCP 服务，请更新网关或在电脑端刷新。")
+    } catch {
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+      reloadError = error.localizedDescription
     }
   }
 }

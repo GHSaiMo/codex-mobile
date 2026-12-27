@@ -2,7 +2,6 @@ package page.modex.app
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.*
@@ -21,9 +20,12 @@ import kotlinx.coroutines.launch
 
 // Android adaptation of Multigravity's TokenHistoryChartsView. License in
 // assets/Multigravity-LICENSE.txt.
-internal enum class Chart(val title: String) {
+internal enum class Chart(private val titleKey: String) {
     BARS("近 14 日趋势"),
-    HEAT("近 20 周热力图"),
+    HEAT("近 20 周热力图");
+
+    val title: String
+        get() = titleKey.loc
 }
 
 internal class UsageSeries(row: Obj, val today: LocalDate = LocalDate.now()) {
@@ -62,6 +64,7 @@ internal class UsageSeries(row: Obj, val today: LocalDate = LocalDate.now()) {
     val shareable = total("lifetimeTokens") != null || days.isNotEmpty()
     val defaultChart = if (active < 28) Chart.BARS else Chart.HEAT
     private val highest = days.values.maxOrNull()?.coerceAtLeast(1) ?: 1
+
     // Each column starts on Sunday. No phantom days after the newest available date.
     val weeks: List<List<LocalDate?>> = run {
         val first = anchor.minusDays((anchor.dayOfWeek.value % 7).toLong()).minusWeeks(19)
@@ -115,15 +118,15 @@ internal fun Usage(state: UsageState, save: (Chart) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Metric(
-                if (data.end == data.today) "今日消耗" else "最新单日",
+                if (data.end == data.today) "今日消耗".loc else "最新单日".loc,
                 data.days[data.end],
-                active?.let { "连续活跃 $it 天" } ?: "按上报日期",
+                active?.let { "连续活跃 %d 天".loc(it) } ?: "按上报日期".loc,
                 Modifier.weight(1f).fillMaxHeight(),
             )
             Metric(
-                "近 7 日",
+                "近 7 日".loc,
                 data.week,
-                "${data.weekRecords.size} 天有记录",
+                "%d 天有记录".loc(data.weekRecords.size),
                 Modifier.weight(1f).fillMaxHeight(),
             )
         }
@@ -132,15 +135,15 @@ internal fun Usage(state: UsageState, save: (Chart) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Metric(
-                "累计总 Token",
+                "累计总 Token".loc,
                 data.total("lifetimeTokens"),
-                "账号累计用量",
+                "账号累计用量".loc,
                 Modifier.weight(1f).fillMaxHeight(),
             )
             Metric(
-                "单日峰值",
+                "单日峰值".loc,
                 data.total("peakDailyTokens"),
-                longest?.let { "最长连续 $it 天" } ?: "历史最高",
+                longest?.let { "最长连续 %d 天".loc(it) } ?: "历史最高".loc,
                 Modifier.weight(1f).fillMaxHeight(),
             )
         }
@@ -148,7 +151,7 @@ internal fun Usage(state: UsageState, save: (Chart) -> Unit) {
             val duration =
                 String.format(Locale.ROOT, "%d:%02d:%02d", it / 3600, it / 60 % 60, it % 60)
             Panel(color = paint.accent.copy(.075f)) {
-                Line("最长单轮运行时间", duration, RI.AccessTime, paint.accent)
+                Line("最长单轮运行时间".loc, duration, RI.AccessTime, paint.accent)
             }
         }
         if (data.days.isNotEmpty()) {
@@ -160,19 +163,24 @@ internal fun Usage(state: UsageState, save: (Chart) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Label("记录中有 ${data.active} 个活跃日", 13, paint.sub, modifier = Modifier.weight(1f))
+                Label(
+                    "记录中有 %d 个活跃日".loc(data.active),
+                    13,
+                    paint.sub,
+                    modifier = Modifier.weight(1f),
+                )
                 Label(state.chart.title, 13, paint.sub)
             }
             HistoryCharts(state, save)
             Panel {
                 Line(
-                    "${state.selected} 用量明细",
+                    "%s 用量明细".loc(state.selected.toString()),
                     formatted(data.days[state.selected]),
                     detailTint = paint.blue,
                 )
             }
-            Foot("按 Codex 返回的日期统计。横滑切换图表，轻点查看当天用量。缺少记录的日期不计入合计。")
-        } else Foot("暂无每日用量记录")
+            Foot("按 Codex 返回的日期统计。横滑切换图表，轻点查看当天用量。缺少记录的日期不计入合计。".loc)
+        } else Foot("暂无每日用量记录".loc)
     }
 }
 
@@ -233,8 +241,12 @@ private fun ColumnScope.BarChart(state: UsageState) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Label("近 14 日趋势", 13, bold = true)
-        Label("峰值 ${compact(data.chart.mapNotNull { data.days[it] }.maxOrNull())}", 12, paint.sub)
+        Label("近 14 日趋势".loc, 13, bold = true)
+        Label(
+            "峰值 %s".loc(compact(data.chart.mapNotNull { data.days[it] }.maxOrNull())),
+            12,
+            paint.sub,
+        )
     }
     Row(
         Modifier.fillMaxWidth().weight(1f),
@@ -282,7 +294,7 @@ private fun heatColor(level: Int) =
 private fun Modifier.dayPicker(state: UsageState, day: LocalDate): Modifier {
     val amount = state.data.days[day] ?: return this
     return semantics {
-            contentDescription = "$day，${formatted(amount)} Token"
+            contentDescription = "%s，%s Token".loc(day.toString(), formatted(amount))
             selected = state.selected == day
         }
         .clickable { state.selected = day }
@@ -295,12 +307,12 @@ private fun ColumnScope.HeatChart(state: UsageState) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Label("每日活跃密度", 13, bold = true, modifier = Modifier.weight(1f))
-        Label("少", 11, paint.sub)
+        Label("每日活跃密度".loc, 13, bold = true, modifier = Modifier.weight(1f))
+        Label("少".loc, 11, paint.sub)
         repeat(5) {
             Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(heatColor(it)))
         }
-        Label("多", 11, paint.sub)
+        Label("多".loc, 11, paint.sub)
     }
     Row(
         Modifier.fillMaxWidth().weight(1f),

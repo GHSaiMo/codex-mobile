@@ -202,7 +202,7 @@ final class ModexE2EE: Sendable {
   }
 
   /// Decompresses RFC 1951 raw deflate data (matching Go `compress/flate`) with a hard cap.
-  static func inflateRaw(_ data: Data, maxBytes: Int = 25 * 1024 * 1024) throws -> Data {
+  static func inflateRaw(_ data: Data, maxBytes: Int = 65 * 1024 * 1024) throws -> Data {
     guard !data.isEmpty else { return Data() }
     let dummy = UnsafeMutablePointer<UInt8>.allocate(capacity: 1)
     dummy.initialize(to: 0)
@@ -307,16 +307,18 @@ final class ModexE2EE: Sendable {
 
   func buildEncryptedRPCRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
-    path: String, method: String, body: Data?, grantVersion: String?
+    path: String, method: String, body: Data?, grantVersion: String?,
+    extraHeaders: [String: String] = [:]
   ) throws -> URLRequest {
     let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
       let outerURL = URL(string: cleanBase + "/v1/e2ee/rpc")
     else { throw URLError(.badURL) }
 
-    var headers: [String: String] = ["Authorization": "Bearer " + token]
+    var headers = extraHeaders
+    headers["Authorization"] = "Bearer " + token
     if let grantVersion, !grantVersion.isEmpty { headers["X-Modex-Grant"] = grantVersion }
-    if body != nil { headers["Content-Type"] = "application/json" }
+    if body != nil && headers["Content-Type"] == nil { headers["Content-Type"] = "application/json" }
 
     let innerPath = path.hasPrefix("/") ? path : "/v1/" + path
     let meta = InnerReqMeta(
@@ -367,7 +369,7 @@ final class ModexE2EE: Sendable {
 
   func buildEncryptedStreamRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
-    thread: String, grantVersion: String?
+    thread: String, grantVersion: String?, sync: StreamSyncParams? = nil
   ) throws -> URLRequest {
     let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
@@ -377,13 +379,24 @@ final class ModexE2EE: Sendable {
     struct StreamOpen: Encodable {
       let thread: String
       let grant: String?
+      let itemWindow: Int?
+      let sinceRev: String?
+      let anchorTurn: String?
+      let anchorItem: String?
       let auth: String
       let ts: Int64
       let id: String
     }
     let open = StreamOpen(
-      thread: thread, grant: grantVersion, auth: "Bearer " + token,
-      ts: adjustedTimestampMs(forHost: host), id: Self.generateRequestID())
+      thread: thread,
+      grant: grantVersion,
+      itemWindow: sync?.itemWindow,
+      sinceRev: sync?.sinceRev,
+      anchorTurn: sync?.anchorTurn,
+      anchorItem: sync?.anchorItem,
+      auth: "Bearer " + token,
+      ts: adjustedTimestampMs(forHost: host),
+      id: Self.generateRequestID())
     let plain = try JSONEncoder().encode(open)
     let enc = try Self.encrypt(key: key, plaintext: plain, aad: Self.frameAAD(deviceID: deviceID, direction: "stream-open"))
 
@@ -406,4 +419,11 @@ final class ModexE2EE: Sendable {
     default: throw ModexE2EEError.invalidEnvelope
     }
   }
+}
+
+struct StreamSyncParams: Sendable {
+  let itemWindow: Int
+  let sinceRev: String?
+  let anchorTurn: String?
+  let anchorItem: String?
 }

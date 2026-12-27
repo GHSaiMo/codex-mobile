@@ -1,27 +1,90 @@
+import Observation
 import SwiftUI
 
+extension Notification.Name {
+  static let modexThreadMarkedRead = Notification.Name("modexThreadMarkedRead")
+  static let modexRequestReconnect = Notification.Name("modexRequestReconnect")
+  static let modexUpdateGrantVersion = Notification.Name("modexUpdateGrantVersion")
+  static let modexOpenThread = Notification.Name("modexOpenThread")
+  static let modexClearExtraCaches = Notification.Name("modexClearExtraCaches")
+  static let modexSnapshotUpdated = Notification.Name("modexSnapshotUpdated")
+}
+
+struct ModexSnapshotUpdate {
+  let deviceID: String
+  let deviceName: String
+  let snapshot: Snapshot
+  let activeThreadID: String?
+}
+
+@Observable
+@MainActor
+final class ModexNavTitleCollapseState {
+  var isCollapsed = false
+  var isPressed = false
+}
+
+@objc protocol ModexLaunchHook: AnyObject {
+  @objc static func activateOnLaunch()
+}
+
 @main struct MobileApp: App {
-  var body: some Scene { WindowGroup { MainView().tint(.accentColor) } }
+  init() {
+    _ = ModexSwipeActionAdjuster.activateOnce
+    ShareInbox.shared.cleanupStale()
+    if let hook = NSClassFromString("ModexNotificationBootstrap") as? ModexLaunchHook.Type {
+      hook.activateOnLaunch()
+    }
+  }
+  var body: some Scene { WindowGroup { MainView().tint(.indigo) } }
 }
 
 struct MainView: View {
   @State private var catalog = try? Keychain.read()
+  @State private var isDemoMode = ModexDemoGateway.hasLaunchDemoFlag()
+  @State private var overrideGrantVersion: (deviceID: String, version: String)?
+  private var effectiveCatalog: PairedHosts? {
+    if isDemoMode {
+      let demo = ModexDemoGateway.shared.demoDevice
+      return PairedHosts(devices: [demo], activeID: demo.id)
+    }
+    return catalog
+  }
   private var peer: Device? {
+    if isDemoMode {
+      var device = ModexDemoGateway.shared.demoDevice
+      device.grantVersion = snapshot?.grantVersion ?? "demo-v1"
+      return device
+    }
     var device = catalog?.current
-    device?.grantVersion = snapshot?.grantVersion
+    if let id = device?.id, let override = overrideGrantVersion, override.deviceID == id {
+      device?.grantVersion = override.version
+    } else {
+      device?.grantVersion = snapshot?.grantVersion
+    }
     return device
   }
   @State private var picker = HostPickerState()
+  @State private var navTitleCollapse = ModexNavTitleCollapseState()
   @State private var addingHost = false
   @State private var pendingAdd = false
   @State private var pairingMessage: String?
   @State private var hostError: String?
-  @AppStorage("home.hostTitle") private var useHostTitle = true
+  @AppStorage("home.hostTitle") private var useHostTitle = false
   @AppStorage("ui.theme") private var theme = MobileTheme.system
-  private var multiple: Bool { (catalog?.devices.count ?? 0) > 1 }
+  private var hasPairedHost: Bool { peer != nil && !(effectiveCatalog?.devices.isEmpty ?? true) }
   private var rootTitle: String {
     guard let peer else { return "" }
-    return multiple && useHostTitle ? peer.displayName : "Modex"
+    guard useHostTitle else { return "Modex" }
+    let name = peer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.isEmpty ? "Modex" : name
+  }
+  private var collapsedTitle: String {
+    guard let peer, let activeCatalog = effectiveCatalog, activeCatalog.devices.count > 1 else {
+      return rootTitle
+    }
+    let name = peer.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.isEmpty ? rootTitle : name
   }
   @State private var snapshot: Snapshot?
   @State private var requestNumber = 0
@@ -38,155 +101,390 @@ struct MainView: View {
     let chat: Snapshot.Chat
   }
   @State private var path: [Route] = []
+  @State private var shareInbox = ShareInbox.shared
+  @State private var pendingShareRoute: Route?
+  @State private var shareAlertMessage: String?
+  @State private var pendingOpenThread: (deviceID: String?, threadID: String)?
+  @State private var pendingMarkRead: Set<String> = []
+  @State private var recentMarkReadAt: [String: Date] = [:]
+  @State private var pendingRenames: [String: String] = [:]
   private func route(_ chat: Snapshot.Chat, on device: Device) -> Route {
     Route(owner: device.id, epoch: accessEpoch, chat: chat)
   }
+  @MainActor private func beginOptimisticRename(_ threadId: String, title: String) {
+    pendingRenames[threadId] = title
+    if var current = snapshot, let idx = current.chats.firstIndex(where: { $0.id == threadId }) {
+      current.chats[idx].title = title
+      snapshot = current
+    }
+  }
+  @MainActor private func commitOptimisticRename(_ threadId: String) {
+    pendingRenames.removeValue(forKey: threadId)
+  }
+  @MainActor private func revertOptimisticRename(_ threadId: String, originalTitle: String) {
+    pendingRenames.removeValue(forKey: threadId)
+    if var current = snapshot, let idx = current.chats.firstIndex(where: { $0.id == threadId }) {
+      current.chats[idx].title = originalTitle
+      snapshot = current
+    }
+  }
+  @MainActor private func markThreadRead(
+    _ threadId: String, for device: Device, force: Bool = false
+  ) {
+    guard !threadId.isEmpty, peer?.id == device.id, snapshot?.full == true else { return }
+    if var current = snapshot,
+      let idx = current.chats.firstIndex(where: { $0.id == threadId }),
+      current.chats[idx].unread == true
+    {
+      current.chats[idx].unread = false
+      snapshot = current
+    }
+    NotificationCenter.default.post(name: .modexThreadMarkedRead, object: threadId)
+    guard !pendingMarkRead.contains(threadId) else { return }
+    if !force, let last = recentMarkReadAt[threadId], Date().timeIntervalSince(last) < 2.0 {
+      return
+    }
+    pendingMarkRead.insert(threadId)
+    recentMarkReadAt[threadId] = Date()
+    Task {
+      defer { pendingMarkRead.remove(threadId) }
+      do {
+        _ = try await API.mutate(device, Mutation(kind: "markRead", thread: threadId))
+        if peer?.id == device.id && path.isEmpty {
+          await refresh()
+        }
+      } catch {
+        recentMarkReadAt.removeValue(forKey: threadId)
+        // Best-effort read-receipt sync; subsequent overview refresh reconciles server truth.
+      }
+    }
+  }
   @Environment(\.scenePhase) var phase
-  var body: some View {
+  @ViewBuilder
+  private var rootContent: some View {
+    if isDemoMode, let peer {
+      HomeView(
+        device: peer, snapshot: snapshot, error: message,
+        open: { chat in
+          guard self.peer?.id == peer.id else { return }
+          if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+            markThreadRead(chat.id, for: peer, force: true)
+          }
+          path.append(route(chat, on: peer))
+        },
+        onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
+        onCommitRename: { id in commitOptimisticRename(id) },
+        onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
+        refresh: refresh,
+        onExitDemo: { exitDemoMode() })
+    } else if catalog == nil {
+      ContentUnavailableView {
+        Label("无法读取已配对主机", systemImage: "lock")
+      } description: {
+        Text("请解锁此设备再试，原有配对不会被覆盖。")
+      } actions: {
+        Button("重试") { catalog = try? Keychain.read() }
+      }
+    } else if let peer {
+      HomeView(
+        device: peer, snapshot: snapshot, error: message,
+        open: { chat in
+          guard self.peer?.id == peer.id else { return }
+          if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+            markThreadRead(chat.id, for: peer, force: true)
+          }
+          path.append(route(chat, on: peer))
+        },
+        onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
+        onCommitRename: { id in commitOptimisticRename(id) },
+        onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
+        refresh: refresh)
+    } else {
+      welcome
+    }
+  }
+
+  @ViewBuilder
+  private func routeDestination(_ destination: Route) -> some View {
+    if let peer, peer.id == destination.owner, accessEpoch == destination.epoch {
+      let chat = destination.chat
+      if chat.localDraft {
+        DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
+          created in
+          guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
+          else {
+            return
+          }
+          path[path.count - 1] = route(created, on: peer)
+          Task { await refresh() }
+        }
+      } else if snapshot?.permits(chat) == true {
+        let archived = chat.isArchived == true
+        ChatScreen(
+          peer, chat, full: snapshot?.full == true,
+          isArchived: archived,
+          isCurrent: {
+            self.peer?.id == destination.owner && accessEpoch == destination.epoch
+              && snapshot?.permits(chat) == true && path.last == destination
+          },
+          showSettings: { settings = true },
+          openTask: { item in
+            guard self.peer?.id == peer.id, snapshot?.full == true, path.last == destination
+            else { return }
+            var target = item
+            if target.localDraft && !target.project.isEmpty,
+              let matched = snapshot?.projects.first(where: { $0.id == target.project })
+            {
+              target.title = matched.name
+            }
+            if !target.localDraft && target.isArchived != true && target.unread == true {
+              markThreadRead(target.id, for: peer, force: true)
+            }
+            path.append(route(target, on: peer))
+          },
+          onMarkRead: {
+            guard !archived else { return }
+            markThreadRead(chat.id, for: peer)
+          }
+        ) { branch in
+          guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
+          else {
+            return
+          }
+          BranchHints.record(peer, branch.id)
+          path.append(route(branch, on: peer))
+          Task { await refresh() }
+        }
+      }
+    }
+  }
+  private var rootNavigationStack: some View {
     NavigationStack(path: $path) {
-      Group {
-        if catalog == nil {
-          ContentUnavailableView {
-            Label("无法读取已配对主机", systemImage: "lock")
-          } description: {
-            Text("请解锁此设备再试，原有配对不会被覆盖。")
-          } actions: {
-            Button("重试") { catalog = try? Keychain.read() }
-          }
-        } else if let peer {
-          HomeView(
-            device: peer, snapshot: snapshot, error: message,
-            open: { if self.peer?.id == peer.id { path.append(route($0, on: peer)) } },
-            refresh: refresh)
-        } else {
-          welcome
-        }
-      }
-      .navigationTitle(rootTitle)
-      .navigationBarTitleDisplayMode(multiple ? .inline : .automatic)
-      .navigationDestination(for: Route.self) { destination in
-        if let peer, peer.id == destination.owner, accessEpoch == destination.epoch {
-          let chat = destination.chat
-          if chat.localDraft {
-            DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
-              created in
-              guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
-              else {
-                return
-              }
-              path[path.count - 1] = route(created, on: peer)
-              Task { await refresh() }
+      rootContent
+        .navigationTitle(rootTitle)
+        .navigationBarTitleDisplayMode(hasPairedHost ? .large : .automatic)
+        .navigationDestination(for: Route.self, destination: routeDestination)
+        .toolbar {
+          if let activeCatalog = effectiveCatalog, hasPairedHost && path.isEmpty {
+            ToolbarItem(placement: .principal) {
+              HostTitle(hosts: activeCatalog, title: collapsedTitle, state: picker, actions: hostActions)
+                .environment(navTitleCollapse)
             }
-          } else if snapshot?.permits(chat) == true {
-            ChatScreen(
-              peer, chat, full: snapshot?.full == true,
-              isCurrent: {
-                self.peer?.id == destination.owner && accessEpoch == destination.epoch
-                  && snapshot?.permits(chat) == true && path.last == destination
-              },
-              showSettings: { settings = true },
-              openTask: { item in
-                guard self.peer?.id == peer.id, snapshot?.full == true, path.last == destination
-                else { return }
-                path.append(route(item, on: peer))
-              }
-            ) { branch in
-              guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
-              else {
-                return
-              }
-              BranchHints.record(peer, branch.id)
-              path.append(route(branch, on: peer))
-              Task { await refresh() }
+          }
+          if peer != nil {
+            ToolbarItem(placement: .topBarLeading) {
+              Button {
+                settings = true
+              } label: {
+                Image(systemName: "gearshape").foregroundStyle(Color.indigo)
+              }.accessibilityLabel("设置").accessibilityIdentifier("home.settings")
             }
           }
         }
-      }
-      .toolbar {
-        if let catalog, multiple && path.isEmpty {
-          ToolbarItem(placement: .principal) {
-            HostTitle(hosts: catalog, title: rootTitle, state: picker, actions: hostActions)
-          }
-        }
-        if peer != nil {
-          ToolbarItem(placement: .topBarLeading) {
-            Button {
-              settings = true
-            } label: {
-              Image(systemName: "gearshape").foregroundStyle(Color.indigo)
-            }.accessibilityLabel("设置").accessibilityIdentifier("home.settings")
-          }
-        }
-      }
     }
     .id(accessEpoch)
     .preferredColorScheme(theme.scheme)
-    .task(id: phase == .active ? (peer?.id ?? "welcome") : nil) {
-      ModexE2EE.shared.setPersistHandler { updated in
-        Task { @MainActor in persistRelayUpdate(updated) }
-      }
-      guard phase == .active else { return }
-      if catalog == nil { catalog = try? Keychain.read() }
-      guard peer != nil else { return }
-      while !Task.isCancelled {
-        await refresh()
-        try? await Task.sleep(for: .seconds(6))
-      }
-    }
-    .sheet(isPresented: $settings, onDismiss: finishHostSheet) {
-      if let peer, let catalog {
-        MobileSettings(
-          device: peer, snapshot: snapshot, hosts: catalog,
-          actions: path.isEmpty ? hostActions : nil,
-          openTask: { item in
-            guard self.peer?.id == peer.id, snapshot?.full == true else { return }
-            settings = false
-            if path.last?.chat.id != item.id { path.append(route(item, on: peer)) }
+  }
+
+  @ViewBuilder
+  private var shareTargetSheetContent: some View {
+    if let peer {
+      ShareTargetSheet(
+        inbox: shareInbox,
+        snapshot: snapshot,
+        currentConversationId: path.last?.owner == peer.id ? path.last?.chat.id : nil,
+        onSelectProject: { project in
+          guard self.peer?.id == peer.id, snapshot?.full == true else { return }
+          let draftChat = Snapshot.Chat(
+            id: UUID().uuidString,
+            title: project.name,
+            project: project.id,
+            active: false,
+            localDraft: true
+          )
+          pendingShareRoute = route(draftChat, on: peer)
+          shareInbox.deliver(to: draftChat.id, notifyImmediately: false)
+        },
+        onSelectConversation: { chat in
+          guard self.peer?.id == peer.id, snapshot?.permits(chat) == true else { return }
+          if path.last?.owner == peer.id && path.last?.chat.id == chat.id {
+            pendingShareRoute = nil
+            shareInbox.deliver(to: chat.id, notifyImmediately: true)
+          } else {
+            if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+              markThreadRead(chat.id, for: peer, force: true)
+            }
+            pendingShareRoute = route(chat, on: peer)
+            shareInbox.deliver(to: chat.id, notifyImmediately: false)
           }
-        ).modexPage()
+        }
+      )
+    }
+  }
+
+  private func applyRootPresentation<V: View>(to content: V) -> some View {
+    content
+      .task(id: phase == .active ? (peer?.id ?? "welcome") : nil) {
+        ModexE2EE.shared.setPersistHandler { updated in
+          Task { @MainActor in persistRelayUpdate(updated) }
+        }
+        guard phase == .active else { return }
+        ModexConnectionPool.shared.clearRouteCache()
+        if !isDemoMode && catalog == nil { catalog = try? Keychain.read() }
+        if isDemoMode { ModexDemoGateway.shared.ensureSeeded() }
+        guard peer != nil else { return }
+        shareInbox.receiveFromAppGroup()
+        while !Task.isCancelled {
+          await refresh()
+          // Slow down home-list background polling while actively inside a chat so
+          // root snapshot updates don't compete with chat scrolling or streaming.
+          let interval: Int = path.isEmpty ? 6 : 20
+          try? await Task.sleep(for: .seconds(interval))
+        }
       }
-    }
-    .overlay {
-      if let catalog, multiple, path.isEmpty {
-        HostSlidePicker(
-          state: picker, hosts: catalog, actions: hostActions,
-          current: message == nil ? snapshot : nil)
+      .sheet(isPresented: $settings, onDismiss: finishHostSheet) {
+        if let peer, let activeCatalog = effectiveCatalog {
+          MobileSettings(
+            device: peer, snapshot: snapshot, hosts: activeCatalog,
+            actions: (!isDemoMode && path.isEmpty) ? hostActions : nil,
+            openTask: { item in
+              guard self.peer?.id == peer.id, snapshot?.full == true else { return }
+              settings = false
+              if path.last?.chat.id != item.id { path.append(route(item, on: peer)) }
+            },
+            onExitDemo: isDemoMode ? { exitDemoMode() } : nil
+          ).modexPage()
+        }
       }
-    }
-    .onChange(of: phase) { _, value in
-      if value != .active { picker.dismiss() }
-    }
-    .sheet(isPresented: $addingHost, onDismiss: { pairingMessage = nil }) {
-      AddHostPage(pairing: pairing, error: pairingMessage) { text in
-        Task { await pair(text) }
+      .overlay {
+        if let activeCatalog = effectiveCatalog, hasPairedHost, path.isEmpty, !isDemoMode {
+          HostSlidePicker(
+            state: picker, hosts: activeCatalog, actions: hostActions,
+            current: message == nil ? snapshot : nil)
+        }
       }
-    }
-    .alert(
-      "主机配对",
-      isPresented: Binding(
-        get: { hostError != nil }, set: { if !$0 { hostError = nil } })
-    ) {
-      Button("知道了", role: .cancel) {}
-    } message: {
-      Text(hostError ?? "")
-    }
-    .environmentObject(models)
-    .environment(\.permissionAccess, PermissionAccess(snapshot))
-    .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
-    .task(id: snapshot?.full == true ? peer : nil) {
-      await models.load(snapshot?.full == true ? peer : nil)
-    }
-    .environment(
-      \.pluginPermissions,
-      PluginPermissions(
-        admin: snapshot?.pluginAdmin == true, packages: snapshot?.pluginLifecycle == true)
-    )
-    .environment(\.mcpAdmin, snapshot?.mcpAdmin == true)
-    .environment(\.memoryAdmin, snapshot?.memoryAdmin == true)
-    .environment(
-      \.scheduleAccess,
-      ScheduleAccess(read: snapshot?.schedules == true, manage: snapshot?.scheduleAdmin == true)
-    )
+      .sheet(isPresented: $addingHost, onDismiss: { pairingMessage = nil }) {
+        AddHostPage(pairing: pairing, error: pairingMessage) { text in
+          Task { await pair(text) }
+        }
+      }
+      .alert(
+        "主机配对",
+        isPresented: Binding(
+          get: { hostError != nil }, set: { if !$0 { hostError = nil } })
+      ) {
+        Button("知道了", role: .cancel) {}
+      } message: {
+        Text(hostError ?? "")
+      }
+  }
+
+  private func applyRootShareOverlays<V: View>(to content: V) -> some View {
+    content
+      .overlay(alignment: .bottom) {
+        if shareInbox.hasStagedContent && !shareInbox.showSheet && path.isEmpty && hasPairedHost {
+          SharePendingDeliveryPill(
+            fileCount: shareInbox.files.count,
+            hasSharedText: !(shareInbox.sharedText?.isEmpty ?? true),
+            onTap: { shareInbox.showSheet = true }
+          )
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+      }
+      .onOpenURL { url in
+        handleIncomingShareURL(url)
+      }
+      .sheet(
+        isPresented: $shareInbox.showSheet,
+        onDismiss: {
+          if let target = pendingShareRoute {
+            pendingShareRoute = nil
+            if path.last != target {
+              path = [target]
+            }
+            shareInbox.notifyDeliveryReady()
+          }
+        }
+      ) {
+        shareTargetSheetContent
+      }
+      .alert(
+        "外部分享",
+        isPresented: Binding(
+          get: { shareAlertMessage != nil },
+          set: { if !$0 { shareAlertMessage = nil } }
+        )
+      ) {
+        Button("知道了", role: .cancel) {}
+      } message: {
+        Text(shareAlertMessage ?? "")
+      }
+  }
+
+  private func applyRootEvents<V: View>(to content: V) -> some View {
+    content
+      .onReceive(NotificationCenter.default.publisher(for: .modexRequestReconnect)) { _ in
+        ModexConnectionPool.shared.clearRouteCache()
+        Task { await refresh() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .modexUpdateGrantVersion)) { note in
+        let version =
+          (note.userInfo?["grantVersion"] as? String)
+          ?? (note.object as? String)
+        let targetDeviceID = (note.userInfo?["deviceId"] as? String) ?? peer?.id
+        if let version, !version.isEmpty, let targetDeviceID {
+          overrideGrantVersion = (deviceID: targetDeviceID, version: version)
+        }
+        Task { await refresh() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .modexOpenThread)) { note in
+        let threadID =
+          (note.userInfo?["threadId"] as? String)
+          ?? (note.object as? String)
+          ?? ""
+        let deviceID = note.userInfo?["deviceId"] as? String
+        handleOpenThread(threadID: threadID, deviceID: deviceID)
+      }
+      .onChange(of: phase) { _, value in
+        if value != .active {
+          picker.dismiss()
+        } else if hasPairedHost {
+          shareInbox.receiveFromAppGroup()
+        }
+      }
+      .onChange(of: path.isEmpty) { wasEmpty, isEmpty in
+        if !wasEmpty && isEmpty {
+          Task { await refresh() }
+        }
+      }
+  }
+
+  private func applyRootEnvironment<V: View>(to content: V) -> some View {
+    content
+      .environment(navTitleCollapse)
+      .environmentObject(models)
+      .environment(\.canChooseSpeed, snapshot?.full == true && snapshot?.turnSpeed == true)
+      .task(id: snapshot?.full == true ? peer : nil) {
+        await models.load(snapshot?.full == true ? peer : nil)
+      }
+      .environment(
+        \.pluginPermissions,
+        PluginPermissions(
+          admin: snapshot?.pluginAdmin == true, packages: snapshot?.pluginLifecycle == true)
+      )
+      .environment(\.mcpAdmin, snapshot?.mcpAdmin == true)
+      .environment(\.memoryAdmin, snapshot?.memoryAdmin == true)
+      .environment(
+        \.scheduleAccess,
+        ScheduleAccess(read: snapshot?.schedules == true, manage: snapshot?.scheduleAdmin == true)
+      )
+  }
+
+  var body: some View {
+    let presented = applyRootPresentation(to: rootNavigationStack)
+    let shared = applyRootShareOverlays(to: presented)
+    let wired = applyRootEvents(to: shared)
+    return applyRootEnvironment(to: wired)
   }
   private var hostActions: HostActions {
     .init(
@@ -208,14 +506,18 @@ struct MainView: View {
     }
   }
   @MainActor private func replace(_ updated: PairedHosts) throws {
+    guard !isDemoMode else { return }
     guard let catalog else { throw LinkFailure.keychain }
     try Keychain.save(updated, replacing: catalog)
     let changed = updated.activeID != catalog.activeID
     if changed {
       requestNumber += 1
       snapshot = nil
+      overrideGrantVersion = nil
       message = nil
       picker.dismiss()
+      navTitleCollapse.isCollapsed = false
+      navTitleCollapse.isPressed = false
       addingHost = false
       clearPrivateViews()
     }
@@ -226,6 +528,7 @@ struct MainView: View {
       next.devices.contains(device), next.activeID != device.id
     else { return }
     next.activeID = device.id
+    pendingOpenThread = nil
     do {
       try replace(next)
       UISelectionFeedbackGenerator().selectionChanged()
@@ -239,6 +542,7 @@ struct MainView: View {
     do { try replace(next) } catch { hostError = error.localizedDescription }
   }
   @MainActor private func persistRelayUpdate(_ updated: Device) {
+    guard !updated.isDemo else { return }
     guard var next = catalog,
       let idx = next.devices.firstIndex(where: { $0.id == updated.id && $0.host.pin == updated.host.pin })
     else { return }
@@ -265,8 +569,18 @@ struct MainView: View {
     try? replace(next)
   }
   @MainActor private func remove(_ device: Device, notify: Bool) {
+    if device.isDemo {
+      exitDemoMode()
+      return
+    }
     guard var next = catalog, next.devices.contains(where: { $0.id == device.id }) else { return }
     ModexE2EE.shared.forgetDevice(device.id)
+    ModexConnectionPool.shared.invalidate(pin: device.host.pin)
+    ModexSessionCache.shared.clear(deviceID: device.id)
+    ModexMediaDiskCache.shared.clear(deviceID: device.id)
+    ModexImageCache.shared.clearAll()
+    DocumentLinkCache.shared.clearAll()
+    InlineMarkdownCache.shared.clearAll()
     next.remove(device.id)
     do {
       try replace(next)
@@ -285,17 +599,60 @@ struct MainView: View {
     if notify {
       Task {
         do { try await API.remove(device) } catch LinkFailure.revoked {} catch {
-          hostError = "已从本机移除，请在「\(device.displayName)」的网关核对撤销结果。"
+          hostError = String(localized: "已从本机移除，请在「\(device.displayName)」的网关核对撤销结果。")
         }
       }
     } else {
-      hostError = "「\(device.displayName)」已撤销此设备的配对。"
+      hostError = String(localized: "「\(device.displayName)」已撤销此设备的配对。")
     }
   }
   private var welcome: some View {
     OnboardingGuide(
       pairing: pairing, message: message,
-      accept: { text in Task { await pair(text) } })
+      accept: { text in Task { await pair(text) } },
+      onDemoTapped: { enterDemoMode() })
+  }
+  @MainActor private func enterDemoMode() {
+    guard !pairing else { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    cleanupDemoEphemeralState()
+    ModexDemoGateway.shared.reset()
+    requestNumber += 1
+    snapshot = nil
+    overrideGrantVersion = nil
+    message = nil
+    picker.dismiss()
+    navTitleCollapse.isCollapsed = false
+    navTitleCollapse.isPressed = false
+    addingHost = false
+    clearPrivateViews()
+    isDemoMode = true
+  }
+  @MainActor private func exitDemoMode() {
+    guard isDemoMode else { return }
+    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    isDemoMode = false
+    requestNumber += 1
+    snapshot = nil
+    overrideGrantVersion = nil
+    message = nil
+    picker.dismiss()
+    navTitleCollapse.isCollapsed = false
+    navTitleCollapse.isPressed = false
+    addingHost = false
+    clearPrivateViews()
+    cleanupDemoEphemeralState()
+    ModexDemoGateway.shared.reset()
+  }
+  @MainActor private func cleanupDemoEphemeralState() {
+    let demo = ModexDemoGateway.shared.demoDevice
+    ModexConnectionPool.shared.invalidate(pin: demo.host.pin)
+    ModexSessionCache.shared.clear(deviceID: demo.id)
+    ModexMediaDiskCache.shared.clear(deviceID: demo.id)
+    BranchHints.clear(demo)
+    ProjectOrder.clear(demo)
+    UserDefaults.standard.removeObject(forKey: "pinned-" + BranchHints.digest(demo.id))
+    UserDefaults.standard.removeObject(forKey: "favorite.models." + demo.id)
   }
   @MainActor private func pair(_ text: String) async {
     guard !pairing, catalog != nil else { return }
@@ -305,7 +662,7 @@ struct MainView: View {
     defer { pairing = false }
     do {
       #if targetEnvironment(simulator)
-        let deviceName = "iPhone 模拟器"
+        let deviceName = String(localized: "iPhone 模拟器")
       #else
         let deviceName = UIDevice.current.model
       #endif
@@ -330,12 +687,92 @@ struct MainView: View {
       }
     }
   }
+  @MainActor private func handleIncomingShareURL(_ url: URL) {
+    if url.isFileURL {
+      guard hasPairedHost else {
+        // Remove orphaned Documents/Inbox copy if user is not paired yet.
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+          let inboxDir = docs.appendingPathComponent("Inbox", isDirectory: true)
+          if ShareExtensionHandoff.isPathContained(url, inside: inboxDir, resolveSymlinks: true) {
+            try? FileManager.default.removeItem(at: url)
+          }
+        }
+        shareAlertMessage = String(localized: "请先配对电脑端网关（或进入演示模式），再分享文件到 Modex。")
+        return
+      }
+      shareInbox.receive([url])
+      return
+    }
+    let scheme = url.scheme?.lowercased() ?? ""
+    guard (scheme == ShareExtensionHandoff.deepLinkScheme || scheme == "codexmobile"),
+      url.host?.lowercased() == ShareExtensionHandoff.deepLinkHost
+    else { return }
+    guard hasPairedHost else {
+      shareInbox.discardAppGroupInbox()
+      shareAlertMessage = String(localized: "请先配对电脑端网关（或进入演示模式），再分享内容到 Modex。")
+      return
+    }
+    let batchID = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+      .queryItems?
+      .first(where: { $0.name == "batch" })?
+      .value
+    shareInbox.receiveFromAppGroup(preferredBatchId: batchID)
+  }
+
+  @MainActor private func handleOpenThread(threadID: String, deviceID: String?) {
+    let cleanThread = threadID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleanThread.isEmpty, !pairing else { return }
+    if let deviceID, !deviceID.isEmpty, peer?.id != deviceID {
+      guard var next = catalog, next.devices.contains(where: { $0.id == deviceID }) else { return }
+      next.activeID = deviceID
+      do {
+        try replace(next)
+        pendingOpenThread = (deviceID: deviceID, threadID: cleanThread)
+        Task { await refresh() }
+      } catch {
+        hostError = error.localizedDescription
+      }
+      return
+    }
+    guard let activePeer = peer else { return }
+    if let snap = snapshot, let chat = snap.chats.first(where: { $0.id == cleanThread }) {
+      openThreadFromNotification(chat, on: activePeer, in: snap)
+    } else {
+      pendingOpenThread = (deviceID: activePeer.id, threadID: cleanThread)
+      Task { await refresh() }
+    }
+  }
+  @MainActor private func openThreadFromNotification(
+    _ chat: Snapshot.Chat, on device: Device, in snap: Snapshot
+  ) {
+    guard peer?.id == device.id, snap.permits(chat) else { return }
+    settings = false
+    picker.dismiss()
+    addingHost = false
+    if path.last?.chat.id == chat.id && path.last?.owner == device.id
+      && path.last?.epoch == accessEpoch
+    {
+      return
+    }
+    if !chat.localDraft && chat.isArchived != true && chat.unread == true {
+      markThreadRead(chat.id, for: device, force: true)
+    }
+    path = [route(chat, on: device)]
+  }
   @MainActor private func clearPrivateViews() {
     path = []
     settings = false
+    pendingMarkRead.removeAll()
+    recentMarkReadAt.removeAll()
+    pendingRenames.removeAll()
     accessEpoch += 1
     MarkdownBlockCache.shared.clearAll()
+    InlineMarkdownCache.shared.clearAll()
     CodeSyntaxHighlighter.clearCache()
+    ModexImageCache.shared.clearAll()
+    DocumentLinkCache.shared.clearAll()
+    ModexSessionCache.shared.clearMemoryOnly()
+    NotificationCenter.default.post(name: .modexClearExtraCaches, object: nil)
   }
   @MainActor private func refresh() async {
     guard let device = peer else { return }
@@ -357,6 +794,8 @@ struct MainView: View {
         || (snapshot?.schedules == true && next.schedules != true)
         || (snapshot?.scheduleAdmin == true && next.scheduleAdmin != true)
         || (snapshot?.cockpitQuotas == true && next.cockpitQuotas != true)
+        || (snapshot?.accountSwitch == true && next.accountSwitch != true)
+        || (snapshot?.resetCredit == true && next.resetCredit != true)
         || (snapshot?.turnSpeed == true && next.turnSpeed != true)
         || (snapshot?.permissionModes == true && next.permissionModes != true)
         || (snapshot?.fullAccess == true && next.fullAccess != true)
@@ -375,8 +814,56 @@ struct MainView: View {
       } else if let old = snapshot?.scope, !old.isEmpty, old != next.scope && next.scope != "*" {
         clearPrivateViews()
       }
-      snapshot = next
-      message = nil
+      var reconciled = next
+      for idx in reconciled.chats.indices {
+        let tid = reconciled.chats[idx].id
+        if pendingMarkRead.contains(tid) {
+          reconciled.chats[idx].unread = false
+        } else if reconciled.chats[idx].unread == true {
+          recentMarkReadAt.removeValue(forKey: tid)
+        }
+        if let pendingTitle = pendingRenames[tid] {
+          reconciled.chats[idx].title = pendingTitle
+        }
+      }
+      if overrideGrantVersion?.deviceID == device.id {
+        overrideGrantVersion = nil
+      }
+      if snapshot != reconciled {
+        snapshot = reconciled
+      }
+      AttachmentRules.syncUploadLimits(maxUploadMB: reconciled.maxUploadMB)
+      if message != nil {
+        message = nil
+      }
+      let activeThreadID = path.last?.owner == device.id ? path.last?.chat.id : nil
+      let update = ModexSnapshotUpdate(
+        deviceID: device.id,
+        deviceName: device.displayName,
+        snapshot: reconciled,
+        activeThreadID: activeThreadID
+      )
+      var info: [String: Any] = [
+        "deviceId": device.id,
+        "deviceName": device.displayName,
+        "snapshot": reconciled,
+      ]
+      if let activeThreadID {
+        info["activeThreadId"] = activeThreadID
+      }
+      NotificationCenter.default.post(
+        name: .modexSnapshotUpdated,
+        object: update,
+        userInfo: info
+      )
+      if let pending = pendingOpenThread,
+        pending.deviceID == nil || pending.deviceID == device.id
+      {
+        pendingOpenThread = nil
+        if let chat = reconciled.chats.first(where: { $0.id == pending.threadID }) {
+          openThreadFromNotification(chat, on: device, in: reconciled)
+        }
+      }
 
     } catch {
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }

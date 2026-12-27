@@ -51,7 +51,7 @@ func TestStopTerminalIdentity(t *testing.T) {
 	for _, bad := range []func(*access){func(a *access) { a.Scope = "other" }, func(a *access) { a.TerminalStop = false }, func(a *access) { a.TerminalCommands = false }} {
 		g := a
 		bad(&g)
-		gw := gateway{peers: []device{{ID: "p", Access: g}}}
+		gw := gateway{peers: []device{{ID: "p"}}}
 		if _, err := gw.mutate("p", g, req); err != errDenied {
 			t.Fatal("implicit authorization", err)
 		}

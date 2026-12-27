@@ -47,7 +47,7 @@ object ModexE2EE {
     private val PAIR_SALT = "modex-e2ee-pair-v1".toByteArray(Charsets.UTF_8)
     private const val DOMAIN_PREFIX = "modex-e2ee-v1"
     private const val DEVICE_INFO_PREFIX = "modex-e2ee-device-v1:"
-    private const val MAX_INFLATE_BYTES = 25 * 1024 * 1024
+    private const val MAX_INFLATE_BYTES = 65 * 1024 * 1024
 
     private val secureRandom = SecureRandom()
     private val clockOffsetsMs = ConcurrentHashMap<String, Long>()
@@ -334,14 +334,17 @@ object ModexE2EE {
         method: String,
         grant: String,
         body: ByteArray?,
+        contentType: String = "application/json",
+        extraHeaders: Map<String, String> = emptyMap(),
     ): ByteArray {
         val host = runCatching { URI(relayBaseUrl).host.orEmpty() }.getOrDefault("")
-        val headersObj =
-            fields(
-                "Authorization" to "Bearer $token",
-                "X-Modex-Grant" to grant.takeIf { it.isNotBlank() },
-                "Content-Type" to if (body != null) "application/json" else null,
-            )
+        val resolvedContentType = contentType.trim().ifBlank { "application/json" }
+        val headerPairs = mutableListOf<Pair<String, Any?>>()
+        extraHeaders.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) headerPairs.add(k to v) }
+        headerPairs.add("Authorization" to "Bearer $token")
+        headerPairs.add("X-Modex-Grant" to grant.takeIf { it.isNotBlank() })
+        headerPairs.add("Content-Type" to if (body != null) resolvedContentType else null)
+        val headersObj = fields(*headerPairs.toTypedArray())
         val metaJson =
             fields(
                     "m" to method.uppercase(),
@@ -400,13 +403,17 @@ object ModexE2EE {
         deviceId: String,
         key: ByteArray,
         token: String,
-        thread: String,
-        grant: String,
+        thread: String = "",
+        grant: String = "",
+        session: String? = null,
+        path: String? = null,
     ): ByteArray {
         val host = runCatching { URI(relayBaseUrl).host.orEmpty() }.getOrDefault("")
         val payload =
             fields(
-                    "thread" to thread,
+                    "thread" to thread.takeIf { it.isNotBlank() },
+                    "session" to session?.takeIf { it.isNotBlank() },
+                    "path" to path?.takeIf { it.isNotBlank() },
                     "grant" to grant.takeIf { it.isNotBlank() },
                     "auth" to "Bearer $token",
                     "ts" to adjustedTimestampMs(host),
@@ -416,6 +423,25 @@ object ModexE2EE {
                 .encodeToByteArray()
         return encrypt(key, payload, frameAad(deviceId, "stream-open"))
     }
+
+    fun encryptRealtimeStreamOpen(
+        relayBaseUrl: String,
+        deviceId: String,
+        key: ByteArray,
+        token: String,
+        sessionId: String,
+        grant: String,
+    ): ByteArray =
+        encryptStreamOpen(
+            relayBaseUrl = relayBaseUrl,
+            deviceId = deviceId,
+            key = key,
+            token = token,
+            thread = "",
+            grant = grant,
+            session = sessionId,
+            path = "/v1/realtime/events",
+        )
 
     fun decryptStreamEventLine(b64Frame: String, deviceId: String, key: ByteArray, seq: Long): String {
         val raw = decodeBase64Flexible(b64Frame) ?: throw IOException("bad sse b64")

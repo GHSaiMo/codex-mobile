@@ -60,9 +60,11 @@ struct ScheduleBoard: View {
       }
       Button("取消", role: .cancel) {}
     } message: { item in
-      Text(
-        "\(item.name)\n\(item.chat.title) · \(item.summary)\n\(item.prompt)\n\(item.active ? "不会中断已经开始的轮次。":"启用后会自动执行，可能修改文件并消耗用量。")"
-      )
+      let note =
+        item.active
+        ? String(localized: "不会中断已经开始的轮次。")
+        : String(localized: "启用后会自动执行，可能修改文件并消耗用量。")
+      Text("\(item.name)\n\(item.chat.title) · \(item.summary)\n\(item.prompt)\n\(note)")
     }
   }
   @ViewBuilder private func content(_ info: ScheduleInfo) -> some View {
@@ -117,15 +119,15 @@ struct ScheduleBoard: View {
           }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 24)
         }
       }
-      group(items.filter(\.active), title: "计划运行")
-      group(items.filter { !$0.active }, title: "已暂停")
+      group(items.filter(\.active), title: String(localized: "计划运行"))
+      group(items.filter { !$0.active }, title: String(localized: "已暂停"))
       Section {
         Text(info.partial == true ? "部分任务记录未能读取，请在电脑上核对。" : "仅列出此账号下可见对话的本地定时任务，采用电脑当地时间。").font(
           .footnote
         ).foregroundStyle(.secondary)
       }
     } else {
-      Section { Text("查看已有定时任务需要在 Modex 网关中单独授权。").font(.footnote).foregroundStyle(.secondary) }
+      Section { Text("请更新电脑上的 Modex 网关以查看已有定时任务。").font(.footnote).foregroundStyle(.secondary) }
     }
     if thread == nil {
       Text("打开要绑定的对话，在「技能 → 定时」中新建任务。").font(.footnote).foregroundStyle(.secondary)
@@ -197,7 +199,9 @@ struct ScheduleBoard: View {
     do {
       let r = try await API.mutate(device, req)
       guard r.thread == req.thread else { throw LinkFailure.unknown }
-      feedback = req.kind == "schedule" ? "桌面工具已接收草稿请求，请在电脑上核对。" : "已在电脑端核对更改。"
+      feedback =
+        req.kind == "schedule"
+        ? String(localized: "桌面工具已接收草稿请求，请在电脑上核对。") : String(localized: "已在电脑端核对更改。")
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     } catch {
       await load()

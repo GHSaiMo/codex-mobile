@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,24 +17,40 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const pinnedSectionID = "01984de2-8f74-7c91-a3b2-5c5e937cf318"
+
+type ThreadSection struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Color string `json:"color,omitempty"`
+	Icon  string `json:"icon,omitempty"`
+}
+
 type Overview struct {
-	MemoryAdmin      bool      `json:"memoryAdmin"`
-	Schedules        bool      `json:"schedules"`
-	ScheduleAdmin    bool      `json:"scheduleAdmin"`
-	TerminalCommands bool      `json:"terminalCommands"`
-	TerminalStop     bool      `json:"terminalStop"`
-	Host             string    `json:"host"`
-	Connected        bool      `json:"connected"`
-	Projects         []Project `json:"projects"`
-	ProjectsPartial  bool      `json:"projectsPartial,omitempty"`
-	AccountChanged   bool      `json:"accountChanged,omitempty"`
-	GrantVersion     string    `json:"grantVersion,omitempty"`
-	Chats            []Chat    `json:"chats"`
+	MemoryAdmin      bool            `json:"memoryAdmin"`
+	Schedules        bool            `json:"schedules"`
+	ScheduleAdmin    bool            `json:"scheduleAdmin"`
+	TerminalCommands bool            `json:"terminalCommands"`
+	TerminalStop     bool            `json:"terminalStop"`
+	Host             string          `json:"host"`
+	Platform         string          `json:"platform,omitempty"`
+	GatewayVersion   string          `json:"gatewayVersion,omitempty"`
+	Connected        bool            `json:"connected"`
+	Projects         []Project       `json:"projects"`
+	ProjectsPartial  bool            `json:"projectsPartial,omitempty"`
+	Sections         []ThreadSection `json:"sections,omitempty"`
+	AccountChanged   bool            `json:"accountChanged,omitempty"`
+	GrantVersion     string          `json:"grantVersion,omitempty"`
+	Chats            []Chat          `json:"chats"`
+	ArchivedCount    *int            `json:"archivedCount,omitempty"`
+	ActiveTerminals  int             `json:"activeTerminals,omitempty"`
+	PendingAttention int             `json:"pendingAttention,omitempty"`
 	// Local diagnostics only. Diagnostic fields are excluded from mobile responses.
 	pid             int
 	endpoint        string
 	desktop         bool
 	account         string
+	threadTerminals map[string]int
 	SkillAdmin      bool   `json:"skillAdmin"`
 	MCPAdmin        bool   `json:"mcpAdmin"`
 	MCPDetails      bool   `json:"mcpDetails"`
@@ -41,6 +58,10 @@ type Overview struct {
 	PermissionModes bool   `json:"permissionModes"`
 	FullAccess      bool   `json:"fullAccess"`
 	CockpitQuotas   bool   `json:"cockpitQuotas"`
+	AccountSwitch   bool   `json:"accountSwitch"`
+	ResetCredit     bool   `json:"resetCredit"`
+	PushReady       bool   `json:"pushReady"`
+	VoiceReady      bool   `json:"voiceReady"`
 	UsageHistory    bool   `json:"usageHistory"`
 	PluginLifecycle bool   `json:"pluginLifecycle"`
 	PluginAdmin     bool   `json:"pluginAdmin"`
@@ -50,10 +71,13 @@ type Overview struct {
 	Documents       bool   `json:"documents"`
 	Files           bool   `json:"files"`
 	Goals           bool   `json:"goals"`
-	PatchApproval   bool   `json:"patchApproval"`
-	Changes         bool   `json:"changes"`
-	Review          bool   `json:"review"`
-	Cursor          string `json:"cursor,omitempty"`
+	PatchApproval    bool   `json:"patchApproval"`
+	Changes          bool   `json:"changes"`
+	Review           bool   `json:"review"`
+	Attachments      bool   `json:"attachments,omitempty"`
+	MaxUploadMB      int    `json:"maxUploadMB,omitempty"`
+	RelayMaxUploadMB int    `json:"relayMaxUploadMB,omitempty"`
+	Cursor           string `json:"cursor,omitempty"`
 	roots           []projectRecord
 }
 type Project struct {
@@ -62,16 +86,23 @@ type Project struct {
 	Unavailable bool   `json:"unavailable,omitempty"`
 }
 type Chat struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Project string `json:"project"`
-	Active  bool   `json:"active"`
-	Updated int64  `json:"updated"`
-	Model   string `json:"model"`
-	State   string `json:"state,omitempty"`
-	Unread  bool   `json:"unread,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Fork    bool   `json:"fork,omitempty"`
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Project         string `json:"project"`
+	Active          bool   `json:"active"`
+	Created         int64  `json:"created,omitempty"`
+	Updated         int64  `json:"updated"`
+	Model           string `json:"model"`
+	State           string `json:"state,omitempty"`
+	Unread          bool   `json:"unread,omitempty"`
+	Branch          string `json:"branch,omitempty"`
+	Fork            bool   `json:"fork,omitempty"`
+	QueuedCount     int    `json:"queuedCount,omitempty"`
+	RunningCommand  bool   `json:"runningCommand,omitempty"`
+	IsArchived      bool   `json:"isArchived,omitempty"`
+	Pinned          bool   `json:"pinned,omitempty"`
+	SectionID       string `json:"sectionId,omitempty"`
+	SectionPosition *int   `json:"sectionPosition,omitempty"`
 }
 type rpc struct {
 	observe func(notification)
@@ -87,6 +118,7 @@ type rpc struct {
 // The peer returned a complete RPC error envelope. The connection is
 // still usable, unlike a socket timeout or a malformed transport frame.
 var errRPC = errors.New("RPC failed")
+var errRetryableRename = errors.New("retryable rename")
 
 func (c *rpc) call(method string, params, result any) error {
 	if c.accountStale {
@@ -94,12 +126,20 @@ func (c *rpc) call(method string, params, result any) error {
 	}
 	c.n++
 	deadline := time.Now().Add(8 * time.Second)
-	if method == "account/usage/read" {
+	if method == "account/usage/read" || method == "accountSession/list" || method == "accountSession/switch" || method == "account/rateLimitResetCredit/consume" {
 		deadline = time.Now().Add(15 * time.Second)
 	}
 	if method == "plugin/installed" || method == "plugin/list" {
 		c.ws.SetReadLimit(100 << 20)
 		deadline = time.Now().Add(18 * time.Second)
+	}
+	if method == "thread/turns/list" || method == "thread/items/list" || method == "thread/items/read" {
+		c.ws.SetReadLimit(128 << 20)
+		deadline = time.Now().Add(15 * time.Second)
+	}
+	if method == "fs/readFile" {
+		c.ws.SetReadLimit(128 << 20)
+		deadline = time.Now().Add(25 * time.Second)
 	}
 	c.ws.SetWriteDeadline(deadline)
 	c.ws.SetReadDeadline(deadline)
@@ -114,7 +154,11 @@ func (c *rpc) call(method string, params, result any) error {
 			Error  json.RawMessage
 			Result json.RawMessage
 		}
-		if err := c.ws.ReadJSON(&env); err != nil {
+		_, raw, err := c.ws.ReadMessage()
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
 			return err
 		}
 		if env.Method != "" {
@@ -145,6 +189,18 @@ func (c *rpc) call(method string, params, result any) error {
 				}
 				if json.Unmarshal(env.Error, &detail) == nil && detail.Data.Code == "configVersionConflict" {
 					return errChanged
+				}
+			}
+			if method == "thread/name/set" {
+				var detail struct {
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(env.Error, &detail) == nil {
+					msg := strings.ToLower(detail.Message)
+					if (strings.Contains(msg, "rollout") && strings.Contains(msg, "is empty")) ||
+						strings.Contains(msg, "automatic title") {
+						return errRetryableRename
+					}
 				}
 			}
 			return errRPC
@@ -206,7 +262,7 @@ func (g *gateway) overview() Overview {
 			return g.cached
 		}
 	}
-	result := Overview{Host: g.hostname, Projects: []Project{}, Chats: []Chat{}}
+	result := Overview{Host: g.hostname, Platform: runtime.GOOS, GatewayVersion: gatewayVersion, Projects: []Project{}, Chats: []Chat{}}
 	defer func() { g.cached = result; g.updated = time.Now() }()
 	paths, _ := filepath.Glob(filepath.Join(g.dir, "run", "run-*", "rpc.sock"))
 	sort.SliceStable(paths, func(i, j int) bool {
@@ -233,6 +289,19 @@ func (g *gateway) overview() Overview {
 		if err != nil {
 			continue
 		}
+		sections, sectionsErr := c.listSections()
+		if c.accountStale {
+			continue
+		}
+		if sectionsErr == nil {
+			c.applySectionOrder(&threads.Chats, sections, projects)
+			if c.accountStale {
+				continue
+			}
+			result.Sections = sections
+		}
+		archivedCount := c.archivedCount()
+		activeTerminals, perThread := c.enrichOverview(threads.Chats)
 		if account != c.accountKey() || c.accountStale {
 			continue
 		}
@@ -241,6 +310,12 @@ func (g *gateway) overview() Overview {
 		result.Cursor = threads.Cursor
 		result.account = account
 		result.Connected = true
+		result.PushReady = true
+		result.VoiceReady = true
+		result.ArchivedCount = archivedCount
+		result.ActiveTerminals = activeTerminals
+		result.threadTerminals = perThread
+		result.PendingAttention = countPendingAttention(threads.Chats)
 		result.pid, result.endpoint, result.desktop = c.pid, path, path != control && desktopPeer(c.pid, g.dir)
 		for _, p := range projects {
 			project := p.Project

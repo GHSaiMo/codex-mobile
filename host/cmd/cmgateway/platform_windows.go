@@ -46,13 +46,36 @@ func prepareGateway(dir string) error {
 	}
 	return prepareState(dir)
 }
-func checkPeer(pid int, _ string, conn net.Conn) error {
-	peer, e := winlaunch.PeerPID(conn)
-	if e != nil || peer != pid {
+func checkPeer(pid int, path string, conn net.Conn) error {
+	return verifyWindowsPeer(pid, path, conn, winlaunch.PeerPID, winlaunch.Image, winlaunch.Backend)
+}
+
+func verifyWindowsPeer(
+	pid int,
+	path string,
+	conn net.Conn,
+	peerPID func(net.Conn) (int, error),
+	imageOf func(int) (string, error),
+	isBackend func(string) bool,
+) error {
+	if pid <= 1 {
 		return errors.New("App Server peer PID mismatch")
 	}
-	image, e := winlaunch.Image(peer)
-	if e != nil || !winlaunch.Backend(image) {
+	peer, e := peerPID(conn)
+	if e != nil {
+		// Older Windows 10 builds can return WSAEOPNOTSUPP for SIO_AF_UNIX_GETPEERPID.
+		// Fall back only on explicit unsupported-IOCTL errors when the socket resides
+		// inside a verified current-user-only private directory; same-user SID and
+		// signed OpenAI.Codex backend path verification still run below.
+		if !errors.Is(e, winlaunch.ErrPeerPIDUnsupported) || path == "" || !private(path, os.ModeSocket) {
+			return errors.New("App Server peer PID mismatch")
+		}
+		peer = pid
+	} else if peer != pid {
+		return errors.New("App Server peer PID mismatch")
+	}
+	image, e := imageOf(peer)
+	if e != nil || !isBackend(image) {
 		return errors.New("unexpected Windows App Server")
 	}
 	return nil

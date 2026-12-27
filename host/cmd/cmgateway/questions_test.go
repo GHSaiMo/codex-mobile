@@ -114,7 +114,7 @@ func TestLiveAsyncQuestions(t *testing.T) {
 func TestAsyncSteerReceipt(t *testing.T) {
 	item := testQuestionItem("call_1")
 	p, _ := item.asyncPrompt("chat", "turn", 42)
-	a := access{Scope: "chat", Account: digest([]byte("test\x00example\x00\x00"))}
+	a := fullAccess(digest([]byte("test\x00example\x00\x00")))
 	req := action{Kind: "review", Thread: "chat", Turn: "turn", RequestID: random(16), Reply: &reviewReply{
 		Decision: "answer", ID: p.ID, Version: p.Version, Answers: map[string]string{"async.0": "table", "async.1": "custom"},
 	}}
@@ -193,7 +193,7 @@ func TestAsyncSteerReceipt(t *testing.T) {
 			}
 			defer ws.Close()
 			c := &rpc{ws: ws, pid: 42}
-			g := gateway{peers: []device{{ID: "phone", Access: a}}}
+			g := gateway{peers: []device{{ID: "phone"}}}
 			receipt, err := g.answerAsync(c, "phone", a, req)
 			if err != tc.want || (err == nil && (receipt.Thread != "chat" || receipt.Turn != "turn")) {
 				t.Fatal("unexpected receipt", err)

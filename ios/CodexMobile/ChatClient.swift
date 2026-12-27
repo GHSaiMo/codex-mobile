@@ -1,4 +1,99 @@
+import CryptoKit
+import Observation
+import QuartzCore
 import SwiftUI
+
+enum ModexFontScale {
+  static func multiplier(for key: String) -> CGFloat {
+    switch key {
+    case "compact": return 0.90
+    case "comfortable": return 1.15
+    case "large": return 1.30
+    default: return 1.00
+    }
+  }
+}
+
+enum ModexDraftStore {
+  private static let prefix = "modex.draft.v1."
+  private static let indexKey = "modex.draft.v1.keys"
+  private static let maxStoredDrafts = 60
+
+  private static func storageKey(deviceID: String, threadID: String) -> String {
+    let raw = deviceID + "|" + threadID
+    let digest = SHA256.hash(data: Data(raw.utf8))
+    let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+    return prefix + hex
+  }
+
+  static func load(deviceID: String, threadID: String) -> String {
+    guard !deviceID.isEmpty, !threadID.isEmpty else { return "" }
+    return UserDefaults.standard.string(forKey: storageKey(deviceID: deviceID, threadID: threadID))
+      ?? ""
+  }
+
+  static func save(_ text: String, deviceID: String, threadID: String) {
+    guard !deviceID.isEmpty, !threadID.isEmpty else { return }
+    let key = storageKey(deviceID: deviceID, threadID: threadID)
+    let defaults = UserDefaults.standard
+    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      defaults.removeObject(forKey: key)
+      var keys = defaults.stringArray(forKey: indexKey) ?? []
+      if let idx = keys.firstIndex(of: key) {
+        keys.remove(at: idx)
+        defaults.set(keys, forKey: indexKey)
+      }
+      return
+    }
+    defaults.set(text, forKey: key)
+    var keys = defaults.stringArray(forKey: indexKey) ?? []
+    if let idx = keys.firstIndex(of: key) { keys.remove(at: idx) }
+    keys.append(key)
+    while keys.count > maxStoredDrafts {
+      let oldest = keys.removeFirst()
+      defaults.removeObject(forKey: oldest)
+    }
+    defaults.set(keys, forKey: indexKey)
+  }
+
+  static func clear(deviceID: String, threadID: String) {
+    save("", deviceID: deviceID, threadID: threadID)
+  }
+}
+
+struct SendingPreview: Equatable {
+  let id: String
+  let text: String
+  let thumbnails: [UIImage]
+  let files: [AttachmentRules.ParsedFile]
+  let kind: String
+  var turnId: String?
+  var confirming: Bool
+
+  init(
+    id: String,
+    text: String,
+    thumbnails: [UIImage],
+    files: [AttachmentRules.ParsedFile] = [],
+    kind: String,
+    turnId: String? = nil,
+    confirming: Bool = false
+  ) {
+    self.id = id
+    self.text = text
+    self.thumbnails = thumbnails
+    self.files = files
+    self.kind = kind
+    self.turnId = turnId
+    self.confirming = confirming
+  }
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.id == rhs.id && lhs.text == rhs.text && lhs.thumbnails.count == rhs.thumbnails.count
+      && lhs.files == rhs.files
+      && lhs.kind == rhs.kind && lhs.turnId == rhs.turnId && lhs.confirming == rhs.confirming
+  }
+}
 
 struct ChatItem: Codable, Identifiable, Equatable {
   let id, role: String
@@ -6,24 +101,89 @@ struct ChatItem: Codable, Identifiable, Equatable {
   var status: String?
   var changes: Bool?
   var images: [ChatImageRef]?
+  var toolKind: String?
+  var toolDetail: String?
+  var toolOutput: String?
+  var toolExitCode: Int?
+  var toolDurationMs: Int?
+  var toolQuery: String?
+  var outputDeferred: Bool?
+
+  init(
+    id: String,
+    role: String,
+    text: String,
+    status: String? = nil,
+    changes: Bool? = nil,
+    images: [ChatImageRef]? = nil,
+    toolKind: String? = nil,
+    toolDetail: String? = nil,
+    toolOutput: String? = nil,
+    toolExitCode: Int? = nil,
+    toolDurationMs: Int? = nil,
+    toolQuery: String? = nil,
+    outputDeferred: Bool? = nil
+  ) {
+    self.id = id
+    self.role = role
+    self.text = text
+    self.status = status
+    self.changes = changes
+    self.images = images
+    self.toolKind = toolKind
+    self.toolDetail = toolDetail
+    self.toolOutput = toolOutput
+    self.toolExitCode = toolExitCode
+    self.toolDurationMs = toolDurationMs
+    self.toolQuery = toolQuery
+    self.outputDeferred = outputDeferred
+  }
 }
 struct ChatTurn: Codable, Identifiable, Equatable {
   let id: String
   var status: String
   let startedAt: Int
   var items: [ChatItem]
+  var errorKind: String?
+  var hasMoreItems: Bool?
+  var itemsCursor: String?
+
+  init(
+    id: String,
+    status: String,
+    startedAt: Int,
+    items: [ChatItem],
+    errorKind: String? = nil,
+    hasMoreItems: Bool? = nil,
+    itemsCursor: String? = nil
+  ) {
+    self.id = id
+    self.status = status
+    self.startedAt = startedAt
+    self.items = items
+    self.errorKind = errorKind
+    self.hasMoreItems = hasMoreItems
+    self.itemsCursor = itemsCursor
+  }
 }
 struct ChatPage: Decodable {
   let turns: [ChatTurn]
   let cursor: String
+  let itemsRevision: String?
 }
-struct ChatSettings: Decodable, Equatable {
+struct TurnItemsPage: Decodable {
+  let turnId: String
+  let items: [ChatItem]
+  let cursor: String
+  let hasMore: Bool
+}
+struct ChatSettings: Codable, Equatable {
   let mode, model, effort: String
   var speed: String?
   var permission: String?
 }
 struct ModeChange: Encodable { let from, to: String }
-struct ChatEvent: Decodable {
+struct ChatEvent: Decodable, @unchecked Sendable {
   let textStart: Bool?
   let settings: ChatSettings?
   let canSwitchMode, canFork, isFork: Bool?
@@ -39,6 +199,10 @@ struct ChatEvent: Decodable {
   let canReadWorkspace, canReadDocuments: Bool?
   let canReadChanges, canSearchFiles, canCompact: Bool?
   let input, cached, output, reasoning, total: Int?
+  let title: String?
+  let forkParentId: String?
+  let itemsRevision: String?
+  let unchanged: Bool?
 }
 struct Mutation: Encodable {
   let kind: String
@@ -53,6 +217,7 @@ struct Mutation: Encodable {
   var schedule: ScheduleDraft? = nil
   var skills: [String] = []
   var images: [Data] = []
+  var attachments: [String] = []
   var reply: ReviewReply? = nil
   var mode: ModeChange? = nil
   var goal: GoalMutation? = nil
@@ -63,6 +228,8 @@ struct Mutation: Encodable {
 struct Receipt: Decodable {
   let thread, turn: String
   let needsLogin: Bool?
+  let grantVersion: String?
+  let outcome: String?
 }
 struct Resource: Decodable, Identifiable {
   let id, name, detail: String
@@ -88,16 +255,36 @@ extension API {
     let (data, _) = try await call(device, path: path, grantVersion: device.grantVersion)
     return try JSONDecoder().decode(type, from: data)
   }
-  static func history(_ device: Device, _ id: String, cursor: String = "") async throws -> ChatPage
-  {
-    try await fetch(ChatPage.self, device, path("history", ["thread": id, "cursor": cursor]))
+  static func history(
+    _ device: Device, _ id: String, cursor: String = "", archived: Bool = false
+  ) async throws -> ChatPage {
+    var args = ["thread": id, "cursor": cursor]
+    if archived { args["archived"] = "1" }
+    return try await fetch(ChatPage.self, device, path("history", args))
+  }
+  static func turnItems(
+    _ device: Device, thread: String, turn: String, cursor: String = "", before: String = "",
+    limit: Int = 120
+  ) async throws -> TurnItemsPage {
+    var args = ["thread": thread, "turn": turn, "limit": String(limit)]
+    if !cursor.isEmpty { args["cursor"] = cursor }
+    if !before.isEmpty { args["before"] = before }
+    return try await fetch(TurnItemsPage.self, device, path("items", args))
+  }
+  static func readItem(
+    _ device: Device, thread: String, turn: String, item: String
+  ) async throws -> ChatItem {
+    try await fetch(ChatItem.self, device, path("item", ["thread": thread, "turn": turn, "item": item]))
   }
   static func library(_ device: Device, _ kind: String) async throws -> [Resource] {
     try await fetch([Resource].self, device, path("library", ["kind": kind]))
   }
   static func mutate(_ device: Device, _ request: Mutation) async throws -> Receipt {
+    let lang =
+      Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "zh-Hans"
     let (data, _) = try await call(
       device, path: "action", method: "POST", body: JSONEncoder().encode(request),
+      extraHeaders: ["X-Modex-Lang": lang],
       grantVersion: device.grantVersion)
     guard let result = try? JSONDecoder().decode(Receipt.self, from: data) else {
       throw LinkFailure.unknown
@@ -105,19 +292,218 @@ extension API {
     return result
   }
 }
+/// Isolated high-frequency transcript model so streaming text updates only invalidate
+/// the message list (never `ChatComposer` or unrelated controls), and typing in `draft`
+/// never invalidates the message list.
+@Observable
+@MainActor
+final class TranscriptState {
+  var turns: [ChatTurn] = [] {
+    didSet {
+      let nextLive = turns.last?.status == "inProgress"
+      if isLive != nextLive { isLive = nextLive }
+      let nextCurrent = turns.last?.id ?? ""
+      if currentTurnID != nextCurrent { currentTurnID = nextCurrent }
+      let nextIDs = turns.map(\.id)
+      if turnIDs != nextIDs { turnIDs = nextIDs }
+    }
+  }
+  var steps: [String: [PlanStep]] = [:]
+  var revision: Int = 0
+  private(set) var isLive: Bool = false
+  private(set) var currentTurnID: String = ""
+  private(set) var turnIDs: [String] = []
+}
+
+/// Frame-fenced VSync coalescer adapted from Multigravity's `StreamDisplayLinkFence`.
+/// Accumulates rapid streaming `delta` tokens and applies them at most once per 50ms (~20Hz)
+/// aligned to CoreAnimation VSync, while flushing immediately ahead of structural/urgent events.
+@MainActor
+final class StreamEventCoalescer {
+  private final class WeakProxy: NSObject {
+    weak var owner: StreamEventCoalescer?
+    init(_ owner: StreamEventCoalescer) { self.owner = owner }
+    @objc func handleVSync(_ link: CADisplayLink) {
+      if let owner {
+        MainActor.assumeIsolated { owner.onVSync(link) }
+      } else {
+        link.invalidate()
+      }
+    }
+  }
+
+  private struct PendingDelta {
+    let turnId: String
+    let itemId: String
+    let role: String
+    var text: String
+    var status: String?
+    var changes: Bool?
+    var images: [ChatImageRef]?
+    var toolKind: String?
+    var toolDetail: String?
+    var toolOutput: String?
+    var toolExitCode: Int?
+    var toolDurationMs: Int?
+    var toolQuery: String?
+  }
+
+  private var displayLink: CADisplayLink?
+  private var isFrameLocked = false
+  private var lastApplyAt: CFTimeInterval = 0
+  private var pendingDeltas: [PendingDelta] = []
+  private var pendingDeltaIndex: [String: Int] = [:]
+  private let coalesceInterval: CFTimeInterval = 0.05
+
+  var onApplyDeltas: (([(turnId: String, item: ChatItem)]) -> Void)?
+
+  deinit {
+    displayLink?.invalidate()
+  }
+
+  func enqueueDelta(turnId: String, item: ChatItem) {
+    let key = turnId + "\u{0}" + item.id
+    if let idx = pendingDeltaIndex[key] {
+      pendingDeltas[idx].text += item.text
+      if let s = item.status { pendingDeltas[idx].status = s }
+      if let c = item.changes { pendingDeltas[idx].changes = c }
+      if let imgs = item.images { pendingDeltas[idx].images = imgs }
+      if let tk = item.toolKind { pendingDeltas[idx].toolKind = tk }
+      if let td = item.toolDetail { pendingDeltas[idx].toolDetail = td }
+      if let to = item.toolOutput {
+        pendingDeltas[idx].toolOutput = (pendingDeltas[idx].toolOutput ?? "") + to
+      }
+      if let te = item.toolExitCode { pendingDeltas[idx].toolExitCode = te }
+      if let tm = item.toolDurationMs { pendingDeltas[idx].toolDurationMs = tm }
+      if let tq = item.toolQuery { pendingDeltas[idx].toolQuery = tq }
+    } else {
+      pendingDeltaIndex[key] = pendingDeltas.count
+      pendingDeltas.append(
+        PendingDelta(
+          turnId: turnId, itemId: item.id, role: item.role, text: item.text,
+          status: item.status, changes: item.changes, images: item.images,
+          toolKind: item.toolKind, toolDetail: item.toolDetail, toolOutput: item.toolOutput,
+          toolExitCode: item.toolExitCode, toolDurationMs: item.toolDurationMs,
+          toolQuery: item.toolQuery))
+    }
+
+    let now = CACurrentMediaTime()
+    if !isFrameLocked && (now - lastApplyAt) >= coalesceInterval {
+      flushLocked(now: now)
+      return
+    }
+    ensureDisplayLink()
+  }
+
+  func flushImmediately() {
+    guard !pendingDeltas.isEmpty else { return }
+    flushLocked(now: CACurrentMediaTime())
+  }
+
+  func reset() {
+    displayLink?.invalidate()
+    displayLink = nil
+    isFrameLocked = false
+    pendingDeltas.removeAll(keepingCapacity: false)
+    pendingDeltaIndex.removeAll(keepingCapacity: false)
+  }
+
+  private func flushLocked(now: CFTimeInterval) {
+    guard !pendingDeltas.isEmpty else { return }
+    let batch = pendingDeltas.map { d in
+      (
+        turnId: d.turnId,
+        item: ChatItem(
+          id: d.itemId, role: d.role, text: d.text, status: d.status,
+          changes: d.changes, images: d.images,
+          toolKind: d.toolKind, toolDetail: d.toolDetail, toolOutput: d.toolOutput,
+          toolExitCode: d.toolExitCode, toolDurationMs: d.toolDurationMs,
+          toolQuery: d.toolQuery)
+      )
+    }
+    pendingDeltas.removeAll(keepingCapacity: true)
+    pendingDeltaIndex.removeAll(keepingCapacity: true)
+    isFrameLocked = true
+    lastApplyAt = now
+    ensureDisplayLink()
+    onApplyDeltas?(batch)
+  }
+
+  private func ensureDisplayLink() {
+    guard displayLink == nil else { return }
+    let proxy = WeakProxy(self)
+    let link = CADisplayLink(target: proxy, selector: #selector(WeakProxy.handleVSync(_:)))
+    link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 60, preferred: 60)
+    link.add(to: .main, forMode: .common)
+    displayLink = link
+  }
+
+  private func onVSync(_ link: CADisplayLink) {
+    isFrameLocked = false
+    guard !pendingDeltas.isEmpty else {
+      link.invalidate()
+      if displayLink === link { displayLink = nil }
+      return
+    }
+    let now = CACurrentMediaTime()
+    if (now - lastApplyAt) >= coalesceInterval {
+      flushLocked(now: now)
+    }
+  }
+}
+
+private final class WeakConversationBox: @unchecked Sendable {
+  weak var value: Conversation?
+  init(_ value: Conversation) { self.value = value }
+}
+
 @MainActor
 final class Conversation: ObservableObject {
-  @Published var turns: [ChatTurn] = []
-  @Published var draft = ""
+  let transcript = TranscriptState()
+  var turns: [ChatTurn] {
+    get { transcript.turns }
+    set { transcript.turns = newValue }
+  }
+  var steps: [String: [PlanStep]] {
+    get { transcript.steps }
+    set { transcript.steps = newValue }
+  }
+  var revision: Int {
+    get { transcript.revision }
+    set { transcript.revision = newValue }
+  }
+  @Published var draft = "" {
+    didSet {
+      guard draft != oldValue, !chat.localDraft, !isArchived, editingQueueItem == nil else {
+        return
+      }
+      scheduleDraftPersist()
+    }
+  }
+  @Published var liveTitle: String
+  @Published var forkParentId: String?
+  @Published var requestedForkTurnID: String?
+  @Published var sendingPreview: SendingPreview?
+  @Published var editingQueueItem: QueueItem?
+  var editingQueueExpectedTurn: String = ""
+  @Published var liveTasks: [BackgroundTask] = []
+  @Published var activeTaskCount = 0
+  @Published var liveDiffCount = 0
+  @Published var liveDiffAdded = 0
+  @Published var liveDiffRemoved = 0
+  @Published var archivedLoaded = false
   var draftDefault: ModelChoice?
   var onCreated: ((Snapshot.Chat) -> Void)?
   @Published var quotes: [QuotedText] = []
   @Published var error: String?
   @Published var streaming = false
+  @Published var isShowingCached = false
   @Published var denied = false
   @Published var busy = false
   @Published var paging = false
+  @Published var loadingTurnItems: Set<String> = []
   @Published var cursor = ""
+  var itemsRevision: String?
   @Published var earlier: [OutlineRow]?
   @Published var canReadWorkspace = false
   @Published var canReadDocuments = false
@@ -126,7 +512,22 @@ final class Conversation: ObservableObject {
   @Published var reviews: [ReviewPrompt] = []
   @Published var awaiting: Set<String> = []
   @Published var photos: [PhotoDraft] = []
+  @Published var files: [DraftFile] = []
+  @Published var attachmentNotice: String? = nil
   @Published var importing = false
+  private var fileUploadTasks: [String: Task<Void, Never>] = [:]
+  var draftStorageKey: String {
+    "\(device.id)_\(chat.localDraft ? "draft_\(chat.project)" : chat.id)"
+  }
+  var hasUploadingFiles: Bool {
+    files.contains { $0.state == .pending || $0.state == .uploading }
+  }
+  var hasFailedFiles: Bool {
+    files.contains { $0.state == .failed }
+  }
+  var uploadedAttachmentIDs: [String] {
+    files.compactMap { $0.state == .done ? $0.attachmentId : nil }
+  }
   @Published var selectedSkills: [Resource] = []
   @Published var settings: ChatSettings?
   @Published var canFork = false
@@ -134,12 +535,11 @@ final class Conversation: ObservableObject {
   @Published var proposedMode: String?
   @Published var permissionDraft = PermissionDraft.inherit
   @Published var nextSpeed: TurnSpeed?
-  @Published var steps: [String: [PlanStep]] = [:]
   var effectiveMode: String { proposedMode ?? settings?.mode ?? "" }
   var modelLabel: String {
     if !model.isEmpty { return effort.isEmpty ? model : model + " · " + effort }
     if let s = settings, !s.model.isEmpty { return s.model }
-    return chat.model.flatMap { $0.isEmpty ? nil : $0 } ?? "默认模型"
+    return chat.model.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "默认模型")
   }
   func changeMode() {
     guard canSwitchMode, streaming, !live, !busy, let current = settings?.mode,
@@ -155,7 +555,7 @@ final class Conversation: ObservableObject {
       model = ""
       effort = ""
     }
-    settings = s
+    if settings != s { settings = s }
   }
   @Published var model = "" {
     didSet { if !model.isEmpty && nextSpeed?.model != model { nextSpeed = nil } }
@@ -167,14 +567,521 @@ final class Conversation: ObservableObject {
   @Published var queue: PendingQueue?
   @Published var queueRevision = 0
   @Published var detailsRevision = 0
-  @Published var revision = 0
   let device: Device
   let chat: Snapshot.Chat
-  var live: Bool { turns.last?.status == "inProgress" }
-  var current: String { turns.last?.id ?? "" }
-  init(_ device: Device, _ chat: Snapshot.Chat) {
+  let isArchived: Bool
+  var live: Bool { transcript.isLive }
+  var current: String { transcript.currentTurnID }
+  private let streamCoalescer = StreamEventCoalescer()
+  private var draftPersistTask: Task<Void, Never>?
+
+  init(_ device: Device, _ chat: Snapshot.Chat, isArchived: Bool = false) {
     self.device = device
     self.chat = chat
+    self.isArchived = isArchived
+    self.liveTitle = chat.title
+    streamCoalescer.onApplyDeltas = { [weak self] batch in
+      self?.applyCoalescedDeltas(batch)
+    }
+    if !chat.localDraft && !isArchived {
+      let savedDraft = ModexDraftStore.load(deviceID: device.id, threadID: chat.id)
+      if !savedDraft.isEmpty {
+        self._draft = Published(initialValue: savedDraft)
+      }
+      let restoredFiles = DraftFileStore.shared.loadMetadata(key: "\(device.id)_\(chat.id)")
+      if !restoredFiles.isEmpty {
+        self._files = Published(initialValue: restoredFiles)
+      }
+    }
+    // Instant O(1) L1 memory hydration for zero-blank entry (mirroring Multigravity CacheManager).
+    if !chat.localDraft && !isArchived,
+      let cached = ModexSessionCache.shared.loadMemory(deviceID: device.id, threadID: chat.id),
+      !cached.turns.isEmpty
+    {
+      hydrateFromCache(cached)
+    }
+    if !files.isEmpty {
+      let pendingIDs = files.filter { $0.state == .pending || $0.state == .uploading }.map(\.id)
+      if !pendingIDs.isEmpty {
+        Task { @MainActor [weak self] in
+          for fid in pendingIDs {
+            self?.startFileUpload(for: fid)
+          }
+        }
+      }
+    }
+  }
+
+  func persistDraftFiles() {
+    guard !chat.localDraft, !isArchived, !denied else { return }
+    DraftFileStore.shared.saveMetadata(files, key: draftStorageKey)
+  }
+
+  func addFiles(from urls: [URL], onCopied: (([URL]) -> Void)? = nil) {
+    guard !urls.isEmpty, !denied, !isArchived else { return }
+    let key = draftStorageKey
+    let isRelay = API.isRelayUploadActive(for: device)
+    let prepared: [(url: URL, name: String, scoped: Bool)] = urls.map { url in
+      let scoped = url.startAccessingSecurityScopedResource()
+      return (url: url, name: url.lastPathComponent, scoped: scoped)
+    }
+
+    Task { @MainActor [weak self] in
+      let copied: [(source: URL, name: String, stored: String, size: Int64)?] = await Task.detached(
+        priority: .userInitiated
+      ) {
+        prepared.map { item in
+          defer { if item.scoped { item.url.stopAccessingSecurityScopedResource() } }
+          guard
+            let res = DraftFileStore.shared.copyIntoDraft(
+              from: item.url, displayName: item.name, key: key)
+          else { return nil }
+          return (source: item.url, name: item.name, stored: res.fileName, size: res.size)
+        }
+      }.value
+
+      guard let self, !self.denied else { return }
+      var firstError: String? = nil
+      var addedIDs: [String] = []
+      var copiedSources: [URL] = []
+
+      for entry in copied {
+        guard let entry else {
+          if firstError == nil { firstError = String(localized: "无法读取所选文件") }
+          continue
+        }
+        copiedSources.append(entry.source)
+        if let reason = AttachmentRules.validate(
+          name: entry.name, size: entry.size, existing: self.files, isRelay: isRelay)
+        {
+          let temp = DraftFile(name: entry.name, size: entry.size, fileName: entry.stored)
+          DraftFileStore.shared.removeFile(temp, key: key)
+          if firstError == nil { firstError = reason }
+          continue
+        }
+        let draftFile = DraftFile(
+          name: entry.name,
+          size: entry.size,
+          fileName: entry.stored,
+          state: .pending,
+          progress: 0
+        )
+        self.files.append(draftFile)
+        addedIDs.append(draftFile.id)
+      }
+
+      if !copiedSources.isEmpty {
+        onCopied?(copiedSources)
+      }
+      if let firstError {
+        self.attachmentNotice = firstError
+      } else if !addedIDs.isEmpty {
+        self.attachmentNotice = nil
+      }
+      self.persistDraftFiles()
+      for id in addedIDs {
+        self.startFileUpload(for: id)
+      }
+    }
+  }
+
+  func removeFile(_ id: String) {
+    fileUploadTasks[id]?.cancel()
+    fileUploadTasks.removeValue(forKey: id)
+    if let removed = files.first(where: { $0.id == id }) {
+      DraftFileStore.shared.removeFile(removed, key: draftStorageKey)
+    }
+    files.removeAll { $0.id == id }
+    if files.isEmpty { attachmentNotice = nil }
+    persistDraftFiles()
+  }
+
+  func retryFile(_ id: String) {
+    guard let idx = files.firstIndex(where: { $0.id == id }) else { return }
+    files[idx].state = .pending
+    files[idx].progress = 0
+    files[idx].error = nil
+    attachmentNotice = nil
+    persistDraftFiles()
+    startFileUpload(for: id)
+  }
+
+  func clearDraftFiles() {
+    for task in fileUploadTasks.values { task.cancel() }
+    fileUploadTasks.removeAll()
+    files.removeAll()
+    attachmentNotice = nil
+    DraftFileStore.shared.clearDraft(key: draftStorageKey)
+  }
+
+  func adoptDraftFiles(from other: Conversation) {
+    guard !other.files.isEmpty else { return }
+    let oldKey = other.draftStorageKey
+    let newKey = self.draftStorageKey
+    var adopted: [DraftFile] = []
+    var restartIDs: [String] = []
+    for var file in other.files {
+      other.fileUploadTasks[file.id]?.cancel()
+      if file.isUploaded {
+        adopted.append(file)
+      } else {
+        let oldURL = DraftFileStore.shared.localURL(for: file, key: oldKey)
+        if let copied = DraftFileStore.shared.copyIntoDraft(
+          from: oldURL, displayName: file.name, key: newKey)
+        {
+          file.fileName = copied.fileName
+          file.size = copied.size
+          file.state = .pending
+          file.progress = 0
+          file.error = nil
+          adopted.append(file)
+          restartIDs.append(file.id)
+        }
+      }
+    }
+    other.fileUploadTasks.removeAll()
+    other.files.removeAll()
+    self.files = adopted
+    self.attachmentNotice = other.attachmentNotice
+    for id in restartIDs {
+      self.startFileUpload(for: id)
+    }
+  }
+
+  private func startFileUpload(for fileID: String) {
+    fileUploadTasks[fileID]?.cancel()
+    guard let idx = files.firstIndex(where: { $0.id == fileID }) else { return }
+    let file = files[idx]
+    if file.isUploaded { return }
+    let key = draftStorageKey
+    let localURL = DraftFileStore.shared.localURL(for: file, key: key)
+    guard FileManager.default.fileExists(atPath: localURL.path) else {
+      files[idx].state = .failed
+      files[idx].error = String(localized: "本地缓存文件已失效，请重新添加")
+      persistDraftFiles()
+      return
+    }
+    files[idx].state = .uploading
+    files[idx].progress = 0.02
+    files[idx].error = nil
+
+    let dev = device
+    let displayName = file.name
+    let task = Task { @MainActor [weak self] in
+      do {
+        let uploaded = try await API.uploadAttachment(
+          dev,
+          fileURL: localURL,
+          displayName: displayName,
+          onProgress: { [weak self] fraction in
+            Task { @MainActor [weak self] in
+              guard let self,
+                let i = self.files.firstIndex(where: { $0.id == fileID }),
+                self.files[i].state == .uploading
+              else { return }
+              if fraction > self.files[i].progress {
+                self.files[i].progress = fraction
+              }
+            }
+          }
+        )
+        guard !Task.isCancelled, let self,
+          let i = self.files.firstIndex(where: { $0.id == fileID })
+        else { return }
+        self.files[i].state = .done
+        self.files[i].progress = 1.0
+        self.files[i].attachmentId = uploaded.id
+        self.files[i].line = uploaded.line
+        self.files[i].estimatedTokens = uploaded.estimatedTokens
+        self.files[i].mimeType = uploaded.mime
+        self.files[i].sha256 = uploaded.sha256
+        self.files[i].gatewayPath = uploaded.path
+        self.files[i].kind = uploaded.kind
+        self.files[i].error = nil
+        DraftFileStore.shared.removeFile(self.files[i], key: key)
+        self.fileUploadTasks.removeValue(forKey: fileID)
+        self.persistDraftFiles()
+      } catch {
+        if Task.isCancelled { return }
+        guard let self, let i = self.files.firstIndex(where: { $0.id == fileID }) else { return }
+        self.files[i].state = .failed
+        self.files[i].progress = 0
+        self.files[i].error = error.localizedDescription
+        self.attachmentNotice = error.localizedDescription
+        self.fileUploadTasks.removeValue(forKey: fileID)
+        self.persistDraftFiles()
+      }
+    }
+    fileUploadTasks[fileID] = task
+  }
+
+  private func scheduleDraftPersist() {
+    draftPersistTask?.cancel()
+    let text = draft
+    let devID = device.id
+    let tid = chat.id
+    draftPersistTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(250))
+      guard !Task.isCancelled else { return }
+      ModexDraftStore.save(text, deviceID: devID, threadID: tid)
+    }
+  }
+
+  func flushDraftNow() {
+    draftPersistTask?.cancel()
+    draftPersistTask = nil
+    guard !chat.localDraft, !isArchived, !denied, editingQueueItem == nil else { return }
+    ModexDraftStore.save(draft, deviceID: device.id, threadID: chat.id)
+  }
+
+  func beginEditingQueueItem(_ item: QueueItem, expectedTurn: String) {
+    guard !busy, streaming else { return }
+    flushDraftNow()
+    editingQueueItem = item
+    editingQueueExpectedTurn = expectedTurn
+    draft = item.text
+  }
+
+  func cancelEditingQueueItem() {
+    editingQueueItem = nil
+    editingQueueExpectedTurn = ""
+    draft = ModexDraftStore.load(deviceID: device.id, threadID: chat.id)
+  }
+
+  func commitEditingQueueItem() async {
+    guard let item = editingQueueItem else { return }
+    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    let expected = editingQueueExpectedTurn.isEmpty ? current : editingQueueExpectedTurn
+    await changeQueue("editQueued", expected: expected, entry: item, text: draft)
+    if error == nil {
+      editingQueueItem = nil
+      editingQueueExpectedTurn = ""
+      draft = ModexDraftStore.load(deviceID: device.id, threadID: chat.id)
+    }
+  }
+
+  func loadArchivedHistory() async {
+    guard isArchived, !paging else { return }
+    paging = true
+    error = nil
+    defer { paging = false }
+    do {
+      let page = try await API.history(device, chat.id, cursor: "", archived: true)
+      guard !Task.isCancelled else { return }
+      apply(page)
+      archivedLoaded = true
+    } catch {
+      if !Task.isCancelled { self.error = error.localizedDescription }
+    }
+  }
+
+  private var hubRefreshInFlight = false
+  private var lastHubRefreshAt: CFTimeInterval = 0
+
+  func refreshHubSummary(force: Bool = false) async {
+    guard !chat.localDraft, !isArchived, streaming, !denied else { return }
+    let now = CACurrentMediaTime()
+    if hubRefreshInFlight { return }
+    if !force && (now - lastHubRefreshAt) < 1.5 { return }
+    hubRefreshInFlight = true
+    defer {
+      hubRefreshInFlight = false
+      lastHubRefreshAt = CACurrentMediaTime()
+    }
+    do {
+      let details = try await API.fetch(
+        ChatDetails.self, device, API.path("details", ["thread": chat.id]))
+      guard !Task.isCancelled, !denied else { return }
+      let tasks = details.tasks ?? []
+      liveTasks = tasks
+      activeTaskCount = tasks.count
+    } catch {
+      // Best-effort hub telemetry
+    }
+    if canReadChanges {
+      struct QuickChangePage: Decodable {
+        struct Row: Decodable { let added, removed: Int }
+        let items: [Row]
+      }
+      if let page = try? await API.fetch(
+        QuickChangePage.self, device,
+        API.path("changes", ["thread": chat.id, "scope": "conversation", "cursor": ""]))
+      {
+        guard !Task.isCancelled, !denied else { return }
+        liveDiffCount = page.items.count
+        liveDiffAdded = page.items.reduce(0) { $0 + $1.added }
+        liveDiffRemoved = page.items.reduce(0) { $0 + $1.removed }
+      }
+    }
+  }
+
+  func revertTurn(_ turnId: String) async {
+    guard !isArchived, !denied, !busy, streaming, !live else {
+      error = LinkFailure.changed.localizedDescription
+      return
+    }
+    busy = true
+    error = nil
+    defer { busy = false }
+    do {
+      let receipt = try await API.mutate(
+        device, Mutation(kind: "revert", thread: chat.id, turn: turnId))
+      guard receipt.thread == chat.id else { throw LinkFailure.unknown }
+      if let idx = turns.firstIndex(where: { $0.id == turnId }) {
+        turns = Array(turns.prefix(idx))
+        revision += 1
+        persistSessionSnapshot()
+      }
+      scheduleHistoryRefresh()
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func hydrateFromCache(_ cached: CachedModexSession) {
+    guard turns.isEmpty else { return }
+    turns = cached.turns
+    cursor = cached.cursor
+    itemsRevision = cached.itemsRevision
+    earlier = cached.earlier
+    settings = cached.settings
+    canReadWorkspace = cached.canReadWorkspace
+    canReadDocuments = cached.canReadDocuments
+    canSearchFiles = cached.canSearchFiles
+    canReadChanges = cached.canReadChanges
+    canFork = cached.canFork
+    canSwitchMode = cached.canSwitchMode
+    canCompact = cached.canCompact
+    isShowingCached = true
+    revision += 1
+  }
+
+  private func persistSessionSnapshot() {
+    guard !chat.localDraft, !isArchived, !denied, !turns.isEmpty else { return }
+    let snapshot = CachedModexSession(
+      deviceID: device.id,
+      threadID: chat.id,
+      turns: turns,
+      cursor: cursor,
+      itemsRevision: itemsRevision,
+      earlier: earlier,
+      settings: settings,
+      canReadWorkspace: canReadWorkspace,
+      canReadDocuments: canReadDocuments,
+      canSearchFiles: canSearchFiles,
+      canReadChanges: canReadChanges,
+      canFork: canFork,
+      canSwitchMode: canSwitchMode,
+      canCompact: canCompact,
+      savedAt: Date()
+    )
+    ModexSessionCache.shared.save(snapshot, isStreaming: live)
+  }
+
+  private func currentSyncParams() -> StreamSyncParams {
+    let window = 200
+    // Only reuse cached turns for incremental sync if they carry a windowed itemsRevision
+    // and haven't bloated beyond 600 items in memory (old unwindowed 9MB caches cleanly
+    // re-window to the newest 200 items on first open after upgrade).
+    let totalItems = turns.reduce(0) { $0 + $1.items.count }
+    guard let rev = itemsRevision, !rev.isEmpty, !turns.isEmpty, totalItems <= 600,
+      let lastTurn = turns.last
+    else {
+      return StreamSyncParams(itemWindow: window, sinceRev: nil, anchorTurn: nil, anchorItem: nil)
+    }
+    let anchorItem = lastTurn.items.last(where: { !$0.id.hasSuffix("-error") })?.id
+    return StreamSyncParams(
+      itemWindow: window,
+      sinceRev: rev,
+      anchorTurn: lastTurn.id,
+      anchorItem: anchorItem
+    )
+  }
+
+  func loadOlderItems(in turnID: String) async {
+    guard !isArchived, !denied, !loadingTurnItems.contains(turnID),
+      let idx = turns.firstIndex(where: { $0.id == turnID }),
+      turns[idx].hasMoreItems == true
+    else { return }
+    loadingTurnItems.insert(turnID)
+    defer { loadingTurnItems.remove(turnID) }
+    let currentTurn = turns[idx]
+    let storedCursor = currentTurn.itemsCursor ?? ""
+    var beforeID = ""
+    // If we have no opaque cursor yet:
+    // - A summary-only earlier turn (<= 2 items, user+assistant) fetches its newest page (before="").
+    // - A mid-turn window cut (multiple items) pages before its oldest non-leading-user item.
+    if storedCursor.isEmpty {
+      let nonUserItems = currentTurn.items.filter { $0.role != "user" && !$0.id.hasSuffix("-error") }
+      if nonUserItems.count > 1, let firstNonUser = nonUserItems.first {
+        beforeID = firstNonUser.id
+      }
+    }
+    do {
+      let page = try await API.turnItems(
+        device, thread: chat.id, turn: turnID, cursor: storedCursor, before: beforeID, limit: 120)
+      guard !denied, !Task.isCancelled,
+        let targetIdx = turns.firstIndex(where: { $0.id == turnID })
+      else { return }
+      var copy = turns[targetIdx]
+      let pageIDs = Set(page.items.map(\.id))
+      if storedCursor.isEmpty && beforeID.isEmpty {
+        // Hydrating a summary-only turn with its newest page of items.
+        var merged: [ChatItem] = []
+        if page.hasMore, let leadingUser = copy.items.first(where: { $0.role == "user" }),
+          !pageIDs.contains(leadingUser.id)
+        {
+          merged.append(leadingUser)
+        }
+        merged.append(contentsOf: page.items)
+        for existing in copy.items where existing.id.hasSuffix("-error") && !pageIDs.contains(existing.id) {
+          merged.append(existing)
+        }
+        copy.items = merged
+      } else {
+        // Prepending older items ahead of the already-loaded tail, keeping any leading user prompt pinned first.
+        var leadingUsers: [ChatItem] = []
+        var tailStart = 0
+        if let first = copy.items.first, first.role == "user", !pageIDs.contains(first.id) {
+          leadingUsers.append(first)
+          tailStart = 1
+        }
+        let existingTail = Array(copy.items[tailStart...])
+        let existingIDs = Set(existingTail.map(\.id))
+        let freshOlder = page.items.filter { !existingIDs.contains($0.id) }
+        copy.items = leadingUsers + freshOlder + existingTail
+      }
+      copy.itemsCursor = page.cursor
+      copy.hasMoreItems = page.hasMore
+      turns[targetIdx] = copy
+      revision += 1
+      persistSessionSnapshot()
+    } catch {
+      if !Task.isCancelled { self.error = error.localizedDescription }
+    }
+  }
+
+  func loadItemOutput(turnID: String, itemID: String) async -> String? {
+    guard !isArchived, !denied else { return nil }
+    do {
+      let full = try await API.readItem(device, thread: chat.id, turn: turnID, item: itemID)
+      guard !denied, !Task.isCancelled else { return nil }
+      if let tIdx = turns.firstIndex(where: { $0.id == turnID }),
+        let iIdx = turns[tIdx].items.firstIndex(where: { $0.id == itemID })
+      {
+        turns[tIdx].items[iIdx].toolOutput = full.toolOutput
+        turns[tIdx].items[iIdx].outputDeferred = false
+        if let d = full.toolDetail, !d.isEmpty {
+          turns[tIdx].items[iIdx].toolDetail = d
+        }
+        revision += 1
+        persistSessionSnapshot()
+      }
+      return full.toolOutput
+    } catch {
+      return nil
+    }
   }
 
   func loadOlder() async {
@@ -182,7 +1089,7 @@ final class Conversation: ObservableObject {
     paging = true
     defer { paging = false }
     do {
-      let page = try await API.history(device, chat.id, cursor: cursor)
+      let page = try await API.history(device, chat.id, cursor: cursor, archived: isArchived)
       guard !denied, !Task.isCancelled else { return }
       let existing = Set(turns.map(\.id))
       turns.insert(contentsOf: page.turns.filter { !existing.contains($0.id) }, at: 0)
@@ -192,60 +1099,191 @@ final class Conversation: ObservableObject {
       }
       cursor = page.cursor
       if cursor.isEmpty { earlier = nil }
+      if !isArchived { persistSessionSnapshot() }
     } catch { self.error = error.localizedDescription }
   }
   func apply(_ page: ChatPage) {
+    let nextTurns: [ChatTurn]
+    var nextCursor = cursor
+    var resetEarlier = false
     if let first = page.turns.first, let offset = turns.firstIndex(where: { $0.id == first.id }),
       offset > 0
     {
-      turns = Array(turns.prefix(offset)) + page.turns
+      nextTurns = Array(turns.prefix(offset)) + page.turns
     } else {
-      if turns.first?.id != page.turns.first?.id || page.cursor.isEmpty { earlier = nil }
-      turns = page.turns
-      cursor = page.cursor
+      if turns.first?.id != page.turns.first?.id || page.cursor.isEmpty { resetEarlier = true }
+      nextTurns = page.turns
+      nextCursor = page.cursor
     }
-    revision += 1
+    if resetEarlier && earlier != nil { earlier = nil }
+    if cursor != nextCursor { cursor = nextCursor }
+    if turns != nextTurns {
+      turns = nextTurns
+      revision += 1
+    }
+    persistSessionSnapshot()
   }
-  func receive(_ event: ChatEvent) {
-    // A new turn may first appear in a delta, a completed turn or a snapshot.
-    // Never carry an unsent permission choice over to that turn.
-    let previous = current
-    defer {
-      if permissionDraft.change != nil && (current != previous || live) {
-        permissionDraft.invalidate()
+
+  private func applyCoalescedDeltas(_ batch: [(turnId: String, item: ChatItem)]) {
+    guard !batch.isEmpty, !denied else { return }
+    var mutated = false
+    var updated = turns
+    for entry in batch {
+      let tid = entry.turnId
+      let item = entry.item
+      if !updated.contains(where: { $0.id == tid }) {
+        updated.append(
+          ChatTurn(
+            id: tid, status: "inProgress", startedAt: Int(Date().timeIntervalSince1970), items: []))
       }
+      guard let turnIdx = updated.lastIndex(where: { $0.id == tid }) else { continue }
+      if let itemIdx = updated[turnIdx].items.firstIndex(where: { $0.id == item.id }) {
+        updated[turnIdx].items[itemIdx].text += item.text
+        if let s = item.status { updated[turnIdx].items[itemIdx].status = s }
+        if let tk = item.toolKind { updated[turnIdx].items[itemIdx].toolKind = tk }
+        if let td = item.toolDetail { updated[turnIdx].items[itemIdx].toolDetail = td }
+        if let to = item.toolOutput {
+          updated[turnIdx].items[itemIdx].toolOutput =
+            (updated[turnIdx].items[itemIdx].toolOutput ?? "") + to
+        }
+        if let te = item.toolExitCode { updated[turnIdx].items[itemIdx].toolExitCode = te }
+        if let tm = item.toolDurationMs { updated[turnIdx].items[itemIdx].toolDurationMs = tm }
+        if let tq = item.toolQuery { updated[turnIdx].items[itemIdx].toolQuery = tq }
+      } else {
+        updated[turnIdx].items.append(item)
+      }
+      mutated = true
     }
+    if mutated {
+      turns = updated
+      revision += 1
+      persistSessionSnapshot()
+    }
+  }
+
+  private func applyEventCapabilities(_ event: ChatEvent) {
+    if !reviews.isEmpty { reviews = [] }
+    if !awaiting.isEmpty { awaiting = [] }
+    let nextCompact = event.canCompact == true
+    if canCompact != nextCompact { canCompact = nextCompact }
+    let nextWorkspace = event.canReadWorkspace == true
+    if canReadWorkspace != nextWorkspace { canReadWorkspace = nextWorkspace }
+    let nextDocs = event.canReadDocuments == true
+    if canReadDocuments != nextDocs { canReadDocuments = nextDocs }
+    let nextSearch = event.canSearchFiles == true
+    if canSearchFiles != nextSearch { canSearchFiles = nextSearch }
+    let nextChanges = event.canReadChanges == true
+    if canReadChanges != nextChanges { canReadChanges = nextChanges }
+    let nextFork = event.canFork == true
+    if canFork != nextFork { canFork = nextFork }
+    if event.isFork == true { BranchHints.record(device, chat.id) }
+    if let parentId = event.forkParentId, !parentId.isEmpty, forkParentId != parentId {
+      forkParentId = parentId
+    }
+    if let newTitle = event.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !newTitle.isEmpty, liveTitle != newTitle
+    {
+      liveTitle = newTitle
+    }
+    let nextSwitch = event.canSwitchMode == true
+    if canSwitchMode != nextSwitch { canSwitchMode = nextSwitch }
+    updateSettings(event.settings)
+  }
+
+  func receive(_ event: ChatEvent) {
+    if event.kind == "delta" {
+      guard let tid = event.turnId, let item = event.item else { return }
+      streamCoalescer.enqueueDelta(turnId: tid, item: item)
+      return
+    }
+    // Preserve exact event ordering before applying any non-delta event.
+    streamCoalescer.flushImmediately()
+
     switch event.kind {
+    case "sync":
+      if let rev = event.itemsRevision, !rev.isEmpty {
+        itemsRevision = rev
+      }
+      applyEventCapabilities(event)
+      if event.unchanged != true, let delta = event.turn {
+        if let idx = turns.firstIndex(where: { $0.id == delta.id }) {
+          var copy = turns[idx]
+          copy.status = delta.status
+          if let ek = delta.errorKind { copy.errorKind = ek }
+          for item in delta.items {
+            if let pos = copy.items.firstIndex(where: { $0.id == item.id }) {
+              var mergedItem = item
+              if mergedItem.outputDeferred == true, let existingOut = copy.items[pos].toolOutput, !existingOut.isEmpty {
+                mergedItem.toolOutput = existingOut
+                mergedItem.outputDeferred = false
+              }
+              copy.items[pos] = mergedItem
+            } else {
+              copy.items.append(item)
+            }
+          }
+          if turns[idx] != copy {
+            turns[idx] = copy
+            revision += 1
+          }
+        } else {
+          turns.append(delta)
+          revision += 1
+        }
+        if let preview = sendingPreview,
+          delta.items.contains(where: { $0.role == "user" })
+            || (preview.turnId == delta.id && delta.status != "inProgress")
+        {
+          sendingPreview = nil
+        }
+        persistSessionSnapshot()
+      }
+      let wasNotStreaming = !streaming
+      if !streaming { streaming = true }
+      if isShowingCached { isShowingCached = false }
+      if denied { denied = false }
+      queueRevision += 1
+      if wasNotStreaming || event.unchanged != true {
+        detailsRevision += 1
+      }
     case "snapshot":
       if let history = event.history {
+        if let rev = event.itemsRevision ?? history.itemsRevision, !rev.isEmpty {
+          itemsRevision = rev
+        }
         if history.turns.last?.id != turns.last?.id || history.turns.last?.status == "inProgress" {
           nextSpeed = nil
         }
-        reviews = []
-        awaiting = []
-        canCompact = event.canCompact == true
-        canReadWorkspace = event.canReadWorkspace == true
-        canReadDocuments = event.canReadDocuments == true
-        canSearchFiles = event.canSearchFiles == true
-        canReadChanges = event.canReadChanges == true
-        canFork = event.canFork == true
-        if event.isFork == true { BranchHints.record(device, chat.id) }
-        canSwitchMode = event.canSwitchMode == true
-        updateSettings(event.settings)
-        steps = [:]
+        applyEventCapabilities(event)
+        if !steps.isEmpty { steps = [:] }
         apply(history)
-        streaming = true
-        denied = false
+        if let preview = sendingPreview,
+          history.turns.last(where: { preview.turnId == nil || $0.id == preview.turnId })?.items
+            .contains(where: { $0.role == "user" }) == true
+        {
+          sendingPreview = nil
+        }
+        if !streaming { streaming = true }
+        if isShowingCached { isShowingCached = false }
+        if denied { denied = false }
         queueRevision += 1
         detailsRevision += 1
+      }
+    case "changed":
+      if let newTitle = event.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !newTitle.isEmpty, liveTitle != newTitle
+      {
+        liveTitle = newTitle
       }
     case "settings":
       if let next = event.settings, settings?.model != next.model { usage = nil }
       updateSettings(event.settings)
     case "plan":
       if let id = event.turnId, id == current, let items = event.steps {
-        steps[id] = items
-        revision += 1
+        if steps[id] != items {
+          steps[id] = items
+          revision += 1
+        }
       }
     case "review":
       guard let r = event.review, live, r.turn == current else { return }
@@ -265,19 +1303,32 @@ final class Conversation: ObservableObject {
       }
       if let index = turns.firstIndex(where: { $0.id == t.id }) {
         // Notifications may contain only the final answer or the latest tool call.
-        turns[index].status = t.status
+        var copy = turns[index]
+        copy.status = t.status
+        if let ek = t.errorKind { copy.errorKind = ek }
         for item in t.items {
-          if let position = turns[index].items.firstIndex(where: { $0.id == item.id }) {
-            turns[index].items[position] = item
+          if let position = copy.items.firstIndex(where: { $0.id == item.id }) {
+            copy.items[position] = item
           } else {
-            turns[index].items.append(item)
+            copy.items.append(item)
           }
+        }
+        if turns[index] != copy {
+          turns[index] = copy
+          revision += 1
         }
       } else {
         turns.append(t)
+        revision += 1
       }
-      revision += 1
-    case "textStart", "item", "delta":
+      if let preview = sendingPreview,
+        t.items.contains(where: { $0.role == "user" })
+          || (preview.turnId == t.id && t.status != "inProgress")
+      {
+        sendingPreview = nil
+      }
+      persistSessionSnapshot()
+    case "textStart", "item":
       guard let tid = event.turnId, let item = event.item else { return }
       if event.kind == "textStart" || event.textStart == true {
         // A restarted reply belongs after the new steering message. Never
@@ -301,34 +1352,80 @@ final class Conversation: ObservableObject {
       }
       guard let turn = turns.lastIndex(where: { $0.id == tid }) else { return }
       if let index = turns[turn].items.firstIndex(where: { $0.id == item.id }) {
-        if event.kind == "delta" {
-          turns[turn].items[index].text += item.text
-        } else {
+        if turns[turn].items[index] != item {
           turns[turn].items[index] = item
+          revision += 1
         }
       } else {
         turns[turn].items.append(item)
+        revision += 1
       }
-      revision += 1
+      if item.role == "user" && sendingPreview != nil {
+        sendingPreview = nil
+      }
+      persistSessionSnapshot()
     case "queue": queueRevision += 1
     case "goal": detailsRevision += 1
     case "usage":
       if event.turnId == nil || event.turnId == current {
-        usage = ContextUsage(event)
+        let next = ContextUsage(event)
+        if usage != next { usage = next }
       }
     default: break
     }
   }
   private var reconciliation: Task<Void, Never>?
+  private var readSyncTask: Task<Void, Never>?
+  private var hasMarkedInitialRead = false
   private var subscriptionID = UUID()
+  private var isCurrentChecker: (() -> Bool)?
+  private var streamRetry = 0
+  var onMarkRead: (() -> Void)?
 
-  // Merge completed turns in one read after a burst. Keep the event reader
-  // free to receive new text, requests or a desktop interruption meanwhile.
-  private func scheduleHistoryRefresh() {
+  private func scheduleTurnReadSync(serial: UUID) {
+    readSyncTask?.cancel()
+    readSyncTask = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+      guard let self, serial == self.subscriptionID, self.streaming, !self.denied,
+        self.isCurrentChecker?() == true
+      else { return }
+      self.onMarkRead?()
+    }
+  }
+
+  // Reconcile a single settled turn via lightweight /v1/items instead of pulling
+  // 12 full turns (28+ MB on giant threads). Falls back to /v1/history for older gateways.
+  private func scheduleHistoryRefresh(turnID: String? = nil) {
     reconciliation?.cancel()
     reconciliation = Task { [weak self] in
       do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
       guard let self, streaming, !denied else { return }
+      if let tid = turnID, !tid.isEmpty,
+        let page = try? await API.turnItems(device, thread: chat.id, turn: tid, limit: 200),
+        !Task.isCancelled, streaming, !denied,
+        let i = turns.lastIndex(where: { $0.id == tid }), turns[i].status != "inProgress"
+      {
+        var copy = turns[i]
+        let pageIDs = Set(page.items.map(\.id))
+        var merged = page.items
+        if page.hasMore, let leadingUser = copy.items.first(where: { $0.role == "user" }),
+          !pageIDs.contains(leadingUser.id)
+        {
+          merged.insert(leadingUser, at: 0)
+        }
+        for existing in copy.items where existing.id.hasSuffix("-error") && !pageIDs.contains(existing.id) {
+          merged.append(existing)
+        }
+        copy.items = merged
+        copy.hasMoreItems = page.hasMore
+        copy.itemsCursor = page.cursor
+        if turns[i] != copy {
+          turns[i] = copy
+          revision += 1
+          persistSessionSnapshot()
+        }
+        return
+      }
       guard let page = try? await API.history(device, chat.id), !Task.isCancelled, streaming,
         !denied
       else { return }
@@ -340,43 +1437,83 @@ final class Conversation: ObservableObject {
         turns[i] = settled
         changed = true
       }
-      if changed { revision += 1 }
+      if changed {
+        revision += 1
+        persistSessionSnapshot()
+      }
     }
   }
   private func disconnected() {
+    streamCoalescer.reset()
     reconciliation?.cancel()
     reconciliation = nil
-    streaming = false
-    permissionDraft.invalidate()
+    readSyncTask?.cancel()
+    readSyncTask = nil
+    if streaming { streaming = false }
     usage = nil
     canCompact = false
-    reviews = []
-    awaiting = []
+    if !reviews.isEmpty { reviews = [] }
+    if !awaiting.isEmpty { awaiting = [] }
   }
-  func subscribe(while isCurrent: () -> Bool) async {
+  private func handleStreamEvent(_ event: ChatEvent, serial: UUID) {
+    guard serial == subscriptionID, !Task.isCancelled, isCurrentChecker?() == true else {
+      return
+    }
+    receive(event)
+    if event.kind == "snapshot" || event.kind == "sync" {
+      streamRetry = 0
+      if error != nil { error = nil }
+      if !hasMarkedInitialRead && !chat.localDraft && !denied {
+        hasMarkedInitialRead = true
+        onMarkRead?()
+      }
+    }
+    if let finished = event.turn, finished.status != "inProgress" {
+      scheduleHistoryRefresh(turnID: finished.id)
+      scheduleTurnReadSync(serial: serial)
+    }
+  }
+  func subscribe(while isCurrent: @escaping () -> Bool) async {
     guard isCurrent(), !Task.isCancelled else { return }
     let serial = UUID()
     subscriptionID = serial
+    isCurrentChecker = isCurrent
+    streamRetry = 0
     disconnected()
-    defer { if serial == subscriptionID { disconnected() } }
-    var retry = 0
+    defer {
+      if serial == subscriptionID {
+        isCurrentChecker = nil
+        disconnected()
+      }
+    }
+
+    // Warm from L2 disk cache off-main-thread before opening SSE if L1 memory missed
+    // so cold launches render immediately AND send sinceRev/anchor for incremental sync.
+    if !chat.localDraft && turns.isEmpty {
+      if let disk = await ModexSessionCache.shared.loadAsync(deviceID: device.id, threadID: chat.id),
+        self.turns.isEmpty, !self.denied, !self.streaming, serial == self.subscriptionID,
+        isCurrent(), !Task.isCancelled
+      {
+        self.hydrateFromCache(disk)
+      }
+    }
+
+    let weakBox = WeakConversationBox(self)
     while !Task.isCancelled && serial == subscriptionID && isCurrent() {
+      let syncParams = currentSyncParams()
+      var cleanEOF = false
       do {
-        try await API.events(device, chat.id) { event in
-          guard serial == subscriptionID, !Task.isCancelled, isCurrent() else { return }
-          self.receive(event)
-          if event.kind == "snapshot" {
-            retry = 0
-            self.error = nil
-          }
-          if let finished = event.turn, finished.status != "inProgress" {
-            scheduleHistoryRefresh()
+        try await API.events(device, chat.id, sync: syncParams) { event in
+          await MainActor.run {
+            weakBox.value?.handleStreamEvent(event, serial: serial)
           }
         }
+        cleanEOF = true
       } catch let e as LinkFailure where e == .denied || e == .revoked {
         guard serial == subscriptionID else { return }
         self.error = e.localizedDescription
         denied = true
+        isShowingCached = false
         steps = [:]
         settings = nil
         proposedMode = nil
@@ -389,22 +1526,37 @@ final class Conversation: ObservableObject {
         canFork = false
         turns = []
         cursor = ""
+        itemsRevision = nil
         earlier = nil
         usage = nil
         queue = nil
         selectedSkills = []
         draft = ""
+        ModexDraftStore.clear(deviceID: device.id, threadID: chat.id)
         quotes = []
         photos = []
+        clearDraftFiles()
+        sendingPreview = nil
+        ModexSessionCache.shared.clearThread(deviceID: device.id, threadID: chat.id)
+        if e == .revoked {
+          ModexSessionCache.shared.clear(deviceID: device.id)
+          ModexMediaDiskCache.shared.clear(deviceID: device.id)
+        }
         return
       } catch {
         if Task.isCancelled || serial != subscriptionID { return }
-        self.error = "连接中断，正在恢复…"
+        self.error = String(localized: "连接中断，正在恢复…")
       }
       guard serial == subscriptionID else { return }
       disconnected()
-      retry = min(retry + 1, 5)
-      try? await Task.sleep(for: .seconds(retry))
+      if cleanEOF {
+        // Server renew boundary: reconnect quickly using incremental sync.
+        streamRetry = 0
+        try? await Task.sleep(for: .milliseconds(150))
+      } else {
+        streamRetry = min(streamRetry + 1, 5)
+        try? await Task.sleep(for: .seconds(streamRetry))
+      }
     }
   }
   func submit(_ kind: String, expected: String) async {
@@ -416,8 +1568,21 @@ final class Conversation: ObservableObject {
     }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !denied, !busy, streaming,
-      kind == "interrupt" || (!importing && (!photos.isEmpty || !text.isEmpty))
+      kind == "interrupt" || (!importing && (!photos.isEmpty || !files.isEmpty || !text.isEmpty))
     else { return }
+    if kind != "interrupt" {
+      if hasUploadingFiles {
+        error = String(localized: "附件正在上传，请稍候再发送。")
+        return
+      }
+      if hasFailedFiles {
+        error = String(localized: "有附件上传失败，请点按重试或移除后再发送。")
+        return
+      }
+    }
+    let sentFiles = kind == "interrupt" ? [] : files
+    let sentFileIDs = Set(sentFiles.map(\.id))
+    let attachmentIDs = sentFiles.compactMap { $0.state == .done ? $0.attachmentId : nil }
     if chat.localDraft {
       guard kind == "start", let onCreated else { return }
       busy = true
@@ -427,15 +1592,18 @@ final class Conversation: ObservableObject {
       let req = Mutation(
         kind: chat.project.isEmpty ? "standalone" : "create", text: text,
         model: choice?.model ?? "", effort: choice?.effort ?? "", project: chat.project,
-        images: photos.map(\.data), speed: nextSpeed, permission: permissionDraft.change)
-      permissionDraft = .inherit
+        images: photos.map(\.data), attachments: attachmentIDs, speed: nextSpeed)
       nextSpeed = nil
       do {
         let receipt = try await API.mutate(device, req)
         guard !receipt.thread.isEmpty, !receipt.turn.isEmpty else { throw LinkFailure.unknown }
+        files.removeAll { sentFileIDs.contains($0.id) }
+        DraftFileStore.shared.clearDraft(key: draftStorageKey)
+        let fallbackTitle = sentFiles.first?.name ?? String(localized: "图片")
         onCreated(
           .init(
-            id: receipt.thread, title: text.isEmpty ? "图片" : String(text.prefix(48)),
+            id: receipt.thread,
+            title: text.isEmpty ? fallbackTitle : String(text.prefix(48)),
             project: chat.project, active: true, updated: Int(Date().timeIntervalSince1970),
             model: choice?.model))
       } catch {
@@ -449,7 +1617,7 @@ final class Conversation: ObservableObject {
     let sentQuotes = quotes
     let composed = kind == "interrupt" ? "" : composing(text)
     guard composed.utf8.count <= 64000 else {
-      error = "内容过长，请缩短消息或移除部分引用。"
+      error = String(localized: "内容过长，请缩短消息或移除部分引用。")
       return
     }
     let sentPhotoIDs = Set(photos.map(\.id))
@@ -465,15 +1633,35 @@ final class Conversation: ObservableObject {
       kind: kind, thread: chat.id, turn: prev, text: composed,
       model: kind == "start" ? model : "", effort: kind == "start" ? effort : "",
       skills: kind == "interrupt" ? [] : selectedSkills.map(\.id),
-      images: kind == "interrupt" ? [] : photos.map(\.data), mode: mode,
-      speed: kind == "start" ? nextSpeed : nil,
-      permission: kind == "start" ? permissionDraft.change : nil)
-    if kind == "start" {
-      nextSpeed = nil
-      permissionDraft = .inherit
-    }
+      images: kind == "interrupt" ? [] : photos.map(\.data),
+      attachments: kind == "interrupt" ? [] : attachmentIDs,
+      mode: mode,
+      speed: kind == "start" ? nextSpeed : nil)
+    if kind == "start" { nextSpeed = nil }
     busy = true
     error = nil
+    let previewID = UUID().uuidString
+    if kind != "interrupt" {
+      let previewFiles: [AttachmentRules.ParsedFile] = sentFiles.map { f in
+        let ext = (f.name as NSString).pathExtension.lowercased()
+        return AttachmentRules.ParsedFile(
+          path: f.gatewayPath ?? f.name,
+          attachmentId: f.attachmentId,
+          name: f.name,
+          ext: ext,
+          sizeLabel: AttachmentRules.formatFileSize(f.size)
+        )
+      }
+      sendingPreview = SendingPreview(
+        id: previewID,
+        text: composed,
+        thumbnails: photos.map(\.thumbnail),
+        files: previewFiles,
+        kind: kind,
+        turnId: nil,
+        confirming: false
+      )
+    }
     defer { busy = false }
     do {
       let ok = try await API.mutate(device, request)
@@ -493,9 +1681,15 @@ final class Conversation: ObservableObject {
       if kind != "interrupt" {
         quotes.removeAll { sentQuotes.contains($0) }
         photos.removeAll { sentPhotoIDs.contains($0.id) }
+        files.removeAll { sentFileIDs.contains($0.id) }
+        if !sentFileIDs.isEmpty {
+          attachmentNotice = nil
+          persistDraftFiles()
+        }
       }
       if kind != "interrupt" && draft == msg {
         draft = ""
+        ModexDraftStore.clear(deviceID: device.id, threadID: chat.id)
         selectedSkills.removeAll { request.skills.contains($0.id) }
       }
       if kind == "start" && current == prev {
@@ -504,8 +1698,26 @@ final class Conversation: ObservableObject {
             id: ok.turn, status: "inProgress", startedAt: Int(Date().timeIntervalSince1970),
             items: []))
       }
+      if kind != "interrupt", var preview = sendingPreview, preview.id == previewID {
+        let alreadyHasUser =
+          turns.last(where: { $0.id == ok.turn })?.items.contains(where: { $0.role == "user" })
+          == true
+        if alreadyHasUser {
+          sendingPreview = nil
+        } else {
+          preview.turnId = ok.turn
+          preview.confirming = true
+          sendingPreview = preview
+          Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if self?.sendingPreview?.id == previewID {
+              self?.sendingPreview = nil
+            }
+          }
+        }
+      }
     } catch {
-      if request.permission != nil { permissionDraft = .expired }
+      if sendingPreview?.id == previewID { sendingPreview = nil }
       self.error = error.localizedDescription
     }
   }

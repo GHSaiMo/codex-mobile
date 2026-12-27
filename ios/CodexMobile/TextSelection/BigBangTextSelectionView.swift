@@ -1075,15 +1075,20 @@ struct BigBangCollectionViewRepresentable: UIViewRepresentable {
     let document: BigBangDocument
     let fontSize: CGFloat
     @Binding var selectedRange: ClosedRange<Int>?
+    @AppStorage("ui.fontSizeScale") private var fontSizeScaleKey: String = "standard"
+
+    private var scaledFontSize: CGFloat {
+        fontSize * ModexFontScale.multiplier(for: fontSizeScaleKey)
+    }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
+        Coordinator(parent: self, initialFontSize: scaledFontSize)
     }
 
     func makeUIView(context: Context) -> UICollectionView {
         let layout = BigBangFlowLayout()
         layout.document = document
-        layout.fontSize = fontSize
+        layout.fontSize = scaledFontSize
 
         let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
         cv.backgroundColor = BigBangPalette.canvasBackgroundUI
@@ -1113,13 +1118,14 @@ struct BigBangCollectionViewRepresentable: UIViewRepresentable {
     func updateUIView(_ cv: UICollectionView, context: Context) {
         let coord = context.coordinator
         coord.parent = self
+        let effectiveSize = scaledFontSize
         let docChanged = coord.documentHash != document.hashValue
-        let fontChanged = abs(coord.lastFontSize - fontSize) > 0.01
+        let fontChanged = abs(coord.lastFontSize - effectiveSize) > 0.01
         if docChanged || fontChanged {
             coord.documentHash = document.hashValue
-            coord.lastFontSize = fontSize
+            coord.lastFontSize = effectiveSize
             coord.flowLayout?.document = document
-            coord.flowLayout?.fontSize = fontSize
+            coord.flowLayout?.fontSize = effectiveSize
             coord.flowLayout?.invalidateCache()
             cv.reloadData()
         }
@@ -1148,10 +1154,10 @@ struct BigBangCollectionViewRepresentable: UIViewRepresentable {
         private let selectionHaptic = UISelectionFeedbackGenerator()
         private let impactHaptic = UIImpactFeedbackGenerator(style: .light)
 
-        init(parent: BigBangCollectionViewRepresentable) {
+        init(parent: BigBangCollectionViewRepresentable, initialFontSize: CGFloat) {
             self.parent = parent
             self.documentHash = parent.document.hashValue
-            self.lastFontSize = parent.fontSize
+            self.lastFontSize = initialFontSize
             self.renderedSelection = parent.selectedRange
         }
 
@@ -1168,7 +1174,7 @@ struct BigBangCollectionViewRepresentable: UIViewRepresentable {
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: BigBangTokenCell.reuseId, for: indexPath) as! BigBangTokenCell
             let token = parent.document.sections[indexPath.section].tokens[indexPath.item]
             let selected = renderedSelection?.contains(token.globalIndex) == true
-            cell.configure(token: token, fontSize: parent.fontSize, isSelected: selected)
+            cell.configure(token: token, fontSize: lastFontSize, isSelected: selected)
             return cell
         }
 
@@ -1181,7 +1187,7 @@ struct BigBangCollectionViewRepresentable: UIViewRepresentable {
                       ip.section < parent.document.sections.count,
                       ip.item < parent.document.sections[ip.section].tokens.count else { continue }
                 let token = parent.document.sections[ip.section].tokens[ip.item]
-                tokenCell.configure(token: token, fontSize: parent.fontSize, isSelected: newRange?.contains(token.globalIndex) == true)
+                tokenCell.configure(token: token, fontSize: lastFontSize, isSelected: newRange?.contains(token.globalIndex) == true)
             }
         }
 

@@ -62,18 +62,17 @@ extension Conversation {
 struct ReviewCard: View {
   @ObservedObject var chat: Conversation
   let prompt: ReviewPrompt
+  var docked: Bool = false
   @State private var decision: String?
   @State private var showSheet = false
+  @State private var collapsed = false
   private var pending: Bool { chat.awaiting.contains(prompt.id) }
   private var patch: Bool { prompt.kind == "patch" }
   private var command: Bool { prompt.kind == "command" }
   private var desktop: Bool { prompt.kind == "desktop" }
-  private var title: String {
-    if desktop { return prompt.missingGrant == nil ? "请在电脑上处理" : "手机缺少审批权限" }
-    return patch ? "文件改动审批" : "命令执行审批"
-  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 11) {
+    VStack(alignment: .leading, spacing: collapsed ? 0 : 10) {
       HStack(spacing: 9) {
         Image(
           systemName: desktop
@@ -82,8 +81,9 @@ struct ReviewCard: View {
               ? "doc.badge.ellipsis"
               : "shield.lefthalf.filled"
         )
-        .font(.title3).foregroundStyle(Color.indigo)
-        Text(title).font(.subheadline.weight(.semibold))
+        .font(docked ? .body.weight(.semibold) : .title3).foregroundStyle(Color.indigo)
+        Text(desktop ? "请在电脑上处理" : patch ? "文件改动审批" : "命令执行审批").font(
+          .subheadline.weight(.semibold))
         Spacer()
         if pending {
           ProgressView().controlSize(.small)
@@ -92,50 +92,64 @@ struct ReviewCard: View {
             .caption2.weight(.semibold)
           )
           .foregroundStyle(Color.indigo)
-          .padding(.horizontal, 8).padding(.vertical, 4).background(
+          .padding(.horizontal, 8).padding(.vertical, 3.5).background(
             Color.indigo.opacity(0.1), in: Capsule())
         }
+        if docked {
+          Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.easeInOut(duration: 0.18)) { collapsed.toggle() }
+          } label: {
+            Image(systemName: collapsed ? "chevron.up" : "chevron.down")
+              .font(.caption.bold())
+              .foregroundStyle(.secondary)
+              .frame(width: 26, height: 26)
+              .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(collapsed ? "展开审批卡片" : "收起审批卡片")
+        }
       }
-      if desktop {
-        Group {
-          switch prompt.missingGrant {
-          case "review":
-            Text("这部手机未获一次性命令审批及回答问题权限。可在电脑的 Modex 网关「已配对设备」中开启。")
-          case "patch":
-            Text("这部手机需要改动预览和一次性文件审批权限。请在电脑的 Modex 网关核对。")
-          default:
-            Text("此请求需要桌面确认，请在电脑上查看待处理内容。")
-          }
-        }.font(.footnote).foregroundStyle(.secondary)
-      } else if patch {
-        Text("查看本次改动的完整路径和差异后，再决定是否允许写入。")
-          .font(.footnote).foregroundStyle(.secondary)
-        Button("预览改动", systemImage: "doc.text.magnifyingglass") { showSheet = true }
-          .buttonStyle(.borderedProminent).tint(.indigo).accessibilityIdentifier("patch.patchopen")
-      } else if command {
-        Text(verbatim: prompt.command ?? "").font(.system(.footnote, design: .monospaced))
-          .lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
-          .padding(10).background(
-            Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-        HStack {
-          if prompt.choices?.contains("decline") == true {
-            Button("拒绝") { decision = "decline" }.buttonStyle(.bordered).accessibilityIdentifier(
-              "review.decline")
-          }
-          if prompt.choices?.contains("cancel") == true {
-            Button("取消本轮", role: .destructive) { decision = "cancel" }.buttonStyle(.bordered)
-              .accessibilityIdentifier("review.cancelreview")
-          }
-          Spacer()
-          Button("查看详情", systemImage: "chevron.right") { showSheet = true }.buttonStyle(
-            .borderedProminent
-          ).tint(.indigo).accessibilityIdentifier("review.approve")
-        }.font(.subheadline)
+      if !collapsed {
+        if desktop {
+          Text("此请求需要桌面确认，请在电脑端 Codex 中处理。").font(.footnote).foregroundStyle(.secondary)
+        } else if patch {
+          Text("查看本次改动的完整路径和差异后，再决定是否允许写入。")
+            .font(.footnote).foregroundStyle(.secondary)
+          Button("预览改动", systemImage: "doc.text.magnifyingglass") { showSheet = true }
+            .buttonStyle(.borderedProminent).tint(.indigo).accessibilityIdentifier("patch.patchopen")
+        } else if command {
+          Text(verbatim: prompt.command ?? "").font(.system(.footnote, design: .monospaced))
+            .lineLimit(docked ? 3 : 4).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10).background(
+              Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+          HStack {
+            if prompt.choices?.contains("decline") == true {
+              Button("拒绝") { decision = "decline" }.buttonStyle(.bordered).accessibilityIdentifier(
+                "review.decline")
+            }
+            if prompt.choices?.contains("cancel") == true {
+              Button("取消本轮", role: .destructive) { decision = "cancel" }.buttonStyle(.bordered)
+                .accessibilityIdentifier("review.cancelreview")
+            }
+            Spacer()
+            Button("查看详情", systemImage: "chevron.right") { showSheet = true }.buttonStyle(
+              .borderedProminent
+            ).tint(.indigo).accessibilityIdentifier("review.approve")
+          }.font(.subheadline)
+        }
       }
-    }.padding(14).background(
-      Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18)
+    }
+    .padding(docked ? 12 : 14)
+    .background(
+      docked ? Color(uiColor: .systemBackground) : Color(uiColor: .secondarySystemBackground),
+      in: RoundedRectangle(cornerRadius: docked ? 16 : 18, style: .continuous)
     )
-    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.indigo.opacity(0.25)))
+    .overlay(
+      RoundedRectangle(cornerRadius: docked ? 16 : 18, style: .continuous)
+        .stroke(Color.indigo.opacity(docked ? 0.38 : 0.25), lineWidth: docked ? 1.0 : 0.9)
+    )
+    .shadow(color: docked ? .black.opacity(0.08) : .clear, radius: docked ? 6 : 0, y: docked ? 2 : 0)
     .disabled(!chat.streaming || chat.busy || pending)
     .confirmationDialog(
       decision == "cancel" ? "取消电脑上正在运行的这一轮？" : "拒绝此命令并让任务继续？",
@@ -353,7 +367,7 @@ struct QuestionPanel: View {
         }.accessibilityIdentifier("option." + q.id + "." + String(i))
       }
       if q.isOther && q.options?.isEmpty == false {
-        row("自定义输入", detail: "", selected: custom(p, q), pencil: true) {
+        row(String(localized: "自定义输入"), detail: "", selected: custom(p, q), pencil: true) {
           choices[p.version, default: [:]][q.id] = ""
           focus = key(p, q)
         }.accessibilityIdentifier("custom." + q.id)

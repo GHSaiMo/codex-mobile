@@ -24,7 +24,7 @@ func TestPersonalSkillPermissions(t *testing.T) {
 		}
 	}
 	for _, a := range []access{{Account: "owner", Scope: "*", Files: true, Goals: true}, {Account: "owner", Scope: "one", SkillAdmin: true}} {
-		g := gateway{peers: []device{{ID: "p", Access: a}}}
+		g := gateway{peers: []device{{ID: "p"}}}
 		if _, err := g.mutate("p", a, req); err != errDenied {
 			t.Errorf("unexpected permission %v", err)
 		}
@@ -45,10 +45,10 @@ func TestSkillConfigurationReadback(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			s := skill{Name: "build", Path: fixturePath("/workspace/personal/build/SKILL.md"), Scope: "user", Enabled: true}
 			input := action{Kind: "disableSkill", RequestID: random(16), Entry: s.key(), Version: s.revision()}
-			a := access{Account: digest([]byte("\x00user@example.org\x00\x00")), Scope: "*", SkillAdmin: true}
-			g := gateway{peers: []device{{ID: "mobile", Access: a}}}
+			a := fullAccess(digest([]byte("\x00user@example.org\x00\x00")))
+			g := gateway{peers: []device{{ID: "mobile"}}}
 			if tc == "lostGrant" {
-				g.peers[0].Access.SkillAdmin = false
+				g.peers = nil
 			}
 			if tc == "stale" {
 				s.Description = "updated"

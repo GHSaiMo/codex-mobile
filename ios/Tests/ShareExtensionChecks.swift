@@ -1,0 +1,116 @@
+// Offline checks for Modex ShareExtension handoff, WeChat ZIP detection, and AttachmentRules.
+// Build & run with ShareExtensionHandoff.swift + AttachmentFile.swift.
+import Foundation
+
+@main
+struct ShareExtensionChecks {
+  static func main() throws {
+    checkHandoffContract()
+    checkUploadLimits()
+    checkWeChatAndBlockParsing()
+    checkPathContainment()
+    checkDraftFileStore()
+    print("ShareExtension & Attachment checks passed")
+  }
+
+  static func checkHandoffContract() {
+    let url = ShareExtensionHandoff.deepLinkURL(batchId: "batch-123")
+    precondition(url?.absoluteString == "modex://share?batch=batch-123")
+
+    let manifest = ShareExtensionHandoff.Manifest(
+      id: "batch-123",
+      createdAt: Date(),
+      text: "请总结这份聊天记录",
+      files: [
+        .init(
+          storedName: "f0-聊天记录.zip",
+          originalName: "聊天记录.zip",
+          isImage: false,
+          oversizedBytes: nil
+        )
+      ]
+    )
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    let data = try! encoder.encode(manifest)
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    let decoded = try! decoder.decode(ShareExtensionHandoff.Manifest.self, from: data)
+    precondition(decoded.id == "batch-123")
+    precondition(decoded.text == "请总结这份聊天记录")
+    precondition(decoded.files.count == 1)
+    precondition(decoded.files[0].originalName == "聊天记录.zip")
+  }
+
+  static func checkUploadLimits() {
+    precondition(ShareExtensionHandoff.normalizedMaxUploadMB(5) == ShareExtensionHandoff.minMaxUploadMB)
+    precondition(ShareExtensionHandoff.normalizedMaxUploadMB(99999) == ShareExtensionHandoff.maxConfigurableUploadMB)
+    precondition(ShareExtensionHandoff.normalizedMaxUploadMB(200) == 200)
+
+    precondition(AttachmentRules.maxFileBytes(isRelay: true) == AttachmentRules.maxRelayFileBytes)
+    precondition(AttachmentRules.validate(name: "", size: 10, existing: []) != nil)
+    precondition(AttachmentRules.validate(name: "empty.zip", size: 0, existing: []) != nil)
+    precondition(
+      AttachmentRules.validate(name: "big.zip", size: 70 * 1024 * 1024, existing: [], isRelay: true) != nil
+    )
+    precondition(
+      AttachmentRules.validate(name: "聊天记录.zip", size: 4 * 1024 * 1024, existing: [], isRelay: true) == nil
+    )
+  }
+
+  static func checkWeChatAndBlockParsing() {
+    precondition(AttachmentRules.isWeChatChatArchive("聊天记录.zip"))
+    precondition(AttachmentRules.isWeChatChatArchive("聊天记录(2026-12-26).ZIP"))
+    precondition(!AttachmentRules.isWeChatChatArchive("archive.zip"))
+    precondition(AttachmentRules.isZipName("聊天记录.zip"))
+    precondition(AttachmentRules.isImageName("photo.HEIC"))
+    precondition(!AttachmentRules.isImageName("聊天记录.zip"))
+
+    let msg = """
+    请帮我整理关键待办
+
+    📎 附件（已上传到本机，可直接读取）：
+    - ~/Modex/Inbox/2026-12/0123456789abcdef-聊天记录.zip (zip, 2.4 MB)
+    - ~/Modex/Inbox/2026-12/fedcba9876543210-设计稿.pdf (pdf, 512 KB)
+    """
+    let parsed = AttachmentRules.parseBlock(msg)
+    precondition(parsed.body == "请帮我整理关键待办")
+    precondition(parsed.files.count == 2)
+    precondition(parsed.files[0].attachmentId == "0123456789abcdef")
+    precondition(parsed.files[0].name == "聊天记录.zip")
+    precondition(parsed.files[0].ext == "zip")
+    precondition(parsed.files[0].sizeLabel == "2.4 MB")
+    precondition(parsed.files[1].attachmentId == "fedcba9876543210")
+    precondition(parsed.files[1].name == "设计稿.pdf")
+
+    // English gateway header round-trip
+    let enMsg = "Summarize\n\n📎 Attachments (uploaded locally, ready to read):\n- ~/Modex/Inbox/2026-12/0123456789abcdef-chat.zip (zip, 1.0 MB)"
+    let parsedEn = AttachmentRules.parseBlock(enMsg)
+    precondition(parsedEn.body == "Summarize")
+    precondition(parsedEn.files.count == 1 && parsedEn.files[0].attachmentId == "0123456789abcdef")
+  }
+
+  static func checkPathContainment() {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent("modex-check-\(UUID().uuidString)", isDirectory: true)
+    let inside = base.appendingPathComponent("files/a.zip")
+    let escaped = base.appendingPathComponent("../outside.zip")
+    precondition(ShareExtensionHandoff.isPathContained(inside, inside: base, resolveSymlinks: false))
+    precondition(!ShareExtensionHandoff.isPathContained(escaped, inside: base, resolveSymlinks: false))
+  }
+
+  static func checkDraftFileStore() {
+    let key = "test_\(UUID().uuidString)"
+    let src = FileManager.default.temporaryDirectory.appendingPathComponent("modex-src-\(UUID().uuidString).zip")
+    try! Data("PK\u{03}\u{04}test".utf8).write(to: src)
+    defer {
+      try? FileManager.default.removeItem(at: src)
+      DraftFileStore.shared.clearDraft(key: key)
+    }
+    let copied = DraftFileStore.shared.copyIntoDraft(from: src, displayName: "聊天记录.zip", key: key)
+    precondition(copied != nil && copied!.size == 8)
+    let f = DraftFile(name: "聊天记录.zip", size: copied!.size, fileName: copied!.fileName, state: .pending)
+    DraftFileStore.shared.saveMetadata([f], key: key)
+    let restored = DraftFileStore.shared.loadMetadata(key: key)
+    precondition(restored.count == 1 && restored[0].name == "聊天记录.zip")
+  }
+}

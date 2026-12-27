@@ -4,7 +4,7 @@ The [release workflow](../.github/workflows/release.yml) publishes all five pack
 
 ## Cut a release
 
-1. Choose the next stable `X.Y.Z` and increment the shared integer build number. Update `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in [iOS](../ios/App.xcconfig), `versionName` and `versionCode` in [Android](../android/app/build.gradle.kts), and `CFBundleShortVersionString` and `CFBundleVersion` in the [Mac launcher](../host/macos/Info.plist). Run `python3 scripts/release/common.py`. Optionally add bilingual highlights in `docs/releases/vX.Y.Z.md`.
+1. Choose the next stable `X.Y.Z` and increment the shared integer build number. Update `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in [iOS](../ios/Base.xcconfig), `versionName` and `versionCode` in [Android](../android/app/build.gradle.kts), and `CFBundleShortVersionString` and `CFBundleVersion` in the [Mac launcher](../host/macos/Info.plist). Run `python3 scripts/release/common.py`. Optionally add bilingual highlights in `docs/releases/vX.Y.Z.md`.
 2. Merge the changes and check out the intended commit on `main`. Verify the release builds before tagging. Run the following from a clean checkout, substituting the new version.
 
 ```sh
@@ -23,7 +23,7 @@ git push origin refs/tags/vX.Y.Z
 | `Modex-vX.Y.Z-unsigned.ipa` | Unsigned arm64 iPhone build for iOS 17+ |
 | `modex-darwin-arm64.tar.gz` | Apple silicon gateway and `install.sh` |
 | `modex-darwin-amd64.tar.gz` | Intel Mac gateway and `install.sh` |
-| `modex-windows-amd64.zip` | Windows 11 x64 gateway and `install.ps1` |
+| `modex-windows-amd64.zip` | Windows 10 (2004+) / Windows 11 x64 gateway and `install.ps1` |
 | `checksums.txt` | SHA-256 of each of the five packages |
 | `install.md` | AI setup guide pinned to this tag, source commit and manifest hash |
 

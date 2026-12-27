@@ -28,23 +28,23 @@ struct LibraryScreen: View {
   private var title: String {
     switch kind {
     case "mcp": return "MCP"
-    case "skills": return "技能"
-    case "tasks": return "运行中的对话"
-    case "models": return "可用模型"
-    case "schedule": return "定时任务"
-    default: return "已安装插件"
+    case "skills": return String(localized: "技能")
+    case "tasks": return String(localized: "运行中的对话")
+    case "models": return String(localized: "可用模型")
+    case "schedule": return String(localized: "定时任务")
+    default: return String(localized: "已安装插件")
     }
   }
   var board: Bool { ["mcp", "skills", "plugins", "tasks", "schedule"].contains(kind) }
   var prompt: String {
     switch kind {
-    case "mcp": return "搜索 MCP 服务或工具名称"
-    case "skills": return "搜索技能名称或描述"
-    case "plugins": return "搜索插件名称或描述"
-    case "schedule": return "搜索定时任务或提示词"
-    case "tasks": return "搜索命令或会话标题"
-    case "models": return "搜索模型名称或描述"
-    default: return "搜索"
+    case "mcp": return String(localized: "搜索 MCP 服务或工具名称")
+    case "skills": return String(localized: "搜索技能名称或描述")
+    case "plugins": return String(localized: "搜索插件名称或描述")
+    case "schedule": return String(localized: "搜索定时任务或提示词")
+    case "tasks": return String(localized: "搜索命令或会话标题")
+    case "models": return String(localized: "搜索模型名称或描述")
+    default: return String(localized: "搜索")
     }
   }
   var body: some View {
@@ -60,8 +60,8 @@ struct LibraryScreen: View {
       }
       if kind == "schedule", thread == nil && !scheduleAccess.read {
         ContentUnavailableView(
-          "定时任务未授权", systemImage: "clock.badge.exclamationmark",
-          description: Text("在电脑的 Modex 网关为此设备开启「允许查看会话定时任务及提示词」。也可以进入对话，在「技能 → 定时」中拟定任务。"))
+          "暂无法读取定时任务", systemImage: "clock.badge.exclamationmark",
+          description: Text("请更新电脑上的 Modex 网关后重试。也可以进入对话，在「技能 → 定时」中拟定任务。"))
       } else if kind == "schedule" {
         ScheduleBoard(
           device: device, thread: thread, search: search, revision: scheduleRevision,
@@ -157,7 +157,8 @@ struct LibraryScreen: View {
       }
     }
     .presentationDragIndicator(.visible)
-    .navigationTitle(board ? "工具与任务看板" : title).navigationBarTitleDisplayMode(.inline)
+    .navigationTitle(board ? String(localized: "工具与任务看板") : title)
+    .navigationBarTitleDisplayMode(.inline)
     .modifier(
       BoardSearch(
         enabled: kind != "schedule" || scheduleAccess.read, search: $search, prompt: prompt)
@@ -170,7 +171,18 @@ struct LibraryScreen: View {
       resources = nil
       UISelectionFeedbackGenerator().selectionChanged()
     }
-    .modifier(MCPConfirmation(target: $mcpTarget) { item in Task { await configure(item) } })
+    .environment(\.mcpDevice, device)
+    .modifier(
+      MCPConfirmation(
+        target: $mcpTarget,
+        isMCPTab: kind == "mcp",
+        onReloaded: {
+          if kind == "mcp" { await load(preserve: true) }
+        }
+      ) { item in
+        Task { await configure(item) }
+      }
+    )
     .refreshable {
       if kind == "schedule" { scheduleRevision += 1 } else { await load(preserve: true) }
     }
@@ -197,7 +209,9 @@ struct LibraryScreen: View {
       ).modexPage()
     }
   }
-  private func empty(_ noItems: String, _ noMatches: String, _ icon: String) -> some View {
+  private func empty(
+    _ noItems: LocalizedStringKey, _ noMatches: LocalizedStringKey, _ icon: String
+  ) -> some View {
     Section {
       VStack(spacing: 8) {
         Image(systemName: search.isEmpty ? icon : "magnifyingglass").font(.system(size: 32))
@@ -220,14 +234,17 @@ struct LibraryScreen: View {
           kind: original ? "disableMCP" : "enableMCP", thread: thread?.id ?? "", entry: item.id,
           version: version))
       mcpSuccess = true
-      mcpNotice = "已在电脑的个人配置中\(original ? "停用" : "启用") \(item.name)。已打开的对话可能需要重新打开。"
+      mcpNotice =
+        original
+        ? String(localized: "已在电脑的个人配置中停用 \(item.name)。已打开的对话可能需要重新打开。")
+        : String(localized: "已在电脑的个人配置中启用 \(item.name)。已打开的对话可能需要重新打开。")
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     } catch LinkFailure.changed {
-      mcpNotice = "电脑上的配置已变化，请核对后再操作。"
+      mcpNotice = String(localized: "电脑上的配置已变化，请核对后再操作。")
     } catch LinkFailure.denied {
-      mcpNotice = "请在电脑端确认 MCP 服务管理权限。"
+      mcpNotice = String(localized: "当前无法修改 MCP 配置，请更新电脑端 Modex 网关后重试。")
     } catch {
-      mcpNotice = "暂时无法确认修改结果，请先在电脑上核对配置。"
+      mcpNotice = String(localized: "暂时无法确认修改结果，请先在电脑上核对配置。")
     }
     if kind == "mcp" { await load(preserve: true) }
   }
@@ -304,7 +321,8 @@ private struct ModelInformation: View {
         Text(item.id).font(.footnote.monospaced()).textSelection(.enabled)
       }
       if let images = row.images {
-        LabeledContent("输入", value: images ? "文字、图片" : "文字")
+        LabeledContent(
+          "输入", value: images ? String(localized: "文字、图片") : String(localized: "文字"))
       }
       if let choices = item.options, !choices.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
@@ -322,9 +340,11 @@ private struct ModelInformation: View {
       }
       if !row.speeds.isEmpty {
         LabeledContent(
-          "单轮速度", value: ([SpeedTier.standard] + row.speeds).map(\.title).joined(separator: "、"))
+          "单轮速度",
+          value: ([SpeedTier.standard] + row.speeds).map(\.title).joined(
+            separator: String(localized: "、")))
         if !canChooseSpeed {
-          Text("如需为下一轮选择速度，请在电脑的 Modex 网关为此设备单独开启。")
+          Text("请更新电脑上的 Modex 网关以启用单轮速度选择。")
             .font(.footnote).foregroundStyle(.secondary)
         }
       }
@@ -356,52 +376,180 @@ struct ModelSelector: View {
   @Environment(\.dismiss) private var dismiss
   @State private var items: [Resource]?
   @State private var error: String?
+  @State private var search = ""
+
+  private var filteredItems: [Resource] {
+    guard let items else { return [] }
+    let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return items }
+    return items.filter { item in
+      let row = ModelPickerRow(item)
+      return row.title.localizedCaseInsensitiveContains(q)
+        || item.id.localizedCaseInsensitiveContains(q)
+        || item.name.localizedCaseInsensitiveContains(q)
+        || item.detail.localizedCaseInsensitiveContains(q)
+    }
+  }
+
   var body: some View {
     NavigationStack {
       List {
-        Button("沿用当前会话") {
-          model = ""
-          effort = ""
-          dismiss()
-        }
-        if let error {
-          Text(error)
-        } else if let items {
-          ForEach(items) { item in
-            let row = ModelPickerRow(item)
-            DisclosureGroup {
-              ForEach(row.variantsTopToBottom) { option in
-                Button {
-                  model = item.id
-                  effort = option.effort
-                  dismiss()
-                } label: {
-                  HStack {
-                    Text(option.effortLabel)
-                    Spacer()
-                    if model == item.id && effort == option.effort {
-                      Image(systemName: "checkmark")
-                    }
-                  }
+        if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          Section {
+            Button {
+              model = ""
+              effort = ""
+              dismiss()
+            } label: {
+              HStack {
+                Label("沿用当前会话", systemImage: "arrow.uturn.backward.circle")
+                  .foregroundStyle(.primary)
+                Spacer()
+                if model.isEmpty {
+                  Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.indigo)
                 }
               }
-            } label: {
-              VStack(alignment: .leading) {
-                Text(item.name).font(.headline)
-                Text(item.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+            }
+          }
+        }
+
+        if let error {
+          Section {
+            VStack(alignment: .leading, spacing: 8) {
+              Text(error).font(.footnote).foregroundStyle(.orange)
+              Button("重试") {
+                Task { await loadModels() }
+              }.buttonStyle(.borderedProminent).tint(.indigo)
+            }.padding(.vertical, 4)
+          }
+        } else if items != nil {
+          let matches = filteredItems
+          if matches.isEmpty {
+            ContentUnavailableView.search(text: search)
+          } else {
+            Section("可用模型 · \(matches.count)") {
+              ForEach(matches) { item in
+                let row = ModelPickerRow(item)
+                let isSelectedModel = model == item.id
+                DisclosureGroup {
+                  ForEach(row.variantsTopToBottom) { option in
+                    Button {
+                      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                      model = item.id
+                      effort = option.effort
+                      dismiss()
+                    } label: {
+                      HStack {
+                        Text(option.effortLabel)
+                          .foregroundStyle(.primary)
+                        if option.effort == item.preferred {
+                          Text("推荐")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.indigo.opacity(0.12), in: Capsule())
+                        }
+                        Spacer()
+                        if model == item.id && effort == option.effort {
+                          Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.indigo)
+                        }
+                      }
+                    }
+                  }
+                } label: {
+                  VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                      Text(row.title)
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(isSelectedModel ? Color.indigo : Color.primary)
+                        .lineLimit(1)
+                      if item.enabled {
+                        capabilityBadge(String(localized: "默认"), icon: "checkmark.seal.fill", color: .green)
+                      }
+                    }
+                    HStack(spacing: 5) {
+                      if row.images == true {
+                        capabilityBadge(String(localized: "识图"), icon: "photo", color: .teal)
+                      } else if row.images == false {
+                        capabilityBadge(String(localized: "纯文本"), icon: "text.alignleft", color: .secondary)
+                      }
+                      if !row.speeds.isEmpty {
+                        capabilityBadge(String(localized: "多档加速"), icon: "bolt.fill", color: .orange)
+                      }
+                      if row.hasSubmenu {
+                        capabilityBadge(
+                          String(localized: "\(row.variantsTopToBottom.count) 档推理"),
+                          icon: "slider.horizontal.3",
+                          color: .indigo
+                        )
+                      }
+                    }
+                    if !item.detail.isEmpty {
+                      Text(item.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    }
+                  }
+                  .padding(.vertical, 3)
+                }
               }
             }
           }
         } else {
-          ProgressView()
+          Section {
+            HStack {
+              Spacer()
+              ProgressView("正在加载模型列表…")
+              Spacer()
+            }
+            .padding(.vertical, 16)
+          }
         }
-      }.navigationTitle("选择模型").navigationBarTitleDisplayMode(.inline).presentationDragIndicator(
-        .visible)
-    }.modexPage().task {
-      do { items = try await API.library(device, "models") } catch {
-        self.error = error.localizedDescription
       }
+      .listStyle(.insetGrouped)
+      .searchable(
+        text: $search,
+        placement: .navigationBarDrawer(displayMode: .always),
+        prompt: "搜索模型名称或能力"
+      )
+      .navigationTitle("选择模型")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("关闭") { dismiss() }
+        }
+      }
+      .presentationDragIndicator(.visible)
+    }.modexPage().task {
+      await loadModels()
     }
+  }
+
+  private func loadModels() async {
+    error = nil
+    do { items = try await API.library(device, "models") } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func capabilityBadge(_ text: String, icon: String, color: Color) -> some View {
+    HStack(spacing: 3) {
+      Image(systemName: icon)
+        .font(.system(size: 9, weight: .semibold))
+      Text(text)
+        .font(.system(size: 10, weight: .semibold))
+    }
+    .foregroundStyle(color)
+    .padding(.horizontal, 6)
+    .padding(.vertical, 2)
+    .background(color.opacity(0.12), in: Capsule())
+    .fixedSize()
   }
 }
 struct BoardSearch: ViewModifier {

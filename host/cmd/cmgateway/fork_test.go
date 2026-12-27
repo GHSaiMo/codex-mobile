@@ -14,7 +14,7 @@ func TestBranchScope(t *testing.T) {
 		t.Fatal("rejected branch")
 	}
 	limited := access{Account: "owner", Scope: "parent"}
-	g := gateway{peers: []device{{ID: "user", Access: limited}}}
+	g := gateway{peers: []device{{ID: "user"}}}
 	if _, e := g.mutate("user", limited, a); e != errDenied {
 		t.Fatal("single-thread grant expanded")
 	}
@@ -81,8 +81,8 @@ func TestForkThroughSelectedTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ws.Close()
-			grant := access{Account: desktopAccount{Email: "user@example.test"}.key(), Scope: "*"}
-			g := gateway{peers: []device{{ID: "user", Access: grant}}}
+			grant := fullAccess(desktopAccount{Email: "user@example.test"}.key())
+			g := gateway{peers: []device{{ID: "user"}}}
 			a := action{Kind: "fork", Thread: "parent", Turn: "selected"}
 			result, err := g.fork(&rpc{ws: ws}, "user", grant, a)
 			if tail == "selected" {

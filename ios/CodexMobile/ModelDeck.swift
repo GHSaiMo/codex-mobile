@@ -5,14 +5,37 @@ struct ModelChoice: Hashable, Codable, Identifiable {
   let model, effort: String
   var id: String { model + "\u{1f}" + effort }
   var effortLabel: String {
-    switch effort {
+    switch effort.lowercased() {
     case "xhigh": "XHigh"
-    case "": "默认"
+    case "persistent": "Persistent"
+    case "": String(localized: "默认")
     default: effort.capitalized
     }
   }
+  static func formatModelName(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return trimmed }
+    if trimmed.lowercased().hasPrefix("gpt-") {
+      let body = trimmed.dropFirst(4)
+      let parts = body.split(separator: "-", omittingEmptySubsequences: false)
+      if parts.count >= 2 {
+        let head = String(parts[0])
+        let rest = parts.dropFirst().map { seg -> String in
+          let s = String(seg)
+          if s.lowercased() == "codex" { return "Codex" }
+          if s.lowercased() == "mini" { return "Mini" }
+          if s.lowercased() == "max" { return "Max" }
+          if s.allSatisfy(\.isNumber) { return s }
+          return s.prefix(1).uppercased() + s.dropFirst()
+        }.joined(separator: " ")
+        return "GPT-\(head) \(rest)"
+      }
+      return "GPT-" + body
+    }
+    return trimmed
+  }
   var label: String {
-    let name = model.hasPrefix("gpt-") ? "GPT-" + model.dropFirst(4) : model
+    let name = Self.formatModelName(model)
     return effort.isEmpty ? name : name + " · " + effortLabel
   }
 }
@@ -26,12 +49,13 @@ struct ModelPickerRow: Identifiable {
   var preferred: ModelChoice { variantsTopToBottom[defaultVariantIndex] }
   init(_ item: Resource) {
     id = item.id
-    title = item.name.isEmpty ? item.id : item.name
+    let rawTitle = item.name.isEmpty ? item.id : item.name
+    title = ModelChoice.formatModelName(rawTitle)
     images = item.images
     speeds = SpeedTier.allCases.filter {
       $0 != .standard && item.speeds?.contains($0.rawValue) == true
     }
-    let order = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+    let order = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
     let available = Set(item.options ?? [])
     var levels = order.filter(available.contains)
     if levels.isEmpty { levels = [order.contains(item.preferred ?? "") ? item.preferred! : ""] }
@@ -99,7 +123,7 @@ struct ModelPickerRow: Identifiable {
     if !chat.model.isEmpty { return ModelChoice(model: chat.model, effort: chat.effort) }
     if chat.chat.localDraft, let first = favorites.first { return first }
     let id = chat.settings?.model.isEmpty == false ? chat.settings!.model : (chat.chat.model ?? "")
-    if id.isEmpty { return ModelChoice(model: "默认模型", effort: "") }
+    if id.isEmpty { return ModelChoice(model: String(localized: "默认模型"), effort: "") }
     let reported = chat.settings?.effort ?? ""
     return ModelChoice(
       model: id,

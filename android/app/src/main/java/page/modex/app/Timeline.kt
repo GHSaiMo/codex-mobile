@@ -4,7 +4,13 @@ package page.modex.app
  * An event stream always starts with an authoritative snapshot. Subsequent turn events can contain
  * only a subset of items. Match on both turn and item IDs.
  */
-data class Turn(val id: String, val status: String, val startedAt: Long, val items: List<Obj>) {
+data class Turn(
+    val id: String,
+    val status: String,
+    val startedAt: Long,
+    val items: List<Obj>,
+    val errorKind: String = "",
+) {
     val live
         get() = status == "inProgress"
 
@@ -12,10 +18,18 @@ data class Turn(val id: String, val status: String, val startedAt: Long, val ite
         get() = items.firstOrNull { it.str("role") == "user" }?.str("text").orEmpty()
 
     val reply
-        get() = items.lastOrNull { it.str("role") == "assistant" }?.str("text").orEmpty()
+        get() =
+            items.lastOrNull { it.str("role") in setOf("assistant", "plan") }?.str("text").orEmpty()
 
     companion object {
-        fun from(o: Obj) = Turn(o.id, o.str("status"), o.int("startedAt") ?: 0, o["items"].rows())
+        fun from(o: Obj) =
+            Turn(
+                id = o.id,
+                status = o.str("status"),
+                startedAt = o.int("startedAt") ?: 0,
+                items = o["items"].rows(),
+                errorKind = o.str("errorKind"),
+            )
     }
 
     fun merging(item: Obj, replaceStart: Boolean = false, append: Boolean = false): Turn {
@@ -24,17 +38,64 @@ data class Turn(val id: String, val status: String, val startedAt: Long, val ite
         val index = items.indexOfFirst { it.id == item.id }
         val prior = items.getOrNull(index)
         if (prior != null && role != prior.str("role")) return this
-        if (replaceStart || append) {
-            if (!live || role !in listOf("assistant", "plan")) return this
+        if (replaceStart) {
+            if (!live || role !in setOf("assistant", "plan")) return this
+        } else if (append) {
+            if (!live || role !in setOf("assistant", "plan", "reasoning", "activity")) return this
         }
         val updated = items.toMutableList()
         if (replaceStart && index >= 0) updated.removeAt(index)
         if (replaceStart && item.str("text").isEmpty()) return copy(items = updated)
-        if (index < 0 || replaceStart) updated.add(item)
-        else if (append && prior != null) {
-            updated[index] = Obj(prior + fields("text" to prior.str("text") + item.str("text")))
-        } else updated[index] = item
+        if (index < 0 || replaceStart) {
+            updated.add(item)
+        } else if (append && prior != null) {
+            updated[index] =
+                if (role == "activity") {
+                    mergeActivityDelta(prior, item)
+                } else {
+                    Obj(prior + fields("text" to prior.str("text") + item.str("text")))
+                }
+        } else if (prior != null && role == "activity") {
+            updated[index] = mergeActivityItem(prior, item)
+        } else {
+            updated[index] = item
+        }
         return copy(items = updated)
+    }
+
+    private fun mergeActivityDelta(prior: Obj, delta: Obj): Obj {
+        val merged = LinkedHashMap<String, Value>(prior)
+        val priorOut = prior.str("toolOutput")
+        val chunkOut = delta.str("toolOutput")
+        if (chunkOut.isNotEmpty()) {
+            merged["toolOutput"] = valueOf(priorOut + chunkOut)
+        }
+        val priorText = prior.str("text")
+        val deltaText = delta.str("text")
+        if (priorText.isEmpty() && deltaText.isNotEmpty()) {
+            merged["text"] = valueOf(deltaText)
+        }
+        for (key in listOf("toolKind", "toolDetail", "toolQuery", "status")) {
+            val v = delta.str(key)
+            if (v.isNotEmpty()) merged[key] = valueOf(v)
+        }
+        delta.int("toolExitCode")?.let { merged["toolExitCode"] = valueOf(it) }
+        delta.int("toolDurationMs")?.let { merged["toolDurationMs"] = valueOf(it) }
+        if ("changes" in delta) merged["changes"] = delta.getValue("changes")
+        return Obj(merged)
+    }
+
+    private fun mergeActivityItem(prior: Obj, incoming: Obj): Obj {
+        val merged = LinkedHashMap<String, Value>(prior)
+        for ((k, v) in incoming) {
+            if (k == "toolOutput") {
+                val nextOut = incoming.str("toolOutput")
+                if (nextOut.isNotEmpty()) merged[k] = v
+            } else {
+                merged[k] = v
+            }
+        }
+        return Obj(merged)
     }
 }
 
@@ -62,6 +123,9 @@ data class Timeline(
     val usage: Obj = Empty,
     val queueVersion: Int = 0,
     val detailsVersion: Int = 0,
+    val liveTitle: String = "",
+    val forkParentId: String = "",
+    val archived: Boolean = false,
 ) {
     val current
         get() = turns.lastOrNull()?.id.orEmpty()
@@ -71,6 +135,43 @@ data class Timeline(
 
     fun disconnected() =
         copy(online = false, reviews = emptyList(), usage = Empty, features = emptySet())
+
+    fun archived(page: Obj): Timeline {
+        val loaded = page["turns"].rows().map(Turn::from).filter { it.id.isNotBlank() }.distinctBy { it.id }
+        return Timeline(
+            turns = loaded,
+            cursor = page.str("cursor"),
+            online = true,
+            archived = true,
+            liveTitle = liveTitle,
+            forkParentId = page.str("forkParentId").ifBlank { forkParentId },
+        )
+    }
+
+    fun hydratedFromCache(cachedSnapshot: Obj): Timeline {
+        val history = cachedSnapshot["history"].obj()
+        val cachedTurns =
+            history["turns"].rows().map(Turn::from).filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (cachedTurns.isEmpty()) return this
+        return copy(
+            turns = cachedTurns,
+            cursor = history.str("cursor"),
+            settings = cachedSnapshot["settings"].obj().takeIf { it.isNotEmpty() } ?: settings,
+            liveTitle = cachedSnapshot.str("title").ifBlank { liveTitle },
+            forkParentId = cachedSnapshot.str("forkParentId").ifBlank { forkParentId },
+        )
+    }
+
+    fun truncatedBefore(turnId: String): Timeline {
+        val idx = turns.indexOfFirst { it.id == turnId }
+        if (idx < 0) return this
+        return copy(
+            turns = turns.take(idx),
+            reviews = emptyList(),
+            steps = steps.filterKeys { key -> turns.take(idx).any { it.id == key } },
+            detailsVersion = detailsVersion + 1,
+        )
+    }
 
     fun older(page: Obj, expected: String): Timeline {
         if (cursor != expected || expected.isBlank()) return this
@@ -114,6 +215,9 @@ data class Timeline(
             features = caps.filter(event::flag).toSet(),
             queueVersion = queueVersion + 1,
             detailsVersion = detailsVersion + 1,
+            liveTitle = event.str("title").ifBlank { liveTitle },
+            forkParentId = event.str("forkParentId"),
+            archived = false,
         )
     }
 
@@ -131,6 +235,7 @@ data class Timeline(
                 merged.copy(
                     status = turn.status,
                     startedAt = turn.startedAt.takeIf { it > 0 } ?: prior.startedAt,
+                    errorKind = turn.errorKind.ifBlank { prior.errorKind },
                 )
         }
         val latest = next.last()
@@ -187,12 +292,19 @@ data class Timeline(
             "usage" -> if (tid.isEmpty() || tid == current) copy(usage = event) else this
             "queue" -> copy(queueVersion = queueVersion + 1)
             "goal" -> copy(detailsVersion = detailsVersion + 1)
+            "changed" -> {
+                val updatedTitle = event.str("title").trim()
+                copy(
+                    liveTitle = updatedTitle.ifBlank { liveTitle },
+                    detailsVersion = detailsVersion + 1,
+                )
+            }
             else -> this
         }
     }
 
     fun validate(kind: String, expected: String) {
-        if (!online || expected != current) fail(Fault.CHANGED)
+        if (!online || archived || expected != current) fail(Fault.CHANGED)
         when (kind) {
             "steer",
             "interrupt",
@@ -201,7 +313,8 @@ data class Timeline(
             "start",
             "startQueued" -> if (live) fail(Fault.CHANGED)
             "compact",
-            "fork" -> if (live || expected.isBlank()) fail(Fault.CHANGED)
+            "fork",
+            "revert" -> if (live || expected.isBlank()) fail(Fault.CHANGED)
         }
     }
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,50 @@ import (
 
 	"codex-mobile/host/internal/winlaunch"
 )
+
+func TestVerifyWindowsPeerFallback(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ipc")
+	if err := winlaunch.CreatePrivate(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(dir, "rpc.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	validImage := func(pid int) (string, error) { return `C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0\app\resources\codex.exe`, nil }
+	isBackend := func(string) bool { return true }
+	notBackend := func(string) bool { return false }
+
+	// Normal Windows 10/11 path: matching kernel PID passes.
+	if err := verifyWindowsPeer(4242, sock, nil, func(net.Conn) (int, error) { return 4242, nil }, validImage, isBackend); err != nil {
+		t.Fatalf("matching peer PID failed: %v", err)
+	}
+	// Mismatched kernel PID must fail closed.
+	if err := verifyWindowsPeer(4242, sock, nil, func(net.Conn) (int, error) { return 9999, nil }, validImage, isBackend); err == nil {
+		t.Fatal("mismatched peer PID was accepted")
+	}
+	// Non-WSAEOPNOTSUPP error must fail closed.
+	if err := verifyWindowsPeer(4242, sock, nil, func(net.Conn) (int, error) { return 0, os.ErrPermission }, validImage, isBackend); err == nil {
+		t.Fatal("generic peer PID error was accepted")
+	}
+	// Explicit ErrPeerPIDUnsupported falls back safely when socket dir is private and backend image matches.
+	if err := verifyWindowsPeer(4242, sock, nil, func(net.Conn) (int, error) { return 0, winlaunch.ErrPeerPIDUnsupported }, validImage, isBackend); err != nil {
+		t.Fatalf("WSAEOPNOTSUPP fallback on private socket failed: %v", err)
+	}
+	// Fallback must still reject non-backend images, invalid PIDs, and missing/non-private socket paths.
+	if err := verifyWindowsPeer(4242, sock, nil, func(net.Conn) (int, error) { return 0, winlaunch.ErrPeerPIDUnsupported }, validImage, notBackend); err == nil {
+		t.Fatal("fallback accepted non-backend image")
+	}
+	if err := verifyWindowsPeer(4242, "", nil, func(net.Conn) (int, error) { return 0, winlaunch.ErrPeerPIDUnsupported }, validImage, isBackend); err == nil {
+		t.Fatal("fallback accepted empty socket path")
+	}
+	if err := verifyWindowsPeer(1, sock, nil, func(net.Conn) (int, error) { return 0, winlaunch.ErrPeerPIDUnsupported }, validImage, isBackend); err == nil {
+		t.Fatal("fallback accepted invalid PID")
+	}
+}
 
 func TestWindowsDocumentPaths(t *testing.T) {
 	const root = `D:\My Docs`

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,12 +17,14 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +37,6 @@ type device struct {
 	ID, Name, Digest string
 	TailscaleIP      string `json:",omitempty"`
 	E2EEKey          string `json:",omitempty"`
-	Access           access
 	Created          time.Time
 }
 type grant struct {
@@ -60,6 +63,17 @@ type gateway struct {
 	relayMu                   sync.RWMutex
 	relayPool                 *relay.PoolProvider
 	relayURLOverride          string
+	recentMu                  sync.Mutex
+	recentThreads             map[string]recentThread
+	localPort                 int
+	pushMu                    sync.Mutex
+	push                      *pushManager
+	voiceMu                   sync.Mutex
+	voice                     *voiceSTTManager
+	realtimeMu                sync.Mutex
+	realtime                  *realtimeManager
+	syncMu                    sync.Mutex
+	sync                      *syncCache
 }
 
 func random(size int) string {
@@ -189,14 +203,20 @@ func (g *gateway) pair(code, name string) (string, string, error) {
 }
 func (g *gateway) revoke(id string) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	var keep []device
 	for _, p := range g.peers {
 		if p.ID != id {
 			keep = append(keep, p)
 		}
 	}
-	return g.persist(keep)
+	err := g.persist(keep)
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	g.stopRealtimeForDevice(id, "device_revoked")
+	g.deletePushDevice(id)
+	return nil
 }
 func (g *gateway) authorize(r *http.Request) string {
 	h := r.Header.Get("Authorization")
@@ -213,9 +233,92 @@ func (g *gateway) authorize(r *http.Request) string {
 	}
 	return ""
 }
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func acceptsGzip(r *http.Request) bool {
+	if r == nil || e2ee.IsE2EEDecrypted(r.Context()) {
+		return false
+	}
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		enc := strings.TrimSpace(strings.Split(part, ";")[0])
+		if strings.EqualFold(enc, "gzip") {
+			return true
+		}
+	}
+	return false
+}
+
 func jsonOut(w http.ResponseWriter, msg any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(msg)
+}
+
+func jsonOutReq(w http.ResponseWriter, r *http.Request, msg any) {
+	if !acceptsGzip(r) {
+		jsonOut(w, msg)
+		return
+	}
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	raw = append(raw, '\n')
+	if len(raw) < 1024 {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+		return
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(raw)/3 + 32)
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	gw.Reset(&buf)
+	_, wErr := gw.Write(raw)
+	cErr := gw.Close()
+	gw.Reset(io.Discard)
+	gzipWriterPool.Put(gw)
+	if wErr != nil || cErr != nil || buf.Len() >= len(raw) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Vary", "Accept-Encoding")
+	_, _ = w.Write(buf.Bytes())
+}
+
+// rawDocumentOutReq streams verified document bytes directly (without JSON/base64 bloat)
+// when requested with raw=1, applying gzip on direct LAN links while letting E2EE bin2,flate
+// compress once on relay paths.
+func rawDocumentOutReq(w http.ResponseWriter, r *http.Request, doc documentFile) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Modex-Document-Name", url.PathEscape(doc.Name))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if !acceptsGzip(r) || len(doc.Data) < 1024 {
+		_, _ = w.Write(doc.Data)
+		return
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(doc.Data)/3 + 32)
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	gw.Reset(&buf)
+	_, wErr := gw.Write(doc.Data)
+	cErr := gw.Close()
+	gw.Reset(io.Discard)
+	gzipWriterPool.Put(gw)
+	if wErr != nil || cErr != nil || buf.Len() >= len(doc.Data) {
+		_, _ = w.Write(doc.Data)
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("Vary", "Accept-Encoding")
+	_, _ = w.Write(buf.Bytes())
 }
 func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -296,59 +399,80 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set(e2ee.HeaderCloudURL, relayURL)
 			}
 		}
-		a := g.access(id)
-		// An empty scope resets the client navigation stack. A restarting
-		// desktop cannot confirm a grant yet. Withhold all data until it can.
-		if a.Scope != "" && a.Account != "" && (!ov.desktop || ov.account == "") {
+		if _, ok := g.peerEntry(id); !ok {
+			w.WriteHeader(401)
+			return
+		}
+		if !ov.desktop || ov.account == "" {
 			fail(w, errDesktopUnavailable)
 			return
 		}
-		// A grant for account A is not permission to see account B's
-		// project names or first lines. Return an empty state so old clients
-		// clear protected navigation too. Keep the original grant intact.
-		if a.Scope != "" && (a.Account == "" || a.Account != ov.account) {
-			jsonOut(w, Overview{Host: ov.Host, Projects: []Project{}, Chats: []Chat{}, AccountChanged: true})
-			return
+		a := fullAccess(ov.account)
+		ov.Scope = a.Scope
+		ov.GrantVersion = a.version()
+		ov.Review = a.Review
+		ov.Changes = a.Changes
+		ov.PatchApproval = a.canApproveFiles()
+		ov.Goals = a.Goals
+		ov.Files = a.Files
+		ov.Workspace = a.Files && a.Workspace
+		ov.Documents = true
+		ov.SkillAdmin = a.SkillAdmin
+		ov.MCPAdmin = a.MCPAdmin
+		ov.MCPDetails = a.MCPDetails
+		ov.TurnSpeed = a.TurnSpeed
+		ov.CockpitQuotas = a.CockpitQuotas
+		ov.UsageHistory = a.UsageHistory
+		ov.PluginLifecycle = a.PluginLifecycle
+		ov.PluginAdmin = a.PluginAdmin
+		ov.Compact = a.Compact
+		ov.MemoryAdmin = a.MemoryAdmin
+		ov.Schedules = a.Schedules
+		ov.ScheduleAdmin = a.ScheduleAdmin
+		ov.TerminalCommands = a.TerminalCommands
+		ov.TerminalStop = a.TerminalStop
+		ov.Attachments = true
+		ov.MaxUploadMB = EffectiveMaxUploadMB()
+		ov.RelayMaxUploadMB = defaultRelayMaxUploadMB
+		ov.applyExtendedAccess(a)
+		if ov.Platform == "" {
+			ov.Platform = runtime.GOOS
 		}
-		if ov.desktop && ov.account == a.Account {
-			ov.Scope = a.Scope
-			ov.GrantVersion = a.version()
-			ov.Review = a.Review
-			ov.Changes = a.Changes
-			ov.PatchApproval = a.canApproveFiles()
-			ov.Goals = a.Goals
-			ov.Files = a.Files
-			ov.Workspace = a.Files && a.Workspace
-			ov.Documents = a.Scope != "" && a.Account != ""
-			ov.SkillAdmin = a.Scope == "*" && a.SkillAdmin
-			ov.MCPAdmin = a.Scope == "*" && a.MCPAdmin
-			ov.MCPDetails = a.Scope == "*" && a.MCPDetails
-			ov.TurnSpeed = a.Scope == "*" && a.TurnSpeed
-			ov.PermissionModes = a.Scope == "*" && a.PermissionModes
-			ov.FullAccess = ov.PermissionModes && a.FullAccess
-			ov.CockpitQuotas = a.Scope == "*" && a.CockpitQuotas
-			ov.UsageHistory = a.Scope == "*" && a.UsageHistory
-			ov.PluginLifecycle = a.Scope == "*" && a.PluginLifecycle
-			ov.PluginAdmin = a.Scope == "*" && a.PluginAdmin
-			ov.Compact = a.Compact
-			ov.MemoryAdmin = a.Scope == "*" && a.MemoryAdmin
-			ov.Schedules = a.Scope == "*" && a.Schedules
-			ov.ScheduleAdmin = ov.Schedules && a.ScheduleAdmin
-			ov.TerminalCommands = a.TerminalCommands
-			ov.TerminalStop = a.TerminalCommands && a.TerminalStop
+		if ov.GatewayVersion == "" {
+			ov.GatewayVersion = gatewayVersion
 		}
-		if ov.Scope != "*" {
-			ov.Cursor = ""
-		}
-		if ov.Scope == "" {
-			ov.Chats = visibleCards(ov.Chats, access{})
-		} else {
-			ov.Chats = visibleCards(ov.Chats, a)
-		}
-		jsonOut(w, ov)
+		ov.Chats = visibleCards(ov.Chats, a)
+		ov.PendingAttention = countPendingAttention(ov.Chats)
+		jsonOutReq(w, r, ov)
 		g.stamp(id, r)
-	case "GET /v1/outline", "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
+	case "POST /v1/attachments":
+		g.handleAttachmentUpload(w, r, id)
+	case "GET /v1/outline", "GET /v1/workspace", "GET /v1/files", "GET /v1/changes", "GET /v1/history", "GET /v1/items", "GET /v1/item", "GET /v1/events", "POST /v1/action", "GET /v1/library", "GET /v1/threads", "GET /v1/image", "GET /v1/queue", "GET /v1/details":
 		g.conversations(w, r, id)
+	case "POST /v1/push/register", "DELETE /v1/push/register":
+		g.handlePushRegister(w, r, id)
+	case "GET /v1/push/settings", "PUT /v1/push/settings", "POST /v1/push/settings":
+		g.handlePushSettings(w, r, id)
+	case "POST /v1/push/test":
+		g.handlePushTest(w, r, id)
+	case "GET /v1/voice/settings", "PUT /v1/voice/settings", "POST /v1/voice/settings":
+		g.handleVoiceSettings(w, r, id)
+	case "POST /v1/audio/dictate":
+		g.handleAudioDictate(w, r, id)
+	case "GET /v1/realtime/voices":
+		g.handleRealtimeVoices(w, r, id)
+	case "PUT /v1/realtime/voice", "POST /v1/realtime/voice":
+		g.handleRealtimeVoiceUpdate(w, r, id)
+	case "POST /v1/realtime/start":
+		g.handleRealtimeStart(w, r, id)
+	case "GET /v1/realtime/events":
+		g.handleRealtimeEvents(w, r, id)
+	case "POST /v1/realtime/audio":
+		g.handleRealtimeAudio(w, r, id)
+	case "POST /v1/realtime/text":
+		g.handleRealtimeText(w, r, id)
+	case "POST /v1/realtime/stop":
+		g.handleRealtimeStop(w, r, id)
 	case "DELETE /v1/device":
 		if err := g.revoke(id); err != nil {
 			w.WriteHeader(500)
@@ -356,6 +480,14 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(204)
 	default:
+		if strings.HasPrefix(r.URL.Path, "/v1/attachments/") {
+			g.handleAttachmentRoute(w, r, id)
+			return
+		}
+		if r.URL.Path == "/v1/push/channels" || strings.HasPrefix(r.URL.Path, "/v1/push/channels/") {
+			g.handlePushChannels(w, r, id)
+			return
+		}
 		http.NotFound(w, r)
 	}
 }

@@ -1,14 +1,18 @@
 package page.modex.app
 
+import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 
@@ -28,20 +32,30 @@ internal data class MessageModels(val desktop: Choice?, val nextStart: Choice?) 
 
 class Photo(val jpeg: String, val thumbnail: Bitmap) {
     companion object {
-        fun load(context: Context, uri: Uri): Photo {
-            val bitmap = boundedBitmap(context, uri, 1600)
+        const val MAX_PHOTOS = 6
+
+        fun fromBitmap(bitmap: Bitmap): Photo {
+            val bounded =
+                if (maxOf(bitmap.width, bitmap.height) > 1600) {
+                    val scale = 1600f / maxOf(bitmap.width, bitmap.height)
+                    bitmap.scale(
+                        (bitmap.width * scale).toInt().coerceAtLeast(1),
+                        (bitmap.height * scale).toInt().coerceAtLeast(1),
+                        true,
+                    )
+                } else bitmap
             for (quality in listOf(85, 65, 45)) {
                 val bytes = ByteArrayOutputStream()
                 if (
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bytes) &&
+                    bounded.compress(Bitmap.CompressFormat.JPEG, quality, bytes) &&
                         bytes.size() <= 1536 * 1024
                 ) {
-                    val scale = 170f / maxOf(bitmap.width, bitmap.height)
+                    val scale = 170f / maxOf(bounded.width, bounded.height).coerceAtLeast(1)
                     return Photo(
                         Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP),
-                        bitmap.scale(
-                            (bitmap.width * scale).toInt().coerceAtLeast(1),
-                            (bitmap.height * scale).toInt().coerceAtLeast(1),
+                        bounded.scale(
+                            (bounded.width * scale).toInt().coerceAtLeast(1),
+                            (bounded.height * scale).toInt().coerceAtLeast(1),
                             true,
                         ),
                     )
@@ -49,17 +63,56 @@ class Photo(val jpeg: String, val thumbnail: Bitmap) {
             }
             fail(Fault.REJECTED)
         }
+
+        fun load(context: Context, uri: Uri): Photo {
+            val bitmap = boundedBitmap(context, uri, 1600)
+            return fromBitmap(bitmap)
+        }
     }
 }
+
+data class SendingPreview(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val thumbnails: List<Bitmap>,
+    val files: List<ParsedAttachmentFile> = emptyList(),
+    val kind: String,
+    val confirming: Boolean = false,
+)
+
+data class EditingQueueItem(
+    val item: Obj,
+    val expectedTurn: String,
+)
+
+data class GalleryItem(
+    val title: String,
+    val document: Document? = null,
+    val bitmap: Bitmap? = null,
+)
+
+data class GalleryState(
+    val items: List<GalleryItem>,
+    val initialIndex: Int = 0,
+)
 
 class Room(val s: Session, val row: Obj) {
     val id = row.id
     val local = row.flag("local")
+    val archived = row.isArchived
     val current
         get() = s.active && s.room === this
 
-    var timeline by mutableStateOf(Timeline(online = local))
+    var timeline by mutableStateOf(Timeline(online = local, archived = archived))
         private set
+
+    val displayTitle: String
+        get() =
+            timeline.liveTitle.ifBlank {
+                s.optimisticTitleFor(id)?.takeIf { it.isNotBlank() }
+                    ?: s.snapshot.chats.firstOrNull { it.id == id }?.title
+                    ?: row.title
+            }
 
     var error by mutableStateOf<String?>(null)
     var queue by mutableStateOf(Empty)
@@ -92,33 +145,313 @@ class Room(val s: Session, val row: Obj) {
 
     var quotes by mutableStateOf<List<String>>(emptyList())
     var expanded by mutableStateOf(false)
+    var sendingPreview by mutableStateOf<SendingPreview?>(null)
+    var editingQueueItem by mutableStateOf<EditingQueueItem?>(null)
+        private set
+    private var savedDraftBeforeQueueEdit: String = ""
+
+    var stopGuardUntilMs by mutableLongStateOf(0L)
+    var galleryState by mutableStateOf<GalleryState?>(null)
+    var liveDiffCount by mutableIntStateOf(0)
+        private set
+    var liveDiffAdded by mutableIntStateOf(0)
+        private set
+    var liveDiffRemoved by mutableIntStateOf(0)
+        private set
+
+    private val appContext: Context?
+        get() = runCatching { s.mobile.getApplication<Application>() }.getOrNull()
 
     fun quote(text: String) {
         val value = text.trim()
-        if (value.isBlank() || !current) return
+        if (value.isBlank() || !current || archived) return
         if (value in quotes) {
-            s.notify("已引用此内容。")
+            s.notify("已引用此内容。".loc)
             return
         }
         if (quotes.size >= 6 || composeMessage("", quotes + value).toByteArray().size > 48000) {
-            s.notify("最多保留六段引用，内容过长时可先选取片段。")
+            s.notify("最多保留六段引用，内容过长时可先选取片段。".loc)
             return
         }
         quotes = quotes + value
     }
 
     var photos by mutableStateOf<List<Photo>>(emptyList())
+    var files by mutableStateOf<List<AttachmentFile>>(emptyList())
+    var attachmentNotice by mutableStateOf<String?>(null)
+    var previewAttachment by mutableStateOf<ParsedAttachmentFile?>(null)
+    private val uploadScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val uploadJobs = LinkedHashMap<String, Job>()
 
-    internal fun unsent() =
-        MessageDraft(draft, quotes, photos, skills, checkPermission = permissionDraft != PermissionDraft.Inherit)
+    val hasUploadingFiles: Boolean
+        get() = files.any { it.state == UploadState.PENDING || it.state == UploadState.UPLOADING }
+
+    val hasFailedFiles: Boolean
+        get() = files.any { it.state == UploadState.FAILED }
+
+    val uploadedAttachmentIds: List<String>
+        get() = files.mapNotNull { if (it.state == UploadState.DONE) it.attachmentId else null }
+
+    fun replacePhoto(index: Int, photo: Photo) {
+        if (index !in photos.indices) return
+        val next = photos.toMutableList()
+        next[index] = photo
+        photos = next
+    }
+
+    fun addAttachmentsFromUris(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty() || archived) return
+        val appCtx = context.applicationContext
+        val isRelay = s.api.isRelayUploadActive()
+        val maxCopyBytes = AttachmentRules.configuredMaxUploadBytes
+        uploadScope.launch {
+            var firstError: String? = null
+            val addedIds = mutableListOf<String>()
+            for (uri in uris) {
+                val mime = appCtx.contentResolver.getType(uri).orEmpty()
+                val looksLikeImage = mime.startsWith("image/")
+                if (looksLikeImage && allowsImages && photos.size < Photo.MAX_PHOTOS) {
+                    val loadedPhoto =
+                        withContext(Dispatchers.IO) {
+                            runCatching { Photo.load(appCtx, uri) }.getOrNull()
+                        }
+                    if (loadedPhoto != null) {
+                        photos = photos + loadedPhoto
+                        continue
+                    }
+                }
+                val copied =
+                    withContext(Dispatchers.IO) {
+                        DraftFileCache.copyFromUri(appCtx, uri, maxCopyBytes)
+                    }
+                if (copied == null) {
+                    if (firstError == null) firstError = "无法读取所选文件".loc
+                    continue
+                }
+                if (copied.isImage && allowsImages && photos.size < Photo.MAX_PHOTOS) {
+                    val loadedPhoto =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                    Photo.load(
+                                        appCtx,
+                                        Uri.fromFile(copied.localFile),
+                                    )
+                                }
+                                .getOrNull()
+                        }
+                    if (loadedPhoto != null) {
+                        DraftFileCache.deleteFile(copied.localFile.absolutePath)
+                        photos = photos + loadedPhoto
+                        continue
+                    }
+                }
+                val reason =
+                    AttachmentRules.validate(
+                        copied.displayName,
+                        copied.size,
+                        files,
+                        isRelay = isRelay,
+                    )
+                if (reason != null) {
+                    DraftFileCache.deleteFile(copied.localFile.absolutePath)
+                    if (firstError == null) firstError = reason
+                    continue
+                }
+                val draftFile =
+                    AttachmentFile(
+                        name = copied.displayName,
+                        size = copied.size,
+                        localPath = copied.localFile.absolutePath,
+                        state = UploadState.PENDING,
+                    )
+                files = files + draftFile
+                addedIds.add(draftFile.id)
+            }
+            if (firstError != null) {
+                attachmentNotice = firstError
+            } else if (addedIds.isNotEmpty()) {
+                attachmentNotice = null
+            }
+            addedIds.forEach { startFileUpload(it) }
+        }
+    }
+
+    fun removeFile(fileId: String) {
+        uploadJobs.remove(fileId)?.cancel()
+        files.firstOrNull { it.id == fileId }?.let { DraftFileCache.deleteFile(it.localPath) }
+        files = files.filterNot { it.id == fileId }
+        if (files.isEmpty()) attachmentNotice = null
+    }
+
+    fun retryFile(fileId: String) {
+        val idx = files.indexOfFirst { it.id == fileId }
+        if (idx < 0) return
+        val next = files.toMutableList()
+        next[idx] = next[idx].copy(state = UploadState.PENDING, progress = 0f, error = null)
+        files = next
+        attachmentNotice = null
+        startFileUpload(fileId)
+    }
+
+    fun clearDraftFiles() {
+        uploadJobs.values.forEach { it.cancel() }
+        uploadJobs.clear()
+        files.forEach { DraftFileCache.deleteFile(it.localPath) }
+        files = emptyList()
+        attachmentNotice = null
+    }
+
+    private fun startFileUpload(fileId: String) {
+        uploadJobs.remove(fileId)?.cancel()
+        val idx = files.indexOfFirst { it.id == fileId }
+        if (idx < 0) return
+        val currentFile = files[idx]
+        if (currentFile.isUploaded) return
+        val localFile = File(currentFile.localPath)
+        if (!localFile.isFile) {
+            updateFile(fileId) {
+                it.copy(
+                    state = UploadState.FAILED,
+                    progress = 0f,
+                    error = "本地缓存文件已失效，请重新添加".loc,
+                )
+            }
+            return
+        }
+        updateFile(fileId) { it.copy(state = UploadState.UPLOADING, progress = 0.02f, error = null) }
+        val job =
+            uploadScope.launch {
+                try {
+                    val uploaded =
+                        s.api.uploadAttachment(
+                            grant = s.access.version,
+                            file = localFile,
+                            displayName = currentFile.name,
+                            onProgress = { frac ->
+                                uploadScope.launch {
+                                    updateFile(fileId) { f ->
+                                        if (f.state == UploadState.UPLOADING && frac > f.progress)
+                                            f.copy(progress = frac)
+                                        else f
+                                    }
+                                }
+                            },
+                        )
+                    updateFile(fileId) {
+                        it.copy(
+                            state = UploadState.DONE,
+                            progress = 1f,
+                            attachmentId = uploaded.id,
+                            line = uploaded.line,
+                            estimatedTokens = uploaded.estimatedTokens,
+                            mimeType = uploaded.mime,
+                            sha256 = uploaded.sha256,
+                            gatewayPath = uploaded.path,
+                            kind = uploaded.kind,
+                            error = null,
+                        )
+                    }
+                    DraftFileCache.deleteFile(currentFile.localPath)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val msg = e.notice().loc
+                    updateFile(fileId) {
+                        it.copy(state = UploadState.FAILED, progress = 0f, error = msg)
+                    }
+                    attachmentNotice = msg
+                } finally {
+                    uploadJobs.remove(fileId)
+                }
+            }
+        uploadJobs[fileId] = job
+    }
+
+    private fun updateFile(fileId: String, transform: (AttachmentFile) -> AttachmentFile) {
+        val idx = files.indexOfFirst { it.id == fileId }
+        if (idx < 0) return
+        val next = files.toMutableList()
+        next[idx] = transform(next[idx])
+        files = next
+    }
+
+    internal fun unsent(): MessageDraft {
+        val textToSave =
+            if (editingQueueItem != null) savedDraftBeforeQueueEdit else draft
+        return MessageDraft(textToSave, quotes, photos, files, skills)
+    }
 
     internal fun restore(value: MessageDraft) {
-        draft = value.text
+        val diskDraft =
+            if (value.empty && !local && !archived && id.isNotBlank()) {
+                appContext?.let { ModexDraftStore.load(it, s.device.id, id) }.orEmpty()
+            } else ""
+        draft = value.text.ifEmpty { diskDraft }
         quotes = value.quotes
         photos = value.photos
+        files = value.files
         skills = value.skills
-        permissionDraft =
-            if (value.checkPermission) PermissionDraft.Expired else PermissionDraft.Inherit
+        value.files
+            .filter { it.state == UploadState.PENDING || it.state == UploadState.UPLOADING }
+            .forEach { startFileUpload(it.id) }
+    }
+
+    fun persistDraftToDisk() {
+        if (local || archived || id.isBlank() || editingQueueItem != null) return
+        val ctx = appContext ?: return
+        ModexDraftStore.save(ctx, s.device.id, id, draft)
+    }
+
+    fun clearDiskDraft() {
+        if (local || id.isBlank()) return
+        val ctx = appContext ?: return
+        ModexDraftStore.clear(ctx, s.device.id, id)
+    }
+
+    fun beginEditingQueueItem(item: Obj, expectedTurn: String) {
+        if (archived || !ready) return
+        if (editingQueueItem == null) {
+            savedDraftBeforeQueueEdit = draft
+        }
+        editingQueueItem = EditingQueueItem(item, expectedTurn)
+        draft = item.str("text")
+    }
+
+    fun cancelEditingQueueItem() {
+        if (editingQueueItem == null) return
+        editingQueueItem = null
+        draft = savedDraftBeforeQueueEdit
+        savedDraftBeforeQueueEdit = ""
+    }
+
+    fun commitEditingQueueItem() {
+        val editing = editingQueueItem ?: return
+        val editedText = draft.trim()
+        if (editedText.isEmpty()) {
+            s.notify("待发消息内容不能为空。".loc)
+            return
+        }
+        if (!valid("editQueued", editing.expectedTurn)) return
+        try {
+            val change =
+                queueEdit(
+                    queue,
+                    id,
+                    "editQueued",
+                    editing.expectedTurn,
+                    editing.item,
+                    queue.str("order"),
+                    editedText,
+                )
+            s.post(change) {
+                if (!current) return@post
+                editingQueueItem = null
+                draft = savedDraftBeforeQueueEdit
+                savedDraftBeforeQueueEdit = ""
+            }
+        } catch (e: GatewayException) {
+            s.notify(e.notice().loc)
+        }
     }
 
     var importing by mutableStateOf(false)
@@ -149,10 +482,14 @@ class Room(val s: Session, val row: Obj) {
         get() = s.models.none { it.id == inputModel?.model && it.str("images") == "false" }
 
     val ready
-        get() = current && timeline.online && !s.busy && !importing
+        get() = current && timeline.online && !archived && !s.busy && !importing
 
     val canSend
-        get() = ready && permissionDraft != PermissionDraft.Expired && (draft.isNotBlank() || photos.isNotEmpty())
+        get() =
+            ready &&
+                !hasUploadingFiles &&
+                !hasFailedFiles &&
+                (draft.isNotBlank() || photos.isNotEmpty() || files.isNotEmpty())
 
     val speeds
         get() =
@@ -168,7 +505,11 @@ class Room(val s: Session, val row: Obj) {
     val effectiveMode
         get() = mode.ifBlank { timeline.settings.str("mode") }
 
-    fun feature(flag: String) = timeline.online && flag in timeline.features
+    val activeTaskCount: Int
+        get() =
+            if ("tasks" in details) details["tasks"].rows().size else 0
+
+    fun feature(flag: String) = timeline.online && !archived && flag in timeline.features
 
     fun choose(choice: Choice) {
         if (!ready || !full || choice !in s.choices) return
@@ -205,9 +546,27 @@ class Room(val s: Session, val row: Obj) {
         mode = if (next == original) "" else next
     }
 
+    fun openNewSessionInWorkspace() {
+        if (!full || archived) return
+        s.draft(row.str("project"))
+    }
+
     private fun update(event: Obj) {
         val old = timeline
         timeline = old.receive(event)
+        if (sendingPreview != null) {
+            val latest = timeline.turns.lastOrNull()
+            val previewText = sendingPreview?.text?.trim().orEmpty()
+            val matchedTurn =
+                latest != null &&
+                    (latest.items.any {
+                        it.str("role") == "user" &&
+                            (previewText.isEmpty() || it.str("text").trim() == previewText)
+                    } || timeline.turns.size > old.turns.size)
+            if (matchedTurn || event.str("kind") == "snapshot") {
+                sendingPreview = null
+            }
+        }
         if (
             event.str("kind") == "snapshot" &&
                 (timeline.cursor != old.cursor ||
@@ -236,8 +595,38 @@ class Room(val s: Session, val row: Obj) {
         }
     }
 
+    private suspend fun loadArchivedHistory() {
+        error = null
+        try {
+            val page =
+                s.read(
+                        "history",
+                        mapOf("thread" to id, "cursor" to "", "archived" to "1"),
+                    )
+                    .obj()
+            if (current) {
+                timeline = timeline.archived(page)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (current) error = e.notice().loc
+        }
+    }
+
     suspend fun watch(): Unit = coroutineScope {
         if (local || !current) return@coroutineScope
+        if (archived) {
+            loadArchivedHistory()
+            return@coroutineScope
+        }
+        // Hydrate cached turns for instant first paint without marking online
+        if (timeline.turns.isEmpty()) {
+            val cached = runCatching { ModexCache.loadSession(s.device.id, id) }.getOrNull()
+            if (cached != null && current && !timeline.online) {
+                timeline = timeline.hydratedFromCache(cached)
+            }
+        }
         var retry = 0
         var reconcile: Job? = null
         try {
@@ -246,26 +635,54 @@ class Room(val s: Session, val row: Obj) {
                     s.api.events(id, s.access.version).collect { event ->
                         ensureActive()
                         if (!current) throw CancellationException()
+                        val kind = event.str("kind")
                         update(event)
                         if (timeline.online) {
                             retry = 0
                             error = null
                         }
+                        if (kind == "snapshot") {
+                            s.markThreadRead(id)
+                            ModexCache.saveSession(
+                                s.device.id,
+                                id,
+                                event,
+                                isStreaming = timeline.live,
+                            )
+                        }
                         if (
-                            event.str("kind") == "turn" &&
+                            kind == "turn" &&
                                 event["turn"].obj().str("status") != "inProgress"
                         ) {
+                            sendingPreview = null
                             reconcile?.cancel()
                             reconcile = launch {
                                 delay(280)
                                 try {
                                     val page =
                                         s.read("history", "thread" to id, "cursor" to "").obj()
-                                    if (timeline.online && current)
+                                    if (timeline.online && current) {
                                         timeline = timeline.reconcile(page)
+                                        ModexCache.saveSession(
+                                            s.device.id,
+                                            id,
+                                            fields(
+                                                "kind" to "snapshot",
+                                                "history" to page,
+                                                "settings" to timeline.settings,
+                                                "title" to timeline.liveTitle,
+                                                "forkParentId" to timeline.forkParentId,
+                                            ),
+                                            isStreaming = false,
+                                        )
+                                    }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {}
+                                delay(70) // +350ms total after turn completion
+                                if (current && !archived) {
+                                    s.markThreadRead(id)
+                                }
                             }
                         }
                     }
@@ -279,14 +696,18 @@ class Room(val s: Session, val row: Obj) {
                         quotes = emptyList()
                         expanded = false
                         photos = emptyList()
+                        clearDraftFiles()
                         skills = emptyList()
+                        sendingPreview = null
+                        editingQueueItem = null
+                        clearDiskDraft()
                         if (current) {
                             s.notify(fault.note)
                             s.mobile.invalidate(s, fault)
                         }
                         return@coroutineScope
                     }
-                    error = if (fault == Fault.CERTIFICATE) fault.note else "连接中断，正在恢复…"
+                    error = if (fault == Fault.CERTIFICATE) fault.note else "连接中断，正在恢复…".loc
                 }
                 reconcile?.cancel()
                 permissionDraft = permissionDraft.invalidate()
@@ -303,7 +724,8 @@ class Room(val s: Session, val row: Obj) {
 
     // Outline pages are summaries. Fetch full turns only when someone jumps.
     suspend fun indexEarlier() {
-        if (!current || !timeline.online || timeline.cursor.isEmpty() || earlier != null) return
+        if (!current || !timeline.online || archived || timeline.cursor.isEmpty() || earlier != null)
+            return
         val anchor = timeline.turns.firstOrNull()?.id ?: return
         val token = timeline.cursor
         try {
@@ -332,7 +754,13 @@ class Room(val s: Session, val row: Obj) {
         if (cursor.isEmpty() || paging || !timeline.online) return
         paging = true
         try {
-            val page = s.read("history", "thread" to id, "cursor" to cursor).obj()
+            val params =
+                buildMap {
+                    put("thread", id)
+                    put("cursor", cursor)
+                    if (archived) put("archived", "1")
+                }
+            val page = s.read("history", params).obj()
             if (current && timeline.online) {
                 timeline = timeline.older(page, cursor)
                 val loaded = timeline.turns.mapTo(HashSet()) { it.id }
@@ -342,14 +770,14 @@ class Room(val s: Session, val row: Obj) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            s.notify(e.notice())
+            s.notify(e.notice().loc)
         } finally {
             paging = false
         }
     }
 
     suspend fun reload(kind: String) {
-        if (!current || !timeline.online || local) return
+        if (!current || !timeline.online || local || archived) return
         try {
             val data = s.read(kind, "thread" to id).obj()
             if (current && timeline.online) {
@@ -362,19 +790,44 @@ class Room(val s: Session, val row: Obj) {
         }
     }
 
+    suspend fun refreshHubSummary() {
+        if (!current || !timeline.online || local || archived) return
+        reload("details")
+        if (feature("canReadChanges")) {
+            try {
+                val page =
+                    s.read(
+                            "changes",
+                            "thread" to id,
+                            "scope" to "conversation",
+                            "cursor" to "",
+                        )
+                        .obj()
+                val items = page["items"].rows()
+                if (current) {
+                    liveDiffCount = items.size
+                    liveDiffAdded = items.sumOf { it.str("added").toIntOrNull() ?: 0 }
+                    liveDiffRemoved = items.sumOf { it.str("removed").toIntOrNull() ?: 0 }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
+        }
+    }
+
     fun valid(kind: String, expected: String): Boolean {
         if (!ready) return false
         try {
             timeline.validate(kind, expected)
         } catch (e: GatewayException) {
-            s.notify(e.notice())
+            s.notify(e.notice().loc)
             return false
         }
         return true
     }
 
     fun submit(op: String, expected: String) {
-        if (!valid(op, expected)) return
+        if (archived || !valid(op, expected)) return
         val start = op == "start"
         val kind =
             if (local && start) {
@@ -382,18 +835,28 @@ class Room(val s: Session, val row: Obj) {
             } else op
         val stop = op == "interrupt"
         val pending = op == "enqueue"
-        if (!stop && !canSend) return
-        if (pending && (queue.isEmpty() || photos.isNotEmpty() || draft.isBlank())) {
-            s.notify("当前队列只接收文字和技能。")
+        if (!stop) {
+            if (hasUploadingFiles) {
+                s.notify("附件正在上传，请稍候再发送。".loc)
+                return
+            }
+            if (hasFailedFiles) {
+                s.notify("有附件上传失败，请点按重试或移除后再发送。".loc)
+                return
+            }
+            if (!canSend) return
+        }
+        if (pending && queue.isEmpty()) {
+            s.notify("当前队列暂不可用。".loc)
             return
         }
         if (!stop && photos.isNotEmpty() && !allowsImages) {
-            s.notify("当前模型不支持图片，请移除图片或切换模型。")
+            s.notify("当前模型不支持图片，请移除图片或切换模型。".loc)
             return
         }
         val text = if (stop) "" else composeMessage(draft, quotes)
         if (text.toByteArray().size > 64000) {
-            s.notify("消息过长，请缩短后再发送。")
+            s.notify("消息过长，请缩短后再发送。".loc)
             return
         }
         val choice = models.overrideFor(op)
@@ -426,6 +889,10 @@ class Room(val s: Session, val row: Obj) {
             }
         val msg = draft
         val selectedPhotos = photos
+        val selectedFiles = if (stop) emptyList() else files
+        val selectedFileIds = selectedFiles.map { it.id }.toSet()
+        val attachmentIds =
+            selectedFiles.mapNotNull { if (it.state == UploadState.DONE) it.attachmentId else null }
         val selectedSkills = skills
         val oldQuotes = quotes
         val change =
@@ -443,30 +910,57 @@ class Room(val s: Session, val row: Obj) {
                 "skills" to
                     selectedSkills.map { it.id }.takeIf { !stop && !local && it.isNotEmpty() },
                 "images" to selectedPhotos.map { it.jpeg }.takeIf { !stop && it.isNotEmpty() },
+                "attachments" to attachmentIds.takeIf { !stop && it.isNotEmpty() },
             )
-        if (start) {
-            speed = ""
-            permissionDraft = permissionDraft.invalidate()
+        if (start) speed = ""
+        if (op == "start" || op == "steer") {
+            stopGuardUntilMs = SystemClock.elapsedRealtime() + 650L
+            if (!local) {
+                val previewFiles =
+                    selectedFiles.map { f ->
+                        ParsedAttachmentFile(
+                            path = f.gatewayPath ?: f.name,
+                            attachmentId = f.attachmentId,
+                            name = f.name,
+                            ext = f.name.substringAfterLast('.', "").lowercase(),
+                            sizeLabel = AttachmentRules.formatFileSize(f.size),
+                        )
+                    }
+                sendingPreview =
+                    SendingPreview(
+                        text = text,
+                        thumbnails = selectedPhotos.map { it.thumbnail },
+                        files = previewFiles,
+                        kind = op,
+                        confirming = false,
+                    )
+                follow = true
+            }
         }
         s.post(change) { result ->
             if (!current) return@post
             if (changePermission != null) permissionDraft = PermissionDraft.Inherit
             if (local) {
+                val fallbackTitle = selectedFiles.firstOrNull()?.name ?: "图片".loc
                 restore(MessageDraft())
                 s.chat =
                     fields(
                         "id" to result.str("thread"),
-                        "title" to text.take(46).ifBlank { "图片" },
+                        "title" to text.take(46).ifBlank { fallbackTitle },
                         "project" to row.str("project"),
                         "active" to true,
                         "model" to choice?.model,
                     )
             } else if (!stop) {
                 if (draft == msg) draft = ""
+                clearDiskDraft()
                 quotes = quotes - oldQuotes.toSet()
                 if (draft.isBlank()) expanded = false
                 photos = photos - selectedPhotos.toSet()
+                files = files.filterNot { it.id in selectedFileIds }
+                if (selectedFileIds.isNotEmpty()) attachmentNotice = null
                 skills = skills - selectedSkills.toSet()
+                sendingPreview = sendingPreview?.copy(confirming = true)
                 if (start) {
                     mode = ""
                     if (timeline.current == expected && !timeline.live) {
@@ -481,6 +975,17 @@ class Room(val s: Session, val row: Obj) {
                 }
                 follow = true
             }
+        }
+    }
+
+    fun revert(turnId: String, onDone: () -> Unit = {}) {
+        if (archived || !full || turnId.isBlank()) return
+        if (!valid("revert", timeline.current)) return
+        s.post(action("revert", "thread" to id, "turn" to turnId)) {
+            if (!current) return@post
+            timeline = timeline.truncatedBefore(turnId)
+            sendingPreview = null
+            onDone()
         }
     }
 

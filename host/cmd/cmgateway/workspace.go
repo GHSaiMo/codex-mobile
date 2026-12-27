@@ -143,19 +143,26 @@ func sourceText(root *os.Root, path string) ([]byte, bool) {
 	return indexedText(root, path)
 }
 
-func indexedText(root *os.Root, path string) ([]byte, bool) {
-	data, ok := indexedData(root, path, 128<<10)
-	if !ok || !utf8.Valid(data) || bytes.Count(data, []byte{'\n'})+bytes.Count(data, []byte{'\r'})-bytes.Count(data, []byte("\r\n")) > 3000 {
-		return nil, false
+func validTextDocumentBytes(data []byte) bool {
+	if len(data) > 128<<10 || !utf8.Valid(data) || bytes.Count(data, []byte{'\n'})+bytes.Count(data, []byte{'\r'})-bytes.Count(data, []byte("\r\n")) > 3000 {
+		return false
 	}
 	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 		if len(line) > 8192 {
-			return nil, false
+			return false
 		}
 	}
 	if bytes.IndexFunc(data, func(r rune) bool {
 		return unicode.In(r, unicode.Bidi_Control) || (unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n')
 	}) >= 0 {
+		return false
+	}
+	return true
+}
+
+func indexedText(root *os.Root, path string) ([]byte, bool) {
+	data, ok := indexedData(root, path, 128<<10)
+	if !ok || !validTextDocumentBytes(data) {
 		return nil, false
 	}
 	return data, true
@@ -291,7 +298,52 @@ func lineExcerpt(row string, offset int) string {
 	return out
 }
 
+var documentSlots = make(chan struct{}, 6)
+
 func (g *gateway) workspaceRead(ctx context.Context, c *rpc, thread string, q url.Values) (any, error) {
+	if q.Get("kind") == "document" {
+		select {
+		case documentSlots <- struct{}{}:
+			defer func() { <-documentSlots }()
+		case <-ctx.Done():
+			return nil, errChanged
+		}
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		// Verified document & image links read directly through Codex App Server RPC
+		// (fs/getMetadata + fs/readFile) first, avoiding LaunchAgent TCC hangs on ~/Documents.
+		// Only fall back to Git workspace indexing if the RPC path fails.
+		result, _, err := c.readDocumentScoped(ctx, thread, "", q)
+		if err == nil {
+			return result, nil
+		}
+		if err == errInput {
+			return nil, err
+		}
+		dir, dirErr := c.workspaceRoot(thread)
+		if dirErr != nil {
+			return nil, err
+		}
+		before, statErr := os.Lstat(dir)
+		if statErr != nil || !before.IsDir() {
+			return nil, err
+		}
+		result, usedWorkspace, fallbackErr := c.readDocumentScoped(ctx, thread, dir, q)
+		if fallbackErr != nil {
+			return nil, fallbackErr
+		}
+		if usedWorkspace {
+			current, err := c.workspaceRoot(thread)
+			if err != nil || current != dir {
+				return nil, errDenied
+			}
+			after, err := os.Lstat(current)
+			if err != nil || !os.SameFile(before, after) {
+				return nil, errDenied
+			}
+		}
+		return result, nil
+	}
 	if !g.scanning.TryLock() {
 		return nil, errChanged
 	}
@@ -306,12 +358,7 @@ func (g *gateway) workspaceRead(ctx context.Context, c *rpc, thread string, q ur
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	var result any
-	if q.Get("kind") == "document" {
-		result, err = c.readDocument(ctx, thread, dir, q)
-	} else {
-		result, err = scanWorkspace(ctx, thread, dir, q)
-	}
+	result, err := scanWorkspace(ctx, thread, dir, q)
 	if err != nil {
 		return nil, err
 	}

@@ -35,10 +35,20 @@ def check_ipa(ipa):
         info = plistlib.loads(bundle.read(prefix + "Info.plist"))
         require(info["CFBundleIdentifier"] == "page.modex.app"
                 and info["CFBundleShortVersionString"] == VERSION and info["CFBundleVersion"] == BUILD
+                and info.get("ModexAppGroupIdentifier") == "group.page.modex.app"
                 and info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
                 and info["MinimumOSVersion"] == "17.0", "Invalid iOS build")
         binary = bundle.getinfo(prefix + info["CFBundleExecutable"])
         require((binary.external_attr >> 16) & 0o111, "Missing executable bit in IPA")
+        ext_prefix = prefix + "PlugIns/ShareExtension.appex/"
+        ext_info = plistlib.loads(bundle.read(ext_prefix + "Info.plist"))
+        require(ext_info["CFBundleIdentifier"] == "page.modex.app.ShareExtension"
+                and ext_info["CFBundleShortVersionString"] == VERSION
+                and ext_info["CFBundleVersion"] == BUILD
+                and ext_info.get("ModexAppGroupIdentifier") == "group.page.modex.app",
+                "Invalid ShareExtension in IPA")
+        ext_binary = bundle.getinfo(ext_prefix + ext_info["CFBundleExecutable"])
+        require((ext_binary.external_attr >> 16) & 0o111, "Missing ShareExtension executable bit in IPA")
 
 
 def check_gateway(host, commit):

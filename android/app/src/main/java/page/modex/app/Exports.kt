@@ -72,7 +72,7 @@ fun ExportHost(mobile: Mobile, content: @Composable () -> Unit) {
             )
         } catch (_: Exception) {
             mobile.pendingCopy = null
-            s.notify("当前设备没有可用的文件选择器。")
+            s.notify("当前设备没有可用的文件选择器。".loc)
         }
     }
     CompositionLocalProvider(LocalSave provides save, content = content)
@@ -93,7 +93,7 @@ fun FileButtons(file: String, mime: String, bytes: ByteArray) {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                Toast.makeText(context, "文件导出失败", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "文件导出失败".loc, Toast.LENGTH_SHORT).show()
             } finally {
                 busy = false
             }
@@ -104,10 +104,10 @@ fun FileButtons(file: String, mime: String, bytes: ByteArray) {
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Solid("保存副本", Modifier.weight(1f), RI.Download, !busy, filled = false) {
+        Solid("保存副本".loc, Modifier.weight(1f), RI.Download, !busy, filled = false) {
             save(name, mime, bytes)
         }
-        Solid("分享", Modifier.weight(1f), RI.IosShare, !busy) {
+        Solid("分享".loc, Modifier.weight(1f), RI.IosShare, !busy) {
             run {
                 val uri =
                     withContext(Dispatchers.IO) {
@@ -128,7 +128,7 @@ fun FileButtons(file: String, mime: String, bytes: ByteArray) {
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                context.startActivity(Intent.createChooser(send, "分享文件"))
+                context.startActivity(Intent.createChooser(send, "分享文件".loc))
             }
         }
     }

@@ -129,7 +129,7 @@ func (g *gateway) updateMCP(c *rpc, device string, grant access, req action) (re
 		if version == "" || enabled == before {
 			return receipt, errChanged
 		}
-		if c.accountKey() != grant.Account || req.Thread != "" && !c.visible(req.Thread) || g.access(device) != grant {
+		if c.accountKey() != grant.Account || req.Thread != "" && !c.visible(req.Thread) || g.accessFor(device, grant.Account) != grant {
 			return receipt, errDenied
 		}
 		saved, err := c.writePreference(`mcp_servers."`+item.Name+`".enabled`, &enabled, version)
@@ -148,4 +148,22 @@ func (g *gateway) updateMCP(c *rpc, device string, grant access, req action) (re
 		return receipt, nil
 	}
 	return receipt, errChanged
+}
+
+// Reload MCP server configurations via Codex App Server. Requires full scope
+// and MCPAdmin. Per Codex ClientRequest schema, config/mcpServer/reload takes
+// null params.
+func (g *gateway) reloadMCP(c *rpc, device string, grant access, req action) (response, error) {
+	var receipt response
+	if grant.Scope != "*" || !grant.MCPAdmin {
+		return receipt, errDenied
+	}
+	if err := g.checkOwner(c, device, grant); err != nil {
+		return receipt, err
+	}
+	if err := c.call("config/mcpServer/reload", nil, nil); err != nil {
+		return receipt, err
+	}
+	receipt.Thread = req.Thread
+	return receipt, nil
 }

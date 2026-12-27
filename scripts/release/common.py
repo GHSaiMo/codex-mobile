@@ -38,7 +38,24 @@ def gateway_name(host):
     return f"modex-{host}" + (".zip" if host.startswith("windows") else ".tar.gz")
 
 
-xcconfig = (ROOT / "ios/App.xcconfig").read_text()
+def read_ios_version_xcconfig(ref=None):
+    for rel in ("ios/Base.xcconfig", "ios/App.xcconfig"):
+        if ref is None:
+            path = ROOT / rel
+            if path.is_file():
+                text = path.read_text()
+                if re.search(r"^\s*MARKETING_VERSION\s*=", text, re.M):
+                    return text
+        else:
+            proc = subprocess.run(
+                ["git", "show", f"{ref}:{rel}"], cwd=ROOT, text=True, capture_output=True
+            )
+            if proc.returncode == 0 and re.search(r"^\s*MARKETING_VERSION\s*=", proc.stdout, re.M):
+                return proc.stdout
+    raise SystemExit("Missing MARKETING_VERSION in ios/Base.xcconfig or ios/App.xcconfig")
+
+
+xcconfig = read_ios_version_xcconfig()
 VERSION = field(xcconfig, "MARKETING_VERSION")
 BUILD = field(xcconfig, "CURRENT_PROJECT_VERSION")
 require(re.fullmatch(VERSION_RE, VERSION), "Expected a stable version X.Y.Z")
@@ -51,6 +68,14 @@ ASSETS = sorted([*PACKAGES, "checksums.txt", "install.md"])
 
 
 def check_versions():
+    for target_cfg in ("ios/App.xcconfig", "ios/ShareExtension.xcconfig"):
+        p = ROOT / target_cfg
+        if p.is_file() and (ROOT / "ios/Base.xcconfig").is_file():
+            txt = p.read_text()
+            require(
+                not re.search(r"^\s*(?:MARKETING_VERSION|CURRENT_PROJECT_VERSION)\s*=", txt, re.M),
+                f"{target_cfg} must inherit MARKETING_VERSION/CURRENT_PROJECT_VERSION from ios/Base.xcconfig",
+            )
     gradle = (ROOT / "android/app/build.gradle.kts").read_text()
     mac = plistlib.loads((ROOT / "host/macos/Info.plist").read_bytes())
     require(field(gradle, "versionName") == mac["CFBundleShortVersionString"] == VERSION,
@@ -76,7 +101,7 @@ def check_tag():
 
         last = max(older, key=semver)
         require(semver(TAG) > semver(last), f"Release must be newer than {last}")
-        previous = read("git", "show", f"{last}:ios/App.xcconfig")
+        previous = read_ios_version_xcconfig(last)
         require(int(BUILD) > int(field(previous, "CURRENT_PROJECT_VERSION")),
                 f"Increment the build number since {last}")
 

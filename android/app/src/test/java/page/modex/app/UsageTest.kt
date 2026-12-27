@@ -2,10 +2,21 @@ package page.modex.app
 
 import java.time.DayOfWeek
 import java.time.LocalDate
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 
 class UsageTest {
+    @Before
+    fun pinSimplifiedChineseLocale() {
+        L10n.setLanguage(L10n.AppLang.ZH)
+    }
+
+    @After
+    fun resetLocale() {
+        L10n.setLanguage(L10n.AppLang.SYSTEM)
+    }
     private val today = LocalDate.of(2026, 1, 1)
 
     private fun row(day: LocalDate, count: Long?) =

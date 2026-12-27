@@ -50,7 +50,9 @@ for size in 16 32 128 256 512; do
 done
 /usr/bin/iconutil -c icns "$icons" -o "$bundle/Contents/Resources/Modex.icns"
 cp "macos/$label.plist" "$stage/service.plist"
-plutil -replace ProgramArguments.0 -string "$base/bin/cmgateway" "$stage/service.plist"
+plutil -remove ProgramArguments "$stage/service.plist"
+plutil -insert ProgramArguments -xml '<array/>' "$stage/service.plist"
+plutil -insert ProgramArguments.0 -string "$base/bin/cmgateway" "$stage/service.plist"
 plutil -replace EnvironmentVariables.HOME -string "$HOME" "$stage/service.plist"
 plutil -lint "$stage/service.plist" "$bundle/Contents/Info.plist"
 if $prebuilt; then

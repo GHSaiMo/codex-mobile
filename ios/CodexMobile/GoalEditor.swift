@@ -6,9 +6,9 @@ struct GoalMutation: Encodable {
   var budget: Int?
   var question: String {
     switch operation {
-    case "clear": "移除电脑上的会话目标和预算？聊天记录将保留。"
-    case "activate": "启动后，Codex 可能持续运行、使用工具并消耗用量。确认启动？"
-    default: "暂停会话目标？正在运行的任务可能仍需单独中断。"
+    case "clear": String(localized: "移除电脑上的会话目标和预算？聊天记录将保留。")
+    case "activate": String(localized: "启动后，Codex 可能持续运行、使用工具并消耗用量。确认启动？")
+    default: String(localized: "暂停会话目标？正在运行的任务可能仍需单独中断。")
     }
   }
 }

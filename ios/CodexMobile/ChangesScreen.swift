@@ -86,10 +86,10 @@ struct ChangeSet: Decodable, Sendable {
   let omitted: Int
   var caption: String {
     switch status {
-    case "inProgress": "处理中，尚未确认应用"
-    case "completed": "本次改动已应用"
-    case "declined": "已拒绝，以下改动未应用"
-    default: "应用失败，请在电脑上核对"
+    case "inProgress": String(localized: "处理中，尚未确认应用")
+    case "completed": String(localized: "本次改动已应用")
+    case "declined": String(localized: "已拒绝，以下改动未应用")
+    default: String(localized: "应用失败，请在电脑上核对")
     }
   }
 }

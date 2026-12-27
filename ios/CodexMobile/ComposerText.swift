@@ -50,6 +50,37 @@ extension Substring {
   }
 }
 
+final class ModexComposerTextView: UITextView {
+  var onPasteImages: (([UIImage]) -> Void)?
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(UIResponderStandardEditActions.paste(_:)),
+      onPasteImages != nil,
+      UIPasteboard.general.hasImages
+    {
+      return true
+    }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  override func paste(_ sender: Any?) {
+    if let onPasteImages,
+      UIPasteboard.general.hasImages,
+      !UIPasteboard.general.hasStrings
+    {
+      if let imgs = UIPasteboard.general.images, !imgs.isEmpty {
+        onPasteImages(imgs)
+        return
+      }
+      if let img = UIPasteboard.general.image {
+        onPasteImages([img])
+        return
+      }
+    }
+    super.paste(sender)
+  }
+}
+
 struct ComposerText: UIViewRepresentable {
   @Binding var text: String
   @Binding var selection: DraftSelection
@@ -57,30 +88,34 @@ struct ComposerText: UIViewRepresentable {
   let expanded: Bool
   let multiline: Bool
   let placeholder: String
+  var trailingInset: CGFloat? = nil
+  var onPasteImages: (([UIImage]) -> Void)? = nil
   func makeCoordinator() -> Coordinator { Coordinator(self) }
-  func makeUIView(context: Context) -> UITextView {
-    let view = UITextView()
+  func makeUIView(context: Context) -> ModexComposerTextView {
+    let view = ModexComposerTextView()
     view.accessibilityIdentifier = "chat.composer"
     view.backgroundColor = .clear
-    view.autocorrectionType = .no
-    view.autocapitalizationType = .none
     view.smartDashesType = .no
     view.smartQuotesType = .no
     view.textContainer.lineFragmentPadding = 0
     view.textColor = .label
     view.delegate = context.coordinator
+    view.onPasteImages = onPasteImages
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return view
   }
-  func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+  func sizeThatFits(
+    _ proposal: ProposedViewSize, uiView: ModexComposerTextView, context: Context
+  ) -> CGSize? {
     guard let w = proposal.width, w > 0 else { return nil }
     if expanded { return CGSize(width: w, height: max(44, proposal.height ?? 160)) }
     let h = uiView.sizeThatFits(CGSize(width: w, height: CGFloat.greatestFiniteMagnitude)).height
     return CGSize(width: w, height: min(158, max(44, ceil(h))))
   }
-  func updateUIView(_ view: UITextView, context: Context) {
+  func updateUIView(_ view: ModexComposerTextView, context: Context) {
     let delegate = context.coordinator
     delegate.owner = self
+    view.onPasteImages = onPasteImages
     delegate.updating = true
     defer { delegate.updating = false }
     view.accessibilityLabel = placeholder
@@ -88,7 +123,8 @@ struct ComposerText: UIViewRepresentable {
       let size: CGFloat = expanded ? 16.5 : 16
       if view.font?.pointSize != size { view.font = .systemFont(ofSize: size) }
       view.textContainerInset = UIEdgeInsets(
-        top: 12, left: 16, bottom: expanded ? 16 : 12, right: !expanded && multiline ? 36 : 16)
+        top: 12, left: 16, bottom: expanded ? 16 : 12,
+        right: trailingInset ?? (!expanded && multiline ? 36 : 16))
       if view.text != text { view.text = text }
       if view.selectedRange != selection.range, Range(selection.range, in: text) != nil {
         view.selectedRange = selection.range

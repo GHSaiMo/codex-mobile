@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"sort"
 	"time"
 )
@@ -52,6 +53,9 @@ func (c *rpc) usageHistory(a access) (tokenHistory, error) {
 		return out, errDenied
 	}
 	if err := c.call("account/usage/read", wire{}, &out); err != nil {
+		if errors.Is(err, errRPC) && c.identity().isNonChatGPT() {
+			return tokenHistory{Days: []tokenDay{}}, nil
+		}
 		return tokenHistory{}, err
 	}
 	if err := out.normalize(); err != nil {

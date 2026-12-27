@@ -50,7 +50,6 @@ func TestTailscaleBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.peers[0].Access = access{Account: "owner", Scope: "one"}
 	original := g.peers[0]
 	const ip = "100.90.1.5"
 	if g.tailscalePeer(netip.MustParseAddr(ip)) != "" {
@@ -96,7 +95,7 @@ func TestTailscaleBinding(t *testing.T) {
 		}
 		if w.Code == 200 {
 			var state Overview
-			if json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Scope != "one" || state.Files || state.Workspace {
+			if json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Scope != "*" || !state.Files || !state.Workspace {
 				t.Fatal("access changed")
 			}
 			if next.last[id].Tailscale != (src == ip) {
@@ -112,7 +111,6 @@ func TestTailscaleBinding(t *testing.T) {
 	check("POST", "pair", ip, token, "", 403)
 	check("DELETE", "device", ip, other, "", 403)
 	check("GET", "state", ip, token, "", 200)
-	check("GET", "history?thread=two", ip, token, "", 403)
 	if err := next.setTailscaleIP(id, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +154,7 @@ func TestTailscalePanel(t *testing.T) {
 		g.mu.Lock()
 		p := g.peers[0]
 		g.mu.Unlock()
-		if (tc.want == 303 && p.TailscaleIP != tc.ip) || (tc.want != 303 && p.TailscaleIP != "") || p.Access != (access{}) {
+		if (tc.want == 303 && p.TailscaleIP != tc.ip) || (tc.want != 303 && p.TailscaleIP != "") {
 			t.Fatal("panel binding")
 		}
 	}

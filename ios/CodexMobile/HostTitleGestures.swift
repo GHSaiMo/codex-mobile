@@ -23,6 +23,7 @@ final class HostGestureView: UIView {
 struct HostTitleGestures: UIViewRepresentable {
   let isEnabled: Bool
   let onPressChanged: (Bool) -> Void
+  var canTap: () -> Bool = { true }
   let onTap: (CGRect, CGSize) -> Void
   let canBeginLongPress: () -> Bool
   let onLongPressBegan: (CGRect, CGSize) -> Void
@@ -35,6 +36,7 @@ struct HostTitleGestures: UIViewRepresentable {
   func makeCoordinator() -> Coordinator {
     Coordinator(
       onPressChanged: onPressChanged,
+      canTap: canTap,
       onTap: onTap,
       canBeginLongPress: canBeginLongPress,
       onLongPressBegan: onLongPressBegan,
@@ -94,6 +96,7 @@ struct HostTitleGestures: UIViewRepresentable {
     }
     uiView.onPressChanged = onPressChanged
     context.coordinator.onPressChanged = onPressChanged
+    context.coordinator.canTap = canTap
     context.coordinator.onTap = onTap
     context.coordinator.canBeginLongPress = canBeginLongPress
     context.coordinator.onLongPressBegan = onLongPressBegan
@@ -110,6 +113,7 @@ struct HostTitleGestures: UIViewRepresentable {
     weak var panGesture: UIPanGestureRecognizer?
 
     var onPressChanged: (Bool) -> Void
+    var canTap: () -> Bool
     var onTap: (CGRect, CGSize) -> Void
     var canBeginLongPress: () -> Bool
     var onLongPressBegan: (CGRect, CGSize) -> Void
@@ -124,6 +128,7 @@ struct HostTitleGestures: UIViewRepresentable {
 
     init(
       onPressChanged: @escaping (Bool) -> Void,
+      canTap: @escaping () -> Bool,
       onTap: @escaping (CGRect, CGSize) -> Void,
       canBeginLongPress: @escaping () -> Bool,
       onLongPressBegan: @escaping (CGRect, CGSize) -> Void,
@@ -134,6 +139,7 @@ struct HostTitleGestures: UIViewRepresentable {
       onHorizontalSwipe: @escaping (Int) -> Void
     ) {
       self.onPressChanged = onPressChanged
+      self.canTap = canTap
       self.onTap = onTap
       self.canBeginLongPress = canBeginLongPress
       self.onLongPressBegan = onLongPressBegan
@@ -220,6 +226,9 @@ struct HostTitleGestures: UIViewRepresentable {
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      if gestureRecognizer === tapGesture {
+        return canTap()
+      }
       if gestureRecognizer === longPressGesture {
         return canBeginLongPress()
       }

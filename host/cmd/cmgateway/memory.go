@@ -152,7 +152,7 @@ func (g *gateway) updateMemory(c *rpc, device string, grant access, req action) 
 	if key == "" || !req.memoryChange() || samePreference(value, previous) {
 		return receipt, errChanged
 	}
-	if c.accountKey() != grant.Account || g.access(device) != grant {
+	if c.accountKey() != grant.Account || g.accessFor(device, grant.Account) != grant {
 		return receipt, errDenied
 	}
 	// Omitting filePath targets the user layer. A JSON null clears only this

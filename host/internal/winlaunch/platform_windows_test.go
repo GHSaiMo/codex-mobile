@@ -96,6 +96,20 @@ func TestPrivateDirectoryAndPeer(t *testing.T) {
 		t.Fatalf("unexpected peer: %v", e)
 	}
 }
+func TestPeerPIDUnsupportedClassification(t *testing.T) {
+	if !isPeerPIDUnsupported(windows.WSAEOPNOTSUPP) {
+		t.Fatal("expected WSAEOPNOTSUPP to be classified as unsupported")
+	}
+	if !isPeerPIDUnsupported(windows.ERROR_NOT_SUPPORTED) {
+		t.Fatal("expected ERROR_NOT_SUPPORTED to be classified as unsupported")
+	}
+	for _, err := range []error{nil, os.ErrPermission, windows.WSAEINVAL, windows.ERROR_ACCESS_DENIED} {
+		if isPeerPIDUnsupported(err) {
+			t.Fatalf("unexpectedly classified %v as unsupported", err)
+		}
+	}
+}
+
 func TestInstalledPackage(t *testing.T) {
 	if os.Getenv("MODEX_WINDOWS_INTEGRATION") != "1" {
 		t.Skip("requires installed Windows app")
