@@ -232,9 +232,12 @@ final class ModexConnectionPool: @unchecked Sendable {
   private var lanSessions: [String: URLSession] = [:]
   private var streamSessions: [String: URLSession] = [:]
   private var probeSessions: [String: URLSession] = [:]
+  private var probeRetrySessions: [String: URLSession] = [:]
   private var sharedRelaySession: URLSession?
   private var lanRoutes: [String: RouteEntry] = [:]
   private var activeTransports: [String: ActiveTransport] = [:]
+  private var activeTransportUptimes: [String: (ActiveTransport.Kind, TimeInterval)] = [:]
+  private var lastReachableLANIPs: [String: String] = [:]
 
   private static let positiveReadTTL: TimeInterval = 15.0
   private static let positiveWriteTTL: TimeInterval = 5.0
@@ -281,8 +284,8 @@ final class ModexConnectionPool: @unchecked Sendable {
     defer { lock.unlock() }
     if let existing = probeSessions[pin] { return existing }
     let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 1.8
-    config.timeoutIntervalForResource = 2.5
+    config.timeoutIntervalForRequest = LANProbePolicy.requestTimeout
+    config.timeoutIntervalForResource = LANProbePolicy.resourceTimeout
     config.urlCache = nil
     config.httpShouldSetCookies = false
     config.urlCredentialStorage = nil
@@ -290,6 +293,23 @@ final class ModexConnectionPool: @unchecked Sendable {
     config.tlsMinimumSupportedProtocolVersion = .TLSv13
     let session = URLSession(configuration: config, delegate: PinnedSession(pin), delegateQueue: nil)
     probeSessions[pin] = session
+    return session
+  }
+
+  func probeRetrySession(pin: String) -> URLSession {
+    lock.lock()
+    defer { lock.unlock() }
+    if let existing = probeRetrySessions[pin] { return existing }
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = LANProbePolicy.retryRequestTimeout
+    config.timeoutIntervalForResource = LANProbePolicy.retryResourceTimeout
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.httpMaximumConnectionsPerHost = 4
+    config.tlsMinimumSupportedProtocolVersion = .TLSv13
+    let session = URLSession(configuration: config, delegate: PinnedSession(pin), delegateQueue: nil)
+    probeRetrySessions[pin] = session
     return session
   }
 
@@ -357,8 +377,13 @@ final class ModexConnectionPool: @unchecked Sendable {
   ) {
     let entry = ActiveTransport(
       kind: kind, endpoint: endpoint, rttMs: max(0, rttMs), recordedAt: Date())
+    let now = ProcessInfo.processInfo.systemUptime
     lock.lock()
     activeTransports[host.pin] = entry
+    activeTransportUptimes[host.pin] = (kind, now)
+    if kind == .lan && Host.lan(endpoint) {
+      lastReachableLANIPs[host.pin] = endpoint
+    }
     lock.unlock()
   }
 
@@ -366,6 +391,34 @@ final class ModexConnectionPool: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return activeTransports[host.pin]
+  }
+
+  func wasRecentlyOnLAN(
+    for host: Host, window: TimeInterval = LANProbePolicy.recentLANWindow
+  ) -> Bool {
+    let now = ProcessInfo.processInfo.systemUptime
+    lock.lock()
+    defer { lock.unlock() }
+    guard let stamp = activeTransportUptimes[host.pin], stamp.0 == .lan else { return false }
+    let age = now - stamp.1
+    return age >= 0 && age <= window
+  }
+
+  func orderedLANAddresses(for host: Host) -> [String] {
+    let valid = host.addresses.filter(Host.lan)
+    guard valid.count > 1 else { return valid }
+    lock.lock()
+    let preferred = lastReachableLANIPs[host.pin]
+    lock.unlock()
+    var seen = Set<String>()
+    var ordered: [String] = []
+    if let preferred, valid.contains(preferred), seen.insert(preferred).inserted {
+      ordered.append(preferred)
+    }
+    for ip in valid where seen.insert(ip).inserted {
+      ordered.append(ip)
+    }
+    return ordered
   }
 
   func clearRouteCache() {
@@ -379,12 +432,16 @@ final class ModexConnectionPool: @unchecked Sendable {
     let lan = lanSessions.removeValue(forKey: pin)
     let stream = streamSessions.removeValue(forKey: pin)
     let probe = probeSessions.removeValue(forKey: pin)
+    let probeRetry = probeRetrySessions.removeValue(forKey: pin)
     lanRoutes = lanRoutes.filter { !$0.key.hasPrefix(pin + "|") }
     activeTransports.removeValue(forKey: pin)
+    activeTransportUptimes.removeValue(forKey: pin)
+    lastReachableLANIPs.removeValue(forKey: pin)
     lock.unlock()
     lan?.finishTasksAndInvalidate()
     stream?.finishTasksAndInvalidate()
     probe?.finishTasksAndInvalidate()
+    probeRetry?.finishTasksAndInvalidate()
   }
 }
 
@@ -411,21 +468,34 @@ enum API {
     return URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
   }
 
-  private static func probeLANAddress(_ mac: Host, timeout: TimeInterval = 1.8) async -> String? {
-    let addrs = mac.addresses.filter(Host.lan)
+  private static func probeLANAddress(_ mac: Host) async -> String? {
+    let addrs = ModexConnectionPool.shared.orderedLANAddresses(for: mac)
     guard !addrs.isEmpty else { return nil }
-    let session = ModexConnectionPool.shared.probeSession(pin: mac.pin)
-    for ip in addrs {
-      guard let url = URL(string: "https://\(ip):\(mac.port)/v1/state") else { continue }
+    let preferRetry = ModexConnectionPool.shared.wasRecentlyOnLAN(for: mac)
+    let pin = mac.pin
+    let port = mac.port
+    return await LANProbePolicy.probeCandidates(addrs, preferRetryOnTimeout: preferRetry) {
+      ip, isRetry in
+      guard !Task.isCancelled else { return .definiteUnreachable }
+      guard let url = URL(string: "https://\(ip):\(port)/v1/state") else {
+        return .definiteUnreachable
+      }
+      let session =
+        isRetry
+        ? ModexConnectionPool.shared.probeRetrySession(pin: pin)
+        : ModexConnectionPool.shared.probeSession(pin: pin)
+      let timeout = isRetry ? LANProbePolicy.retryRequestTimeout : LANProbePolicy.requestTimeout
       var req = URLRequest(url: url, timeoutInterval: timeout)
       req.httpMethod = "HEAD"
-      if let (_, resp) = try? await session.data(for: req),
-        (resp as? HTTPURLResponse)?.statusCode == 401
-      {
-        return ip
+      do {
+        let (_, resp) = try await session.data(for: req)
+        return (resp as? HTTPURLResponse)?.statusCode == 401 ? .reachable : .definiteUnreachable
+      } catch let err as URLError {
+        return LANProbePolicy.classify(err)
+      } catch {
+        return .transientError
       }
     }
-    return nil
   }
 
   private static func mapInnerStatus(
@@ -575,7 +645,7 @@ enum API {
         case .unreachable:
           lanIP = nil
         case .miss:
-          let probed = await probeLANAddress(current.host, timeout: 1.8)
+          let probed = await probeLANAddress(current.host)
           ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: probed)
           lanIP = probed
         }
@@ -799,7 +869,7 @@ enum API {
     // 1. Try LAN pairing first if LAN addresses are present.
     var lanReachable = !mac.addresses.filter(Host.lan).isEmpty
     if lanReachable && hasRelay {
-      if let ip = await probeLANAddress(mac, timeout: 1.8) {
+      if let ip = await probeLANAddress(mac) {
         mac.addresses = [ip] + mac.addresses.filter { $0 != ip }
       } else {
         lanReachable = false
@@ -948,7 +1018,7 @@ extension API {
       case .unreachable:
         lanAddresses = []
       case .miss:
-        if let reachable = await probeLANAddress(mac, timeout: 1.8) {
+        if let reachable = await probeLANAddress(mac) {
           ModexConnectionPool.shared.recordLANRoute(for: mac, ip: reachable)
           lanAddresses = [reachable]
         } else {

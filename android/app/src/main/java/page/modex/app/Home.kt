@@ -351,6 +351,16 @@ private class HomeState {
  * Rich offline / initial connection failure diagnostic card matching Modex iOS
  * `HomeOfflineErrorCard` & MGY `ErrorDiagnosticStateView`.
  */
+internal fun offlineTroubleshootingSteps(vpnActive: Boolean): List<String> =
+    buildList {
+        add("确认电脑已开机，且 Modex 网关与 Codex 桌面端正在运行。".loc)
+        add("确认手机与电脑在同一局域网，或已开启 Tailscale / E2EE 远程中继。".loc)
+        add("若刚切换网络或重启网关，点击下方「重试」刷新路由连接。".loc)
+        if (vpnActive) {
+            add("检测到本机已开启 VPN：局域网直连仅绕过系统 HTTP 代理，请在 VPN 中开启「绕过局域网」或将 Modex 加入直连白名单后重试。".loc)
+        }
+    }
+
 @Composable
 fun HomeOfflineErrorCard(
     hostName: String,
@@ -360,12 +370,9 @@ fun HomeOfflineErrorCard(
     onSwitchHost: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val steps =
-        listOf(
-            "确认电脑已开机，且 Modex 网关与 Codex 桌面端正在运行。".loc,
-            "确认手机与电脑在同一局域网，或已开启 Tailscale / E2EE 远程中继。".loc,
-            "若刚切换网络或重启网关，点击下方「重试」刷新路由连接。".loc,
-        )
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val vpnActive = remember(error, retrying) { isVpnActive(context) }
+    val steps = offlineTroubleshootingSteps(vpnActive)
     Column(
         modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

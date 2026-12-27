@@ -68,7 +68,7 @@ internal data class DeviceNetworkSnapshot(
     }
 }
 
-private fun inspectCurrentNetwork(cm: ConnectivityManager?): DeviceNetworkSnapshot {
+internal fun inspectCurrentNetwork(cm: ConnectivityManager?): DeviceNetworkSnapshot {
     if (cm == null) return DeviceNetworkSnapshot(observed = true, connected = false)
     val active = cm.activeNetwork
     val caps = active?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
@@ -95,6 +95,21 @@ private fun inspectCurrentNetwork(cm: ConnectivityManager?): DeviceNetworkSnapsh
         isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
         isVpn = vpnActive,
     )
+}
+
+internal fun isVpnActive(context: Context): Boolean {
+    val cm =
+        runCatching { context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }
+            .getOrNull()
+    return inspectCurrentNetwork(cm).isVpn
+}
+
+internal fun vpnLanDiagnosticHint(
+    network: DeviceNetworkSnapshot,
+    hasLanEndpoints: Boolean,
+): String? {
+    if (!network.observed || !network.isVpn || !hasLanEndpoints) return null
+    return "检测到本机已开启 VPN：局域网直连仅绕过系统 HTTP 代理，VPN 虚拟网卡仍可能接管局域网流量并造成高延迟或断连。建议在 VPN 中开启「绕过局域网」或将 Modex 加入直连白名单。".loc
 }
 
 internal fun platformDisplayName(raw: String?): String =
@@ -185,6 +200,12 @@ internal fun buildRedactedDiagnosticMarkdown(
         appendLine("## Device Network")
         appendLine("- **Network Reachable**: `${network.connected}`")
         appendLine("- **Interface Summary**: `${network.redactedSummary()}`")
+        appendLine("- **VPN Active**: `${network.isVpn}`")
+        if (network.isVpn && lanCount > 0) {
+            appendLine(
+                "- **VPN LAN Bypass Note**: `lan_direct_bypasses_http_proxy_only_vpn_tun_may_still_intercept`"
+            )
+        }
         appendLine()
         appendLine("## Transport & Security")
         appendLine("- **Active Transport**: `$transportKind`")
@@ -549,7 +570,16 @@ fun NetworkDiagnosticsSheet(
                     }
                 }
             }
-            Foot("请求会优先尝试局域网地址；若超时或离开局域网，会自动回退至 E2EE 云端中继。".loc)
+            val vpnHint = vpnLanDiagnosticHint(network, lanAddresses.isNotEmpty())
+            Foot(
+                if (vpnHint != null) {
+                    "请求会优先尝试局域网地址；若超时或离开局域网，会自动回退至 E2EE 云端中继。".loc +
+                        "\n" +
+                        vpnHint
+                } else {
+                    "请求会优先尝试局域网地址；若超时或离开局域网，会自动回退至 E2EE 云端中继。".loc
+                }
+            )
 
             Heading("安全校验".loc)
             Panel {

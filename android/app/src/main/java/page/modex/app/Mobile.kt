@@ -240,6 +240,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     private var polling: Job? = null
     private var bannerJob: Job? = null
     private var pendingOpenThread: Pair<String?, String>? = null
+    private val pollDebouncer = OfflinePollDebouncer()
     private val lock = Mutex()
     val active: Device?
         get() = if (isDemoMode) demoDevice else hosts.current
@@ -271,6 +272,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         if (!isDemoMode) return
         pendingDemoLaunch = false
         polling?.cancel()
+        pollDebouncer.reset()
         session = null
         api = null
         issue = null
@@ -427,6 +429,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
 
     private fun reset() {
         polling?.cancel()
+        pollDebouncer.reset()
         session = null
         issue = null
         issueFault = null
@@ -439,6 +442,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         foreground = now
         if (now) {
             api?.clearRouteCache()
+            pollDebouncer.reset()
             poll()
         } else {
             polling?.cancel()
@@ -452,7 +456,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 while (isActive && !revoked) {
                     refresh()
-                    delay(if (issue != null) 3800L else 10000L)
+                    delay(pollDebouncer.nextPollDelayMs(hasIssue = issue != null))
                 }
             }
     }
@@ -462,6 +466,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     }
 
     fun reconnectNow() {
+        pollDebouncer.reset()
         api?.clearRouteCache()
         Gateway.clearAllRouteCaches()
         refreshNow()
@@ -477,6 +482,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 val rawNext = link.state()
                 currentCoroutineContext().ensureActive()
                 if (link !== api) return@withLock
+                pollDebouncer.recordSuccess()
                 AttachmentRules.setConfiguredMaxUploadMB(rawNext.maxUploadMB)
                 val previous = session
                 issue =
@@ -535,11 +541,24 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 if (link === api) {
                     val fault = (e as? GatewayException)?.fault
                     if (fault in setOf(Fault.DENIED, Fault.REVOKED)) {
+                        pollDebouncer.reset()
                         session = null
                         revoked = fault == Fault.REVOKED
+                        issueFault = fault
+                        issue = e.notice().loc
+                    } else {
+                        val shouldSurface =
+                            pollDebouncer.recordFailure(
+                                isTransientOffline = fault == Fault.OFFLINE,
+                                hasActiveSession = session != null,
+                                currentlyShowingIssue = issue != null,
+                                manual = manual,
+                            )
+                        if (shouldSurface) {
+                            issueFault = fault
+                            issue = e.notice().loc
+                        }
                     }
-                    issueFault = fault
-                    issue = e.notice().loc
                 }
             } finally {
                 loading = false
@@ -548,6 +567,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
 
     fun invalidate(s: Session, fault: Fault) {
         if (s !== session) return
+        pollDebouncer.reset()
         session = null
         issueFault = fault
         issue = fault.note.loc

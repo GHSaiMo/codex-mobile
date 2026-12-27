@@ -91,6 +91,7 @@ struct MainView: View {
   @State private var accessEpoch = 0
   @State private var message: String?
   @State private var failureKind: LinkFailure?
+  @State private var pollDebouncer = PollOfflineDebouncer()
   @State private var pairing = false
   @State private var settings = false
   @StateObject private var models = ModelDeck()
@@ -152,7 +153,7 @@ struct MainView: View {
       do {
         _ = try await API.mutate(device, Mutation(kind: "markRead", thread: threadId))
         if peer?.id == device.id && path.isEmpty {
-          await refresh()
+          await refresh(manual: false)
         }
       } catch {
         recentMarkReadAt.removeValue(forKey: threadId)
@@ -176,7 +177,7 @@ struct MainView: View {
         onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
         onCommitRename: { id in commitOptimisticRename(id) },
         onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
-        refresh: refresh,
+        refresh: { await refresh(manual: true) },
         onExitDemo: { exitDemoMode() })
     } else if catalog == nil {
       ContentUnavailableView {
@@ -199,7 +200,7 @@ struct MainView: View {
         onBeginRename: { id, title in beginOptimisticRename(id, title: title) },
         onCommitRename: { id in commitOptimisticRename(id) },
         onRevertRename: { id, original in revertOptimisticRename(id, originalTitle: original) },
-        refresh: refresh)
+        refresh: { await refresh(manual: true) })
     } else {
       welcome
     }
@@ -217,7 +218,7 @@ struct MainView: View {
             return
           }
           path[path.count - 1] = route(created, on: peer)
-          Task { await refresh() }
+          Task { await refresh(manual: false) }
         }
       } else if snapshot?.permits(chat) == true {
         let archived = chat.isArchived == true
@@ -254,7 +255,7 @@ struct MainView: View {
           }
           BranchHints.record(peer, branch.id)
           path.append(route(branch, on: peer))
-          Task { await refresh() }
+          Task { await refresh(manual: false) }
         }
       }
     }
@@ -331,15 +332,19 @@ struct MainView: View {
         }
         guard phase == .active else { return }
         ModexConnectionPool.shared.clearRouteCache()
+        pollDebouncer.reset()
         if !isDemoMode && catalog == nil { catalog = try? Keychain.read() }
         if isDemoMode { ModexDemoGateway.shared.ensureSeeded() }
         guard peer != nil else { return }
         shareInbox.receiveFromAppGroup()
         while !Task.isCancelled {
-          await refresh()
+          await refresh(manual: false)
           // Slow down home-list background polling while actively inside a chat so
           // root snapshot updates don't compete with chat scrolling or streaming.
-          let interval: Int = path.isEmpty ? 6 : 20
+          let interval: Int = pollDebouncer.nextPollIntervalSeconds(
+            inChat: !path.isEmpty,
+            hasError: message != nil
+          )
           try? await Task.sleep(for: .seconds(interval))
         }
       }
@@ -426,7 +431,8 @@ struct MainView: View {
     content
       .onReceive(NotificationCenter.default.publisher(for: .modexRequestReconnect)) { _ in
         ModexConnectionPool.shared.clearRouteCache()
-        Task { await refresh() }
+        pollDebouncer.reset()
+        Task { await refresh(manual: true) }
       }
       .onReceive(NotificationCenter.default.publisher(for: .modexUpdateGrantVersion)) { note in
         let version =
@@ -436,7 +442,7 @@ struct MainView: View {
         if let version, !version.isEmpty, let targetDeviceID {
           overrideGrantVersion = (deviceID: targetDeviceID, version: version)
         }
-        Task { await refresh() }
+        Task { await refresh(manual: false) }
       }
       .onReceive(NotificationCenter.default.publisher(for: .modexOpenThread)) { note in
         let threadID =
@@ -455,7 +461,7 @@ struct MainView: View {
       }
       .onChange(of: path.isEmpty) { wasEmpty, isEmpty in
         if !wasEmpty && isEmpty {
-          Task { await refresh() }
+          Task { await refresh(manual: false) }
         }
       }
   }
@@ -518,6 +524,7 @@ struct MainView: View {
       overrideGrantVersion = nil
       message = nil
       failureKind = nil
+      pollDebouncer.reset()
       picker.dismiss()
       navTitleCollapse.isCollapsed = false
       navTitleCollapse.isPressed = false
@@ -625,6 +632,7 @@ struct MainView: View {
     overrideGrantVersion = nil
     message = nil
     failureKind = nil
+    pollDebouncer.reset()
     picker.dismiss()
     navTitleCollapse.isCollapsed = false
     navTitleCollapse.isPressed = false
@@ -641,6 +649,7 @@ struct MainView: View {
     overrideGrantVersion = nil
     message = nil
     failureKind = nil
+    pollDebouncer.reset()
     picker.dismiss()
     navTitleCollapse.isCollapsed = false
     navTitleCollapse.isPressed = false
@@ -737,7 +746,7 @@ struct MainView: View {
       do {
         try replace(next)
         pendingOpenThread = (deviceID: deviceID, threadID: cleanThread)
-        Task { await refresh() }
+        Task { await refresh(manual: false) }
       } catch {
         hostError = error.localizedDescription
       }
@@ -748,7 +757,7 @@ struct MainView: View {
       openThreadFromNotification(chat, on: activePeer, in: snap)
     } else {
       pendingOpenThread = (deviceID: activePeer.id, threadID: cleanThread)
-      Task { await refresh() }
+      Task { await refresh(manual: false) }
     }
   }
   @MainActor private func openThreadFromNotification(
@@ -783,13 +792,14 @@ struct MainView: View {
     ModexSessionCache.shared.clearMemoryOnly()
     NotificationCenter.default.post(name: .modexClearExtraCaches, object: nil)
   }
-  @MainActor private func refresh() async {
+  @MainActor private func refresh(manual: Bool = true) async {
     guard let device = peer else { return }
     requestNumber += 1
     let ticket = requestNumber
     do {
       let next = try await API.snapshot(device)
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
+      pollDebouncer.recordSuccess()
       let rebound =
         !(snapshot?.scope ?? "").isEmpty
         && (snapshot?.grantVersion ?? "legacy") != (next.grantVersion ?? "legacy")
@@ -878,11 +888,24 @@ struct MainView: View {
     } catch {
       guard ticket == requestNumber && peer?.id == device.id && !Task.isCancelled else { return }
       if case LinkFailure.revoked = error {
+        pollDebouncer.reset()
         remove(device, notify: false)
         return
       }
-      failureKind = error as? LinkFailure
-      message = error.localizedDescription
+      let isTransientOffline: Bool = {
+        if case LinkFailure.offline = error { return true }
+        return false
+      }()
+      let shouldSurface = pollDebouncer.recordFailure(
+        isTransientOffline: isTransientOffline,
+        hasActiveSession: snapshot != nil,
+        currentlyShowingIssue: message != nil,
+        manual: manual
+      )
+      if shouldSurface {
+        failureKind = error as? LinkFailure
+        message = error.localizedDescription
+      }
     }
   }
 }

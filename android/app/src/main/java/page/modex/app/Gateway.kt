@@ -187,8 +187,11 @@ internal object ModexRouteCache {
 
     private data class RouteEntry(val ip: String?, val recordedMonoMs: Long)
 
+    private data class TransportStamp(val kind: ActiveTransport.Kind, val recordedMonoMs: Long)
+
     private val routes = ConcurrentHashMap<String, RouteEntry>()
     private val transports = ConcurrentHashMap<String, ActiveTransport>()
+    private val transportStamps = ConcurrentHashMap<String, TransportStamp>()
 
     private fun monoNowMs(): Long = System.nanoTime() / 1_000_000L
 
@@ -223,6 +226,7 @@ internal object ModexRouteCache {
         kind: ActiveTransport.Kind,
         endpoint: String,
         rttMs: Int,
+        nowMonoMs: Long = monoNowMs(),
     ) {
         transports[host.pin] =
             ActiveTransport(
@@ -231,9 +235,21 @@ internal object ModexRouteCache {
                 rttMs = rttMs.coerceAtLeast(0),
                 recordedAt = System.currentTimeMillis(),
             )
+        transportStamps[host.pin] = TransportStamp(kind = kind, recordedMonoMs = nowMonoMs)
     }
 
     fun lastTransport(host: Host): ActiveTransport? = transports[host.pin]
+
+    fun wasRecentlyOnLan(
+        host: Host,
+        windowMs: Long = LanProbePolicy.RECENT_LAN_WINDOW_MS,
+        nowMonoMs: Long = monoNowMs(),
+    ): Boolean {
+        val stamp = transportStamps[host.pin] ?: return false
+        if (stamp.kind != ActiveTransport.Kind.LAN) return false
+        val age = nowMonoMs - stamp.recordedMonoMs
+        return age in 0L..windowMs
+    }
 
     fun clearAllRoutes() {
         routes.clear()
@@ -243,6 +259,7 @@ internal object ModexRouteCache {
         val prefix = "$pin|"
         routes.keys.removeAll { it.startsWith(prefix) }
         transports.remove(pin)
+        transportStamps.remove(pin)
     }
 }
 
@@ -270,10 +287,22 @@ private constructor(
             .readTimeout(45, TimeUnit.SECONDS)
             .build()
     }
-    private val lanProbeClient: OkHttpClient by lazy {
-        http.newBuilder()
-            .connectTimeout(1800, TimeUnit.MILLISECONDS)
-            .readTimeout(1800, TimeUnit.MILLISECONDS)
+    // Derive probe clients from `reads` so stale keep-alive sockets are replaced automatically on
+    // idempotent HEAD /v1/state probes instead of poisoning the negative route cache.
+    internal val lanProbeClient: OkHttpClient by lazy {
+        reads
+            .newBuilder()
+            .connectTimeout(LanProbePolicy.CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(LanProbePolicy.READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(LanProbePolicy.READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
+    private val lanProbeRetryClient: OkHttpClient by lazy {
+        reads
+            .newBuilder()
+            .connectTimeout(LanProbePolicy.RETRY_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(LanProbePolicy.RETRY_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .writeTimeout(LanProbePolicy.RETRY_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()
     }
     @Volatile private var last: String? = host.addresses.firstOrNull()
@@ -332,26 +361,37 @@ private constructor(
         return req.build()
     }
 
-    private suspend fun probeLanReachable(): String? {
-        for (ip in candidates()) {
-            currentCoroutineContext().ensureActive()
-            try {
-                val (code, _) =
-                    exchangeRaw(
-                        request(ip, "state", emptyMap(), "", "HEAD"),
-                        probe = true,
-                        clientOverride = lanProbeClient,
-                    )
-                if (code == 401) {
-                    last = ip
-                    return ip
+    private suspend fun probeLanReachable(mergedHost: Host = host): String? {
+        val winner =
+            LanProbePolicy.probeCandidates(
+                candidates = candidates(),
+                preferRetryOnTimeout = ModexRouteCache.wasRecentlyOnLan(mergedHost),
+            ) { ip, isRetry ->
+                currentCoroutineContext().ensureActive()
+                val probeClient = if (isRetry) lanProbeRetryClient else lanProbeClient
+                val probeCallTimeoutMs =
+                    if (isRetry) LanProbePolicy.RETRY_CALL_TIMEOUT_MS
+                    else LanProbePolicy.CALL_TIMEOUT_MS
+                try {
+                    val (code, _) =
+                        exchangeRaw(
+                            request(ip, "state", emptyMap(), "", "HEAD"),
+                            probe = true,
+                            clientOverride = probeClient,
+                            probeTimeoutMs = probeCallTimeoutMs,
+                        )
+                    if (code == 401) LanProbeOutcome.REACHABLE
+                    else LanProbeOutcome.DEFINITE_UNREACHABLE
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IOException) {
+                    LanProbePolicy.classifyFailure(e)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: IOException) {
             }
+        if (winner != null) {
+            last = winner
         }
-        return null
+        return winner
     }
 
     private fun applyCloudHeader(rawHeader: String?, mergedHost: Host, keyB64: String?) {
@@ -418,11 +458,12 @@ private constructor(
         probe: Boolean = false,
         clientOverride: OkHttpClient? = null,
         timeoutSec: Long? = null,
+        probeTimeoutMs: Long? = null,
         onCloudUrl: ((String) -> Unit)? = null,
     ): Pair<Int, ByteArray> = suspendCancellableCoroutine { cont ->
         val baseClient =
             clientOverride ?: (if (req.method == "GET" || req.method == "HEAD") reads else http)
-        val effectiveTimeout = if (probe) 3L else (timeoutSec?.coerceAtLeast(3L) ?: 26L)
+        val effectiveTimeout = if (probe) 4L else (timeoutSec?.coerceAtLeast(3L) ?: 26L)
         val client =
             if (!probe && clientOverride == null && effectiveTimeout > 26L) {
                 baseClient
@@ -432,7 +473,13 @@ private constructor(
                     .build()
             } else baseClient
         val call = client.newCall(req)
-        call.timeout().timeout(effectiveTimeout, TimeUnit.SECONDS)
+        if (probe) {
+            val effectiveProbeMs =
+                (probeTimeoutMs ?: LanProbePolicy.CALL_TIMEOUT_MS).coerceAtLeast(1_000L)
+            call.timeout().timeout(effectiveProbeMs, TimeUnit.MILLISECONDS)
+        } else {
+            call.timeout().timeout(effectiveTimeout, TimeUnit.SECONDS)
+        }
         cont.invokeOnCancellation { call.cancel() }
         val writing = req.method != "GET" && req.method != "HEAD"
         val pairing = req.url.pathSegments.lastOrNull() == "pair"
@@ -733,7 +780,7 @@ private constructor(
                         }
                         ModexRouteCache.Lookup.Unreachable -> emptyList()
                         ModexRouteCache.Lookup.Miss -> {
-                            val probed = probeLanReachable()
+                            val probed = probeLanReachable(mergedHost)
                             ModexRouteCache.recordLan(mergedHost, probed)
                             listOfNotNull(probed)
                         }
@@ -932,12 +979,12 @@ private constructor(
                         is ModexRouteCache.Lookup.Hit -> cached.ip
                         ModexRouteCache.Lookup.Unreachable -> null
                         ModexRouteCache.Lookup.Miss -> {
-                            val probed = probeLanReachable()
+                            val probed = probeLanReachable(mergedHost)
                             ModexRouteCache.recordLan(mergedHost, probed)
                             probed
                         }
                     }
-                else -> probeLanReachable() ?: allLan.firstOrNull()
+                else -> probeLanReachable(mergedHost) ?: allLan.firstOrNull()
             }
 
         if (lanIp != null) {
@@ -1294,7 +1341,7 @@ private constructor(
                         }
                         ModexRouteCache.Lookup.Unreachable -> emptyList()
                         ModexRouteCache.Lookup.Miss -> {
-                            val probed = probeLanReachable()
+                            val probed = probeLanReachable(mergedHost)
                             ModexRouteCache.recordLan(mergedHost, probed)
                             listOfNotNull(probed)
                         }
