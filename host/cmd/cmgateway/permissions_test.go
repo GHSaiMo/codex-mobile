@@ -160,6 +160,7 @@ func TestPermissionCatalog(t *testing.T) {
 func TestPermissionSubmission(t *testing.T) {
 	for _, scenario := range []string{"start", "standalone", "create", "inherit", "stale", "wrongTarget", "revoked", "restricted", "busy", "queue", "settingsChanged", "otherAccount", "oldDesktop",
 		"newBusy", "newQueued", "newUnsupported", "standaloneStale", "missingQueue", "incompleteTurns", "unknownStatus", "movedTurn", "changedRoots",
+		"multipleRoots", "stableExtraRoot", "retargetExtraRoot", "lateExtraRoot", "brokenExtraRoot", "newUnexpectedRoot", "newReceiptRootMoved",
 		"resumeActive", "resumeMissing", "statusActive", "statusIdle", "statusOther", "statusMalformed",
 		"newStarted", "newOther", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect", "newWrongReceipt", "newReceiptMoved"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -171,13 +172,16 @@ func TestPermissionSubmission(t *testing.T) {
 			a := g.accessFor("phone", account.key())
 			req := action{Kind: "start", Thread: "chat", Turn: "old", RequestID: random(16), Text: "hello"}
 			switch scenario {
-			case "standalone", "standaloneStale", "newStarted", "newOther", "newStatus", "newBusy", "newQueued", "newUnsupported":
+			case "standalone", "standaloneStale", "newStarted", "newOther", "newStatus", "newBusy", "newQueued", "newUnsupported", "newUnexpectedRoot":
 				req.Kind, req.Thread, req.Turn = "standalone", "", ""
-			case "create", "redirect", "broken", "newRedirect", "lateRedirect", "newWrongReceipt", "newReceiptMoved":
+			case "create", "redirect", "broken", "newRedirect", "lateRedirect", "newWrongReceipt", "newReceiptMoved", "newReceiptRootMoved":
 				req.Kind, req.Thread, req.Turn, req.Project = "create", "", "", "project"
 			}
 			root := home
-			if req.Kind == "create" && scenario != "create" {
+			extraRoot := slices.Contains([]string{"multipleRoots", "stableExtraRoot", "retargetExtraRoot", "lateExtraRoot", "brokenExtraRoot"}, scenario)
+			if scenario == "multipleRoots" {
+				root = t.TempDir()
+			} else if (req.Kind == "create" && scenario != "create") || extraRoot {
 				root = filepath.Join(home, "current")
 				if err := os.Symlink(t.TempDir(), root); err != nil {
 					t.Skipf("directory symlinks unavailable: %v", err)
@@ -185,7 +189,7 @@ func TestPermissionSubmission(t *testing.T) {
 			}
 			other := t.TempDir()
 			receiptAlias := filepath.Join(home, "receipt")
-			if scenario == "newReceiptMoved" {
+			if scenario == "newReceiptMoved" || scenario == "newReceiptRootMoved" {
 				target, err := filepath.EvalSymlinks(root)
 				if err != nil {
 					t.Fatal(err)
@@ -197,13 +201,13 @@ func TestPermissionSubmission(t *testing.T) {
 			redirect := func() {
 				if err := os.Remove(root); err != nil {
 					t.Error(err)
-				} else if scenario != "broken" {
+				} else if scenario != "broken" && scenario != "brokenExtraRoot" {
 					if err := os.Symlink(other, root); err != nil {
 						t.Error(err)
 					}
 				}
 			}
-			success := slices.Contains([]string{"start", "standalone", "create", "inherit", "statusIdle", "statusOther", "newOther"}, scenario)
+			success := slices.Contains([]string{"start", "standalone", "create", "inherit", "statusIdle", "statusOther", "newOther", "multipleRoots", "stableExtraRoot"}, scenario)
 			withOwnerProbe(t, func(ws *websocket.Conn) {
 				resumes, lists, starts := 0, 0, 0
 				defer func() {
@@ -239,6 +243,10 @@ func TestPermissionSubmission(t *testing.T) {
 							}
 						}
 						settings := wire{"thread": thread, "cwd": home, "approvalPolicy": "on-request", "activePermissionProfile": wire{"id": ":read-only"}}
+						if extraRoot {
+							// The App Server returns the original path on both resumes.
+							settings["runtimeWorkspaceRoots"] = []string{home, root}
+						}
 						if scenario == "stale" && resumes > 1 {
 							settings["approvalPolicy"] = "never"
 						}
@@ -271,6 +279,12 @@ func TestPermissionSubmission(t *testing.T) {
 						}
 						created := wire{"thread": wire{"id": "chat", "status": wire{"type": status}, "turns": []wire{}}, "cwd": q.Params["cwd"], "activePermissionProfile": nil, "approvalPolicy": "on-request"}
 						switch scenario {
+						case "standalone", "create":
+							created["runtimeWorkspaceRoots"] = []string{q.Params["cwd"].(string)}
+						case "newUnexpectedRoot":
+							created["runtimeWorkspaceRoots"] = []string{q.Params["cwd"].(string), other}
+						case "newReceiptRootMoved":
+							created["runtimeWorkspaceRoots"] = []string{receiptAlias}
 						case "newWrongReceipt":
 							created["cwd"] = other
 						case "newReceiptMoved":
@@ -289,7 +303,7 @@ func TestPermissionSubmission(t *testing.T) {
 						}
 						result = wire{"data": []wire{{"id": ":workspace", "allowed": true}, {"id": ":read-only", "allowed": true}, {"id": ":danger-full-access", "allowed": lists == 1 || scenario != "restricted"}}}
 					case "thread/queue/list":
-						if scenario == "newReceiptMoved" {
+						if scenario == "newReceiptMoved" || scenario == "newReceiptRootMoved" {
 							if err := os.Remove(receiptAlias); err != nil {
 								t.Error(err)
 							}
@@ -315,6 +329,8 @@ func TestPermissionSubmission(t *testing.T) {
 						result = wire{"account": who}
 					case "thread/turns/list":
 						switch scenario {
+						case "lateExtraRoot":
+							redirect()
 						case "statusActive":
 							notify("thread/status/changed", "chat", wire{"type": "active"})
 							notify("thread/status/changed", "chat", wire{"type": "idle"})
@@ -350,12 +366,16 @@ func TestPermissionSubmission(t *testing.T) {
 						}
 					case "turn/start":
 						starts++
-						if !success || q.Params["threadId"] != "chat" || q.Params["sandboxPolicy"] != nil || q.Params["approvalsReviewer"] != nil {
+						if !success || q.Params["threadId"] != "chat" || q.Params["sandboxPolicy"] != nil || q.Params["approvalsReviewer"] != nil || q.Params["runtimeWorkspaceRoots"] != nil {
 							t.Error("wrong destination or policy")
 						}
 						if scenario == "inherit" {
 							if q.Params["permissions"] != nil || q.Params["approvalPolicy"] != nil {
 								t.Error("changed inherited permissions")
+							}
+						} else if extraRoot {
+							if q.Params["permissions"] != ":workspace" || q.Params["approvalPolicy"] != "on-request" {
+								t.Error("wrong workspace preset")
 							}
 						} else if q.Params["permissions"] != ":danger-full-access" || q.Params["approvalPolicy"] != "never" {
 							t.Error("wrong preset")
@@ -382,7 +402,13 @@ func TestPermissionSubmission(t *testing.T) {
 						t.Fatal(preview, err)
 					}
 					req.Permission = &permissionChange{Mode: "full", Version: preview.Version}
-					if scenario == "redirect" || scenario == "broken" {
+					if extraRoot {
+						if !slices.Contains(preview.Choices, "workspace") {
+							t.Fatal("workspace missing in preview")
+						}
+						req.Permission.Mode = "workspace"
+					}
+					if scenario == "redirect" || scenario == "broken" || scenario == "retargetExtraRoot" || scenario == "brokenExtraRoot" {
 						redirect()
 					}
 					if scenario == "wrongTarget" || scenario == "standaloneStale" {
@@ -398,7 +424,8 @@ func TestPermissionSubmission(t *testing.T) {
 					t.Fatal(receipt, err)
 				}
 				switch scenario {
-				case "newQueued", "resumeActive", "resumeMissing", "statusActive", "statusMalformed", "newStarted", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect", "newWrongReceipt", "newReceiptMoved":
+				case "newQueued", "resumeActive", "resumeMissing", "statusActive", "statusMalformed", "newStarted", "newStatus", "redirect", "broken", "newRedirect", "lateRedirect", "newWrongReceipt", "newReceiptMoved",
+					"retargetExtraRoot", "lateExtraRoot", "brokenExtraRoot", "newUnexpectedRoot", "newReceiptRootMoved":
 					if err != errChanged {
 						t.Errorf("want stale preview, got %v", err)
 					}
@@ -499,5 +526,64 @@ func TestPermissionPanelRegrant(t *testing.T) {
 			t.Fatal("stale request reached action validation", w.Code)
 		}
 		first = renewed
+	}
+}
+
+// A provider name is enough to pair, but must never restore a sandbox grant.
+func TestPermissionGrantNeedsStableIdentity(t *testing.T) {
+	cases := map[string]string{
+		"APIKey":         `{"account":{"type":"apiKey"},"userId":null,"requiresOpenaiAuth":true}`,
+		"CustomProvider": `{"account":null,"userId":null,"requiresOpenaiAuth":false}`,
+		"Bedrock":        `{"account":{"type":"amazonBedrock","usesCodexManagedCredentials":true}}`,
+		"GCP":            `{"account":{"type":"gcp","workspaceName":"shared"}}`,
+		"MissingID":      `{"account":{"type":"other","email":" ","id":" "},"userId":" "}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			var reply accountReadReply
+			if err := json.Unmarshal([]byte(raw), &reply); err != nil {
+				t.Fatal(err)
+			}
+			key := reply.identity().key()
+			g := gateway{dir: t.TempDir(), peers: []device{{ID: "phone"}}}
+			if err := g.setPermissionModes("phone", key, true, true); err != errDenied {
+				t.Fatalf("provider-only grant returned %v", err)
+			}
+			// Simulate permissions already on disk, including the old unprefixed key.
+			for _, saved := range []string{key, strings.TrimPrefix(key, providerOnlyPrefix)} {
+				if err := g.persist([]device{{ID: "phone", PermissionAccount: saved, PermissionRevision: "r", FullAccess: true}}); err != nil {
+					t.Fatal(err)
+				}
+				recovered, _, err := load(g.dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := recovered.accessFor("phone", key)
+				if !got.Review || got.Scope != "*" || got.PermissionModes || got.FullAccess {
+					t.Fatal("provider-only login lost ordinary access or inherited a sandbox grant")
+				}
+			}
+		})
+	}
+}
+
+func TestPermissionGrantRecognizesDistinctAccounts(t *testing.T) {
+	g := gateway{dir: t.TempDir(), peers: []device{{ID: "phone"}}}
+	for _, acct := range []desktopAccount{
+		{Type: "chatgpt", Email: "person@example.test"},
+		{Type: "chatgpt", UserID: "user1"},
+		{Type: "apiKey", ID: "account1"},
+	} {
+		if err := g.setPermissionModes("phone", acct.key(), true, true); err != nil {
+			t.Fatal(err)
+		}
+		if !g.accessFor("phone", acct.key()).FullAccess {
+			t.Fatal("grant missing for identified account")
+		}
+		other := acct
+		other.ID = "account2"
+		if g.accessFor("phone", other.key()).PermissionModes {
+			t.Fatal("grant transferred to a different account")
+		}
 	}
 }

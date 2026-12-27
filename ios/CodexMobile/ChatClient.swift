@@ -553,7 +553,10 @@ final class Conversation: ObservableObject {
   @Published var proposedMode: String?
   @Published var permissionDraft = PermissionDraft.inherit {
     didSet {
-      if permissionDraft != oldValue { flushDraftNow() }
+      if permissionDraft != oldValue {
+        flushDraftNow()
+        if !files.isEmpty { persistDraftFiles() }
+      }
     }
   }
   @Published var nextSpeed: TurnSpeed?
@@ -612,7 +615,8 @@ final class Conversation: ObservableObject {
       }
       let restoredFiles = DraftFileStore.shared.loadMetadata(key: "\(device.id)_\(chat.id)")
       if (!savedDraft.isEmpty || !restoredFiles.isEmpty),
-        ModexDraftStore.needsConfirmation(deviceID: device.id, threadID: chat.id)
+        restoredFiles.contains(where: { $0.needsPermissionConfirmation == true })
+          || ModexDraftStore.needsConfirmation(deviceID: device.id, threadID: chat.id)
       {
         self._permissionDraft = Published(initialValue: .expired)
       }
@@ -641,7 +645,7 @@ final class Conversation: ObservableObject {
 
   func persistDraftFiles() {
     guard !chat.localDraft, !isArchived, !denied else { return }
-    DraftFileStore.shared.saveMetadata(files, key: draftStorageKey)
+    DraftFileStore.shared.saveMetadata(files, key: draftStorageKey, confirm: permissionDraft != .inherit)
   }
 
   func addFiles(from urls: [URL], onCopied: (([URL]) -> Void)? = nil) {

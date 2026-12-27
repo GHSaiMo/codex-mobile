@@ -125,7 +125,7 @@ func (g *gateway) accessFor(id, account string) access {
 		return access{}
 	}
 	a := fullAccess(account)
-	if account != "" && peer.PermissionAccount == account && peer.PermissionRevision != "" {
+	if canBindPermissions(account) && peer.PermissionAccount == account && peer.PermissionRevision != "" {
 		a.PermissionModes, a.FullAccess = true, peer.FullAccess
 		a.Binding = digest([]byte(a.Binding + "\x00" + peer.PermissionRevision))[:22]
 	}
@@ -169,7 +169,7 @@ func (g *gateway) setPermissionModes(id, account string, modes, full bool) error
 		if !modes {
 			p.PermissionAccount, p.PermissionRevision, p.FullAccess = "", "", false
 		} else {
-			if account == "" {
+			if !canBindPermissions(account) {
 				return errDenied
 			}
 			if p.PermissionAccount == account && p.FullAccess == full && p.PermissionRevision != "" {
@@ -279,15 +279,28 @@ func (r accountReadReply) identity() desktopAccount {
 	return desktopAccount{}
 }
 
+// Provider-only sessions still support ordinary pairing. Their account/read
+// response cannot distinguish two credentials, even after a desktop restart.
+// Keep these keys separate from both stable identities and legacy grants.
+const providerOnlyPrefix = "provider-only:"
+
+func canBindPermissions(account string) bool {
+	return account != "" && !strings.HasPrefix(account, providerOnlyPrefix)
+}
+
 func (a desktopAccount) key() string {
-	if a.Email != "" {
+	if a.Authless {
+		return providerOnlyPrefix + digest([]byte("provider\x00no-openai-auth"))
+	}
+	if strings.TrimSpace(a.Email) != "" {
 		return digest([]byte(a.Type + "\x00" + a.Email + "\x00" + a.WorkspaceName + "\x00" + a.ID))
 	}
-	if a.Authless {
-		return digest([]byte("provider\x00no-openai-auth"))
+	key := digest([]byte("non-email\x00" + a.Type + "\x00" + a.WorkspaceName + "\x00" + a.ID + "\x00" + a.UserID))
+	if strings.TrimSpace(a.ID) != "" || strings.TrimSpace(a.UserID) != "" {
+		return key
 	}
-	if a.Type != "" || a.ID != "" || a.UserID != "" {
-		return digest([]byte("non-email\x00" + a.Type + "\x00" + a.WorkspaceName + "\x00" + a.ID + "\x00" + a.UserID))
+	if strings.TrimSpace(a.Type) != "" {
+		return providerOnlyPrefix + key
 	}
 	return ""
 }

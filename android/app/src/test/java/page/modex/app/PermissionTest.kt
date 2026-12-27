@@ -1,9 +1,23 @@
 package page.modex.app
 
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 
 class PermissionTest {
+    private val previousLanguage = L10n.getLanguagePreference()
+
+    @Before
+    fun pinSimplifiedChineseLocale() {
+        L10n.setLanguage(L10n.AppLang.ZH)
+    }
+
+    @After
+    fun restoreLocale() {
+        L10n.setLanguagePreference(previousLanguage)
+    }
+
     @Test
     fun grantsAreIndependentAndChangesOnlyGoOnDirectStarts() {
         val legacy = fields("scope" to "*", "grantVersion" to "a", "review" to true)

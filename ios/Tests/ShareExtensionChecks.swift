@@ -109,8 +109,23 @@ struct ShareExtensionChecks {
     let copied = DraftFileStore.shared.copyIntoDraft(from: src, displayName: "聊天记录.zip", key: key)
     precondition(copied != nil && copied!.size == 8)
     let f = DraftFile(name: "聊天记录.zip", size: copied!.size, fileName: copied!.fileName, state: .pending)
-    DraftFileStore.shared.saveMetadata([f], key: key)
+    DraftFileStore.shared.saveMetadata([f], key: key, confirm: false)
     let restored = DraftFileStore.shared.loadMetadata(key: key)
     precondition(restored.count == 1 && restored[0].name == "聊天记录.zip")
+    precondition(restored[0].needsPermissionConfirmation == nil)
+
+    // Restore solely from the attachment cache after the text draft has been evicted.
+    var uploaded = f
+    uploaded.state = .done
+    uploaded.attachmentId = "0123456789abcdef"
+    DraftFileStore.shared.saveMetadata([uploaded], key: key, confirm: true)
+    DraftFileStore.shared.removeFile(uploaded, key: key)
+    let guarded = DraftFileStore.shared.loadMetadata(key: key)
+    precondition(guarded.count == 1 && guarded[0].needsPermissionConfirmation == true)
+
+    // Explicitly inheriting permissions clears even a previously restored marker.
+    DraftFileStore.shared.saveMetadata(guarded, key: key, confirm: false)
+    let inherited = DraftFileStore.shared.loadMetadata(key: key)
+    precondition(inherited.count == 1 && inherited[0].needsPermissionConfirmation == nil)
   }
 }

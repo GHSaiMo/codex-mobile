@@ -86,6 +86,8 @@ When leaving a conversation, the Android preview keeps up to eight recent drafts
 
 On the computer, expand **切换会话权限** under **已配对设备** for your phone. Enable **允许切换会话权限** and click **保存权限**. To allow full access, also enable **另允许选择完全访问**. Both switches start off, including for existing devices. They apply to the selected device and current desktop account.
 
+If the desktop reports only a provider type, the gateway cannot tell accounts apart. This can happen with API keys and custom providers. Standard controls remain available, but the gateway disables permission switching until it can identify the account.
+
 Refresh Home, then tap the shield beside the model in a new or idle chat with an empty queue. Select read-only or workspace access. Full access requires confirmation and allows commands, network access and file writes without individual prompts. Undo the choice before sending or switch back by sending a new message with a more restrictive preset.
 
 Sending changes the shared conversation for subsequent turns on all devices. Turning off the switches does not reset that conversation or answer pending approvals. If the directory or conversation changes during validation, keep the draft and reselect a preset or explicitly accept the current permissions. Check the desktop before resending if delivery is uncertain.

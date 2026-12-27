@@ -1392,7 +1392,7 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 		if req.Permission != nil {
 			if len(created.ActivePermissionProfile) == 0 || len(created.ApprovalPolicy) == 0 ||
 				changed[req.Thread] || !permission.target.matches(created.Cwd) || created.Thread.Status.Type != "idle" ||
-				created.Thread.Turns == nil || len(created.Thread.Turns) > 0 {
+				created.Thread.Turns == nil || len(created.Thread.Turns) > 0 || !permission.bindCreatedRoots(created.RuntimeWorkspaceRoots) {
 				g.invalidate()
 				return reply, errChanged
 			}
@@ -1471,7 +1471,7 @@ func (g *gateway) submit(c *rpc, device string, a access, req action, input []wi
 	if g.accessFor(device, a.Account) != a {
 		return reply, errDenied
 	}
-	if req.Permission != nil && (changed[req.Thread] || !permission.target.matches(permission.target.path)) {
+	if req.Permission != nil && (changed[req.Thread] || !permission.unchanged()) {
 		g.invalidate()
 		return reply, errChanged
 	}

@@ -22,6 +22,8 @@ public struct DraftFile: Identifiable, Codable, Equatable, Sendable {
   public var sha256: String?
   public var gatewayPath: String?
   public var kind: String?
+  // Attachments can outlive the bounded text draft cache. Older metadata omits this flag.
+  var needsPermissionConfirmation: Bool?
 
   public init(
     id: String = UUID().uuidString,
@@ -409,7 +411,7 @@ final class DraftFileStore: @unchecked Sendable {
     }
   }
 
-  func saveMetadata(_ files: [DraftFile], key: String) {
+  func saveMetadata(_ files: [DraftFile], key: String, confirm: Bool) {
     guard !key.isEmpty else { return }
     let metaURL = safeKeyDir(key).appendingPathComponent(".meta.json")
     lock.lock()
@@ -419,7 +421,11 @@ final class DraftFileStore: @unchecked Sendable {
       return
     }
     _ = draftDir(for: key)
-    if let data = try? JSONEncoder().encode(files) {
+    var stored = files
+    for i in stored.indices {
+      stored[i].needsPermissionConfirmation = confirm ? true : nil
+    }
+    if let data = try? JSONEncoder().encode(stored) {
       try? data.write(to: metaURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
   }

@@ -119,7 +119,7 @@ For remote updates on a registered iPhone, see [Private installation over Tailsc
 
 1. On the Mac, run `modex` or click **生成配对码** (generate pairing code) on the panel. Use `modex open` for the panel alone and `modex status` to check the default launch setting.
 2. On the phone, tap **扫描电脑端配对二维码** (scan to pair). Allow network access when prompted. Scan with the camera or pick a QR image from your gallery. For manual pairing, tap **粘贴配对链接或手动输入** and choose your computer's platform. Run `~/.local/bin/modex link` in Terminal on macOS or `& "$HOME\.codex-mobile\bin\modex.exe" link` in Windows PowerShell. Paste the single-use link on your phone. Keep both the link and the QR code private.
-3. **Pairing enables the standard mobile controls** (conversations, approvals, workspace search, models, tools/skills/plugins/memory/schedules, and quotas — matching Multigravity's zero-friction flow). Changing a conversation’s permission preset requires a separate opt-in on the computer. Works with ChatGPT accounts, OpenAI API keys, and custom model providers. Click **移除设备** on the panel anytime to unpair a device.
+3. **Pairing enables the standard mobile controls** (conversations, approvals, workspace search, models, tools/skills/plugins/memory/schedules, and quotas — matching Multigravity's zero-friction flow). Standard controls work with ChatGPT accounts, OpenAI API keys, and custom model providers. To change a conversation’s permissions, the desktop must identify the account and you must enable the option for that device. Click **移除设备** on the panel anytime to unpair a device.
 
 > [!IMPORTANT]
 > Messages and approvals from your phone inherit the desktop Codex session's tool and sandbox policies. Pair only trusted personal devices.

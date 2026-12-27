@@ -109,13 +109,39 @@ func (t permissionTarget) matches(path string) bool {
 	return err == nil && sameHostPath(current.resolved, t.resolved)
 }
 
+type permissionWorkspace struct {
+	target permissionTarget
+	roots  []permissionTarget
+}
+
+// A new conversation previews only its working directory. The desktop
+// may report it through an alias, but must not add an unpreviewed root.
+func (w *permissionWorkspace) bindCreatedRoots(paths []string) bool {
+	for _, path := range paths {
+		if !w.target.matches(path) {
+			return false
+		}
+		w.roots = append(w.roots, permissionTarget{path, w.target.resolved})
+	}
+	return true
+}
+
+func (w permissionWorkspace) unchanged() bool {
+	for _, root := range w.roots {
+		if !root.matches(root.path) {
+			return false
+		}
+	}
+	return w.target.matches(w.target.path)
+}
+
 type checkedPermission struct {
 	permissionPreset
-	target permissionTarget
+	permissionWorkspace
 }
 
 type permissionOptions struct {
-	target  permissionTarget
+	permissionWorkspace
 	Choices []string `json:"choices"`
 	Current string   `json:"current,omitempty"`
 	Version string   `json:"version"`
@@ -223,6 +249,17 @@ func (c *rpc) permissionOptions(a access, thread, project string, s permissionSe
 		}
 		out.target = target
 	}
+	// The desktop preserves the spelling of runtime roots across resumes.
+	// Bind their destinations too, including when the current mode is read-only.
+	var resolvedRoots []string
+	for _, path := range s.RuntimeWorkspaceRoots {
+		root, err := resolvePermissionTarget(path)
+		if err != nil {
+			return out, err
+		}
+		out.roots = append(out.roots, root)
+		resolvedRoots = append(resolvedRoots, root.resolved)
+	}
 	choices, err := permissionChoices(c.call, out.target.resolved, a.FullAccess)
 	if err != nil {
 		return out, err
@@ -234,7 +271,7 @@ func (c *rpc) permissionOptions(a access, thread, project string, s permissionSe
 	}
 	out.Choices = choices
 	out.Current = s.currentPermission()
-	data, err := json.Marshal([]any{c.pid, a.Account, a.version(), thread, project, s, resolved, choices})
+	data, err := json.Marshal([]any{c.pid, a.Account, a.version(), thread, project, s, resolved, resolvedRoots, choices})
 	if err != nil {
 		return out, errChanged
 	}
@@ -276,7 +313,7 @@ func (c *rpc) checkPermission(a access, req action, s permissionSettings) (check
 	}
 	for _, p := range permissionPresets {
 		if p.mode == req.Permission.Mode && slices.Contains(options.Choices, p.mode) {
-			return checkedPermission{p, options.target}, nil
+			return checkedPermission{p, options.permissionWorkspace}, nil
 		}
 	}
 	return checkedPermission{}, errDenied
