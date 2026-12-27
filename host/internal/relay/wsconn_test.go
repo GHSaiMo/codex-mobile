@@ -96,3 +96,54 @@ func TestWSNetConn_RefreshDeadlinesSurviveBackwardWallClockJump(t *testing.T) {
 		t.Fatalf("write failed after backward wall-clock jump (deadline was not refreshed): %v", writeErr)
 	}
 }
+
+func TestWSNetConn_QueuedPongDoesNotRewindWriteDeadline(t *testing.T) {
+	ws := dialTestWSConn(t, func(srvWS *websocket.Conn) {
+		for {
+			if _, _, err := srvWS.ReadMessage(); err != nil {
+				return
+			}
+		}
+	})
+
+	conn := newWSNetConnWithOptions(ws, wsConnOptions{
+		pingInterval: 10 * time.Second,
+		pongWait:     500 * time.Millisecond,
+		writeWait:    80 * time.Millisecond,
+	})
+	defer conn.Close()
+
+	// Hold writeMu while invoking the Ping handler so it captures its arrival
+	// timestamp and refreshes the read deadline, then blocks waiting for writeMu.
+	conn.writeMu.Lock()
+	conn.lastReadDeadlineNs.Store(noDeadlineTimestamp)
+
+	pingErrCh := make(chan error, 1)
+	go func() {
+		pingErrCh <- ws.PingHandler()("queued-ping")
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for conn.lastReadDeadlineNs.Load() == noDeadlineTimestamp {
+		if time.Now().After(deadline) {
+			conn.writeMu.Unlock()
+			t.Fatal("timed out waiting for Ping handler to refresh read deadline")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Simulate an in-flight write advancing the write deadline while the Pong
+	// is queued behind writeMu.
+	time.Sleep(25 * time.Millisecond)
+	conn.refreshWriteDeadlineLocked(time.Now(), 80*time.Millisecond, false)
+	afterPrecedingWriteNs := conn.lastWriteDeadlineNs.Load()
+	conn.writeMu.Unlock()
+
+	if err := <-pingErrCh; err != nil {
+		t.Fatalf("queued pong failed: %v", err)
+	}
+	if got := conn.lastWriteDeadlineNs.Load(); got < afterPrecedingWriteNs {
+		t.Fatalf("queued pong rewound write deadline timestamp: got %d < preceding write %d", got, afterPrecedingWriteNs)
+	}
+}
+

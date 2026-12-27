@@ -203,7 +203,7 @@ func newWSNetConnWithOptions(ws *websocket.Conn, opts wsConnOptions) *wsNetConn 
 		if c.closed.Load() {
 			return net.ErrClosed
 		}
-		c.refreshWriteDeadlineLocked(now, opts.writeWait, false)
+		c.refreshWriteDeadlineLocked(time.Now(), opts.writeWait, false)
 		return ws.WriteMessage(websocket.PongMessage, []byte(appData))
 	})
 	go c.pingLoop(opts.nowFunc())

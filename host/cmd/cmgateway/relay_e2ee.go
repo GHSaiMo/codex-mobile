@@ -293,7 +293,15 @@ func (g *gateway) startRelay(ctx context.Context) {
 			_ = listener.Close()
 		}
 		stopWatch := context.AfterFunc(ctx, cleanup)
+		onStarted := g.onRelayHTTPStarted
+		onStopped := g.onRelayHTTPStopped
 		go func() {
+			if onStarted != nil {
+				onStarted()
+			}
+			if onStopped != nil {
+				defer onStopped()
+			}
 			if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 				log.Printf("relay http server stopped: %v", err)
 			}

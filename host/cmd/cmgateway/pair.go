@@ -60,6 +60,8 @@ type gateway struct {
 	relayMu                   sync.RWMutex
 	relayPool                 *relay.PoolProvider
 	relayURLOverride          string
+	onRelayHTTPStarted        func()
+	onRelayHTTPStopped        func()
 	recentMu                  sync.Mutex
 	recentThreads             map[string]recentThread
 }
