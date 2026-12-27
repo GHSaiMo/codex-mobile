@@ -1091,13 +1091,14 @@ private fun Bubble(
                                 ctx.copyText(text)
                             }
                         }
-                        if (!turn.live && isAssistantLike) {
+                        val isStreamingItem = turn.live && turn.items.lastOrNull()?.id == item.id
+                        if (!isStreamingItem && isAssistantLike) {
                             MenuEntry("查看与分享文档".loc, RI.Description) {
                                 menu = false
                                 sheet = "文档"
                             }
                         }
-                        if (!turn.live && (isAssistantLike || user)) {
+                        if (user || (!isStreamingItem && isAssistantLike)) {
                             MenuEntry("分享长图".loc, RI.AddPhotoAlternate) {
                                 menu = false
                                 sheet = "长图"

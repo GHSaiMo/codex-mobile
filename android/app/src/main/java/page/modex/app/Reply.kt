@@ -16,9 +16,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -216,13 +218,26 @@ enum class ShareCardPreset(
 }
 
 private const val SHARE_CARD_MAX_PX = 8192
+private val shareCardImageExt = setOf("png", "jpg", "jpeg", "gif", "webp")
+private val shareCardLinkedImageRegex = Regex("""(?<!!)\[([^\]]{1,120})]\(([^)\s]{1,1024})\)""")
+
+private data class ResolvedShareBubble(
+    val turnId: String,
+    val item: Obj,
+)
+
+private data class ResolvedShareContent(
+    val turnStartedAt: Long,
+    val question: ResolvedShareBubble?,
+    val replies: List<ResolvedShareBubble>,
+)
 
 /**
  * WYSIWYG Compose Message Share Card Sheet (`rememberGraphicsLayer`), supporting:
- * - Header with conversation title, model badge, Indigo plan badge, and turn timestamp
- * - Optional `"包含上一条提问"` toggle
+ * - Top bar matching Multigravity: Save on top-left (`leading`), title centered, Share on top-right (`trailing`)
+ * - Nearest preceding user prompt resolution (supports mid-turn steered prompts + attachments/photos/quotes)
+ * - Complete multi-bubble reply rendering from the preceding prompt up to the tapped bubble
  * - 4 zero-magenta themes (`浅色` / `深色` / `暖纸` / `岩灰`)
- * - Direct MediaStore `"保存到相册"` + FileProvider `"分享"`
  */
 @Composable
 fun ReplyCard(room: Room, turn: String, item: Obj, close: () -> Unit) {
@@ -233,11 +248,74 @@ fun ReplyCard(room: Room, turn: String, item: Obj, close: () -> Unit) {
     val initialPreset = if (paint.dark) ShareCardPreset.DARK else ShareCardPreset.LIGHT
     var preset by remember { mutableStateOf(initialPreset) }
 
-    val turnObj = remember(room.timeline.turns, turn) { room.timeline.turns.firstOrNull { it.id == turn } }
+    val resolved =
+        remember(room.timeline.turns, room.timeline.reviews, turn, item) {
+            val flat = mutableListOf<Pair<Turn, Obj>>()
+            val entries = mutableListOf<ShareCardSliceEntry>()
+            for (t in room.timeline.turns) {
+                for (entryItem in t.items) {
+                    flat.add(t to entryItem)
+                    entries.add(
+                        ShareCardSliceEntry(
+                            turnId = t.id,
+                            turnStatus = t.status,
+                            turnStartedAt = t.startedAt,
+                            itemId = entryItem.id,
+                            role = entryItem.str("role"),
+                            text = entryItem.str("text"),
+                            hasImages = entryItem["images"].rows().isNotEmpty(),
+                            activityFailed = entryItem.isActivityFailed(),
+                        )
+                    )
+                }
+            }
+            val pendingByTurn = mutableMapOf<String, MutableSet<String>>()
+            for (r in room.timeline.reviews) {
+                if (r.str("kind") == "questions") {
+                    val src = r.str("sourceItem")
+                    val rTurn = r.str("turn")
+                    if (src.isNotBlank() && rTurn.isNotBlank()) {
+                        pendingByTurn.getOrPut(rTurn) { mutableSetOf() }.add(src)
+                    }
+                }
+            }
+            val indices =
+                ShareCardSliceResolver.resolve(
+                    entries = entries,
+                    targetTurnId = turn,
+                    targetItemId = item.id,
+                    targetRole = item.str("role"),
+                    pendingQuestionItemIDsByTurn = pendingByTurn,
+                )
+            val startedAt =
+                indices.targetIndex?.let { flat[it].first.startedAt }
+                    ?: room.timeline.turns.firstOrNull { it.id == turn }?.startedAt
+                    ?: 0L
+            val questionBubble =
+                indices.questionIndex?.let { idx ->
+                    val (qTurn, qItem) = flat[idx]
+                    ResolvedShareBubble(qTurn.id, qItem)
+                }
+            val replyBubbles =
+                if (indices.replyIndices.isNotEmpty()) {
+                    indices.replyIndices.map { idx ->
+                        val (rTurn, rItem) = flat[idx]
+                        ResolvedShareBubble(rTurn.id, rItem)
+                    }
+                } else {
+                    listOf(ResolvedShareBubble(turn, item))
+                }
+            ResolvedShareContent(
+                turnStartedAt = startedAt,
+                question = questionBubble,
+                replies = replyBubbles,
+            )
+        }
+
     val isUser = item.str("role") == "user"
-    val isPlan = item.str("role") == "plan"
-    val questionText = remember(turnObj, isUser) { if (isUser) "" else turnObj?.prompt?.trim().orEmpty() }
-    val canIncludeQuestion = !isUser && questionText.isNotBlank()
+    val singlePlanHeader =
+        !isUser && resolved.replies.size == 1 && resolved.replies.first().item.str("role") == "plan"
+    val canIncludeQuestion = !isUser && resolved.question != null
     var includeQuestion by remember(canIncludeQuestion) { mutableStateOf(canIncludeQuestion) }
     var busy by remember { mutableStateOf(false) }
 
@@ -269,19 +347,208 @@ fun ReplyCard(room: Room, turn: String, item: Obj, close: () -> Unit) {
     val title = room.displayTitle
     val modelLabel = room.selected?.label.orEmpty()
     val timeLabel =
-        remember(turnObj) {
-            turnObj?.startedAt?.takeIf { it > 0 }?.let { clock(it, "yyyy-MM-dd HH:mm") }.orEmpty()
+        remember(resolved.turnStartedAt) {
+            resolved.turnStartedAt.takeIf { it > 0L }?.let { clock(it, "yyyy-MM-dd HH:mm") }.orEmpty()
         }
-    val rawText = item.str("text").trim()
 
-    Sheet("分享长图".loc, close) {
+    Sheet(
+        title = "分享长图".loc,
+        dismiss = close,
+        leading = {
+            RoundButton(
+                icon = RI.Download,
+                description = "保存到相册".loc,
+                tint = paint.accent,
+                size = 38,
+                enabled = !busy,
+            ) {
+                busy = true
+                scope.launch {
+                    try {
+                        val bmp = captureBitmap()
+                        ModexImageCache.saveBitmapToGallery(ctx, bmp, prefix = "Modex_Card")
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+        },
+        trailing = {
+            RoundButton(
+                icon = RI.IosShare,
+                description = "分享".loc,
+                tint = paint.accent,
+                size = 38,
+                enabled = !busy,
+            ) {
+                busy = true
+                scope.launch {
+                    try {
+                        val bmp = captureBitmap()
+                        ModexImageCache.shareBitmap(ctx, bmp, title = "分享长图".loc)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+        },
+    ) {
         Column(
             Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Theme presets row + include question toggle
+            // Live WYSIWYG Preview captured via GraphicsLayer
+            Box(
+                Modifier.weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                ModexStyle(dark = preset.dark, fontScale = 1.0f) {
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .drawWithContent {
+                                cardLayer.record { this@drawWithContent.drawContent() }
+                                drawLayer(cardLayer)
+                            }
+                            .background(
+                                Brush.verticalGradient(listOf(preset.bgTop, preset.bgBottom))
+                            )
+                            .border(0.8.dp, preset.border, RoundedCornerShape(18.dp))
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        // Card Header
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Label(title, 17, preset.ink, bold = true)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                if (modelLabel.isNotBlank()) {
+                                    Box(
+                                        Modifier.clip(CircleShape)
+                                            .background(preset.accent.copy(alpha = 0.14f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Label(modelLabel, 11, preset.accent, bold = true, lines = 1)
+                                    }
+                                }
+                                if (singlePlanHeader) {
+                                    Box(
+                                        Modifier.clip(CircleShape)
+                                            .background(preset.accent.copy(alpha = 0.16f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Label("执行计划".loc, 11, preset.accent, bold = true)
+                                    }
+                                }
+                                if (timeLabel.isNotBlank()) {
+                                    Label(timeLabel, 11, preset.sub, mono = true)
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 0.7.dp, color = preset.border)
+
+                        // Optional nearest preceding user prompt card
+                        if (includeQuestion && resolved.question != null) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(preset.questionBg)
+                                    .border(0.6.dp, preset.border, RoundedCornerShape(12.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Label("提问".loc, 11, preset.accent, bold = true)
+                                ShareCardUserContent(
+                                    room = room,
+                                    turnId = resolved.question.turnId,
+                                    item = resolved.question.item,
+                                    preset = preset,
+                                    bodySize = 14,
+                                )
+                            }
+                        }
+
+                        // Message content (single user bubble, single reply, or all replies from question to current answer)
+                        if (isUser) {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(preset.cardBg)
+                                    .border(0.6.dp, preset.border, RoundedCornerShape(14.dp))
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ShareCardUserContent(
+                                    room = room,
+                                    turnId = turn,
+                                    item = item,
+                                    preset = preset,
+                                    bodySize = 15,
+                                )
+                            }
+                        } else {
+                            val multiBubble = resolved.replies.size > 1
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                resolved.replies.forEach { reply ->
+                                    Column(
+                                        Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(preset.cardBg)
+                                            .border(0.6.dp, preset.border, RoundedCornerShape(14.dp))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        ShareCardReplyContent(
+                                            room = room,
+                                            turnId = reply.turnId,
+                                            item = reply.item,
+                                            preset = preset,
+                                            showPlanBadge = multiBubble && reply.item.str("role") == "plan",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Card Footer
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(18.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(preset.accent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Label("M", 11, Color.White, bold = true)
+                                }
+                                Label("Modex", 13, preset.ink, bold = true)
+                            }
+                            Label("由 Modex 生成".loc, 11, preset.sub)
+                        }
+                    }
+                }
+            }
+
+            // Bottom controls: theme presets + include preceding prompt toggle
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
@@ -324,185 +591,243 @@ fun ReplyCard(room: Room, turn: String, item: Obj, close: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
 
-            // Live WYSIWYG Preview captured via GraphicsLayer
-            Box(
-                Modifier.weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                ModexStyle(dark = preset.dark, fontScale = 1.0f) {
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .drawWithContent {
-                                cardLayer.record { this@drawWithContent.drawContent() }
-                                drawLayer(cardLayer)
-                            }
-                            .background(
-                                Brush.verticalGradient(listOf(preset.bgTop, preset.bgBottom))
-                            )
-                            .border(0.8.dp, preset.border, RoundedCornerShape(18.dp))
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        // Card Header
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Label(title, 17, preset.ink, bold = true, lines = 2)
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                if (modelLabel.isNotBlank()) {
-                                    Box(
-                                        Modifier.clip(CircleShape)
-                                            .background(preset.accent.copy(alpha = 0.14f))
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    ) {
-                                        Label(modelLabel, 11, preset.accent, bold = true, lines = 1)
-                                    }
-                                }
-                                if (isPlan) {
-                                    Box(
-                                        Modifier.clip(CircleShape)
-                                            .background(paint.accent.copy(alpha = 0.16f))
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    ) {
-                                        Label("执行计划".loc, 11, paint.accent, bold = true)
-                                    }
-                                }
-                                if (timeLabel.isNotBlank()) {
-                                    Label(timeLabel, 11, preset.sub, mono = true)
-                                }
-                            }
-                        }
+@Composable
+private fun ShareCardUserContent(
+    room: Room,
+    turnId: String,
+    item: Obj,
+    preset: ShareCardPreset,
+    bodySize: Int,
+) {
+    val rawText = item.str("text")
+    val block = remember(rawText) { AttachmentRules.parseBlock(rawText) }
+    val parsed = remember(block.body) { QuotedText.extractLeadingQuotes(block.body) }
+    val photos = remember(item) { item["images"].rows() }
 
-                        HorizontalDivider(thickness = 0.7.dp, color = preset.border)
-
-                        // Optional previous user prompt card
-                        if (includeQuestion && questionText.isNotBlank()) {
-                            val parsedQ = remember(questionText) { QuotedText.extractLeadingQuotes(questionText) }
-                            Column(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(preset.questionBg)
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Label("提问".loc, 11, preset.accent, bold = true)
-                                Label(
-                                    parsedQ.body.ifBlank { questionText },
-                                    14,
-                                    preset.ink,
-                                )
-                            }
-                        }
-
-                        // Message content
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(preset.cardBg)
-                                .border(0.6.dp, preset.border, RoundedCornerShape(14.dp))
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (isUser) {
-                                val parsed = remember(rawText) { QuotedText.extractLeadingQuotes(rawText) }
-                                parsed.quotes.forEach { q ->
-                                    Row(
-                                        Modifier.fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(preset.questionBg)
-                                            .padding(8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Box(
-                                            Modifier.width(2.5.dp).height(24.dp).background(preset.accent, CircleShape)
-                                        )
-                                        Label(q, 13, preset.sub)
-                                    }
-                                }
-                                if (parsed.body.isNotEmpty()) {
-                                    Label(parsed.body, 15, preset.ink)
-                                }
-                            } else {
-                                RichText(
-                                    text = rawText,
-                                    font = 15,
-                                    color = preset.ink,
-                                    streaming = false,
-                                    selectCode = false,
-                                ) {}
-                            }
-                        }
-
-                        // Card Footer
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    Modifier.size(18.dp)
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(preset.accent),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Label("M", 11, Color.White, bold = true)
-                                }
-                                Label("Modex", 13, preset.ink, bold = true)
-                            }
-                            Label("由 Modex 生成".loc, 11, preset.sub)
-                        }
-                    }
-                }
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        if (photos.isNotEmpty()) {
+            ShareCardPhotoRow(room = room, turnId = turnId, itemId = item.id, photos = photos, preset = preset)
+        }
+        if (block.files.isNotEmpty()) {
+            block.files.forEach { file ->
+                MessageFileCard(file = file, onClick = null)
             }
-
-            // Bottom direct MediaStore Save + FileProvider Share buttons
+        }
+        parsed.quotes.forEach { q ->
             Row(
-                Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(preset.ink.copy(alpha = 0.05f))
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Solid(
-                    "保存到相册".loc,
-                    Modifier.weight(1f),
-                    RI.Download,
-                    enabled = !busy,
-                    filled = false,
-                ) {
-                    busy = true
-                    scope.launch {
-                        try {
-                            val bmp = captureBitmap()
-                            ModexImageCache.saveBitmapToGallery(ctx, bmp, prefix = "Modex_Card")
-                        } finally {
-                            busy = false
-                        }
-                    }
-                }
-                Solid(
-                    "分享".loc,
-                    Modifier.weight(1f),
-                    RI.IosShare,
-                    enabled = !busy,
-                ) {
-                    busy = true
-                    scope.launch {
-                        try {
-                            val bmp = captureBitmap()
-                            ModexImageCache.shareBitmap(ctx, bmp, title = "分享长图".loc)
-                        } finally {
-                            busy = false
-                        }
-                    }
+                Box(
+                    Modifier.width(2.5.dp).height(24.dp).background(preset.accent, CircleShape)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Label("引用".loc, 10, preset.sub, bold = true)
+                    Label(q, 13, preset.ink.copy(alpha = 0.88f), lines = 4)
                 }
             }
         }
+        if (parsed.body.isNotEmpty()) {
+            Label(parsed.body, bodySize, preset.ink)
+        }
     }
+}
+
+@Composable
+private fun ShareCardReplyContent(
+    room: Room,
+    turnId: String,
+    item: Obj,
+    preset: ShareCardPreset,
+    showPlanBadge: Boolean,
+) {
+    val rawText = item.str("text").trim()
+    val isGeneratedImage = item.str("role") == "activity" && rawText == "生成图像"
+    val attachedPhotos = remember(item) { item["images"].rows() }
+    val linkedDocs =
+        remember(rawText, turnId, item.id, isGeneratedImage) {
+            if (isGeneratedImage || !room.feature("canReadDocuments")) {
+                emptyList()
+            } else {
+                shareCardLinkedImageRegex
+                    .findAll(rawText)
+                    .mapNotNull { m ->
+                        val raw = m.groupValues[2]
+                        if (raw.startsWith("http://") || raw.startsWith("https://")) return@mapNotNull null
+                        val path = documentPath(raw) ?: return@mapNotNull null
+                        val ext = path.substringAfterLast('.').lowercase()
+                        if (ext !in shareCardImageExt) return@mapNotNull null
+                        val label = m.groupValues[1].ifBlank { path.substringAfterLast('/') }
+                        label to Document(path, turnId, item.id)
+                    }
+                    .distinctBy { it.second.path }
+                    .take(8)
+                    .toList()
+            }
+        }
+
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (showPlanBadge) {
+            Box(
+                Modifier.clip(CircleShape)
+                    .background(preset.accent.copy(alpha = 0.15f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Label("执行计划".loc, 11, preset.accent, bold = true)
+            }
+        }
+
+        if (attachedPhotos.isNotEmpty()) {
+            ShareCardPhotoRow(
+                room = room,
+                turnId = turnId,
+                itemId = item.id,
+                photos = attachedPhotos,
+                preset = preset,
+                fullWidth = true,
+            )
+        }
+
+        if (!isGeneratedImage && rawText.isNotEmpty()) {
+            RichText(
+                text = rawText,
+                font = 15,
+                color = preset.ink,
+                streaming = false,
+                image = { raw, alt ->
+                    val path = documentPath(raw)
+                    if (
+                        path != null &&
+                            room.feature("canReadDocuments") &&
+                            path.substringAfterLast('.').lowercase() in shareCardImageExt
+                    ) {
+                        ShareCardStaticImage(
+                            room = room,
+                            doc = Document(path, turnId, item.id),
+                            desc = alt.ifBlank { "图片".loc },
+                            preset = preset,
+                            fullWidth = true,
+                        )
+                    } else if (alt.isNotBlank()) {
+                        Label("〔$alt〕", 13, preset.sub)
+                    }
+                },
+                selectCode = false,
+            ) {}
+        }
+
+        if (linkedDocs.isNotEmpty()) {
+            linkedDocs.forEach { (label, doc) ->
+                ShareCardStaticImage(
+                    room = room,
+                    doc = doc,
+                    desc = label,
+                    preset = preset,
+                    fullWidth = true,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareCardPhotoRow(
+    room: Room,
+    turnId: String,
+    itemId: String,
+    photos: List<Obj>,
+    preset: ShareCardPreset,
+    fullWidth: Boolean = false,
+) {
+    val docs =
+        remember(photos, turnId, itemId) {
+            photos.take(8).mapIndexed { idx, src ->
+                val title = if (photos.size == 1) "图片".loc else "图片 %d".loc(idx + 1)
+                title to Document("", turnId, itemId, src)
+            }
+        }
+    if (docs.size == 1 || fullWidth) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            docs.forEach { (title, doc) ->
+                ShareCardStaticImage(
+                    room = room,
+                    doc = doc,
+                    desc = title,
+                    preset = preset,
+                    fullWidth = fullWidth,
+                )
+            }
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            docs.forEach { (title, doc) ->
+                ShareCardStaticImage(
+                    room = room,
+                    doc = doc,
+                    desc = title,
+                    preset = preset,
+                    fullWidth = false,
+                    thumbSize = 72.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareCardStaticImage(
+    room: Room,
+    doc: Document,
+    desc: String,
+    preset: ShareCardPreset,
+    fullWidth: Boolean,
+    thumbSize: Dp? = null,
+) {
+    val key = remember(room.s.device.id, doc) { ModexImageCache.cacheKey(room.s.device.id, doc, "preview") }
+    var bitmap by remember(key) { mutableStateOf(ModexImageCache.peekMemory(key)) }
+    LaunchedEffect(key) {
+        if (bitmap != null) return@LaunchedEffect
+        runCatching { room.loadCachedBitmap(doc, size = "preview", maxDimension = 960) }
+            .getOrNull()
+            ?.let { if (room.current) bitmap = it }
+    }
+    val bmp = bitmap ?: return
+    val mod =
+        if (thumbSize != null) {
+            Modifier.size(thumbSize)
+                .clip(RoundedCornerShape(10.dp))
+                .border(0.6.dp, preset.border, RoundedCornerShape(10.dp))
+        } else if (fullWidth) {
+            Modifier.fillMaxWidth()
+                .heightIn(max = 300.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .border(0.6.dp, preset.border, RoundedCornerShape(10.dp))
+        } else {
+            Modifier.widthIn(max = 240.dp)
+                .heightIn(max = 200.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .border(0.6.dp, preset.border, RoundedCornerShape(10.dp))
+        }
+    Image(
+        bmp.asImageBitmap(),
+        desc,
+        mod,
+        contentScale = if (thumbSize != null) ContentScale.Crop else ContentScale.Fit,
+    )
 }

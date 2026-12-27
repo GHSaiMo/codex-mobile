@@ -13,15 +13,18 @@ struct ConversationHub: View {
   @State private var stoppingTask: BackgroundTask?
   @State private var stoppingBusy = false
 
-  private var recent: [ChatItem] {
+  private var recent: [(turnId: String, item: ChatItem)] {
     chat.turns.reversed().compactMap { turn in
-      turn.items.last(where: { ($0.role == "assistant" || $0.role == "plan") && !$0.text.isEmpty })
+      guard let item = turn.items.last(where: { ($0.role == "assistant" || $0.role == "plan") && !$0.text.isEmpty }) else {
+        return nil
+      }
+      return (turn.id, item)
     }
   }
 
   var body: some View {
     let replies = recent
-    let files = documents(in: replies)
+    let files = documents(in: replies.map(\.item))
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 8) {
         Text("概览")
@@ -160,8 +163,8 @@ struct ConversationHub: View {
 
           if let last = replies.first {
             Divider().opacity(0.45).padding(.vertical, 6).padding(.horizontal, 6)
-            row(String(localized: "查看与分享最新回复"), "doc.richtext") { read(.reply(last)) }
-            row(String(localized: "分享长图"), "photo.badge.plus") { read(.image(last)) }
+            row(String(localized: "查看与分享最新回复"), "doc.richtext") { read(.reply(last.item)) }
+            row(String(localized: "分享长图"), "photo.badge.plus") { read(.image(last.item, turnId: last.turnId)) }
           }
           if !files.isEmpty {
             Divider().opacity(0.45).padding(.vertical, 6).padding(.horizontal, 6)

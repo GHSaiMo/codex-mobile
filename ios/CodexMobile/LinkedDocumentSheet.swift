@@ -86,17 +86,24 @@ extension Conversation {
 
   // Load verified local Markdown images or image links at mobile preview resolution
   // with bounded concurrency, persistent disk cache, and request deduplication.
-  func inlineImages(_ item: ChatItem) async -> [String: UIImage] {
+  func inlineImages(_ item: ChatItem, turnId explicitTurnId: String? = nil) async -> [String: UIImage] {
     guard canReadDocuments, !denied,
       item.role == "assistant" || item.role == "plan",
-      item.text.contains("]("),
-      let turn = turns.last(where: { $0.items.contains(item) })
+      item.text.contains("](")
     else { return [:] }
+    let resolvedTurnId: String
+    if let explicitTurnId, !explicitTurnId.isEmpty {
+      resolvedTurnId = explicitTurnId
+    } else if let turn = turns.last(where: { $0.items.contains(item) }) {
+      resolvedTurnId = turn.id
+    } else {
+      return [:]
+    }
     let refs = Array(DocumentLinkCache.shared.analyze(item.text).allImageRefs.prefix(16))
     guard !refs.isEmpty else { return [:] }
     let dev = device
     let tid = chat.id
-    let turnId = turn.id
+    let turnId = resolvedTurnId
     let itemId = item.id
     var images: [String: UIImage] = [:]
     var pending: [DocumentReference] = []

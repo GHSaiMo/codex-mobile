@@ -825,7 +825,7 @@ struct ChatScreen: View {
       switch target {
       case .link(let ref): LinkedDocumentSheet(chat: chat, ref: ref)
       case .reply(let reply): WorkspaceFilePreviewSheet(chat: chat, reply: reply)
-      case .image(let item): MessageShareCard(chat: chat, item: item)
+      case .image(let item, let turnId): MessageShareCard(chat: chat, item: item, turnId: turnId)
       }
     }
     .fullScreenCover(
@@ -2302,12 +2302,12 @@ struct MessageBubble: View, Equatable {
           }
         }
         if isUser {
-          Button("分享长图", systemImage: "photo.badge.plus") { read(.image(item)) }
+          Button("分享长图", systemImage: "photo.badge.plus") { read(.image(item, turnId: turnId)) }
           Button("导出 MD", systemImage: "doc.richtext") { read(.reply(item)) }
         }
         if !streaming && isAssistantLike {
           Button("查看与分享文档", systemImage: "doc.richtext") { read(.reply(item)) }
-          Button("分享长图", systemImage: "photo.badge.plus") { read(.image(item)) }
+          Button("分享长图", systemImage: "photo.badge.plus") { read(.image(item, turnId: turnId)) }
         }
         if let fork { Button("分叉会话", systemImage: "arrow.triangle.branch", action: fork) }
         if let revert {
@@ -2524,7 +2524,7 @@ private struct ActiveTurnStatusPill: View {
 }
 
 extension ChatItem {
-  fileprivate var activityFailed: Bool {
+  var activityFailed: Bool {
     ["failed", "declined", "denied", "error"].contains(status ?? "")
       || (toolExitCode != nil && toolExitCode != 0)
   }

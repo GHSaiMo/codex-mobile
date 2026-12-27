@@ -10166,6 +10166,34 @@
         }
       }
     },
+    "内容较长，已适当降低清晰度": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Long content — exported at reduced resolution"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容が長いため、解像度を下げて書き出しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容较长，已适当降低清晰度"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內容較長，已適當降低清晰度"
+          }
+        }
+      }
+    },
     "内容过长": {
       "localizations": {
         "en": {

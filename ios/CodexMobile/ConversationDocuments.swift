@@ -231,12 +231,12 @@ struct ArtifactPreviewCard: View {
 enum ReadingTarget: Identifiable {
   case link(DocumentReference)
   case reply(ChatItem)
-  case image(ChatItem)
+  case image(ChatItem, turnId: String? = nil)
   var id: String {
     switch self {
     case .link(let r): return "file:" + r.id
     case .reply(let i): return "reply:" + i.id
-    case .image(let i): return "image:" + i.id
+    case .image(let i, let turnId): return "image:" + (turnId ?? "") + ":" + i.id
     }
   }
 }
@@ -379,9 +379,27 @@ enum ShareCardPreset: String, CaseIterable, Identifiable {
   var questionFill: Color {
     switch self {
     case .light: return Color.black.opacity(0.05)
-    case .dark: return Color.white.opacity(0.08)
-    case .warmPaper: return Color(red: 0.45, green: 0.34, blue: 0.20).opacity(0.09)
+    case .dark: return Color.white.opacity(0.09)
+    case .warmPaper: return Color(red: 0.45, green: 0.34, blue: 0.20).opacity(0.10)
     case .slate: return Color.white.opacity(0.09)
+    }
+  }
+
+  var replyBubbleFill: Color {
+    switch self {
+    case .light: return Color.white.opacity(0.72)
+    case .dark: return Color.white.opacity(0.045)
+    case .warmPaper: return Color.white.opacity(0.46)
+    case .slate: return Color.white.opacity(0.055)
+    }
+  }
+
+  var bubbleBorder: Color {
+    switch self {
+    case .light: return Color.black.opacity(0.08)
+    case .dark: return Color.white.opacity(0.10)
+    case .warmPaper: return Color(red: 0.45, green: 0.34, blue: 0.20).opacity(0.14)
+    case .slate: return Color.white.opacity(0.11)
     }
   }
 }
@@ -389,27 +407,109 @@ enum ShareCardPreset: String, CaseIterable, Identifiable {
 struct MessageShareCard: View {
   @ObservedObject var chat: Conversation
   let item: ChatItem
+  let turnId: String?
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.displayScale) private var displayScale
   @State private var image: UIImage?
+  @State private var isRendering = false
+  @State private var renderNote: String?
   @State private var failed = false
   @State private var preset: ShareCardPreset = .light
-  @State private var includeQuestion = false
+  @State private var includeQuestion = true
   @State private var initializedTheme = false
   @State private var savingPhoto = false
 
-  private var matchingTurn: ChatTurn? {
-    chat.turns.first { $0.items.contains(where: { $0.id == item.id }) }
+  init(chat: Conversation, item: ChatItem, turnId: String? = nil) {
+    self.chat = chat
+    self.item = item
+    self.turnId = turnId
   }
 
-  private var precedingQuestionText: String? {
-    guard item.role != "user", let turn = matchingTurn else { return nil }
-    let text = turn.items.first(where: { $0.role == "user" })?.text
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    return (text?.isEmpty == false) ? text : nil
+  private struct ResolvedBubble: Equatable {
+    let turnId: String
+    let item: ChatItem
+
+    var key: String { "\(turnId)|\(item.id)" }
   }
 
-  private var turnTimestampText: String? {
-    guard let startedAt = matchingTurn?.startedAt, startedAt > 0 else { return nil }
+  private struct ResolvedContent {
+    let turnStartedAt: Int?
+    let question: ResolvedBubble?
+    let replies: [ResolvedBubble]
+    let signature: String
+  }
+
+  private var resolvedContent: ResolvedContent {
+    var flat: [(turn: ChatTurn, item: ChatItem)] = []
+    var entries: [ShareCardSliceEntry] = []
+    for turn in chat.turns {
+      for entryItem in turn.items {
+        flat.append((turn, entryItem))
+        entries.append(
+          ShareCardSliceEntry(
+            turnId: turn.id,
+            turnStatus: turn.status,
+            turnStartedAt: turn.startedAt,
+            itemId: entryItem.id,
+            role: entryItem.role,
+            text: entryItem.text,
+            hasImages: !(entryItem.images ?? []).isEmpty,
+            activityFailed: entryItem.activityFailed
+          ))
+      }
+    }
+
+    var pendingQuestionsByTurn: [String: Set<String>] = [:]
+    for review in chat.reviews where review.kind == "questions" {
+      if let src = review.sourceItem {
+        pendingQuestionsByTurn[review.turn, default: []].insert(src)
+      }
+    }
+
+    let resolved = ShareCardSliceResolver.resolve(
+      entries: entries,
+      targetTurnId: turnId,
+      targetItemId: item.id,
+      targetRole: item.role,
+      pendingQuestionItemIDsByTurn: pendingQuestionsByTurn
+    )
+
+    let startedAt: Int? = {
+      guard let idx = resolved.targetIndex, flat[idx].turn.startedAt > 0 else { return nil }
+      return flat[idx].turn.startedAt
+    }()
+
+    let question: ResolvedBubble? = resolved.questionIndex.map { idx in
+      ResolvedBubble(turnId: flat[idx].turn.id, item: flat[idx].item)
+    }
+
+    let replies: [ResolvedBubble] = {
+      if !resolved.replyIndices.isEmpty {
+        return resolved.replyIndices.map { idx in
+          ResolvedBubble(turnId: flat[idx].turn.id, item: flat[idx].item)
+        }
+      }
+      return [ResolvedBubble(turnId: turnId ?? "", item: item)]
+    }()
+
+    var parts: [String] = []
+    if let q = question {
+      parts.append("q:\(q.turnId):\(q.item.id):\(q.item.text.utf8.count):\(q.item.images?.count ?? 0)")
+    }
+    for r in replies {
+      parts.append("r:\(r.turnId):\(r.item.id):\(r.item.role):\(r.item.text.utf8.count):\(r.item.images?.count ?? 0)")
+    }
+
+    return ResolvedContent(
+      turnStartedAt: startedAt,
+      question: question,
+      replies: replies,
+      signature: parts.joined(separator: ",")
+    )
+  }
+
+  private func timestampText(for startedAt: Int?) -> String? {
+    guard let startedAt, startedAt > 0 else { return nil }
     let date = Date(timeIntervalSince1970: Double(startedAt))
     return date.formatted(date: .abbreviated, time: .shortened)
   }
@@ -422,18 +522,43 @@ struct MessageShareCard: View {
     return formatted.isEmpty ? "Codex" : formatted
   }
 
-  private var renderKey: String {
-    "\(preset.rawValue)|\(includeQuestion ? 1 : 0)|\(chat.canReadDocuments ? 1 : 0)|\(item.id)"
+  private func loadChatImages(_ refs: [ChatImageRef]?) async -> [UIImage] {
+    guard let refs, !refs.isEmpty, !chat.denied else { return [] }
+    var out: [UIImage] = []
+    out.reserveCapacity(min(refs.count, 12))
+    for ref in refs.prefix(12) {
+      if Task.isCancelled { return [] }
+      if let img = try? await ModexImageLoader.loadImage(
+        device: chat.device, threadId: chat.chat.id, source: .chatImage(ref), tier: .preview)
+      {
+        out.append(img)
+      }
+    }
+    return out
   }
 
   var body: some View {
+    let content = resolvedContent
+    let hasQuestion = content.question != nil
+    let renderKey =
+      "\(preset.rawValue)|\(includeQuestion ? 1 : 0)|\(chat.canReadDocuments ? 1 : 0)|\(content.signature)"
+
     NavigationStack {
       ScrollView {
         if let image {
-          Image(uiImage: image).resizable().scaledToFit().clipShape(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-          )
-          .shadow(color: .black.opacity(0.12), radius: 10, y: 4).padding()
+          VStack(spacing: 8) {
+            Image(uiImage: image).resizable().scaledToFit().clipShape(
+              RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+            .opacity(isRendering ? 0.5 : 1)
+            if let renderNote {
+              Text(renderNote)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+          }
+          .padding()
         } else if failed {
           ContentUnavailableView(
             "内容过长", systemImage: "doc.richtext", description: Text("请从消息菜单打开文档，分享完整 Markdown。"))
@@ -443,31 +568,33 @@ struct MessageShareCard: View {
       }.background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("分享长图").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-          ToolbarItemGroup(placement: .topBarTrailing) {
-            if let image {
-              Button {
-                guard !savingPhoto else { return }
-                savingPhoto = true
-                Task {
-                  defer { savingPhoto = false }
-                  await ModexImageActions.saveWithFeedback(data: image.pngData(), fallbackImage: image)
-                }
-              } label: {
-                if savingPhoto {
-                  ProgressView().controlSize(.small)
-                } else {
-                  Label("保存到相册", systemImage: "square.and.arrow.down")
-                }
+          ToolbarItem(placement: .topBarLeading) {
+            Button {
+              guard let image, !savingPhoto else { return }
+              savingPhoto = true
+              Task {
+                defer { savingPhoto = false }
+                await ModexImageActions.saveWithFeedback(data: image.pngData(), fallbackImage: image)
               }
-              .accessibilityLabel("保存到相册")
-
-              ShareDocumentButton(name: "Modex.png") { image.pngData() }
+            } label: {
+              if savingPhoto {
+                ProgressView().controlSize(.small)
+              } else {
+                Image(systemName: "square.and.arrow.down")
+              }
             }
+            .accessibilityLabel("保存到相册")
+            .accessibilityIdentifier("shareCard.save")
+            .disabled(image == nil || savingPhoto || isRendering)
+          }
+          ToolbarItem(placement: .topBarTrailing) {
+            ShareDocumentButton(name: "Modex.png") { image?.pngData() }
+              .disabled(image == nil || savingPhoto || isRendering)
           }
         }
         .safeAreaInset(edge: .bottom) {
           VStack(spacing: 10) {
-            if precedingQuestionText != nil {
+            if hasQuestion {
               Toggle(isOn: $includeQuestion) {
                 Label("包含上一条提问", systemImage: "bubble.left.and.bubble.right")
                   .font(.system(size: 13.5, weight: .medium))
@@ -483,7 +610,7 @@ struct MessageShareCard: View {
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
-            .padding(.top, precedingQuestionText != nil ? 0 : 12)
+            .padding(.top, hasQuestion ? 0 : 12)
             .padding(.bottom, 12)
           }
           .background(.regularMaterial)
@@ -496,23 +623,57 @@ struct MessageShareCard: View {
         }
       }
       .task(id: renderKey) {
-        image = nil
+        isRendering = true
         failed = false
+        defer { isRendering = false }
         await Task.yield()
         guard !Task.isCancelled else { return }
-        guard item.text.utf8.count < 64000 else {
+
+        let snapshot = content
+        let questionBubble = includeQuestion ? snapshot.question : nil
+        let replies = snapshot.replies
+        let totalUTF8Bytes =
+          (questionBubble?.item.text.utf8.count ?? 0)
+          + replies.reduce(0) { $0 + $1.item.text.utf8.count }
+        guard totalUTF8Bytes < 128_000 else {
+          image = nil
+          renderNote = nil
           failed = true
           return
         }
-        let images = await chat.inlineImages(item)
+
+        let questionImages = await loadChatImages(questionBubble?.item.images)
         guard !Task.isCancelled, !chat.denied else { return }
+
+        var inlineImagesByKey: [String: [String: UIImage]] = [:]
+        var attachedImagesByKey: [String: [UIImage]] = [:]
+        for reply in replies {
+          if Task.isCancelled || chat.denied { return }
+          if (reply.item.role == "assistant" || reply.item.role == "plan")
+            && reply.item.text.contains("](")
+          {
+            let loaded = await chat.inlineImages(reply.item, turnId: reply.turnId)
+            if !loaded.isEmpty {
+              inlineImagesByKey[reply.key] = loaded
+            }
+          }
+          if !(reply.item.images ?? []).isEmpty {
+            let imgs = await loadChatImages(reply.item.images)
+            if !imgs.isEmpty {
+              attachedImagesByKey[reply.key] = imgs
+            }
+          }
+        }
+        guard !Task.isCancelled, !chat.denied else { return }
+
         let activePreset = preset
-        let questionText = includeQuestion ? precedingQuestionText : nil
         let titleText = chat.liveTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelText = modelBadgeText
-        let timestampText = turnTimestampText
+        let timestamp = timestampText(for: snapshot.turnStartedAt)
         let isUserMsg = item.role == "user"
-        let isPlanMsg = item.role == "plan"
+        let singlePlanHeader = !isUserMsg && replies.count == 1 && replies.first?.item.role == "plan"
+        let cardWidth: CGFloat = 420
+        let contentWidth: CGFloat = cardWidth - 44
 
         let card = VStack(alignment: .leading, spacing: 16) {
           // Header: conversation title + model badge + timestamp
@@ -521,7 +682,8 @@ struct MessageShareCard: View {
               Text(verbatim: titleText)
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(activePreset.primaryText)
-                .lineLimit(2)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
               HStack(spacing: 4) {
@@ -535,7 +697,7 @@ struct MessageShareCard: View {
               .padding(.vertical, 3)
               .background(activePreset.accentColor.opacity(0.14), in: Capsule())
 
-              if isPlanMsg {
+              if singlePlanHeader {
                 HStack(spacing: 4) {
                   Image(systemName: "checklist")
                     .font(.system(size: 10, weight: .semibold))
@@ -549,8 +711,8 @@ struct MessageShareCard: View {
               }
 
               Spacer(minLength: 4)
-              if let timestampText {
-                Text(timestampText)
+              if let timestamp {
+                Text(timestamp)
                   .font(.system(size: 11))
                   .foregroundStyle(activePreset.secondaryText)
               }
@@ -559,8 +721,8 @@ struct MessageShareCard: View {
 
           Divider().overlay(activePreset.secondaryText.opacity(0.3))
 
-          if let questionText {
-            VStack(alignment: .leading, spacing: 6) {
+          if let questionBubble {
+            VStack(alignment: .leading, spacing: 8) {
               HStack(spacing: 5) {
                 Image(systemName: "person.fill")
                   .font(.system(size: 10, weight: .semibold))
@@ -568,26 +730,67 @@ struct MessageShareCard: View {
                   .font(.system(size: 11, weight: .semibold))
               }
               .foregroundStyle(activePreset.accentColor)
-              Text(verbatim: questionText)
-                .font(.system(size: 14.5))
-                .foregroundStyle(activePreset.primaryText)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
+              ShareCardUserContent(
+                rawText: questionBubble.item.text,
+                photos: questionImages,
+                preset: activePreset,
+                bodyFontSize: 14.5,
+                lineSpacing: 3
+              )
             }
             .padding(13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(activePreset.questionFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(
+              activePreset.questionFill,
+              in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(activePreset.bubbleBorder, lineWidth: 0.7)
+            )
           }
 
           if isUserMsg {
-            Text(verbatim: item.text.trimmingCharacters(in: .whitespacesAndNewlines))
-              .font(.system(size: 15.5))
-              .foregroundStyle(activePreset.primaryText)
-              .lineSpacing(3.5)
-              .fixedSize(horizontal: false, vertical: true)
+            let userPhotos = replies.first.flatMap { attachedImagesByKey[$0.key] } ?? []
+            ShareCardUserContent(
+              rawText: item.text,
+              photos: userPhotos,
+              preset: activePreset,
+              bodyFontSize: 15.5,
+              lineSpacing: 3.5
+            )
+          } else if replies.count == 1, let single = replies.first {
+            ShareCardReplyBody(
+              item: single.item,
+              inlineImages: inlineImagesByKey[single.key] ?? [:],
+              attachedImages: attachedImagesByKey[single.key] ?? [],
+              preset: activePreset,
+              showPlanBadge: false
+            )
+            .environment(\.markdownAvailableWidth, contentWidth)
           } else {
-            ChatMarkdown(source: item.text, streaming: false, images: images)
-              .foregroundStyle(activePreset.primaryText)
+            VStack(alignment: .leading, spacing: 12) {
+              ForEach(Array(replies.enumerated()), id: \.offset) { _, reply in
+                ShareCardReplyBody(
+                  item: reply.item,
+                  inlineImages: inlineImagesByKey[reply.key] ?? [:],
+                  attachedImages: attachedImagesByKey[reply.key] ?? [],
+                  preset: activePreset,
+                  showPlanBadge: reply.item.role == "plan"
+                )
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                  activePreset.replyBubbleFill,
+                  in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+                .overlay(
+                  RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(activePreset.bubbleBorder, lineWidth: 0.7)
+                )
+                .environment(\.markdownAvailableWidth, max(contentWidth - 28, 220))
+              }
+            }
           }
 
           Divider().overlay(activePreset.secondaryText.opacity(0.3))
@@ -606,24 +809,196 @@ struct MessageShareCard: View {
         .padding(.horizontal, 22)
         .padding(.top, 26)
         .padding(.bottom, 22)
-        .frame(width: 420, alignment: .leading)
+        .frame(width: cardWidth, alignment: .leading)
         .background(activePreset.backgroundGradient)
         .environment(\.isShareExport, true)
         .environment(\.colorScheme, activePreset.colorScheme)
 
         let renderer = ImageRenderer(content: card)
-        var height: CGFloat = 0
+        renderer.isOpaque = true
+        var measuredSize: CGSize = .zero
         renderer.render { size, _ in
-          height = size.height
-          guard size.height > 0, size.height <= 12000, size.width <= 440 else {
-            failed = true
-            return
+          measuredSize = size
+        }
+        guard measuredSize.height > 0, measuredSize.height <= 24000, measuredSize.width <= 440 else {
+          image = nil
+          renderNote = nil
+          failed = true
+          return
+        }
+        let maxPixelHeight: CGFloat = 12000
+        let idealScale = min(max(displayScale, 2), 3)
+        let scale = max(1, min(idealScale, maxPixelHeight / max(1, measuredSize.height)))
+        renderer.scale = scale
+        if let rendered = renderer.uiImage {
+          image = rendered
+          failed = false
+          renderNote =
+            measuredSize.height * idealScale > maxPixelHeight
+            ? String(localized: "内容较长，已适当降低清晰度") : nil
+        } else {
+          image = nil
+          renderNote = nil
+          failed = true
+        }
+      }
+  }
+}
+
+private struct ShareCardUserContent: View {
+  let rawText: String
+  let photos: [UIImage]
+  let preset: ShareCardPreset
+  let bodyFontSize: CGFloat
+  let lineSpacing: CGFloat
+
+  private static func fittedSize(of image: UIImage, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+    let w = max(image.size.width, 1)
+    let h = max(image.size.height, 1)
+    let scale = min(maxWidth / w, maxHeight / h, 1)
+    return CGSize(width: w * scale, height: h * scale)
+  }
+
+  var body: some View {
+    let block = AttachmentRules.parseBlock(rawText)
+    let parsed = QuotedText.extractLeadingQuotes(from: block.body)
+
+    VStack(alignment: .leading, spacing: 8) {
+      if photos.count == 1, let single = photos.first {
+        let size = Self.fittedSize(of: single, maxWidth: 260, maxHeight: 220)
+        Image(uiImage: single)
+          .resizable()
+          .frame(width: size.width, height: size.height)
+          .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+              .stroke(preset.bubbleBorder, lineWidth: 0.8)
+          )
+      } else if photos.count > 1 {
+        let columns = [GridItem(.adaptive(minimum: 72, maximum: 84), spacing: 6)]
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+          ForEach(Array(photos.enumerated()), id: \.offset) { _, photo in
+            Image(uiImage: photo)
+              .resizable()
+              .scaledToFill()
+              .frame(width: 72, height: 72)
+              .clipped()
+              .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  .stroke(preset.bubbleBorder, lineWidth: 0.8)
+              )
           }
         }
-        guard !failed else { return }
-        renderer.scale = min(3, 12000 / max(1, height))
-        image = renderer.uiImage
-        failed = image == nil
       }
+
+      if !block.files.isEmpty {
+        ForEach(block.files) { file in
+          MessageFileCardView(file: file, onTap: nil)
+        }
+      }
+
+      if !parsed.quotes.isEmpty {
+        ForEach(Array(parsed.quotes.enumerated()), id: \.offset) { _, quote in
+          HStack(alignment: .top, spacing: 7) {
+            Capsule(style: .continuous)
+              .fill(preset.accentColor.opacity(0.65))
+              .frame(width: 2.5)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("引用")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(preset.secondaryText)
+              Text(verbatim: quote)
+                .font(.system(size: 13))
+                .foregroundStyle(preset.primaryText.opacity(0.88))
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .padding(.horizontal, 9)
+          .padding(.vertical, 6)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(
+            preset.primaryText.opacity(0.05),
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+          )
+        }
+      }
+
+      if !parsed.body.isEmpty {
+        Text(verbatim: parsed.body)
+          .font(.system(size: bodyFontSize))
+          .foregroundStyle(preset.primaryText)
+          .lineSpacing(lineSpacing)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+}
+
+private struct ShareCardReplyBody: View {
+  let item: ChatItem
+  let inlineImages: [String: UIImage]
+  let attachedImages: [UIImage]
+  let preset: ShareCardPreset
+  let showPlanBadge: Bool
+
+  var body: some View {
+    let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isGeneratedImage = item.role == "activity" && item.text == "生成图像"
+    let linkedRefs: [DocumentReference] =
+      (!isGeneratedImage && !inlineImages.isEmpty && item.text.contains("]("))
+      ? DocumentLinkCache.shared.analyze(item.text).linkedImages.filter { inlineImages[$0.path] != nil }
+      : []
+
+    VStack(alignment: .leading, spacing: 10) {
+      if showPlanBadge {
+        HStack(spacing: 4) {
+          Image(systemName: "checklist")
+            .font(.system(size: 10, weight: .semibold))
+          Text("执行计划")
+            .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(preset.accentColor)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(preset.accentColor.opacity(0.14), in: Capsule())
+      }
+
+      if !attachedImages.isEmpty {
+        ForEach(Array(attachedImages.enumerated()), id: \.offset) { _, photo in
+          Image(uiImage: photo)
+            .resizable()
+            .scaledToFit()
+            .frame(maxWidth: .infinity, maxHeight: 320, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+              RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(preset.bubbleBorder, lineWidth: 0.7)
+            )
+        }
+      }
+
+      if !isGeneratedImage && !trimmed.isEmpty {
+        ChatMarkdown(source: item.text, streaming: false, images: inlineImages)
+          .foregroundStyle(preset.primaryText)
+      }
+
+      if !linkedRefs.isEmpty {
+        ForEach(linkedRefs) { ref in
+          if let photo = inlineImages[ref.path] {
+            Image(uiImage: photo)
+              .resizable()
+              .scaledToFit()
+              .frame(maxWidth: .infinity, maxHeight: 320, alignment: .leading)
+              .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                  .stroke(preset.bubbleBorder, lineWidth: 0.7)
+              )
+          }
+        }
+      }
+    }
   }
 }
