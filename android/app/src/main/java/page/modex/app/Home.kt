@@ -786,8 +786,8 @@ private fun HomePage(
         }
     }
 
-    suspend fun reloadAll() {
-        vm.refresh(true)
+    suspend fun reloadAll(userInitiated: Boolean = false) {
+        vm.refresh(manual = true, userInitiated = userInitiated)
         cycle++
     }
 
@@ -933,7 +933,7 @@ private fun HomePage(
                 scope.launch {
                     refreshing = true
                     try {
-                        reloadAll()
+                        reloadAll(userInitiated = true)
                     } finally {
                         refreshing = false
                     }
@@ -1424,7 +1424,7 @@ private fun HomePage(
                                     scope.launch {
                                         try {
                                             vm.reconnectNow()
-                                            reloadAll()
+                                            reloadAll(userInitiated = true)
                                         } finally {
                                             retryingOffline = false
                                         }
@@ -1949,7 +1949,7 @@ private fun HomePage(
                             DividerLine()
                             MenuEntry("刷新".loc, RI.Refresh) {
                                 filterMenuOpen = false
-                                scope.launch { reloadAll() }
+                                scope.launch { reloadAll(userInitiated = true) }
                             }
                         }
                     }

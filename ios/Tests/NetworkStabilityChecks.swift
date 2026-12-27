@@ -206,7 +206,48 @@ struct NetworkStabilityChecks {
     }
     precondition(transient == "192.168.50.10" && transientAttempts.count == 2)
 
-    // 4. Definite unreachable or certificate error -> never retries.
+    // 4. Mixed timeout + transient error across multiple IPs:
+    //    - Recently on LAN: retries BOTH so the timed-out active LAN IP is never dropped.
+    let mixedRetriedTimeoutIP = CounterBox()
+    let mixedRecovered = await LANProbePolicy.probeCandidates(
+      ["192.168.50.10", "172.20.10.2"],
+      preferRetryOnTimeout: true,
+      retryBackoffNanoseconds: 1_000_000
+    ) { ip, isRetry in
+      if !isRetry {
+        return ip == "192.168.50.10" ? .timeout : .transientError
+      }
+      if ip == "192.168.50.10" {
+        mixedRetriedTimeoutIP.increment()
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        return .reachable
+      }
+      try? await Task.sleep(nanoseconds: 30_000_000)
+      return .definiteUnreachable
+    }
+    precondition(mixedRecovered == "192.168.50.10" && mixedRetriedTimeoutIP.count == 1)
+
+    //    - Away from LAN: retries ONLY the transient IP, never re-probing the timed-out IP.
+    let awayTimeoutRetries = CounterBox()
+    let awayTransientRetries = CounterBox()
+    let awayMixed = await LANProbePolicy.probeCandidates(
+      ["192.168.50.10", "172.20.10.2"],
+      preferRetryOnTimeout: false,
+      retryBackoffNanoseconds: 1_000_000
+    ) { ip, isRetry in
+      if !isRetry {
+        return ip == "192.168.50.10" ? .timeout : .transientError
+      }
+      if ip == "192.168.50.10" {
+        awayTimeoutRetries.increment()
+      } else {
+        awayTransientRetries.increment()
+      }
+      return .definiteUnreachable
+    }
+    precondition(awayMixed == nil && awayTimeoutRetries.count == 0 && awayTransientRetries.count == 1)
+
+    // 5. Definite unreachable or certificate error -> never retries.
     for terminal in [LANProbeOutcome.definiteUnreachable, LANProbeOutcome.certificateError] {
       let attempts = CounterBox()
       let result = await LANProbePolicy.probeCandidates(

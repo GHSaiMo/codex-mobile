@@ -461,18 +461,18 @@ class Mobile(app: Application) : AndroidViewModel(app) {
             }
     }
 
-    fun refreshNow() {
-        viewModelScope.launch { refresh(true) }
+    fun refreshNow(userInitiated: Boolean = false) {
+        viewModelScope.launch { refresh(manual = true, userInitiated = userInitiated) }
     }
 
     fun reconnectNow() {
         pollDebouncer.reset()
         api?.clearRouteCache()
         Gateway.clearAllRouteCaches()
-        refreshNow()
+        refreshNow(userInitiated = true)
     }
 
-    suspend fun refresh(manual: Boolean = false) =
+    suspend fun refresh(manual: Boolean = false, userInitiated: Boolean = false) =
         lock.withLock {
             val link = api ?: return@withLock
             val activeDevice = active ?: return@withLock
@@ -552,7 +552,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                                 isTransientOffline = fault == Fault.OFFLINE,
                                 hasActiveSession = session != null,
                                 currentlyShowingIssue = issue != null,
-                                manual = manual,
+                                manual = userInitiated,
                             )
                         if (shouldSurface) {
                             issueFault = fault

@@ -137,13 +137,13 @@ internal object LanProbePolicy {
         val (firstWinner, firstOutcomes) = runPass(candidates, isRetry = false, probeAttempt)
         if (firstWinner != null) return firstWinner
 
-        val transientIps = candidates.filter { firstOutcomes[it] == LanProbeOutcome.TRANSIENT_ERROR }
-        val timeoutIps = candidates.filter { firstOutcomes[it] == LanProbeOutcome.TIMEOUT }
         val retryTargets =
-            when {
-                transientIps.isNotEmpty() -> transientIps
-                preferRetryOnTimeout && timeoutIps.isNotEmpty() -> timeoutIps
-                else -> emptyList()
+            candidates.filter { ip ->
+                when (firstOutcomes[ip]) {
+                    LanProbeOutcome.TRANSIENT_ERROR -> true
+                    LanProbeOutcome.TIMEOUT -> preferRetryOnTimeout
+                    else -> false
+                }
             }
         if (retryTargets.isEmpty()) return null
 

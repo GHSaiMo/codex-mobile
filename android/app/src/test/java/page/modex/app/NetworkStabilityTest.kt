@@ -254,7 +254,53 @@ class NetworkStabilityTest {
         assertEquals("192.168.50.10", transientRecovered)
         assertEquals(2, transientAttempts.get())
 
-        // 4. Definite unreachable or certificate error -> NEVER retries
+        // 4. Mixed TIMEOUT + TRANSIENT_ERROR across multiple IPs:
+        //    - Recently on LAN: retries BOTH so the recently active timed-out IP is never dropped.
+        val mixedRetryIps = CopyOnWriteArrayList<String>()
+        val mixedRecovered =
+            LanProbePolicy.probeCandidates(
+                candidates = listOf("192.168.50.10", "172.20.10.2"),
+                preferRetryOnTimeout = true,
+                retryBackoffMs = 1L,
+            ) { ip, isRetry ->
+                if (!isRetry) {
+                    if (ip == "192.168.50.10") LanProbeOutcome.TIMEOUT
+                    else LanProbeOutcome.TRANSIENT_ERROR
+                } else {
+                    mixedRetryIps.add(ip)
+                    if (ip == "192.168.50.10") {
+                        delay(10L)
+                        LanProbeOutcome.REACHABLE
+                    } else {
+                        delay(30L)
+                        LanProbeOutcome.DEFINITE_UNREACHABLE
+                    }
+                }
+            }
+        assertEquals("192.168.50.10", mixedRecovered)
+        assertTrue(mixedRetryIps.contains("192.168.50.10"))
+
+        //    - Away from LAN (preferRetryOnTimeout = false): retries ONLY the transient IP,
+        //      never re-probing the timed-out IP.
+        val awayMixedRetryIps = CopyOnWriteArrayList<String>()
+        val awayMixedResult =
+            LanProbePolicy.probeCandidates(
+                candidates = listOf("192.168.50.10", "172.20.10.2"),
+                preferRetryOnTimeout = false,
+                retryBackoffMs = 1L,
+            ) { ip, isRetry ->
+                if (!isRetry) {
+                    if (ip == "192.168.50.10") LanProbeOutcome.TIMEOUT
+                    else LanProbeOutcome.TRANSIENT_ERROR
+                } else {
+                    awayMixedRetryIps.add(ip)
+                    LanProbeOutcome.DEFINITE_UNREACHABLE
+                }
+            }
+        assertNull(awayMixedResult)
+        assertEquals(listOf("172.20.10.2"), awayMixedRetryIps)
+
+        // 5. Definite unreachable or certificate error -> NEVER retries
         for (terminalOutcome in
             listOf(LanProbeOutcome.DEFINITE_UNREACHABLE, LanProbeOutcome.CERTIFICATE_ERROR)) {
             val attempts = AtomicInteger(0)

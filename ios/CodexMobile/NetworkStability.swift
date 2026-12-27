@@ -123,15 +123,15 @@ enum LANProbePolicy {
     let firstPass = await runPass(candidates, isRetry: false, probeAttempt: probeAttempt)
     if let winner = firstPass.winner { return winner }
 
-    let transientIPs = candidates.filter { firstPass.outcomes[$0] == .transientError }
-    let timeoutIPs = candidates.filter { firstPass.outcomes[$0] == .timeout }
-    let retryTargets: [String]
-    if !transientIPs.isEmpty {
-      retryTargets = transientIPs
-    } else if preferRetryOnTimeout && !timeoutIPs.isEmpty {
-      retryTargets = timeoutIPs
-    } else {
-      retryTargets = []
+    let retryTargets = candidates.filter { ip in
+      switch firstPass.outcomes[ip] {
+      case .transientError:
+        return true
+      case .timeout:
+        return preferRetryOnTimeout
+      default:
+        return false
+      }
     }
     guard !retryTargets.isEmpty else { return nil }
 
