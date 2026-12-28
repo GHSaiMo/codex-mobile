@@ -80,7 +80,7 @@ func requestInvitation(panel string) (invitation, error) {
 }
 
 func runModex(dir string, args []string) error {
-	const usage = "modex          扫码配对并打开设备管理页\nmodex open     打开本机管理页\nmodex link     仅在当前终端显示一次性配对链接\nmodex status   检查共享启动设置\nmodex version  显示当前网关版本\nmodex update   检查并更新 Modex 网关（同 modex upgrade）"
+	const usage = "modex          扫码配对并打开设备管理页\nmodex open     打开本机管理页\nmodex link     仅在当前终端显示一次性配对链接\nmodex status   检查共享启动设置\nmodex restart  重启 Modex 网关（使 .env 配置生效）\nmodex logs     查看最近的网关诊断日志\nmodex version  显示当前网关版本\nmodex update   检查并更新 Modex 网关（同 modex upgrade）"
 	action := ""
 	if len(args) > 0 {
 		action = args[0]
@@ -93,6 +93,13 @@ func runModex(dir string, args []string) error {
 		return runModexVersion(args[1:], os.Stdout)
 	case "update", "upgrade":
 		return runModexUpdate(dir, args[1:], os.Stdout, os.Stderr)
+	case "restart":
+		if len(args) > 1 {
+			return errors.New(usage)
+		}
+		return runModexRestart(dir, os.Stdout, os.Stderr)
+	case "logs":
+		return runModexLogs(dir, args[1:], os.Stdout)
 	case "status":
 		if len(args) > 1 {
 			return errors.New(usage)

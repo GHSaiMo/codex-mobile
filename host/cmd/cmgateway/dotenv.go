@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,9 +139,6 @@ func loadDotEnvFile(path string) []string {
 				loaded = append(loaded, key)
 			}
 		}
-	}
-	if len(loaded) > 0 {
-		log.Printf("env: loaded %d key(s) from %s", len(loaded), filepath.Base(path))
 	}
 	return loaded
 }

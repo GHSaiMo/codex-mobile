@@ -1413,6 +1413,7 @@ final class Conversation: ObservableObject {
   private var subscriptionID = UUID()
   private var isCurrentChecker: (() -> Bool)?
   private var streamRetry = 0
+  private var receivedStreamFrameInSession = false
   var onMarkRead: (() -> Void)?
 
   private func scheduleTurnReadSync(serial: UUID) {
@@ -1476,6 +1477,14 @@ final class Conversation: ObservableObject {
       }
     }
   }
+  private func prepareSeamlessRenewal() {
+    permissionDraft.invalidate()
+    streamCoalescer.flushImmediately()
+    reconciliation?.cancel()
+    reconciliation = nil
+    readSyncTask?.cancel()
+    readSyncTask = nil
+  }
   private func disconnected() {
     permissionDraft.invalidate()
     streamCoalescer.reset()
@@ -1495,6 +1504,7 @@ final class Conversation: ObservableObject {
     }
     receive(event)
     if event.kind == "snapshot" || event.kind == "sync" {
+      receivedStreamFrameInSession = true
       streamRetry = 0
       if error != nil { error = nil }
       if !hasMarkedInitialRead && !chat.localDraft && !denied {
@@ -1533,8 +1543,11 @@ final class Conversation: ObservableObject {
     }
 
     let weakBox = WeakConversationBox(self)
+    var rapidCleanEOF = 0
     while !Task.isCancelled && serial == subscriptionID && isCurrent() {
       let syncParams = currentSyncParams()
+      let streamOpenedAt = ProcessInfo.processInfo.systemUptime
+      receivedStreamFrameInSession = false
       var cleanEOF = false
       do {
         try await API.events(device, chat.id, sync: syncParams) { event in
@@ -1582,12 +1595,17 @@ final class Conversation: ObservableObject {
         self.error = String(localized: "连接中断，正在恢复…")
       }
       guard serial == subscriptionID else { return }
-      disconnected()
-      if cleanEOF {
-        // Server renew boundary: reconnect quickly using incremental sync.
+      if cleanEOF && receivedStreamFrameInSession {
+        // Server 12-min renewal boundary: keep UI connected without flickering while
+        // still invalidating permission drafts and flushing deltas before incremental sync.
+        prepareSeamlessRenewal()
+        let openDuration = ProcessInfo.processInfo.systemUptime - streamOpenedAt
+        rapidCleanEOF = openDuration >= 5.0 ? 0 : min(rapidCleanEOF + 1, 5)
         streamRetry = 0
-        try? await Task.sleep(for: .milliseconds(150))
+        try? await Task.sleep(for: rapidCleanEOF == 0 ? .milliseconds(150) : .seconds(rapidCleanEOF))
       } else {
+        disconnected()
+        rapidCleanEOF = 0
         streamRetry = min(streamRetry + 1, 5)
         try? await Task.sleep(for: .seconds(streamRetry))
       }

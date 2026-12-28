@@ -139,7 +139,7 @@ func main() {
 		log.Fatal(e)
 	}
 	dir := filepath.Join(home, ".codex-mobile")
-	loadDotEnv(dir)
+	loadedEnvKeys := loadDotEnv(dir)
 	if strings.EqualFold(strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"), "modex") {
 		if err := runModex(dir, os.Args[1:]); err != nil {
 			log.Fatal(err)
@@ -155,6 +155,16 @@ func main() {
 			return
 		case "update", "upgrade":
 			if err := runModexUpdate(dir, os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "restart":
+			if err := runModexRestart(dir, os.Stdout, os.Stderr); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "logs":
+			if err := runModexLogs(dir, os.Args[2:], os.Stdout); err != nil {
 				log.Fatal(err)
 			}
 			return
@@ -208,6 +218,13 @@ func main() {
 			log.Fatal(e)
 		}
 		return
+	}
+	if logCloser := setupGatewayLog(dir); logCloser != nil {
+		defer logCloser.Close()
+	}
+	log.Printf("gateway: starting Modex v%s (%s/%s)", gatewayVersion, runtime.GOOS, runtime.GOARCH)
+	if len(loadedEnvKeys) > 0 {
+		log.Printf("env: loaded %d key(s) from .env", len(loadedEnvKeys))
 	}
 	g, identity, e := load(dir)
 	if e != nil {

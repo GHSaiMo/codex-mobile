@@ -117,12 +117,26 @@ open ios/CodexMobile.xcodeproj
 
 ### 4. 扫码配对（配对即用）
 
-1. 在 Mac 上运行 `modex`，或在管理页点「生成配对码」。可用 `modex open` 单独打开管理页、`modex status` 查看默认共享启动设置。
+1. 在 Mac 上运行 `modex`，或在管理页点「生成配对码」。常用终端命令：`modex open`（打开管理页）、`modex status`（检查共享启动设置）、`modex version`（查看版本）、`modex update` / `modex upgrade`（在线检查并更新网关，支持 `--check`）、`modex restart`（重启网关）、`modex logs`（查看最近诊断日志）。
 2. 在手机的 Modex 欢迎页点「扫描电脑端配对二维码」，按系统提示允许访问局域网。可以用相机扫描，也可以从相册选择二维码。无法扫码时，点「粘贴配对链接或手动输入」，选择电脑系统。用 Mac 终端运行 `~/.local/bin/modex link`，或用 Windows PowerShell 运行 `& "$HOME\.codex-mobile\bin\modex.exe" link`。将一次性链接粘贴到手机，切勿转发链接或二维码。
 3. **配对成功后即可使用常规手机端功能**（对话控制、命令与文件审批、工作区检索、模型与工具/技能/插件/记忆/定时任务管理及账号配额，参考 Multigravity 零门槛体验），支持 ChatGPT 订阅账号、OpenAI API Key 以及自定义模型提供方登录。切换会话权限还需要桌面端能识别当前账号，并在电脑上为该设备单独开启。如需断开某台设备，在电脑管理页点「移除设备」即可。
 
 > [!IMPORTANT]
 > 手机发送的消息和审批沿用电脑端 Codex 的工具与沙箱权限，请仅配对本人可信设备。
+
+### 网关配置文件（`~/.codex-mobile/.env`）
+
+网关启动时会自动读取 `~/.codex-mobile/.env`（也可用 `MODEX_ENV` 指定自定义路径；已有进程环境变量优先级更高），无需在 macOS 上手动修改 LaunchAgent plist（升级网关时也不会丢失配置）：
+
+```env
+# 自定义云端中继调度地址
+# MODEX_RELAY_DISPATCHER=https://relay.example.com
+
+# 关闭云端中继，仅保留局域网直连
+# MODEX_RELAY_DISABLE=1
+```
+
+修改后运行 `modex restart` 即可重载配置，运行 `modex logs` 可查看慢查询与断线诊断日志。
 
 ### 在外使用 Tailscale
 
