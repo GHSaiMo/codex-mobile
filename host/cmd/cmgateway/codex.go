@@ -128,12 +128,98 @@ const (
 	overviewStaleGrace       = 12 * time.Second
 	overviewStaleRetryTTL    = 1 * time.Second
 	overviewEnrichTimeout    = 2 * time.Second
+	overviewArchivedCacheTTL = 60 * time.Second
+	overviewSectionsCacheTTL = 30 * time.Second
+	overviewSlowProbeLogMin  = 500 * time.Millisecond
 
 	unavailableNoDesktop         = "no_desktop"
 	unavailableUnverifiedDesktop = "unverified_desktop"
 	unavailableEmptyAccount      = "empty_account"
 	unavailableProbeFailed       = "probe_failed"
 )
+
+type archivedCountCacheEntry struct {
+	pid     int
+	account string
+	count   int
+	at      time.Time
+}
+
+type sectionsCacheEntry struct {
+	pid      int
+	account  string
+	sections []ThreadSection
+	at       time.Time
+}
+
+func (g *gateway) cachedArchivedCount(pid int, account string, now time.Time) (*int, bool) {
+	if pid <= 0 || account == "" {
+		return nil, false
+	}
+	g.auxMu.Lock()
+	defer g.auxMu.Unlock()
+	e := g.archivedCache
+	if e.at.IsZero() || e.pid != pid || e.account != account || now.Sub(e.at) >= overviewArchivedCacheTTL {
+		return nil, false
+	}
+	v := e.count
+	return &v, true
+}
+
+func (g *gateway) storeArchivedCount(pid int, account string, count *int, now time.Time) {
+	if pid <= 0 || account == "" || count == nil {
+		return
+	}
+	g.auxMu.Lock()
+	g.archivedCache = archivedCountCacheEntry{pid: pid, account: account, count: *count, at: now}
+	g.auxMu.Unlock()
+}
+
+func (g *gateway) invalidateArchivedCache() {
+	g.auxMu.Lock()
+	g.archivedCache = archivedCountCacheEntry{}
+	g.auxMu.Unlock()
+}
+
+func (g *gateway) cachedSections(pid int, account string, now time.Time) ([]ThreadSection, bool) {
+	if pid <= 0 || account == "" {
+		return nil, false
+	}
+	g.auxMu.Lock()
+	defer g.auxMu.Unlock()
+	e := g.sectionsCache
+	if e.at.IsZero() || e.pid != pid || e.account != account || now.Sub(e.at) >= overviewSectionsCacheTTL {
+		return nil, false
+	}
+	return append([]ThreadSection(nil), e.sections...), true
+}
+
+func (g *gateway) storeSections(pid int, account string, sections []ThreadSection, now time.Time) {
+	if pid <= 0 || account == "" {
+		return
+	}
+	g.auxMu.Lock()
+	g.sectionsCache = sectionsCacheEntry{
+		pid:      pid,
+		account:  account,
+		sections: append([]ThreadSection(nil), sections...),
+		at:       now,
+	}
+	g.auxMu.Unlock()
+}
+
+func (g *gateway) invalidateSectionsCache() {
+	g.auxMu.Lock()
+	g.sectionsCache = sectionsCacheEntry{}
+	g.auxMu.Unlock()
+}
+
+func (g *gateway) invalidateOverviewAux() {
+	g.auxMu.Lock()
+	g.archivedCache = archivedCountCacheEntry{}
+	g.sectionsCache = sectionsCacheEntry{}
+	g.auxMu.Unlock()
+}
 
 func (ov Overview) unavailableCode() string {
 	if ov.desktop && ov.account != "" {
@@ -348,14 +434,16 @@ func (g *gateway) probeOverviewPath(path string, isControl bool) overviewProbeRe
 		maxAttempts = 2
 	}
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		dialStart := time.Now()
 		c, err := dial(path)
+		dialDur := time.Since(dialStart)
 		if err != nil {
 			if !isControl && isTimeoutErr(err) {
 				return overviewProbeResult{transientErr: true}
 			}
 			return overviewProbeResult{}
 		}
-		res, retry := g.probeOverviewRPC(c, path, isControl)
+		res, retry := g.probeOverviewRPCWithDial(c, path, isControl, dialDur)
 		_ = c.ws.Close()
 		if !retry || attempt+1 >= maxAttempts {
 			return res
@@ -365,12 +453,19 @@ func (g *gateway) probeOverviewPath(path string, isControl bool) overviewProbeRe
 }
 
 func (g *gateway) probeOverviewRPC(c *rpc, path string, isControl bool) (overviewProbeResult, bool) {
+	return g.probeOverviewRPCWithDial(c, path, isControl, 0)
+}
+
+func (g *gateway) probeOverviewRPCWithDial(c *rpc, path string, isControl bool, dialDur time.Duration) (overviewProbeResult, bool) {
+	probeStart := time.Now()
 	account, accErr := c.readAccountKey()
 	if accErr != nil {
 		return overviewProbeResult{transientErr: !isControl}, false
 	}
 	c.watchingAccount = true
+	projStart := time.Now()
 	projects, partial, err := overviewProjects(c.call)
+	projDur := time.Since(projStart)
 	if err != nil {
 		if c.accountStale {
 			return overviewProbeResult{}, !isControl
@@ -378,7 +473,9 @@ func (g *gateway) probeOverviewRPC(c *rpc, path string, isControl bool) (overvie
 		return overviewProbeResult{transientErr: !isControl}, false
 	}
 	normalizeRoots(projects)
+	threadsStart := time.Now()
 	threads, err := c.browse("", "", false, projects)
+	threadsDur := time.Since(threadsStart)
 	if err != nil {
 		if c.accountStale {
 			return overviewProbeResult{}, !isControl
@@ -410,10 +507,22 @@ func (g *gateway) probeOverviewRPC(c *rpc, path string, isControl bool) (overvie
 	var archivedCount *int
 	activeTerminals := 0
 	var perThread map[string]int
+	var enrichDur time.Duration
+	secCacheHit := false
+	archCacheHit := false
 
 	if account != "" {
+		enrichStart := time.Now()
+		now := g.now()
 		enrichedChats := append([]Chat(nil), threads.Chats...)
-		secs, secsErr := c.listSections()
+		var secs []ThreadSection
+		var secsErr error
+		if cached, ok := g.cachedSections(c.pid, account, now); ok {
+			secs = cached
+			secCacheHit = true
+		} else {
+			secs, secsErr = c.listSections()
+		}
 		if !c.accountStale && secsErr == nil {
 			c.applySectionOrder(&enrichedChats, secs, projects)
 		}
@@ -421,25 +530,53 @@ func (g *gateway) probeOverviewRPC(c *rpc, path string, isControl bool) (overvie
 		var terms int
 		var threadTerms map[string]int
 		if !c.accountStale {
-			arch = c.archivedCount()
+			if cached, ok := g.cachedArchivedCount(c.pid, account, now); ok {
+				arch = cached
+				archCacheHit = true
+			} else {
+				arch = c.archivedCount()
+			}
 			terms, threadTerms = c.enrichOverview(enrichedChats)
 		}
 		confirmedAfter, afterErr := c.readAccountKey()
+		enrichDur = time.Since(enrichStart)
 		if c.accountStale || (afterErr == nil && confirmedAfter != account) {
+			g.invalidateOverviewAux()
 			return overviewProbeResult{}, !isControl
 		}
 		if afterErr == nil {
 			chats = enrichedChats
 			if secsErr == nil {
 				sections = secs
+				if !secCacheHit {
+					g.storeSections(c.pid, account, secs, now)
+				}
 			}
 			archivedCount = arch
+			if !archCacheHit && arch != nil {
+				g.storeArchivedCount(c.pid, account, arch, now)
+			}
 			activeTerminals = terms
 			perThread = threadTerms
 		}
 		// If optional enrichment failed with a transport error/timeout without
 		// account/updated, discard only the unverified enrichment data and keep
 		// the already-verified core snapshot.
+	}
+
+	totalDur := dialDur + time.Since(probeStart)
+	if totalDur >= overviewSlowProbeLogMin {
+		now := g.now()
+		g.auxMu.Lock()
+		shouldLog := g.lastSlowProbeLog.IsZero() || now.Sub(g.lastSlowProbeLog) >= 30*time.Second || totalDur >= 1500*time.Millisecond
+		if shouldLog {
+			g.lastSlowProbeLog = now
+		}
+		g.auxMu.Unlock()
+		if shouldLog {
+			log.Printf("overview: slow probe total=%dms dial=%dms projects=%dms threads=%dms enrich=%dms archCache=%t secCache=%t chats=%d",
+				totalDur.Milliseconds(), dialDur.Milliseconds(), projDur.Milliseconds(), threadsDur.Milliseconds(), enrichDur.Milliseconds(), archCacheHit, secCacheHit, len(chats))
+		}
 	}
 
 	ov := Overview{

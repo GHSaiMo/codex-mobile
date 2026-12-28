@@ -150,6 +150,7 @@ internal fun buildRedactedDiagnosticMarkdown(
     network: DeviceNetworkSnapshot,
     appVersionName: String = BuildConfig.VERSION_NAME,
     appVersionCode: Int = BuildConfig.VERSION_CODE,
+    stateSyncMs: Int? = null,
 ): String {
     val latest = latestDeviceFor(device)
     val timestamp = Instant.now().toString()
@@ -210,6 +211,9 @@ internal fun buildRedactedDiagnosticMarkdown(
         appendLine("## Transport & Security")
         appendLine("- **Active Transport**: `$transportKind`")
         appendLine("- **Measured RTT**: `$rttField`")
+        if (stateSyncMs != null) {
+            appendLine("- **Desktop State Sync**: `${stateSyncMs.coerceAtLeast(1)} ms`")
+        }
         appendLine("- **Last Active Probe**: `$lastProbeBucket`")
         appendLine("- **Configured LAN Endpoints**: `$lanCount`")
         appendLine("- **Relay Configured**: `$hasRelay` (`official_modex_pool=$isOfficialRelay`)")
@@ -254,10 +258,19 @@ fun NetworkDiagnosticsSheet(
     var probedSnapshot by remember(s.device.id) { mutableStateOf<Snapshot?>(null) }
     var probing by remember { mutableStateOf(false) }
     var lastMeasuredMs by remember(s.device.id) { mutableStateOf<Int?>(null) }
+    var lastStateSyncMs by remember(s.device.id) { mutableStateOf<Int?>(null) }
     var probeError by remember(s.device.id) { mutableStateOf<String?>(null) }
     var lastProbeKind by remember(s.device.id) { mutableStateOf("idle") }
     var pinExpanded by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
+
+    LaunchedEffect(s.device.id) {
+        val pingMs = runCatching { s.api.ping() }.getOrNull()
+        if (pingMs != null) {
+            lastMeasuredMs = pingMs
+            transport = s.api.lastActiveTransport()
+        }
+    }
 
     DisposableEffect(context) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -336,11 +349,13 @@ fun NetworkDiagnosticsSheet(
                 s.api.clearRouteCache()
                 Gateway.clearAllRouteCaches()
                 s.mobile.reconnectNow()
+                val pingMs = s.api.ping()
                 val startedNs = System.nanoTime()
                 val fresh = s.api.state()
-                val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).toInt().coerceAtLeast(1)
+                val syncMs = ((System.nanoTime() - startedNs) / 1_000_000L).toInt().coerceAtLeast(1)
                 probedSnapshot = fresh
-                lastMeasuredMs = elapsedMs
+                lastStateSyncMs = syncMs
+                lastMeasuredMs = pingMs ?: syncMs
                 lastProbeKind = "ok"
                 transport = s.api.lastActiveTransport()
                 onTransportUpdated()
@@ -348,6 +363,7 @@ fun NetworkDiagnosticsSheet(
                 throw e
             } catch (e: Exception) {
                 lastMeasuredMs = null
+                lastStateSyncMs = null
                 lastProbeKind = redactedErrorBucket(e)
                 probeError = e.notice().loc
                 transport = s.api.lastActiveTransport()
@@ -371,6 +387,7 @@ fun NetworkDiagnosticsSheet(
                         measuredRttMs = lastMeasuredMs,
                         lastProbeBucket = lastProbeKind,
                         network = network,
+                        stateSyncMs = lastStateSyncMs,
                     )
                 val uri =
                     withContext(Dispatchers.IO) {

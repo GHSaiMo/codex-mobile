@@ -234,8 +234,35 @@ class E2eeRelayTest {
             ModexRouteCache.lookupLan(host, writing = false, nowMonoMs = 37_000L),
         )
 
-        // ActiveTransport recording and clearRouteCache
-        ModexRouteCache.recordTransport(host, ActiveTransport.Kind.RELAY, "https://r-1.hk1.modex.page", 42)
+        // ActiveTransport recording: lightweight ping RTT is preserved over slow /v1/state responses
+        ModexRouteCache.recordTransport(
+            host,
+            ActiveTransport.Kind.LAN,
+            "192.168.1.50",
+            14,
+            nowMonoMs = 40_000L,
+            isLightweightProbe = true,
+        )
+        ModexRouteCache.recordTransport(
+            host,
+            ActiveTransport.Kind.LAN,
+            "192.168.1.50",
+            982,
+            nowMonoMs = 45_000L,
+            isLightweightProbe = false,
+        )
+        val lanTransport = Gateway(Device("dev1", host, code, "Mac")).lastActiveTransport()
+        assertNotNull(lanTransport)
+        assertEquals(14, lanTransport!!.rttMs)
+
+        // Switching transport updates RTT immediately
+        ModexRouteCache.recordTransport(
+            host,
+            ActiveTransport.Kind.RELAY,
+            "https://r-1.hk1.modex.page",
+            42,
+            nowMonoMs = 46_000L,
+        )
         val gw = Gateway(Device("dev1", host, code, "Mac"))
         val transport = gw.lastActiveTransport()
         assertNotNull(transport)
@@ -244,5 +271,35 @@ class E2eeRelayTest {
         assertEquals(42, transport.rttMs)
         gw.clearRouteCache()
         ModexRouteCache.invalidatePin(host.pin)
+    }
+
+    @Test
+    fun e2eeStreamOpenEncodesIncrementalSyncParameters() {
+        val devKey = ByteArray(32) { (it + 7).toByte() }
+        val enc =
+            ModexE2EE.encryptStreamOpen(
+                relayBaseUrl = "https://r-a1b2c3d4.hk1.modex.page",
+                deviceId = "dev-sync",
+                key = devKey,
+                token = code,
+                thread = "thread-1",
+                grant = "grant-v1",
+                sync =
+                    StreamSyncParams(
+                        itemWindow = 200,
+                        sinceRev = "REV-A:11",
+                        anchorTurn = "turn-9",
+                        anchorItem = "item-42",
+                    ),
+            )
+        val plain =
+            ModexE2EE.decrypt(devKey, enc, ModexE2EE.frameAad("dev-sync", "stream-open"))
+                .decodeToString()
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(plain).obj()
+        assertEquals("thread-1", obj.str("thread"))
+        assertEquals(200L, obj.int("itemWindow"))
+        assertEquals("REV-A:11", obj.str("sinceRev"))
+        assertEquals("turn-9", obj.str("anchorTurn"))
+        assertEquals("item-42", obj.str("anchorItem"))
     }
 }

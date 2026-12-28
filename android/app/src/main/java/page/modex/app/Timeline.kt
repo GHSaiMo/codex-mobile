@@ -10,6 +10,8 @@ data class Turn(
     val startedAt: Long,
     val items: List<Obj>,
     val errorKind: String = "",
+    val hasMoreItems: Boolean = false,
+    val itemsCursor: String = "",
 ) {
     val live
         get() = status == "inProgress"
@@ -21,6 +23,17 @@ data class Turn(
         get() =
             items.lastOrNull { it.str("role") in setOf("assistant", "plan") }?.str("text").orEmpty()
 
+    fun toObj(): Obj =
+        fields(
+            "id" to id,
+            "status" to status,
+            "startedAt" to startedAt,
+            "items" to items,
+            "errorKind" to errorKind.takeIf { it.isNotBlank() },
+            "hasMoreItems" to true.takeIf { hasMoreItems },
+            "itemsCursor" to itemsCursor.takeIf { it.isNotBlank() },
+        )
+
     companion object {
         fun from(o: Obj) =
             Turn(
@@ -29,6 +42,8 @@ data class Turn(
                 startedAt = o.int("startedAt") ?: 0,
                 items = o["items"].rows(),
                 errorKind = o.str("errorKind"),
+                hasMoreItems = o.flag("hasMoreItems"),
+                itemsCursor = o.str("itemsCursor"),
             )
     }
 
@@ -87,10 +102,14 @@ data class Turn(
 
     private fun mergeActivityItem(prior: Obj, incoming: Obj): Obj {
         val merged = LinkedHashMap<String, Value>(prior)
+        val priorOutput = prior.str("toolOutput")
+        val incomingDeferred = incoming.flag("outputDeferred")
         for ((k, v) in incoming) {
             if (k == "toolOutput") {
                 val nextOut = incoming.str("toolOutput")
                 if (nextOut.isNotEmpty()) merged[k] = v
+            } else if (k == "outputDeferred" && incomingDeferred && priorOutput.isNotEmpty()) {
+                merged[k] = valueOf(false)
             } else {
                 merged[k] = v
             }
@@ -126,6 +145,7 @@ data class Timeline(
     val liveTitle: String = "",
     val forkParentId: String = "",
     val archived: Boolean = false,
+    val itemsRevision: String = "",
 ) {
     val current
         get() = turns.lastOrNull()?.id.orEmpty()
@@ -135,6 +155,21 @@ data class Timeline(
 
     fun disconnected() =
         copy(online = false, reviews = emptyList(), usage = Empty, features = emptySet())
+
+    fun toCachedSnapshotObj(): Obj =
+        fields(
+            "kind" to "snapshot",
+            "itemsRevision" to itemsRevision.takeIf { it.isNotBlank() },
+            "history" to
+                fields(
+                    "turns" to turns.map { it.toObj() },
+                    "cursor" to cursor,
+                    "itemsRevision" to itemsRevision.takeIf { it.isNotBlank() },
+                ),
+            "settings" to settings.takeIf { it.isNotEmpty() },
+            "title" to liveTitle.takeIf { it.isNotBlank() },
+            "forkParentId" to forkParentId.takeIf { it.isNotBlank() },
+        )
 
     fun archived(page: Obj): Timeline {
         val loaded = page["turns"].rows().map(Turn::from).filter { it.id.isNotBlank() }.distinctBy { it.id }
@@ -159,6 +194,8 @@ data class Timeline(
             settings = cachedSnapshot["settings"].obj().takeIf { it.isNotEmpty() } ?: settings,
             liveTitle = cachedSnapshot.str("title").ifBlank { liveTitle },
             forkParentId = cachedSnapshot.str("forkParentId").ifBlank { forkParentId },
+            itemsRevision =
+                cachedSnapshot.str("itemsRevision").ifBlank { history.str("itemsRevision") },
         )
     }
 
@@ -170,6 +207,7 @@ data class Timeline(
             reviews = emptyList(),
             steps = steps.filterKeys { key -> turns.take(idx).any { it.id == key } },
             detailsVersion = detailsVersion + 1,
+            itemsRevision = "",
         )
     }
 
@@ -183,19 +221,123 @@ data class Timeline(
         )
     }
 
+    fun withOlderTurnItems(turnId: String, page: Obj, replaceSummary: Boolean): Timeline {
+        val idx = turns.indexOfFirst { it.id == turnId }
+        if (idx < 0) return this
+        val currentTurn = turns[idx]
+        val pageItems = page["items"].rows().filter { it.id.isNotBlank() }
+        val pageIds = pageItems.mapTo(HashSet()) { it.id }
+        val hasMore = page.flag("hasMore")
+        val nextCursor = page.str("cursor")
+        val mergedItems =
+            if (replaceSummary) {
+                buildList {
+                    if (hasMore) {
+                        currentTurn.items
+                            .firstOrNull { it.str("role") == "user" && it.id !in pageIds }
+                            ?.let { add(it) }
+                    }
+                    addAll(pageItems)
+                    currentTurn.items
+                        .filter { it.id.endsWith("-error") && it.id !in pageIds }
+                        .forEach { add(it) }
+                }
+            } else {
+                val leadingUsers = mutableListOf<Obj>()
+                var tailStart = 0
+                val first = currentTurn.items.firstOrNull()
+                if (first != null && first.str("role") == "user" && first.id !in pageIds) {
+                    leadingUsers.add(first)
+                    tailStart = 1
+                }
+                val existingTail =
+                    if (tailStart < currentTurn.items.size) currentTurn.items.subList(tailStart, currentTurn.items.size)
+                    else emptyList()
+                val existingIds = existingTail.mapTo(HashSet()) { it.id }
+                val freshOlder = pageItems.filterNot { it.id in existingIds }
+                leadingUsers + freshOlder + existingTail
+            }
+        val next = turns.toMutableList()
+        next[idx] =
+            currentTurn.copy(
+                items = mergedItems,
+                hasMoreItems = hasMore,
+                itemsCursor = nextCursor,
+            )
+        return copy(turns = next)
+    }
+
+    fun reconcileTurnItems(turnId: String, page: Obj): Timeline {
+        val idx = turns.indexOfLast { it.id == turnId }
+        if (idx < 0 || turns[idx].live) return this
+        val currentTurn = turns[idx]
+        val pageItems = page["items"].rows().filter { it.id.isNotBlank() }
+        val pageIds = pageItems.mapTo(HashSet()) { it.id }
+        val existingOutputs =
+            currentTurn.items
+                .mapNotNull { item ->
+                    val out = item.str("toolOutput")
+                    if (out.isNotEmpty()) item.id to out else null
+                }
+                .toMap()
+        val hydratedPageItems =
+            pageItems.map { item ->
+                val existingOut = existingOutputs[item.id]
+                if (item.flag("outputDeferred") && !existingOut.isNullOrEmpty()) {
+                    Obj(item + fields("toolOutput" to existingOut, "outputDeferred" to false))
+                } else {
+                    item
+                }
+            }
+        val hasMore = page.flag("hasMore")
+        val merged =
+            buildList {
+                if (hasMore) {
+                    currentTurn.items
+                        .firstOrNull { it.str("role") == "user" && it.id !in pageIds }
+                        ?.let { add(it) }
+                }
+                addAll(hydratedPageItems)
+                currentTurn.items
+                    .filter { it.id.endsWith("-error") && it.id !in pageIds }
+                    .forEach { add(it) }
+            }
+        val next = turns.toMutableList()
+        next[idx] =
+            currentTurn.copy(
+                items = merged,
+                hasMoreItems = hasMore,
+                itemsCursor = page.str("cursor"),
+            )
+        return copy(turns = next)
+    }
+
+    fun withItemOutput(turnId: String, itemId: String, fullItem: Obj): Timeline {
+        val tIdx = turns.indexOfFirst { it.id == turnId }
+        if (tIdx < 0) return this
+        val currentTurn = turns[tIdx]
+        val iIdx = currentTurn.items.indexOfFirst { it.id == itemId }
+        if (iIdx < 0) return this
+        val merged = LinkedHashMap<String, Value>(currentTurn.items[iIdx])
+        val out = fullItem.str("toolOutput")
+        merged["toolOutput"] = valueOf(out)
+        merged["outputDeferred"] = valueOf(false)
+        val detail = fullItem.str("toolDetail")
+        if (detail.isNotEmpty()) merged["toolDetail"] = valueOf(detail)
+        val updatedItems = currentTurn.items.toMutableList()
+        updatedItems[iIdx] = Obj(merged)
+        val nextTurns = turns.toMutableList()
+        nextTurns[tIdx] = currentTurn.copy(items = updatedItems)
+        return copy(turns = nextTurns)
+    }
+
     fun reconcile(page: Obj): Timeline {
         val finished =
             page["turns"].rows().map(Turn::from).filter { !it.live }.associateBy { it.id }
         return copy(turns = turns.map { old -> if (old.live) old else finished[old.id] ?: old })
     }
 
-    private fun snapshot(event: Obj): Timeline {
-        val history = event["history"].obj()
-        if ("turns" !in history) fail(Fault.INVALID)
-        val latest = history["turns"].rows().map(Turn::from).distinctBy { it.id }
-        if (latest.any { it.id.isEmpty() }) fail(Fault.INVALID)
-        val offset = turns.indexOfFirst { it.id == latest.firstOrNull()?.id }
-        val keep = offset > 0 && history.str("cursor").isNotBlank()
+    private fun extractCapabilities(event: Obj): Set<String> {
         val caps =
             setOf(
                 "canCompact",
@@ -207,17 +349,69 @@ data class Timeline(
                 "canSwitchMode",
                 "isFork",
             )
+        return caps.filter(event::flag).toSet()
+    }
+
+    private fun snapshot(event: Obj): Timeline {
+        val history = event["history"].obj()
+        if ("turns" !in history) fail(Fault.INVALID)
+        val latest = history["turns"].rows().map(Turn::from).distinctBy { it.id }
+        if (latest.any { it.id.isEmpty() }) fail(Fault.INVALID)
+        val offset = turns.indexOfFirst { it.id == latest.firstOrNull()?.id }
+        val keep = offset > 0 && history.str("cursor").isNotBlank()
+        val rev = event.str("itemsRevision").ifBlank { history.str("itemsRevision") }
         return Timeline(
             turns = if (keep) turns.take(offset) + latest else latest,
             cursor = if (keep) cursor else history.str("cursor"),
             online = true,
             settings = event["settings"].obj(),
-            features = caps.filter(event::flag).toSet(),
+            features = extractCapabilities(event),
             queueVersion = queueVersion + 1,
             detailsVersion = detailsVersion + 1,
             liveTitle = event.str("title").ifBlank { liveTitle },
             forkParentId = event.str("forkParentId"),
             archived = false,
+            itemsRevision = rev,
+        )
+    }
+
+    private fun sync(event: Obj): Timeline {
+        val wasOnline = online
+        val unchanged = event.flag("unchanged")
+        val nextRev = event.str("itemsRevision").ifBlank { itemsRevision }
+        var nextTurns = turns
+        if (!unchanged && "turn" in event) {
+            val delta = Turn.from(event["turn"].obj())
+            if (delta.id.isNotBlank()) {
+                val idx = nextTurns.indexOfFirst { it.id == delta.id }
+                val mutable = nextTurns.toMutableList()
+                if (idx >= 0) {
+                    val prior = nextTurns[idx]
+                    val merged = delta.items.fold(prior) { acc, item -> acc.merging(item) }
+                    mutable[idx] =
+                        merged.copy(
+                            status = delta.status.ifBlank { prior.status },
+                            startedAt = delta.startedAt.takeIf { it > 0 } ?: prior.startedAt,
+                            errorKind = delta.errorKind.ifBlank { prior.errorKind },
+                        )
+                } else {
+                    mutable.add(delta)
+                }
+                nextTurns = mutable
+            }
+        }
+        return copy(
+            turns = nextTurns,
+            online = true,
+            settings = event["settings"].obj().takeIf { it.isNotEmpty() } ?: settings,
+            features = extractCapabilities(event),
+            reviews = emptyList(),
+            queueVersion = queueVersion + 1,
+            detailsVersion = detailsVersion + if (!wasOnline || !unchanged) 1 else 0,
+            liveTitle = event.str("title").ifBlank { liveTitle },
+            forkParentId = event.str("forkParentId").ifBlank { forkParentId },
+            archived = false,
+            itemsRevision = nextRev,
         )
     }
 
@@ -250,6 +444,7 @@ data class Timeline(
         val kind = event.str("kind")
         val tid = event.str("turnId")
         if (kind == "snapshot") return snapshot(event)
+        if (kind == "sync") return sync(event)
         if (!online) return this
         return when (kind) {
             "turn" -> withTurn(Turn.from(event["turn"].obj()))

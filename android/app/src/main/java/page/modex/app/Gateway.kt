@@ -187,7 +187,14 @@ internal object ModexRouteCache {
 
     private data class RouteEntry(val ip: String?, val recordedMonoMs: Long)
 
-    private data class TransportStamp(val kind: ActiveTransport.Kind, val recordedMonoMs: Long)
+    private data class TransportStamp(
+        val kind: ActiveTransport.Kind,
+        val endpoint: String,
+        val recordedMonoMs: Long,
+        val probeRttMonoMs: Long = 0L,
+    )
+
+    private const val PROBE_RTT_HOLD_MS = 120_000L
 
     private val routes = ConcurrentHashMap<String, RouteEntry>()
     private val transports = ConcurrentHashMap<String, ActiveTransport>()
@@ -227,15 +234,44 @@ internal object ModexRouteCache {
         endpoint: String,
         rttMs: Int,
         nowMonoMs: Long = monoNowMs(),
+        isLightweightProbe: Boolean = false,
     ) {
+        val prev = transports[host.pin]
+        val prevStamp = transportStamps[host.pin]
+        val sameRoute = prev != null && prev.kind == kind && prev.endpoint == endpoint
+        val hasFreshProbeRtt =
+            sameRoute &&
+                prevStamp != null &&
+                prevStamp.probeRttMonoMs > 0L &&
+                (nowMonoMs - prevStamp.probeRttMonoMs) in 0L..PROBE_RTT_HOLD_MS
+
+        val effectiveRtt =
+            if (!isLightweightProbe && hasFreshProbeRtt) {
+                prev!!.rttMs
+            } else {
+                rttMs.coerceAtLeast(0)
+            }
+        val nextProbeMono =
+            when {
+                isLightweightProbe -> nowMonoMs
+                hasFreshProbeRtt -> prevStamp!!.probeRttMonoMs
+                else -> 0L
+            }
+
         transports[host.pin] =
             ActiveTransport(
                 kind = kind,
                 endpoint = endpoint,
-                rttMs = rttMs.coerceAtLeast(0),
+                rttMs = effectiveRtt,
                 recordedAt = System.currentTimeMillis(),
             )
-        transportStamps[host.pin] = TransportStamp(kind = kind, recordedMonoMs = nowMonoMs)
+        transportStamps[host.pin] =
+            TransportStamp(
+                kind = kind,
+                endpoint = endpoint,
+                recordedMonoMs = nowMonoMs,
+                probeRttMonoMs = nextProbeMono,
+            )
     }
 
     fun lastTransport(host: Host): ActiveTransport? = transports[host.pin]
@@ -362,6 +398,7 @@ private constructor(
     }
 
     private suspend fun probeLanReachable(mergedHost: Host = host): String? {
+        val probeRtts = ConcurrentHashMap<String, Int>()
         val winner =
             LanProbePolicy.probeCandidates(
                 candidates = candidates(),
@@ -373,6 +410,7 @@ private constructor(
                     if (isRetry) LanProbePolicy.RETRY_CALL_TIMEOUT_MS
                     else LanProbePolicy.CALL_TIMEOUT_MS
                 try {
+                    val startedNs = System.nanoTime()
                     val (code, _) =
                         exchangeRaw(
                             request(ip, "state", emptyMap(), "", "HEAD"),
@@ -380,8 +418,11 @@ private constructor(
                             clientOverride = probeClient,
                             probeTimeoutMs = probeCallTimeoutMs,
                         )
-                    if (code == 401) LanProbeOutcome.REACHABLE
-                    else LanProbeOutcome.DEFINITE_UNREACHABLE
+                    if (code == 401) {
+                        val ms = ((System.nanoTime() - startedNs) / 1_000_000L).toInt().coerceAtLeast(1)
+                        probeRtts[ip] = ms
+                        LanProbeOutcome.REACHABLE
+                    } else LanProbeOutcome.DEFINITE_UNREACHABLE
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: IOException) {
@@ -390,6 +431,15 @@ private constructor(
             }
         if (winner != null) {
             last = winner
+            probeRtts[winner]?.let { rttMs ->
+                ModexRouteCache.recordTransport(
+                    mergedHost,
+                    ActiveTransport.Kind.LAN,
+                    winner,
+                    rttMs,
+                    isLightweightProbe = true,
+                )
+            }
         }
         return winner
     }
@@ -735,7 +785,13 @@ private constructor(
             )
         }
         val rttMs = ((System.nanoTime() - startedNs) / 1_000_000L).toInt()
-        ModexRouteCache.recordTransport(mergedHost, ActiveTransport.Kind.RELAY, cleanBase, rttMs)
+        ModexRouteCache.recordTransport(
+            mergedHost,
+            ActiveTransport.Kind.RELAY,
+            cleanBase,
+            rttMs,
+            isLightweightProbe = normalizeGatewayPath(path) == "ping",
+        )
         return if (decrypted.status == 204) ByteArray(0) else decrypted.body
     }
 
@@ -827,7 +883,13 @@ private constructor(
                 val rttMs = ((System.nanoTime() - startedNs) / 1_000_000L).toInt()
                 last = ip
                 ModexRouteCache.recordLan(mergedHost, ip)
-                ModexRouteCache.recordTransport(mergedHost, ActiveTransport.Kind.LAN, ip, rttMs)
+                ModexRouteCache.recordTransport(
+                    mergedHost,
+                    ActiveTransport.Kind.LAN,
+                    ip,
+                    rttMs,
+                    isLightweightProbe = cleanPath == "ping",
+                )
                 if (devKey == null && cleanPath != "pair") maybeSilentUpgradeOnLan(ip, mergedHost)
                 return bytes
             } catch (e: GatewayException) {
@@ -1105,6 +1167,26 @@ private constructor(
             timeoutSec = 90L,
         )
 
+    /**
+     * Lightweight gateway link probe (`GET /v1/ping`) that bypasses Codex App Server state queries.
+     * Returns pure transport RTT in milliseconds, or `null` when connected to an older gateway that
+     * does not implement `/v1/ping` (HTTP 404).
+     */
+    suspend fun ping(): Int? {
+        if (isDemo) return 1
+        val startedNs = System.nanoTime()
+        return try {
+            sendRaw("ping", emptyMap(), "", method = "GET", timeoutSec = 8L)
+            ((System.nanoTime() - startedNs) / 1_000_000L).toInt().coerceAtLeast(1)
+        } catch (e: GatewayException) {
+            if (e.httpCode == 404 || (e.httpCode == null && e.fault == Fault.REJECTED)) {
+                null
+            } else {
+                throw e
+            }
+        }
+    }
+
     suspend fun state(): Snapshot {
         if (isDemo) return DemoGateway.snapshot()
         return Snapshot(send("state", emptyMap(), "").obj())
@@ -1226,6 +1308,7 @@ private constructor(
         session: String?,
         path: String?,
         version: String,
+        sync: StreamSyncParams? = null,
     ) = callbackFlow {
         val cleanBase = relayUrl.trim().trimEnd('/')
         val encOpen =
@@ -1238,6 +1321,7 @@ private constructor(
                 grant = version,
                 session = session,
                 path = path,
+                sync = sync,
             )
         val req =
             Request.Builder()
@@ -1319,6 +1403,7 @@ private constructor(
         relayStreamPath: String?,
         version: String,
         allowSsePrefix: Boolean,
+        sync: StreamSyncParams? = null,
     ): Flow<Obj> = flow {
         val (mergedHost, initialRelay, devKey) = currentRelayState()
         val hasRelay =
@@ -1384,6 +1469,7 @@ private constructor(
                             session = relaySession,
                             path = relayStreamPath,
                             version = version,
+                            sync = sync,
                         )
                         .collect {
                             received = true
@@ -1442,17 +1528,26 @@ private constructor(
         fail(problem)
     }
 
-    fun events(thread: String, version: String): Flow<Obj> {
+    fun events(thread: String, version: String, sync: StreamSyncParams? = null): Flow<Obj> {
         if (thread.isBlank() || version.isBlank()) return flow { fail(Fault.DENIED) }
         if (isDemo) return DemoGateway.events(thread)
+        val query = LinkedHashMap<String, String>()
+        query["thread"] = thread
+        if (sync != null) {
+            if (sync.itemWindow > 0) query["itemWindow"] = sync.itemWindow.toString()
+            sync.sinceRev?.takeIf { it.isNotBlank() }?.let { query["sinceRev"] = it }
+            sync.anchorTurn?.takeIf { it.isNotBlank() }?.let { query["anchorTurn"] = it }
+            sync.anchorItem?.takeIf { it.isNotBlank() }?.let { query["anchorItem"] = it }
+        }
         return openEventFlow(
             lanPath = "events",
-            lanQuery = mapOf("thread" to thread),
+            lanQuery = query,
             relayThread = thread,
             relaySession = null,
             relayStreamPath = null,
             version = version,
             allowSsePrefix = false,
+            sync = sync,
         )
     }
 

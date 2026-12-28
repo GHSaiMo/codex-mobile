@@ -35,6 +35,7 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal fun Preferences.bodySize(): Int {
     val scale = fontScaleMultiplier
@@ -101,6 +102,10 @@ fun TurnContent(
     val steps = room.timeline.steps[turn.id]
     val items =
         turn.items.filterNot { turn.live && it.str("role") == "assistant" && it.id in pending }
+    val scope = rememberCoroutineScope()
+    val loadingEarlierSteps = turn.id in room.loadingTurnItems
+    var pendingOlderBanner = turn.hasMoreItems && !room.archived
+
     Column(
         Modifier.fillMaxWidth().padding(start = 15.dp, end = 19.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp),
@@ -114,8 +119,15 @@ fun TurnContent(
                 center = true,
             )
         }
+        if (pendingOlderBanner && items.firstOrNull()?.str("role") != "user") {
+            LoadOlderTurnItemsPill(loadingEarlierSteps) {
+                scope.launch { room.loadOlderItems(turn.id) }
+            }
+            pendingOlderBanner = false
+        }
         var idx = 0
         while (idx < items.size) {
+            val isLeadingUser = idx == 0 && items[idx].str("role") == "user"
             val item = items[idx]
             val role = item.str("role")
             if (role == "activity") {
@@ -212,6 +224,12 @@ fun TurnContent(
                                 isHighlighted = highlightedTurnId == turn.id && role == "user",
                             )
                     }
+                }
+                if (isLeadingUser && pendingOlderBanner) {
+                    LoadOlderTurnItemsPill(loadingEarlierSteps) {
+                        scope.launch { room.loadOlderItems(turn.id) }
+                    }
+                    pendingOlderBanner = false
                 }
             }
         }
@@ -631,6 +649,7 @@ private fun ActivityRows(room: Room, turn: String, entries: List<Obj>, expand: B
                 key(item.id) {
                     ActivityRow(
                         room = room,
+                        turnId = turn,
                         item = item,
                         onOpenDiff = { target = item },
                     )
@@ -642,19 +661,46 @@ private fun ActivityRows(room: Room, turn: String, entries: List<Obj>, expand: B
 }
 
 @Composable
+private fun LoadOlderTurnItemsPill(loading: Boolean, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.clip(CircleShape)
+                .background(paint.soft)
+                .border(0.6.dp, paint.line, CircleShape)
+                .clickable(enabled = !loading, onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (loading) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp, color = paint.accent)
+            } else {
+                Glyph(RI.History, paint.accent, 14)
+            }
+            Label("展开更早的过程记录".loc, 12, paint.accent, bold = true)
+        }
+    }
+}
+
+@Composable
 private fun ActivityRow(
     room: Room,
+    turnId: String,
     item: Obj,
     onOpenDiff: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val failed = item.isActivityFailed()
     val status = item.str("status")
     val diff = item.flag("changes") && room.feature("canReadChanges")
     val subtitle =
         item.str("toolQuery").trim().ifEmpty { item.str("toolDetail").trim() }.ifEmpty { null }
-    val output = item.str("toolOutput").trim()
-    val hasOutput = output.isNotEmpty()
+    val outputDeferred = item.flag("outputDeferred")
+    var loadedOutput by remember(item.id) { mutableStateOf<String?>(null) }
+    var loadingOutput by remember(item.id) { mutableStateOf(false) }
+    val output = item.str("toolOutput").ifBlank { loadedOutput.orEmpty() }.trim()
+    val hasOutput = output.isNotEmpty() || outputDeferred
     val exitCode = item.int("toolExitCode")
     val duration = formatDurationMs(item.int("toolDurationMs"))
     var outputExpanded by remember(item.id) { mutableStateOf(false) }
@@ -666,7 +712,19 @@ private fun ActivityRow(
                 .then(
                     when {
                         diff -> Modifier.clickable(onClick = onOpenDiff)
-                        hasOutput -> Modifier.clickable { outputExpanded = !outputExpanded }
+                        hasOutput ->
+                            Modifier.clickable {
+                                val next = !outputExpanded
+                                outputExpanded = next
+                                if (next && output.isEmpty() && outputDeferred && !loadingOutput) {
+                                    loadingOutput = true
+                                    scope.launch {
+                                        val fetched = room.loadItemOutput(turnId, item.id)
+                                        if (fetched != null) loadedOutput = fetched
+                                        loadingOutput = false
+                                    }
+                                }
+                            }
                         else -> Modifier
                     }
                 )
@@ -760,26 +818,39 @@ private fun ActivityRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Label("输出详情".loc, 11, paint.sub, bold = true, modifier = Modifier.weight(1f))
-                    Row(
-                        Modifier.clip(CircleShape)
-                            .clickable { ctx.copyText(output) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Glyph(RI.ContentCopy, paint.sub, 13)
-                        Label("复制".loc, 11, paint.sub)
+                    if (output.isNotEmpty()) {
+                        Row(
+                            Modifier.clip(CircleShape)
+                                .clickable { ctx.copyText(output) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Glyph(RI.ContentCopy, paint.sub, 13)
+                            Label("复制".loc, 11, paint.sub)
+                        }
                     }
                 }
                 DividerLine()
-                Box(
-                    Modifier.fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp)
-                ) {
-                    Label(output, 11, paint.ink, mono = true)
+                if (loadingOutput && output.isEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.6.dp, color = paint.accent)
+                        Label("正在加载输出…".loc, 12, paint.sub)
+                    }
+                } else {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(10.dp)
+                    ) {
+                        Label(output, 11, paint.ink, mono = true)
+                    }
                 }
             }
         }

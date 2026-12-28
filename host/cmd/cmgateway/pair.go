@@ -85,6 +85,10 @@ type gateway struct {
 	realtime                  *realtimeManager
 	syncMu                    sync.Mutex
 	sync                      *syncCache
+	auxMu                     sync.Mutex
+	archivedCache             archivedCountCacheEntry
+	sectionsCache             sectionsCacheEntry
+	lastSlowProbeLog          time.Time
 }
 
 func random(size int) string {
@@ -393,6 +397,23 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Method + " " + r.URL.Path {
+	case "GET /v1/ping":
+		if _, ok := g.peerEntry(id); !ok {
+			w.WriteHeader(401)
+			return
+		}
+		if decDevID == "" {
+			if relayURL := g.activeRelayURL(); relayURL != "" {
+				w.Header().Set(e2ee.HeaderCloudURL, relayURL)
+			}
+		}
+		jsonOut(w, map[string]any{
+			"ok":             true,
+			"host":           g.hostname,
+			"platform":       runtime.GOOS,
+			"gatewayVersion": gatewayVersion,
+			"ts":             time.Now().UnixMilli(),
+		})
 	case "POST /v1/e2ee/upgrade":
 		g.handleE2EEUpgrade(w, r, id)
 	case "GET /v1/state":

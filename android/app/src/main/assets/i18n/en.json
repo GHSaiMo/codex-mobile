@@ -1845,5 +1845,7 @@
   "仅显示电脑允许的选项。": "Only options allowed by the computer are shown.",
   "无法核对可用权限，请检查电脑版本和授权。当前会话未更改。": "Could not verify permissions. Check the desktop version and grants. This chat is unchanged.",
   "检测到本机已开启 VPN：局域网直连仅绕过系统 HTTP 代理，VPN 虚拟网卡仍可能接管局域网流量并造成高延迟或断连。建议在 VPN 中开启「绕过局域网」或将 Modex 加入直连白名单。": "VPN detected on this device: direct LAN connections only bypass the system HTTP proxy, so a VPN TUN interface may still intercept LAN traffic and cause high latency or disconnects. Enable “Bypass LAN” in your VPN or add Modex to its direct allowlist.",
-  "检测到本机已开启 VPN：局域网直连仅绕过系统 HTTP 代理，请在 VPN 中开启「绕过局域网」或将 Modex 加入直连白名单后重试。": "VPN detected on this device: direct LAN connections only bypass the system HTTP proxy. Enable “Bypass LAN” in your VPN or add Modex to its direct allowlist, then retry."
+  "检测到本机已开启 VPN：局域网直连仅绕过系统 HTTP 代理，请在 VPN 中开启「绕过局域网」或将 Modex 加入直连白名单后重试。": "VPN detected on this device: direct LAN connections only bypass the system HTTP proxy. Enable “Bypass LAN” in your VPN or add Modex to its direct allowlist, then retry.",
+  "展开更早的过程记录": "Load Earlier Steps",
+  "正在加载输出…": "Loading Output…"
 }

@@ -118,6 +118,8 @@ class Room(val s: Session, val row: Obj) {
     var queue by mutableStateOf(Empty)
     var details by mutableStateOf(Empty)
     var paging by mutableStateOf(false)
+    var loadingTurnItems by mutableStateOf<Set<String>>(emptySet())
+        private set
     var earlier by mutableStateOf<List<Obj>?>(null)
         private set
 
@@ -586,7 +588,7 @@ class Room(val s: Session, val row: Obj) {
                 timeline.live ||
                 old.settings.str("permission") != timeline.settings.str("permission")
         ) permissionDraft = permissionDraft.invalidate()
-        if (event.str("kind") in listOf("snapshot", "settings")) {
+        if (event.str("kind") in listOf("snapshot", "sync", "settings")) {
             if (timeline.settings.str("mode") == mode) mode = ""
             if (
                 timeline.settings.str("model") == model?.model &&
@@ -622,6 +624,80 @@ class Room(val s: Session, val row: Obj) {
         }
     }
 
+    internal fun currentSyncParams(): StreamSyncParams {
+        val window = 200
+        val totalItems = timeline.turns.sumOf { it.items.size }
+        val rev = timeline.itemsRevision
+        val lastTurn = timeline.turns.lastOrNull()
+        if (rev.isBlank() || lastTurn == null || totalItems > 600) {
+            return StreamSyncParams(itemWindow = window)
+        }
+        val anchorItem = lastTurn.items.lastOrNull { !it.id.endsWith("-error") }?.id
+        return StreamSyncParams(
+            itemWindow = window,
+            sinceRev = rev,
+            anchorTurn = lastTurn.id,
+            anchorItem = anchorItem,
+        )
+    }
+
+    private fun persistSessionCache(isStreaming: Boolean = timeline.live) {
+        if (local || archived || id.isBlank() || timeline.turns.isEmpty()) return
+        ModexCache.saveSession(s.device.id, id, timeline.toCachedSnapshotObj(), isStreaming = isStreaming)
+    }
+
+    suspend fun loadOlderItems(turnId: String) {
+        if (archived || turnId.isBlank() || turnId in loadingTurnItems) return
+        val turn = timeline.turns.firstOrNull { it.id == turnId } ?: return
+        if (!turn.hasMoreItems) return
+        loadingTurnItems = loadingTurnItems + turnId
+        try {
+            val storedCursor = turn.itemsCursor
+            var beforeId = ""
+            if (storedCursor.isBlank()) {
+                val nonUser = turn.items.filter { it.str("role") != "user" && !it.id.endsWith("-error") }
+                if (nonUser.size > 1) {
+                    beforeId = nonUser.first().id
+                }
+            }
+            val params =
+                buildMap {
+                    put("thread", id)
+                    put("turn", turnId)
+                    put("limit", "120")
+                    if (storedCursor.isNotBlank()) put("cursor", storedCursor)
+                    if (beforeId.isNotBlank()) put("before", beforeId)
+                }
+            val page = s.read("items", params).obj()
+            if (current && timeline.online) {
+                timeline = timeline.withOlderTurnItems(turnId, page, storedCursor.isBlank() && beforeId.isBlank())
+                persistSessionCache()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (current) s.notify(e.notice().loc)
+        } finally {
+            loadingTurnItems = loadingTurnItems - turnId
+        }
+    }
+
+    suspend fun loadItemOutput(turnId: String, itemId: String): String? {
+        if (archived || turnId.isBlank() || itemId.isBlank()) return null
+        return try {
+            val full = s.read("item", mapOf("thread" to id, "turn" to turnId, "item" to itemId)).obj()
+            if (current) {
+                timeline = timeline.withItemOutput(turnId, itemId, full)
+                persistSessionCache()
+            }
+            full.str("toolOutput")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun watch(): Unit = coroutineScope {
         if (local || !current) return@coroutineScope
         if (archived) {
@@ -636,11 +712,17 @@ class Room(val s: Session, val row: Obj) {
             }
         }
         var retry = 0
+        var rapidCleanEOF = 0
+        var hasMarkedInitialRead = false
         var reconcile: Job? = null
         try {
             while (isActive && current) {
+                var cleanEOF = false
+                var receivedAuthFrame = false
+                val streamOpenedMs = SystemClock.elapsedRealtime()
                 try {
-                    s.api.events(id, s.access.version).collect { event ->
+                    val syncParams = currentSyncParams()
+                    s.api.events(id, s.access.version, sync = syncParams).collect { event ->
                         ensureActive()
                         if (!current) throw CancellationException()
                         val kind = event.str("kind")
@@ -649,40 +731,53 @@ class Room(val s: Session, val row: Obj) {
                             retry = 0
                             error = null
                         }
-                        if (kind == "snapshot") {
-                            s.markThreadRead(id)
-                            ModexCache.saveSession(
-                                s.device.id,
-                                id,
-                                event,
-                                isStreaming = timeline.live,
-                            )
+                        if (kind == "snapshot" || kind == "sync") {
+                            receivedAuthFrame = true
+                            if (!hasMarkedInitialRead) {
+                                hasMarkedInitialRead = true
+                                s.markThreadRead(id)
+                            }
+                            persistSessionCache(isStreaming = timeline.live)
                         }
                         if (
                             kind == "turn" &&
                                 event["turn"].obj().str("status") != "inProgress"
                         ) {
+                            val settledTurnId = event["turn"].obj().id
                             sendingPreview = null
+                            persistSessionCache(isStreaming = false)
                             reconcile?.cancel()
                             reconcile = launch {
                                 delay(280)
                                 try {
-                                    val page =
-                                        s.read("history", "thread" to id, "cursor" to "").obj()
-                                    if (timeline.online && current) {
-                                        timeline = timeline.reconcile(page)
-                                        ModexCache.saveSession(
-                                            s.device.id,
-                                            id,
-                                            fields(
-                                                "kind" to "snapshot",
-                                                "history" to page,
-                                                "settings" to timeline.settings,
-                                                "title" to timeline.liveTitle,
-                                                "forkParentId" to timeline.forkParentId,
-                                            ),
-                                            isStreaming = false,
-                                        )
+                                    var reconciled = false
+                                    if (settledTurnId.isNotBlank()) {
+                                        val itemsPage =
+                                            runCatching {
+                                                    s.read(
+                                                            "items",
+                                                            mapOf(
+                                                                "thread" to id,
+                                                                "turn" to settledTurnId,
+                                                                "limit" to "200",
+                                                            ),
+                                                        )
+                                                        .obj()
+                                                }
+                                                .getOrNull()
+                                        if (itemsPage != null && timeline.online && current) {
+                                            timeline = timeline.reconcileTurnItems(settledTurnId, itemsPage)
+                                            persistSessionCache(isStreaming = false)
+                                            reconciled = true
+                                        }
+                                    }
+                                    if (!reconciled) {
+                                        val page =
+                                            s.read("history", "thread" to id, "cursor" to "").obj()
+                                        if (timeline.online && current) {
+                                            timeline = timeline.reconcile(page)
+                                            persistSessionCache(isStreaming = false)
+                                        }
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
@@ -694,6 +789,7 @@ class Room(val s: Session, val row: Obj) {
                             }
                         }
                     }
+                    cleanEOF = receivedAuthFrame
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -719,9 +815,19 @@ class Room(val s: Session, val row: Obj) {
                 }
                 reconcile?.cancel()
                 permissionDraft = permissionDraft.invalidate()
-                timeline = timeline.disconnected()
-                retry = (retry + 1).coerceAtMost(5)
-                delay(1000L * retry)
+                if (cleanEOF) {
+                    // Server 12-min renewal boundary: keep timeline interactive without flashing an
+                    // offline banner and seamlessly reconnect using incremental sync parameters.
+                    val openDurMs = SystemClock.elapsedRealtime() - streamOpenedMs
+                    rapidCleanEOF = if (openDurMs >= 5_000L) 0 else (rapidCleanEOF + 1).coerceAtMost(5)
+                    retry = 0
+                    delay(if (rapidCleanEOF == 0) 150L else 1000L * rapidCleanEOF)
+                } else {
+                    timeline = timeline.disconnected()
+                    rapidCleanEOF = 0
+                    retry = (retry + 1).coerceAtMost(5)
+                    delay(1000L * retry)
+                }
             }
         } finally {
             permissionDraft = permissionDraft.invalidate()

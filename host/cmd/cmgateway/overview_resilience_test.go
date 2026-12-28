@@ -362,3 +362,154 @@ func TestOverviewProbeAccountUpdatedDuringEnrichmentTriggersRetryAndNeverLeaks(t
 		t.Fatalf("stale overview must never be returned on account/updated: %+v", res)
 	}
 }
+
+func TestPingEndpointLightweightZeroDesktopProbeAndAuth(t *testing.T) {
+	probeCalled := false
+	g := &gateway{
+		dir:      t.TempDir(),
+		hostname: "PingHost",
+		last:     map[string]lastSync{},
+		probeSocket: func(string, bool) overviewProbeResult {
+			probeCalled = true
+			return overviewProbeResult{}
+		},
+	}
+	g.issue()
+	token, deviceID, err := g.pair(g.offer.Code, "Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unauthenticated ping returns 401.
+	reqUnauth := httptest.NewRequest(http.MethodGet, "https://gateway/v1/ping", nil)
+	reqUnauth.RemoteAddr = "127.0.0.1:41234"
+	wUnauth := httptest.NewRecorder()
+	g.mobile(wUnauth, reqUnauth)
+	if wUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /v1/ping expected 401, got %d", wUnauth.Code)
+	}
+
+	// Authenticated ping returns 200 with version & platform and ZERO desktop probes.
+	req := httptest.NewRequest(http.MethodGet, "https://gateway/v1/ping", nil)
+	req.RemoteAddr = "127.0.0.1:41234"
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	g.mobile(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("authenticated /v1/ping expected 200, got %d", w.Code)
+	}
+	if probeCalled {
+		t.Fatal("/v1/ping must never dial Codex App Server")
+	}
+	var body struct {
+		OK             bool   `json:"ok"`
+		Host           string `json:"host"`
+		GatewayVersion string `json:"gatewayVersion"`
+		TS             int64  `json:"ts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.OK || body.Host != "PingHost" || body.GatewayVersion != gatewayVersion || body.TS <= 0 {
+		t.Fatalf("unexpected /v1/ping payload: %+v", body)
+	}
+
+	// Revoked device receives 401 on /v1/ping.
+	if err := g.revoke(deviceID); err != nil {
+		t.Fatal(err)
+	}
+	wRev := httptest.NewRecorder()
+	g.mobile(wRev, req)
+	if wRev.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked /v1/ping expected 401, got %d", wRev.Code)
+	}
+}
+
+func TestOverviewCachesArchivedCountAndSectionsWithInvalidation(t *testing.T) {
+	acct := desktopAccount{Type: "chatgpt", Email: "cache@example.test", ID: "u-cache"}
+	var mu sync.Mutex
+	archivedQueries := 0
+	sectionQueries := 0
+	archivedItems := []wire{{"id": "a1"}, {"id": "a2"}}
+
+	c, cleanup := dialTestWS(t, func(ws *websocket.Conn) {
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params map[string]any
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "account/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": acct}})
+			case "project/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{}}})
+			case "thread/list":
+				if arch, _ := req.Params["archived"].(bool); arch {
+					mu.Lock()
+					archivedQueries++
+					items := append([]wire(nil), archivedItems...)
+					mu.Unlock()
+					_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": items}})
+				} else {
+					_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{"id": "t1", "name": "Active"}}}})
+				}
+			case "threadSection/list":
+				mu.Lock()
+				sectionQueries++
+				mu.Unlock()
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{"id": pinnedSectionID, "name": "Pinned"}}}})
+			case "thread/loaded/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []string{}}})
+			}
+		}
+	})
+	defer cleanup()
+
+	now := time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC)
+	c.pid = 909
+	g := &gateway{
+		dir:      t.TempDir(),
+		hostname: "CacheHost",
+		nowFunc:  func() time.Time { return now },
+	}
+
+	// First probe populates both archivedCount (2) and sections caches.
+	res1, retry1 := g.probeOverviewRPC(c, "/tmp/run-c/rpc.sock", false)
+	if retry1 || !res1.ready || res1.ov.ArchivedCount == nil || *res1.ov.ArchivedCount != 2 {
+		t.Fatalf("probe 1 unexpected: retry=%v res=%+v", retry1, res1)
+	}
+	mu.Lock()
+	if archivedQueries != 1 || sectionQueries != 1 {
+		t.Fatalf("expected 1 archived & 1 section query, got arch=%d sec=%d", archivedQueries, sectionQueries)
+	}
+	mu.Unlock()
+
+	// Second probe 10s later reuses both caches (0 extra archived/section RPCs!).
+	now = now.Add(10 * time.Second)
+	res2, retry2 := g.probeOverviewRPC(c, "/tmp/run-c/rpc.sock", false)
+	if retry2 || !res2.ready || res2.ov.ArchivedCount == nil || *res2.ov.ArchivedCount != 2 || len(res2.ov.Sections) != 1 {
+		t.Fatalf("probe 2 unexpected: retry=%v res=%+v", retry2, res2)
+	}
+	mu.Lock()
+	if archivedQueries != 1 || sectionQueries != 1 {
+		t.Fatalf("expected cached archived & sections reuse, got arch=%d sec=%d", archivedQueries, sectionQueries)
+	}
+	archivedItems = append(archivedItems, wire{"id": "a3"})
+	mu.Unlock()
+
+	// Invalidating archived cache forces immediate fresh query on next probe.
+	g.invalidateArchivedCache()
+	res3, _ := g.probeOverviewRPC(c, "/tmp/run-c/rpc.sock", false)
+	if res3.ov.ArchivedCount == nil || *res3.ov.ArchivedCount != 3 {
+		t.Fatalf("expected refreshed archivedCount=3 after invalidation, got %+v", res3.ov.ArchivedCount)
+	}
+	mu.Lock()
+	if archivedQueries != 2 || sectionQueries != 1 {
+		t.Fatalf("expected arch=2 sec=1 after archive invalidation, got arch=%d sec=%d", archivedQueries, sectionQueries)
+	}
+	mu.Unlock()
+}

@@ -29,7 +29,7 @@ var panel = template.Must(template.New("gateway").Parse(page))
 
 var port = "47357"
 
-var gatewayVersion = "0.3.0"
+var gatewayVersion = "0.3.3"
 
 func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -139,21 +139,38 @@ func main() {
 		log.Fatal(e)
 	}
 	dir := filepath.Join(home, ".codex-mobile")
+	loadDotEnv(dir)
 	if strings.EqualFold(strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe"), "modex") {
 		if err := runModex(dir, os.Args[1:]); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "version", "-v", "--version":
+			if err := runModexVersion(os.Args[2:], os.Stdout); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "update", "upgrade":
+			if err := runModexUpdate(dir, os.Args[2:], os.Stdout, os.Stderr); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+	}
 	if err := prepareGateway(dir); err != nil {
 		log.Fatal("need private gateway directory")
 	}
 	if len(os.Args) == 2 && os.Args[1] == "diagnose" {
+		started := time.Now()
 		ov := (&gateway{dir: dir}).overview()
+		elapsedMs := time.Since(started).Milliseconds()
 		if reason := ov.unavailableCode(); reason != "" {
-			fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t reason=%s pid=%d projects=%d threads=%d\n", ov.Connected, ov.desktop, ov.account != "", reason, ov.pid, len(ov.Projects), len(ov.Chats))
+			fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t reason=%s pid=%d projects=%d threads=%d elapsedMs=%d version=%s\n", ov.Connected, ov.desktop, ov.account != "", reason, ov.pid, len(ov.Projects), len(ov.Chats), elapsedMs, gatewayVersion)
 		} else {
-			fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t pid=%d projects=%d threads=%d\n", ov.Connected, ov.desktop, ov.account != "", ov.pid, len(ov.Projects), len(ov.Chats))
+			fmt.Printf("connected=%t sharedDesktop=%t accountReady=%t pid=%d projects=%d threads=%d elapsedMs=%d version=%s\n", ov.Connected, ov.desktop, ov.account != "", ov.pid, len(ov.Projects), len(ov.Chats), elapsedMs, gatewayVersion)
 		}
 		return
 	}

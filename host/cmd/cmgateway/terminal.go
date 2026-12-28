@@ -80,19 +80,23 @@ func requestInvitation(panel string) (invitation, error) {
 }
 
 func runModex(dir string, args []string) error {
-	const usage = "modex         扫码配对并打开设备管理页\nmodex open    打开本机管理页\nmodex link    仅在当前终端显示一次性配对链接\nmodex status  检查共享启动设置"
+	const usage = "modex          扫码配对并打开设备管理页\nmodex open     打开本机管理页\nmodex link     仅在当前终端显示一次性配对链接\nmodex status   检查共享启动设置\nmodex version  显示当前网关版本\nmodex update   检查并更新 Modex 网关（同 modex upgrade）"
 	action := ""
 	if len(args) > 0 {
 		action = args[0]
-	}
-	if len(args) > 1 {
-		return errors.New(usage)
 	}
 	switch action {
 	case "help", "-h", "--help":
 		fmt.Println(usage)
 		return nil
+	case "version", "-v", "--version":
+		return runModexVersion(args[1:], os.Stdout)
+	case "update", "upgrade":
+		return runModexUpdate(dir, args[1:], os.Stdout, os.Stderr)
 	case "status":
+		if len(args) > 1 {
+			return errors.New(usage)
+		}
 		if windowsHost {
 			if err := windowsCommand(dir, "login-status"); err != nil {
 				return err
@@ -100,6 +104,9 @@ func runModex(dir string, args []string) error {
 		}
 		return (&gateway{dir: dir}).launchCommand("status")
 	case "", "open", "link":
+		if len(args) > 1 {
+			return errors.New(usage)
+		}
 	default:
 		return errors.New(usage)
 	}

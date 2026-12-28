@@ -564,6 +564,9 @@ func (g *gateway) organizeChatWithRPC(c *rpc, device string, grant access, a act
 		return r, err
 	}
 	defer g.invalidate()
+	if a.Kind == "archive" || a.Kind == "unarchive" || a.Kind == "delete" {
+		defer g.invalidateArchivedCache()
+	}
 	if a.Kind == "archive" || a.Kind == "delete" {
 		g.stopRealtimeForThread(a.Thread, "thread_"+a.Kind)
 		g.forgetThread(a.Thread)
@@ -595,6 +598,7 @@ func (g *gateway) organizeSectionWithRPC(c *rpc, device string, grant access, a 
 		return r, err
 	}
 	defer g.invalidate()
+	defer g.invalidateSectionsCache()
 	switch a.Kind {
 	case "createSection":
 		var out struct {

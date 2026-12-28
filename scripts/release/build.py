@@ -97,6 +97,8 @@ def gateway(tmp, target):
     for name, cmd in commands.items():
         binary = stage / (name + (".exe" if windows else ""))
         flags = "-s -w" + (" -H=windowsgui" if cmd == "modex-agent" else "")
+        if cmd == "cmgateway":
+            flags += f" -X main.gatewayVersion={VERSION}"
         run("go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
             "-ldflags", flags, "-o", binary, "./cmd/" + cmd, cwd=HOST, env=env)
         if not windows:

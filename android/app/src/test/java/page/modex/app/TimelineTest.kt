@@ -338,4 +338,110 @@ class TimelineTest {
         denied(Fault.REJECTED) { edit("editQueued", a, text = " ") }
         denied(Fault.REJECTED) { edit("editQueued", b, text = "next") }
     }
+
+    @Test
+    fun incrementalSyncUnchangedAndDeltaPreserveLoadedDeferredOutputsAndCacheRevision() {
+        val deferredAct =
+            fields(
+                "id" to "cmd-1",
+                "role" to "activity",
+                "text" to "运行命令",
+                "toolKind" to "command",
+                "outputDeferred" to true,
+                "status" to "completed",
+            )
+        val snap =
+            fields(
+                "kind" to "snapshot",
+                "itemsRevision" to "REV-1:11",
+                "canReadChanges" to true,
+                "canCompact" to true,
+                "history" to
+                    fields(
+                        "itemsRevision" to "REV-1:11",
+                        "cursor" to "",
+                        "turns" to
+                            listOf(
+                                fields(
+                                    "id" to "t1",
+                                    "status" to "completed",
+                                    "startedAt" to 100,
+                                    "hasMoreItems" to true,
+                                    "itemsCursor" to "cur-1",
+                                    "items" to listOf(msg("u1", "user", "hi"), deferredAct),
+                                )
+                            ),
+                    ),
+            )
+        val t0 = Timeline().receive(snap)
+        assertEquals("REV-1:11", t0.itemsRevision)
+        assertTrue(t0.turns.first().hasMoreItems)
+        assertEquals("cur-1", t0.turns.first().itemsCursor)
+
+        // Hydrate deferred output via /v1/item
+        val t1 =
+            t0.withItemOutput(
+                "t1",
+                "cmd-1",
+                fields("id" to "cmd-1", "toolOutput" to "BUILD SUCCESSFUL", "toolDetail" to "./gradlew"),
+            )
+        val loadedAct = t1.turns.first().items.last()
+        assertEquals("BUILD SUCCESSFUL", loadedAct.str("toolOutput"))
+        assertFalse(loadedAct.flag("outputDeferred"))
+
+        // Cache round-trip preserves itemsRevision, hasMoreItems, itemsCursor, and loaded output
+        val hydrated = Timeline().hydratedFromCache(t1.toCachedSnapshotObj())
+        assertEquals("REV-1:11", hydrated.itemsRevision)
+        assertTrue(hydrated.turns.first().hasMoreItems)
+        assertEquals("BUILD SUCCESSFUL", hydrated.turns.first().items.last().str("toolOutput"))
+
+        // Unchanged sync keeps turns intact and marks online
+        val syncedSame =
+            hydrated.receive(
+                fields(
+                    "kind" to "sync",
+                    "unchanged" to true,
+                    "itemsRevision" to "REV-1:11",
+                    "canReadChanges" to true,
+                )
+            )
+        assertTrue(syncedSame.online)
+        assertEquals(hydrated.turns, syncedSame.turns)
+        assertEquals("REV-1:11", syncedSame.itemsRevision)
+
+        // Delta sync updates turn and does NOT clobber already-loaded toolOutput with outputDeferred=true
+        val syncedDelta =
+            syncedSame.receive(
+                fields(
+                    "kind" to "sync",
+                    "itemsRevision" to "REV-2:11",
+                    "canReadChanges" to true,
+                    "turn" to
+                        fields(
+                            "id" to "t1",
+                            "status" to "completed",
+                            "items" to listOf(deferredAct, msg("a2", "assistant", "done")),
+                        ),
+                )
+            )
+        assertEquals("REV-2:11", syncedDelta.itemsRevision)
+        assertEquals("BUILD SUCCESSFUL", syncedDelta.turns.first().items[1].str("toolOutput"))
+        assertFalse(syncedDelta.turns.first().items[1].flag("outputDeferred"))
+        assertEquals("done", syncedDelta.turns.first().reply)
+
+        // Load older items inside the turn keeps leading user prompt pinned first
+        val expanded =
+            syncedDelta.withOlderTurnItems(
+                "t1",
+                fields(
+                    "turnId" to "t1",
+                    "hasMore" to false,
+                    "cursor" to "",
+                    "items" to listOf(msg("older-1", "activity", "读取文件")),
+                ),
+                replaceSummary = false,
+            )
+        assertFalse(expanded.turns.first().hasMoreItems)
+        assertEquals(listOf("u1", "older-1", "cmd-1", "a2"), expanded.turns.first().items.map { it.id })
+    }
 }

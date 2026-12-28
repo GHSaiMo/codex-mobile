@@ -237,11 +237,13 @@ final class ModexConnectionPool: @unchecked Sendable {
   private var lanRoutes: [String: RouteEntry] = [:]
   private var activeTransports: [String: ActiveTransport] = [:]
   private var activeTransportUptimes: [String: (ActiveTransport.Kind, TimeInterval)] = [:]
+  private var probeRttUptimes: [String: (ActiveTransport.Kind, String, TimeInterval)] = [:]
   private var lastReachableLANIPs: [String: String] = [:]
 
   private static let positiveReadTTL: TimeInterval = 15.0
   private static let positiveWriteTTL: TimeInterval = 5.0
   private static let negativeTTL: TimeInterval = 6.0
+  private static let probeRTTHoldTTL: TimeInterval = 120.0
 
   private init() {}
 
@@ -373,14 +375,31 @@ final class ModexConnectionPool: @unchecked Sendable {
   }
 
   func recordActiveTransport(
-    for host: Host, kind: ActiveTransport.Kind, endpoint: String, rttMs: Int
+    for host: Host, kind: ActiveTransport.Kind, endpoint: String, rttMs: Int,
+    isLightweightProbe: Bool = false
   ) {
-    let entry = ActiveTransport(
-      kind: kind, endpoint: endpoint, rttMs: max(0, rttMs), recordedAt: Date())
     let now = ProcessInfo.processInfo.systemUptime
     lock.lock()
+    let prev = activeTransports[host.pin]
+    let prevProbe = probeRttUptimes[host.pin]
+    let hasFreshProbeRtt: Bool = {
+      guard let prev, let prevProbe,
+        prev.kind == kind, prev.endpoint == endpoint,
+        prevProbe.0 == kind, prevProbe.1 == endpoint
+      else { return false }
+      let age = now - prevProbe.2
+      return age >= 0 && age <= Self.probeRTTHoldTTL
+    }()
+    let effectiveRtt = (!isLightweightProbe && hasFreshProbeRtt) ? (prev?.rttMs ?? max(0, rttMs)) : max(0, rttMs)
+    let entry = ActiveTransport(
+      kind: kind, endpoint: endpoint, rttMs: effectiveRtt, recordedAt: Date())
     activeTransports[host.pin] = entry
     activeTransportUptimes[host.pin] = (kind, now)
+    if isLightweightProbe {
+      probeRttUptimes[host.pin] = (kind, endpoint, now)
+    } else if !hasFreshProbeRtt {
+      probeRttUptimes.removeValue(forKey: host.pin)
+    }
     if kind == .lan && Host.lan(endpoint) {
       lastReachableLANIPs[host.pin] = endpoint
     }
@@ -436,6 +455,7 @@ final class ModexConnectionPool: @unchecked Sendable {
     lanRoutes = lanRoutes.filter { !$0.key.hasPrefix(pin + "|") }
     activeTransports.removeValue(forKey: pin)
     activeTransportUptimes.removeValue(forKey: pin)
+    probeRttUptimes.removeValue(forKey: pin)
     lastReachableLANIPs.removeValue(forKey: pin)
     lock.unlock()
     lan?.finishTasksAndInvalidate()
@@ -474,7 +494,22 @@ enum API {
     let preferRetry = ModexConnectionPool.shared.wasRecentlyOnLAN(for: mac)
     let pin = mac.pin
     let port = mac.port
-    return await LANProbePolicy.probeCandidates(addrs, preferRetryOnTimeout: preferRetry) {
+    final class RTTBox: @unchecked Sendable {
+      let lock = NSLock()
+      var values: [String: Int] = [:]
+      func set(_ ip: String, ms: Int) {
+        lock.lock()
+        values[ip] = ms
+        lock.unlock()
+      }
+      func get(_ ip: String) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return values[ip]
+      }
+    }
+    let rtts = RTTBox()
+    let winner = await LANProbePolicy.probeCandidates(addrs, preferRetryOnTimeout: preferRetry) {
       ip, isRetry in
       guard !Task.isCancelled else { return .definiteUnreachable }
       guard let url = URL(string: "https://\(ip):\(port)/v1/state") else {
@@ -488,14 +523,25 @@ enum API {
       var req = URLRequest(url: url, timeoutInterval: timeout)
       req.httpMethod = "HEAD"
       do {
+        let started = ProcessInfo.processInfo.systemUptime
         let (_, resp) = try await session.data(for: req)
-        return (resp as? HTTPURLResponse)?.statusCode == 401 ? .reachable : .definiteUnreachable
+        if (resp as? HTTPURLResponse)?.statusCode == 401 {
+          let ms = max(1, Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()))
+          rtts.set(ip, ms: ms)
+          return .reachable
+        }
+        return .definiteUnreachable
       } catch let err as URLError {
         return LANProbePolicy.classify(err)
       } catch {
         return .transientError
       }
     }
+    if let winner, let ms = rtts.get(winner) {
+      ModexConnectionPool.shared.recordActiveTransport(
+        for: mac, kind: .lan, endpoint: winner, rttMs: ms, isLightweightProbe: true)
+    }
+    return winner
   }
 
   private static func mapInnerStatus(
@@ -684,7 +730,8 @@ enum API {
             let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
             ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: ip)
             ModexConnectionPool.shared.recordActiveTransport(
-              for: current.host, kind: .lan, endpoint: ip, rttMs: rttMs)
+              for: current.host, kind: .lan, endpoint: ip, rttMs: rttMs,
+              isLightweightProbe: cleanPath == "ping")
             if let cloudHdr {
               applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
             }
@@ -726,7 +773,8 @@ enum API {
         let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
         ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: ip)
         ModexConnectionPool.shared.recordActiveTransport(
-          for: current.host, kind: .lan, endpoint: ip, rttMs: rttMs)
+          for: current.host, kind: .lan, endpoint: ip, rttMs: rttMs,
+          isLightweightProbe: cleanPath == "ping")
         if let cloudHdr {
           applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
         }
@@ -851,7 +899,8 @@ enum API {
     try mapInnerStatus(inner.statusCode, writing: writing, body: inner.body)
     let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
     ModexConnectionPool.shared.recordActiveTransport(
-      for: device.host, kind: .relay, endpoint: relayURL, rttMs: rttMs)
+      for: device.host, kind: .relay, endpoint: relayURL, rttMs: rttMs,
+      isLightweightProbe: path == "ping")
     return (inner.body, relayURL)
   }
 
@@ -977,6 +1026,17 @@ enum API {
     return Device(
       host: updatedHost, token: reply.token, name: reply.host, id: reply.id,
       e2eeKey: ModexE2EE.base64URLEncode(devKey))
+  }
+
+  static func ping(_ peer: Device) async throws -> Int? {
+    if peer.isDemo { return 1 }
+    let started = ProcessInfo.processInfo.systemUptime
+    do {
+      _ = try await call(peer, path: "ping", timeout: 8)
+      return max(1, Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()))
+    } catch LinkFailure.rejected {
+      return nil
+    }
   }
 
   static func snapshot(_ peer: Device) async throws -> Snapshot {

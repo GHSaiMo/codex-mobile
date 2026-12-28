@@ -28,6 +28,13 @@ import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
+data class StreamSyncParams(
+    val itemWindow: Int = 200,
+    val sinceRev: String? = null,
+    val anchorTurn: String? = null,
+    val anchorItem: String? = null,
+)
+
 /**
  * Zero-knowledge end-to-end encryption (`modex-e2ee-v1`) matching Go `host/internal/e2ee` & iOS `ModexE2EE`:
  * - P-256 ECDH (`secp256r1`, 65B uncompressed SEC1 `0x04 || X(32) || Y(32)`)
@@ -407,6 +414,7 @@ object ModexE2EE {
         grant: String = "",
         session: String? = null,
         path: String? = null,
+        sync: StreamSyncParams? = null,
     ): ByteArray {
         val host = runCatching { URI(relayBaseUrl).host.orEmpty() }.getOrDefault("")
         val payload =
@@ -415,6 +423,10 @@ object ModexE2EE {
                     "session" to session?.takeIf { it.isNotBlank() },
                     "path" to path?.takeIf { it.isNotBlank() },
                     "grant" to grant.takeIf { it.isNotBlank() },
+                    "itemWindow" to sync?.itemWindow?.takeIf { it > 0 },
+                    "sinceRev" to sync?.sinceRev?.takeIf { it.isNotBlank() },
+                    "anchorTurn" to sync?.anchorTurn?.takeIf { it.isNotBlank() },
+                    "anchorItem" to sync?.anchorItem?.takeIf { it.isNotBlank() },
                     "auth" to "Bearer $token",
                     "ts" to adjustedTimestampMs(host),
                     "id" to generateRequestId(),

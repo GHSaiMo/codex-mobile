@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -183,8 +185,12 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	c.observe = func(n notification) {
 		if n.Method == "account/updated" {
 			stale = true
+			g.invalidateOverviewAux()
 		}
-		if n.Method == "thread/section/changed" || n.Method == "project/changed" || n.Method == "thread/project/updated" {
+		if n.Method == "thread/section/changed" {
+			g.invalidateSectionsCache()
+			g.invalidate()
+		} else if n.Method == "project/changed" || n.Method == "thread/project/updated" {
 			g.invalidate()
 		}
 		if n.Method == "thread/tokenUsage/updated" || n.Method == "turn/plan/updated" || n.Method == "thread/settings/updated" {
@@ -417,6 +423,14 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			return
 		}
 	}
+	streamStart := time.Now()
+	closeReason := "unknown"
+	var readerCloseReason atomic.Value
+	defer func() {
+		log.Printf("events: stream closed reason=%s duration=%s windowed=%t syncFastPath=%t",
+			closeReason, time.Since(streamStart).Round(time.Millisecond), itemWindow > 0, useSyncEvent)
+	}()
+
 	stop := make(chan struct{})
 	defer close(stop)
 	updates := make(chan wire, 32)
@@ -426,9 +440,20 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		for {
 			var n notification
 			if c.ws.ReadJSON(&n) != nil {
+				readerCloseReason.Store("upstream_eof")
 				return
 			}
 			if n.Method == "account/updated" || ((n.Method == "thread/archived" || n.Method == "thread/deleted") && n.Params.ThreadID == tid) {
+				if n.Method == "account/updated" {
+					readerCloseReason.Store("account_updated")
+					g.invalidateOverviewAux()
+				} else if n.Method == "thread/archived" {
+					readerCloseReason.Store("thread_archived")
+					g.invalidateArchivedCache()
+				} else {
+					readerCloseReason.Store("thread_deleted")
+					g.invalidateArchivedCache()
+				}
 				if n.Method == "thread/archived" || n.Method == "thread/deleted" {
 					g.forgetThread(tid)
 					sc.invalidateThread(tid)
@@ -436,8 +461,11 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				g.invalidate()
 				return
 			}
-			if n.Method == "thread/readState/changed" || n.Method == "thread/name/updated" ||
-				n.Method == "thread/section/changed" || n.Method == "project/changed" || n.Method == "thread/project/updated" {
+			if n.Method == "thread/section/changed" {
+				g.invalidateSectionsCache()
+				g.invalidate()
+			} else if n.Method == "thread/readState/changed" || n.Method == "thread/name/updated" ||
+				n.Method == "project/changed" || n.Method == "thread/project/updated" {
 				g.invalidate()
 			}
 			e := n.reviewEvent(tid, a, c.pid)
@@ -471,15 +499,35 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	for {
 		select {
 		case <-r.Context().Done():
+			closeReason = "client_closed"
 			return
 		case <-renew.C:
+			closeReason = "renew_timeout"
 			return
 		case <-ticker.C:
 			if !send(wire{"kind": "ping"}) {
+				if g.accessFor(device, a.Account) != a || !g.routeAllowsReq(r, device) {
+					closeReason = "access_changed"
+				} else {
+					closeReason = "ping_write_failed"
+				}
 				return
 			}
 		case e, ok := <-updates:
-			if !ok || !deliver(e) {
+			if !ok {
+				if rsn, has := readerCloseReason.Load().(string); has && rsn != "" {
+					closeReason = rsn
+				} else {
+					closeReason = "upstream_closed"
+				}
+				return
+			}
+			if !deliver(e) {
+				if g.accessFor(device, a.Account) != a || !g.routeAllowsReq(r, device) {
+					closeReason = "access_changed"
+				} else {
+					closeReason = "deliver_failed"
+				}
 				return
 			}
 			if e["kind"] == "turn" {

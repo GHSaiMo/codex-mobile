@@ -1283,6 +1283,7 @@ struct NetworkDiagnosticsView: View {
   @State private var probedSnapshot: Snapshot?
   @State private var probing = false
   @State private var lastMeasuredMs: Int?
+  @State private var lastStateSyncMs: Int?
   @State private var probeError: String?
   @State private var lastProbeKind = "idle"
   @State private var exportedReport: SharedDocument?
@@ -1570,6 +1571,12 @@ struct NetworkDiagnosticsView: View {
       pathMonitor.start()
       transport = ModexConnectionPool.shared.lastActiveTransport(for: latestDevice.host)
     }
+    .task(id: device.id) {
+      if let pingMs = try? await API.ping(latestDevice) {
+        lastMeasuredMs = pingMs
+        transport = ModexConnectionPool.shared.lastActiveTransport(for: latestDevice.host)
+      }
+    }
     .onDisappear {
       pathMonitor.stop()
     }
@@ -1626,18 +1633,21 @@ struct NetworkDiagnosticsView: View {
     ModexConnectionPool.shared.clearRouteCache()
     NotificationCenter.default.post(name: .modexRequestReconnect, object: nil)
 
-    let started = ProcessInfo.processInfo.systemUptime
     do {
+      let pingMs = try await API.ping(latestDevice)
+      let started = ProcessInfo.processInfo.systemUptime
       let fresh = try await API.snapshot(latestDevice)
-      let elapsedMs = max(1, Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()))
+      let syncMs = max(1, Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()))
       probedSnapshot = fresh
-      lastMeasuredMs = elapsedMs
+      lastStateSyncMs = syncMs
+      lastMeasuredMs = pingMs ?? syncMs
       lastProbeKind = "ok"
       transport = ModexConnectionPool.shared.lastActiveTransport(for: latestDevice.host)
       onTransportUpdated?()
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     } catch {
       lastMeasuredMs = nil
+      lastStateSyncMs = nil
       lastProbeKind = redactedErrorBucket(error)
       probeError = error.localizedDescription
       transport = ModexConnectionPool.shared.lastActiveTransport(for: latestDevice.host)
@@ -1713,7 +1723,7 @@ struct NetworkDiagnosticsView: View {
 
       ## Transport & Security
       - **Active Transport**: `\(transportKind)`
-      - **Measured RTT**: `\(rttField)`
+      - **Measured RTT**: `\(rttField)`\(lastStateSyncMs.map { "\n      - **Desktop State Sync**: `\($0) ms`" } ?? "")
       - **Last Active Probe**: `\(lastProbeKind)`
       - **Configured LAN Endpoints**: `\(lanCount)`
       - **Relay Configured**: `\(hasRelay)` (`official_modex_pool=\(isOfficialRelay)`)

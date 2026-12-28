@@ -78,6 +78,10 @@ def check_versions():
             )
     gradle = (ROOT / "android/app/build.gradle.kts").read_text()
     mac = plistlib.loads((ROOT / "host/macos/Info.plist").read_bytes())
+    gateway_main = (ROOT / "host/cmd/cmgateway/main.go").read_text()
+    gateway_matches = re.findall(r'^\s*var\s+gatewayVersion\s*=\s*"([0-9.]+)"\s*$', gateway_main, re.M)
+    require(len(gateway_matches) == 1 and gateway_matches[0] == VERSION,
+            "Gateway version in host/cmd/cmgateway/main.go must match release version")
     require(field(gradle, "versionName") == mac["CFBundleShortVersionString"] == VERSION,
             "Android, iOS and macOS versions must match")
     require(field(gradle, "versionCode") == mac["CFBundleVersion"] == BUILD,

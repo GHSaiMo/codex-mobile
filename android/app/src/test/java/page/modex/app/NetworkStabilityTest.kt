@@ -472,13 +472,16 @@ class NetworkStabilityTest {
             buildRedactedDiagnosticMarkdown(
                 device = device,
                 snapshot = null,
-                transport = ActiveTransport(ActiveTransport.Kind.LAN, "192.168.50.10", 982),
-                measuredRttMs = 982,
+                transport = ActiveTransport(ActiveTransport.Kind.LAN, "192.168.50.10", 14),
+                measuredRttMs = 14,
                 lastProbeBucket = "ok",
                 network = withVpn,
                 appVersionName = "0.3.3",
                 appVersionCode = 11,
+                stateSyncMs = 840,
             )
+        assertTrue(report.contains("- **Measured RTT**: `14 ms`"))
+        assertTrue(report.contains("- **Desktop State Sync**: `840 ms`"))
         assertTrue(report.contains("- **VPN Active**: `true`"))
         assertTrue(report.contains("lan_direct_bypasses_http_proxy_only_vpn_tun_may_still_intercept"))
         // Redaction invariants must remain intact
