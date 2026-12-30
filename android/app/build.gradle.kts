@@ -12,6 +12,7 @@ android {
         targetSdk = 36
         versionCode = 12
         versionName = "0.3.4"
+        buildConfigField("boolean", "ENABLE_SELF_UPDATE", "true")
     }
     buildTypes {
         debug { applicationIdSuffix = ".debug" }

@@ -66,6 +66,8 @@ fun PrivacyPolicySheet(close: () -> Unit) {
                             "默认关闭；仅在您主动开启语音输入并进行语音听写或实验性实时语音对话时采集音频并经配对网关处理，绝不后台静默录音。".loc,
                         "通知与震动 (POST_NOTIFICATIONS / VIBRATE)".loc to
                             "仅用于在任务完成、等待审批、等待回答或发生异常时向本机推送提醒并提供轻触反馈。".loc,
+                        "安装应用内更新 (REQUEST_INSTALL_PACKAGES)".loc to
+                            "仅用于在您手动确认更新后，校验官方发布的 APK 哈希与签名证书并拉起系统安装器完成覆盖升级，绝不静默下载或安装。".loc,
                     )
                 permissions.forEachIndexed { index, (title, desc) ->
                     if (index > 0) DividerLine(16)

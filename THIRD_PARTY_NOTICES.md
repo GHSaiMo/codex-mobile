@@ -64,7 +64,7 @@ SOFTWARE.
 
 ## Android client
 
-The [Markdown parser and models](android/app/src/main/java/page/modex/app/markdown) and [conversation swipe rules](android/app/src/main/java/page/modex/app/ConversationSwipeGesture.kt) adapt source from [Multigravity for Android](https://github.com/GHSaiMo/antigravity-mobile/tree/main/android). Its host picker, conversation list, model gestures and grouped settings informed the native Compose views. The [upstream MIT license](android/app/src/main/assets/Multigravity-LICENSE.txt) is included in the Android app.
+The [Markdown parser and models](android/app/src/main/java/page/modex/app/markdown), [conversation swipe rules](android/app/src/main/java/page/modex/app/ConversationSwipeGesture.kt) and [in-app updater](android/app/src/main/java/page/modex/app/AppUpdateInstaller.kt) adapt source from [Multigravity for Android](https://github.com/GHSaiMo/antigravity-mobile/tree/main/android). Its host picker, conversation list, model gestures and grouped settings informed the native Compose views. The [upstream MIT license](android/app/src/main/assets/Multigravity-LICENSE.txt) is included in the Android app.
 
 The [Android build](android/app/build.gradle.kts) uses Kotlin, kotlinx.coroutines, kotlinx.serialization, AndroidX, Jetpack Compose, Material Icons, OkHttp, Okio, ZXing and JourneyApps ZXing Android Embedded. These projects are distributed under [Apache License 2.0](android/app/src/main/assets/Apache-2.0.txt). The included Gradle wrapper uses the same license. JUnit is a test-only dependency. The Android app includes license texts under **设置 → 开源许可**.
 

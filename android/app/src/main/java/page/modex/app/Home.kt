@@ -233,17 +233,19 @@ private class Browser(
 @Composable
 fun MainPages(s: Session) {
     val activeLang = LocalAppLanguage.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(activeLang, s.isDemo) {
         if (s.isDemo) {
             s.mobile.refreshNow()
             s.updateLibrary(true)
+        } else {
+            AppUpdateInstaller.checkInBackgroundIfNeeded(ctx)
         }
     }
     val row = s.chat
     val state = remember { HomeState() }
     val metrics = androidx.compose.ui.platform.LocalConfiguration.current
     val wide = metrics.screenWidthDp >= 840 && metrics.smallestScreenWidthDp >= 600
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     val sharedFiles by ShareInbox.files.collectAsState()
     val sharedText by ShareInbox.sharedText.collectAsState()
     val shareSheetVisible by ShareInbox.sheetVisible.collectAsState()
@@ -960,7 +962,10 @@ private fun HomePage(
                         Modifier.fillMaxSize().padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RoundButton(RI.Settings, "设置".loc) { s.modal = "settings" }
+                        Box {
+                            RoundButton(RI.Settings, "设置".loc) { s.modal = "settings" }
+                            AppUpdateBadgeDot(Modifier.align(Alignment.TopEnd))
+                        }
                         Box(
                             Modifier.weight(1f)
                                 .padding(horizontal = 8.dp)

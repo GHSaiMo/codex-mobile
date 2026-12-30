@@ -68,10 +68,32 @@ fun Settings(s: Session, dismiss: () -> Unit) {
     var page by remember { mutableStateOf("") }
     var showUnpairDialog by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
+    var showAppUpdateDialog by remember { mutableStateOf(false) }
     var langMenuOpen by remember { mutableStateOf(false) }
     var fontScaleMenuOpen by remember { mutableStateOf(false) }
     var localCacheBytes by remember { mutableStateOf<Long?>(null) }
     var activeTransport by remember(s.device.id) { mutableStateOf(s.api.lastActiveTransport()) }
+    val appUpdateState by AppUpdateInstaller.state.collectAsState()
+    val installedVersion = remember(context) { AppUpdateInstaller.getInstalledVersionName(context) }
+
+    val openAppUpdateDialog: () -> Unit = {
+        showAppUpdateDialog = true
+        when (val current = appUpdateState) {
+            is AppUpdateState.Checking,
+            is AppUpdateState.Available,
+            is AppUpdateState.Downloading,
+            is AppUpdateState.ReadyToInstall,
+            is AppUpdateState.NeedsInstallPermission -> Unit
+            is AppUpdateState.Error -> {
+                if (current.release == null) {
+                    AppUpdateInstaller.checkNow(context, silent = false)
+                }
+            }
+            else -> {
+                AppUpdateInstaller.checkNow(context, silent = false)
+            }
+        }
+    }
 
     val close = { page = "" }
 
@@ -312,6 +334,16 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                         "clear cache purge delete storage 清空 清理 缓存",
                     )
                 )
+                if (AppUpdateInstaller.isSupported) {
+                    add(
+                        SettingsSearchEntry(
+                            "appUpdate",
+                            "检查应用更新".loc,
+                            "关于与法务".loc,
+                            "update upgrade version release apk download check 检查 应用 更新 升级 版本 安装包",
+                        )
+                    )
+                }
                 add(
                     SettingsSearchEntry(
                         "privacy",
@@ -491,6 +523,7 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                                             "guide" -> page = "指南"
                                             "storage" -> page = "存储"
                                             "clearCache" -> showClearCacheDialog = true
+                                            "appUpdate" -> openAppUpdateDialog()
                                             "privacy" -> page = "隐私"
                                             "licenses" -> page = "许可"
                                         }
@@ -820,7 +853,89 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                 Panel {
                     Line("应用名称".loc, "Modex")
                     DividerLine(15)
-                    Line("版本".loc, "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                    val versionDisplay = "$installedVersion (${BuildConfig.VERSION_CODE})"
+                    if (!AppUpdateInstaller.isSupported) {
+                        Line("版本".loc, versionDisplay)
+                    } else {
+                        Line(
+                            "版本".loc,
+                            end = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    when (val st = appUpdateState) {
+                                        is AppUpdateState.Checking -> {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = paint.accent,
+                                            )
+                                            Label("检查中…".loc, 13, paint.sub)
+                                        }
+                                        is AppUpdateState.Available -> {
+                                            Label(installedVersion, 14, paint.sub, mono = true)
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(999.dp))
+                                                    .background(paint.accent.copy(alpha = 0.12f))
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Label(
+                                                    "v%s 可更新".loc(st.release.versionName),
+                                                    12,
+                                                    paint.accent,
+                                                    bold = true,
+                                                    lines = 1,
+                                                )
+                                            }
+                                        }
+                                        is AppUpdateState.Downloading -> {
+                                            val pct =
+                                                if (
+                                                    !st.selectingChannel &&
+                                                        st.downloadedBytes > 0L &&
+                                                        st.totalBytes > 0L
+                                                ) {
+                                                    ((st.downloadedBytes * 100L) / st.totalBytes)
+                                                        .coerceIn(0L, 100L)
+                                                } else {
+                                                    -1L
+                                                }
+                                            Label(
+                                                if (pct >= 0L) "下载中 %d%%".loc(pct)
+                                                else "下载中…".loc,
+                                                13,
+                                                paint.accent,
+                                                bold = true,
+                                            )
+                                        }
+                                        is AppUpdateState.ReadyToInstall,
+                                        is AppUpdateState.NeedsInstallPermission -> {
+                                            Label(installedVersion, 14, paint.sub, mono = true)
+                                            Box(
+                                                Modifier.clip(RoundedCornerShape(999.dp))
+                                                    .background(paint.accent.copy(alpha = 0.12f))
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Label(
+                                                    "点击安装".loc,
+                                                    12,
+                                                    paint.accent,
+                                                    bold = true,
+                                                    lines = 1,
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            Label(versionDisplay, 14, paint.sub, mono = true)
+                                            Glyph(RI.ChevronRight, paint.muted, 18)
+                                        }
+                                    }
+                                }
+                            },
+                            click = openAppUpdateDialog,
+                        )
+                    }
                     DividerLine(15)
                     Line(
                         "分享此应用".loc,
@@ -892,6 +1007,35 @@ fun Settings(s: Session, dismiss: () -> Unit) {
                     Toast.makeText(context, "已清空本地缓存".loc, Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+
+        if (AppUpdateInstaller.isSupported && showAppUpdateDialog) {
+            AppUpdateDialog(
+                currentVersion = installedVersion,
+                state = appUpdateState,
+                onCheckNow = {
+                    AppUpdateInstaller.checkNow(
+                        context = context,
+                        silent = false,
+                        forceRestart = true,
+                    )
+                },
+                onDismiss = {
+                    if (appUpdateState !is AppUpdateState.Downloading) {
+                        AppUpdateInstaller.dismissError()
+                    }
+                    showAppUpdateDialog = false
+                },
+                onStartDownload = { release ->
+                    AppUpdateInstaller.downloadAndInstall(context, release)
+                },
+                onCancelDownload = { AppUpdateInstaller.cancelDownload() },
+                onOpenInstallPermission = {
+                    AppUpdateInstaller.openInstallPermissionSettings(context)
+                },
+                onTriggerInstall = { AppUpdateInstaller.resumePendingInstall(context) },
+                onOpenInBrowser = { url -> context.openSite(url) },
+            )
         }
 
         // Sub-sheets

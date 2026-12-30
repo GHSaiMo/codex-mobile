@@ -156,6 +156,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         mobile.visible(true)
+        AppUpdateInstaller.onAppResumed(applicationContext)
     }
 
     override fun onStop() {

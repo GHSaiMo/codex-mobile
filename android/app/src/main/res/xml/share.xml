@@ -4,4 +4,5 @@
     <cache-path name="pending_share" path="pending_share/" />
     <cache-path name="draft_files" path="draft_files/" />
     <cache-path name="attachment_preview" path="attachment_preview/" />
+    <cache-path name="app_updates" path="updates/" />
 </paths>

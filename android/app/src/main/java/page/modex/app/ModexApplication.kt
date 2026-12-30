@@ -16,6 +16,7 @@ class ModexApplication : Application() {
         L10n.setLanguagePreference(savedLang)
         L10n.init(this)
         ModexCache.init(this)
+        AppUpdateInstaller.init(this)
         ModexImageCache.init()
         KaTeXRenderEngine.init(this)
         MermaidRenderEngine.init()
