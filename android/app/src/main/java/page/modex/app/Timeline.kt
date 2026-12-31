@@ -20,7 +20,9 @@ data class Turn(
     // item could skip the reference for an earlier, still pending view.
     val hasPendingImageView
         get() = live && items.any {
-            it.str("role") == "activity" && it.str("text") == "查看图像" && it["images"].rows().isEmpty()
+            it.str("role") == "activity" &&
+                it.str("text") in setOf("查看图像", "生成图像") &&
+                it["images"].rows().isEmpty()
         }
 
     val prompt

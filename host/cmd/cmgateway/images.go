@@ -220,6 +220,59 @@ func hasNonOpaqueAlpha(img image.Image) bool {
 	return false
 }
 
+func isBlockedDirSegment(seg, prev string) bool {
+	if seg == "" || strings.TrimSpace(seg) != seg {
+		return true
+	}
+	lower := strings.ToLower(seg)
+	switch lower {
+	case ".ssh", ".gnupg", ".aws", ".azure", ".gcp", ".kube", ".docker", ".password-store",
+		".mgy-secrets", ".codex-mobile", ".git", ".config",
+		"node_modules", "vendor", "private-docs", "private_docs",
+		"keychain", "keychains", "cookies", "secrets", "credentials", "passwords":
+		return true
+	}
+	if strings.HasPrefix(seg, ".") && lower != ".codex" && lower != ".gemini" && lower != ".claude" {
+		return true
+	}
+	if prev != "" && strings.EqualFold(prev, "library") {
+		switch lower {
+		case "mail", "messages", "safari", "accounts", "application support":
+			return true
+		}
+	}
+	return false
+}
+
+// safeRootDir rejects filesystem roots and any directory containing a blocked
+// sensitive segment (e.g. ~/.ssh/project or /Volumes/Ext/.ssh/project) so a
+// thread cwd can never mask sensitive directories during path validation.
+func safeRootDir(dir string) bool {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return false
+	}
+	clean := filepath.Clean(dir)
+	if filepath.Dir(clean) == clean {
+		return false
+	}
+	rest := strings.TrimPrefix(clean, filepath.VolumeName(clean))
+	rest = strings.Trim(filepath.ToSlash(rest), "/")
+	if rest == "" {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	for i, seg := range parts {
+		prev := ""
+		if i > 0 {
+			prev = parts[i-1]
+		}
+		if isBlockedDirSegment(seg, prev) {
+			return false
+		}
+	}
+	return true
+}
+
 // safeLocalFileRelative validates a relative path beneath an allowed root for
 // verified links (images and documents) from saved Codex replies.
 func safeLocalFileRelative(rel string) bool {
@@ -245,21 +298,12 @@ func safeLocalFileRelative(rel string) bool {
 			}
 			continue
 		}
-		switch lower {
-		case ".ssh", ".gnupg", ".aws", ".azure", ".gcp", ".kube", ".docker", ".password-store",
-			".mgy-secrets", ".codex-mobile", ".git", ".config",
-			"node_modules", "vendor", "private-docs", "private_docs",
-			"keychain", "keychains", "cookies", "secrets", "credentials", "passwords":
-			return false
+		prev := ""
+		if i > 0 {
+			prev = parts[i-1]
 		}
-		if strings.HasPrefix(seg, ".") && lower != ".codex" && lower != ".gemini" && lower != ".claude" {
+		if isBlockedDirSegment(seg, prev) {
 			return false
-		}
-		if i > 0 && strings.EqualFold(parts[i-1], "library") {
-			switch lower {
-			case "mail", "messages", "safari", "accounts", "application support":
-				return false
-			}
 		}
 	}
 	return true
@@ -271,8 +315,11 @@ func safeLocalImageRelative(rel string) bool {
 
 func allowedImageRoots(cwd string) []string {
 	var raw []string
-	if cwd != "" && filepath.IsAbs(cwd) {
-		raw = append(raw, cwd)
+	if cwd != "" && safeRootDir(cwd) {
+		canonCwd := canonicalIfPresent(cwd)
+		if safeRootDir(canonCwd) {
+			raw = append(raw, canonCwd)
+		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		raw = append(raw, home)
@@ -324,22 +371,19 @@ func normalizeTempPrefix(clean string) string {
 	return clean
 }
 
-// validateVerifiedLocalPath normalizes and checks a local path already verified
-// against a saved Codex thread item, enforcing allowed roots, sensitive-segment
-// screening, and the caller's extension predicate.
-func validateVerifiedLocalPath(rawPath, cwd string, allowExt func(string) bool) (cleanPath, rootDir, relSlash string, err error) {
+func normalizeVerifiedLocalInput(rawPath string) (string, error) {
 	p := strings.TrimSpace(rawPath)
 	if len(p) == 0 || len(p) > 2048 {
-		return "", "", "", errDenied
+		return "", errDenied
 	}
 	lower := strings.ToLower(p)
 	if strings.HasPrefix(lower, "file://") || strings.HasPrefix(lower, "sandbox:") {
 		u, parseErr := url.Parse(p)
 		if parseErr != nil || u.User != nil || u.RawQuery != "" {
-			return "", "", "", errDenied
+			return "", errDenied
 		}
 		if u.Host != "" && !(strings.EqualFold(u.Scheme, "file") && strings.EqualFold(u.Host, "localhost")) {
-			return "", "", "", errDenied
+			return "", errDenied
 		}
 		p = fileRef(u.Path)
 	}
@@ -347,11 +391,20 @@ func validateVerifiedLocalPath(rawPath, cwd string, allowExt func(string) bool) 
 	if strings.HasPrefix(p, "~/") {
 		home, homeErr := os.UserHomeDir()
 		if homeErr != nil || home == "" {
-			return "", "", "", errDenied
+			return "", errDenied
 		}
-		p = filepath.Join(home, filepath.FromSlash(strings.TrimPrefix(p, "~/")))
-	} else {
-		p = filepath.FromSlash(p)
+		return filepath.Join(home, filepath.FromSlash(strings.TrimPrefix(p, "~/"))), nil
+	}
+	return filepath.FromSlash(p), nil
+}
+
+// validateVerifiedLocalPath normalizes and checks a local path already verified
+// against a saved Codex thread item, enforcing allowed roots, sensitive-segment
+// screening, and the caller's extension predicate.
+func validateVerifiedLocalPath(rawPath, cwd string, allowExt func(string) bool) (cleanPath, rootDir, relSlash string, err error) {
+	p, err := normalizeVerifiedLocalInput(rawPath)
+	if err != nil {
+		return "", "", "", err
 	}
 	if !filepath.IsAbs(p) {
 		if cwd == "" || !filepath.IsAbs(cwd) {
@@ -378,6 +431,16 @@ func validateVerifiedLocalPath(rawPath, cwd string, allowExt func(string) bool) 
 	}
 	if bestRoot == "" || !safeLocalFileRelative(bestRel) {
 		return "", "", "", errDenied
+	}
+	// Defense-in-depth: if the normalized path falls under HOME or Temp, a deeper
+	// cwd must never mask a sensitive ancestor segment between that standard root and clean.
+	for _, stdRoot := range allowedImageRoots("") {
+		rel, relErr := filepath.Rel(stdRoot, clean)
+		if relErr == nil && filepath.IsLocal(rel) && rel != "." {
+			if !safeLocalFileRelative(filepath.ToSlash(rel)) {
+				return "", "", "", errDenied
+			}
+		}
 	}
 	return clean, bestRoot, bestRel, nil
 }
@@ -482,10 +545,13 @@ func (c *rpc) threadCwd(thread string) string {
 }
 
 // Absolute paths can also belong to the thread's project, e.g. on another
-// drive. Keep the usual home/temp roots for paths they already cover so a
-// nested cwd cannot hide a sensitive directory from the path checks.
+// drive. Reuse the same URI/tilde normalization as validateVerifiedLocalPath
+// so home/temp paths avoid an extra thread/read RPC and never diverge in parsing.
 func (c *rpc) imageCwd(thread, rawPath string) string {
-	path := filepath.FromSlash(fileRef(strings.TrimSpace(rawPath)))
+	path, err := normalizeVerifiedLocalInput(rawPath)
+	if err != nil {
+		return ""
+	}
 	if filepath.IsAbs(path) {
 		clean := normalizeTempPrefix(filepath.Clean(path))
 		for _, root := range allowedImageRoots("") {

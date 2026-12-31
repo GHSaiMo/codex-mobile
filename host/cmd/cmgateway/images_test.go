@@ -294,19 +294,34 @@ func TestReadImageInExternalProject(t *testing.T) {
 	// app server supplies the file bytes, so no mounted drive is required.
 	project := fixturePath("/modex-external/project")
 	frame := filepath.Join(project, "frames", "测试 01.jpg")
+	externalSensitive := fixturePath("/modex-external/.ssh/project")
 	nested := filepath.Join(t.TempDir(), ".ssh", "project")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nestedHome := filepath.Join(home, ".ssh", "project")
+	homeFrame := filepath.Join(home, "Pictures", "测试 01.jpg")
 	jpg := makeTestJPEG(t)
 	for _, tc := range []struct {
 		name, path, cwd, threadID string
 		wantImage                 bool
+		wantPath                  string
+		forbidThreadRead          bool
 	}{
-		{"absolute", frame, project, "a", true},
-		{"relative", "frames/测试 01.jpg", project, "a", true},
-		{"sibling", filepath.Join(project+"-other", "frame.jpg"), project, "a", false},
-		{"sensitive", filepath.Join(project, ".ssh", "frame.jpg"), project, "a", false},
-		{"nested sensitive root", filepath.Join(nested, "frame.jpg"), nested, "a", false},
-		{"different thread", frame, project, "b", false},
-		{"volume root", frame, filepath.Dir(filepath.Dir(project)), "a", false},
+		{"absolute", frame, project, "a", true, frame, false},
+		{"relative", "frames/测试 01.jpg", project, "a", true, frame, false},
+		{"tilde under home skips thread read", "~/Pictures/测试 01.jpg", project, "a", true, homeFrame, true},
+		{"sibling", filepath.Join(project+"-other", "frame.jpg"), project, "a", false, "", false},
+		{"sensitive", filepath.Join(project, ".ssh", "frame.jpg"), project, "a", false, "", false},
+		{"nested sensitive root", filepath.Join(nested, "frame.jpg"), nested, "a", false, "", false},
+		{"file uri nested sensitive root", "file://" + filepath.ToSlash(filepath.Join(nestedHome, "frame.jpg")), nestedHome, "a", false, "", true},
+		{"sandbox uri nested sensitive root", "sandbox:" + filepath.ToSlash(filepath.Join(nestedHome, "frame.jpg")), nestedHome, "a", false, "", true},
+		{"tilde nested sensitive root", "~/.ssh/project/frame.jpg", nestedHome, "a", false, "", true},
+		{"relative under nested sensitive cwd", "frame.jpg", nestedHome, "a", false, "", false},
+		{"external sensitive cwd", filepath.Join(externalSensitive, "frame.jpg"), externalSensitive, "a", false, "", false},
+		{"different thread", frame, project, "b", false, "", false},
+		{"volume root", frame, filepath.Dir(filepath.Dir(project)), "a", false, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, closeRPC := dialTestWS(t, func(ws *websocket.Conn) {
@@ -325,13 +340,16 @@ func TestReadImageInExternalProject(t *testing.T) {
 						item := wire{"type": "imageView", "id": "iv", "path": tc.path}
 						result = wire{"data": []wire{{"turnId": "t", "item": item}}}
 					case "thread/read":
+						if tc.forbidThreadRead {
+							t.Errorf("unexpected thread/read for %q", tc.path)
+						}
 						if req.Params.ThreadID != "a" {
 							t.Errorf("unexpected thread %q", req.Params.ThreadID)
 						}
 						result = wire{"thread": wire{"id": tc.threadID, "cwd": tc.cwd}}
 					case "fs/getMetadata", "fs/readFile":
-						if !tc.wantImage || req.Params.Path != frame {
-							t.Errorf("unexpected file request: %s", req.Params.Path)
+						if !tc.wantImage || req.Params.Path != tc.wantPath {
+							t.Errorf("unexpected file request: %s (want %s)", req.Params.Path, tc.wantPath)
 							return
 						}
 						if req.Method == "fs/getMetadata" {

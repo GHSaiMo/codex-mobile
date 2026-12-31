@@ -200,7 +200,7 @@ fun TurnContent(
                             key("viewed_" + run.first().id) { ImageViewStrip(room, turn.id, viewed) }
                         }
                         if (generated.isNotEmpty()) {
-                            key(generated.first().id) { ImageViewStrip(room, turn.id, generated) }
+                            key("gen_" + run.first().id) { ImageViewStrip(room, turn.id, generated) }
                         }
                     }
                 }
