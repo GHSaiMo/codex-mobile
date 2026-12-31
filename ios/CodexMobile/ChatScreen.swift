@@ -112,6 +112,7 @@ enum TranscriptRowBuilder {
           && (item.status != "inProgress" || tools != .hidden)
 
         if isSummarizableActivity && tools == .summary {
+          let runAnchorID = item.id
           var otherCalls: [ChatItem] = []
           var viewedImages: [ChatItem] = []
           var generatedImages: [ChatItem] = []
@@ -146,17 +147,17 @@ enum TranscriptRowBuilder {
                   kind: .activity(item: firstCall)))
             }
           }
-          if let firstViewed = viewedImages.first {
+          if !viewedImages.isEmpty {
             rows.append(
               TranscriptRow(
-                id: "imgstrip|\(turn.id)|\(firstViewed.id)", turnId: turn.id,
+                id: "imgstrip|\(turn.id)|\(runAnchorID)", turnId: turn.id,
                 isTurnJumpTarget: false,
                 kind: .imageStrip(items: viewedImages)))
           }
-          if let firstGen = generatedImages.first {
+          if !generatedImages.isEmpty {
             rows.append(
               TranscriptRow(
-                id: "genstrip|\(turn.id)|\(firstGen.id)", turnId: turn.id, isTurnJumpTarget: false,
+                id: "genstrip|\(turn.id)|\(runAnchorID)", turnId: turn.id, isTurnJumpTarget: false,
                 kind: .imageStrip(items: generatedImages)))
           }
           continue
@@ -527,6 +528,7 @@ struct ChatScreen: View {
       openNewSession: { openNewWorkspaceChat() }
     )
     .equatable()
+    .environment(\.modexImageReloadEpoch, chat.imageReloadEpoch)
     .navigationBarTitleDisplayMode(.inline)
     .modifier(CenterToolbarTitleIfAvailable())
     .toolbar {
@@ -819,7 +821,7 @@ struct ChatScreen: View {
       }
     }
     .fullScreenCover(item: $gallery) {
-      FullScreenImageGallerySheet(presentation: $0)
+      FullScreenImageGallerySheet(presentation: $0, reloadEpoch: chat.imageReloadEpoch)
     }
     .sheet(item: $reading) { target in
       switch target {
@@ -2057,6 +2059,7 @@ private struct OptimisticUserBubbleRow: View {
 struct MessageBubble: View, Equatable {
   @Environment(\.colorScheme) private var scheme
   @Environment(\.modexGestureFreeze) private var gestureFreeze
+  @Environment(\.modexImageReloadEpoch) private var imageReloadEpoch
   @AppStorage("chat.bubbleStyle") private var bubbleStyle = UserBubbleStyle.indigo
   let device: Device
   let threadId: String
@@ -2230,7 +2233,7 @@ struct MessageBubble: View, Equatable {
               onRetryImages: showsImages ? { imageRetry += 1 } : nil
             )
             .onDisappear { freezeToken.cancel() }
-            .task(id: showsImages ? "\(item.id)#\(item.text.utf8.count)#\(imageRetry)" : "none") {
+            .task(id: showsImages ? "\(item.id)#\(item.text.utf8.count)#\(imageRetry)#\(imageReloadEpoch)" : "none") {
               guard showsImages else {
                 if !images.isEmpty { images = [:] }
                 loadingImages = false

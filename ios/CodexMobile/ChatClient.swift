@@ -516,6 +516,7 @@ final class Conversation: ObservableObject {
   @Published var error: String?
   @Published var streaming = false
   @Published var isShowingCached = false
+  @Published var imageReloadEpoch = 0
   @Published var denied = false
   @Published var busy = false
   @Published var paging = false
@@ -1017,8 +1018,15 @@ final class Conversation: ObservableObject {
     // and haven't bloated beyond 600 items in memory (old unwindowed 9MB caches cleanly
     // re-window to the newest 200 items on first open after upgrade).
     let totalItems = turns.reduce(0) { $0 + $1.items.count }
+    // An earlier image view may have completed during a disconnect. A tail
+    // sync from the last item would skip its newly available reference.
     guard let rev = itemsRevision, !rev.isEmpty, !turns.isEmpty, totalItems <= 600,
-      let lastTurn = turns.last
+      let lastTurn = turns.last,
+      lastTurn.status != "inProgress" || !lastTurn.items.contains(where: {
+        $0.role == "activity"
+          && ($0.text == "查看图像" || $0.text == "生成图像")
+          && ($0.images ?? []).isEmpty
+      })
     else {
       return StreamSyncParams(itemWindow: window, sinceRev: nil, anchorTurn: nil, anchorItem: nil)
     }
@@ -1275,6 +1283,7 @@ final class Conversation: ObservableObject {
       if !streaming { streaming = true }
       if isShowingCached { isShowingCached = false }
       if denied { denied = false }
+      if wasNotStreaming { imageReloadEpoch += 1 }
       queueRevision += 1
       if wasNotStreaming || event.unchanged != true {
         detailsRevision += 1
@@ -1296,9 +1305,11 @@ final class Conversation: ObservableObject {
         {
           sendingPreview = nil
         }
+        let wasNotStreaming = !streaming
         if !streaming { streaming = true }
         if isShowingCached { isShowingCached = false }
         if denied { denied = false }
+        if wasNotStreaming { imageReloadEpoch += 1 }
         queueRevision += 1
         detailsRevision += 1
       }
@@ -1327,9 +1338,12 @@ final class Conversation: ObservableObject {
       if let id = event.reviewID { resolve(id) }
     case "turn":
       guard let t = event.turn else { return }
+      let wasTurnInProgress =
+        turns.first(where: { $0.id == t.id })?.status == "inProgress"
       if t.status != "inProgress" {
         detailsRevision += 1
         reviews.removeAll { $0.turn == t.id }
+        if wasTurnInProgress { imageReloadEpoch += 1 }
       } else {
         nextSpeed = nil
         reviews.removeAll { $0.turn != t.id }

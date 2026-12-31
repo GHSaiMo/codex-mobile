@@ -197,10 +197,10 @@ fun TurnContent(
                             }
                         }
                         if (viewed.isNotEmpty()) {
-                            key(viewed.first().id) { ImageViewStrip(room, turn.id, viewed) }
+                            key("viewed_" + run.first().id) { ImageViewStrip(room, turn.id, viewed) }
                         }
                         if (generated.isNotEmpty()) {
-                            key(generated.first().id) { ImageViewStrip(room, turn.id, generated) }
+                            key("gen_" + run.first().id) { ImageViewStrip(room, turn.id, generated) }
                         }
                     }
                 }

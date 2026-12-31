@@ -812,6 +812,19 @@ private struct CornerDragHandle: View {
 
 // MARK: - Remote Chat Images & Strips
 
+private struct ModexImageReloadEpochKey: EnvironmentKey {
+  static let defaultValue: Int = 0
+}
+
+extension EnvironmentValues {
+  /// Increments when a cached conversation comes online or a live turn settles so
+  /// missing remote image tiles retry without disturbing already-loaded thumbnails.
+  var modexImageReloadEpoch: Int {
+    get { self[ModexImageReloadEpochKey.self] }
+    set { self[ModexImageReloadEpochKey.self] = newValue }
+  }
+}
+
 struct ChatImageRef: Codable, Identifiable, Equatable, Hashable {
   let itemId, turnId: String
   let index: Int
@@ -989,6 +1002,7 @@ private struct SingleAspectRemotePhotoTile: View {
 
   @Environment(\.colorScheme) private var scheme
   @Environment(\.modexGestureFreeze) private var gestureFreeze
+  @Environment(\.modexImageReloadEpoch) private var imageReloadEpoch
   @State private var freezeToken = ModexGestureFreezeToken()
   @State private var image: UIImage?
   @State private var failed = false
@@ -1079,7 +1093,7 @@ private struct SingleAspectRemotePhotoTile: View {
       }
     }
     .onDisappear { freezeToken.cancel() }
-    .task(id: source.cacheIdentifier) {
+    .task(id: "\(source.cacheIdentifier)#\(imageReloadEpoch)") {
       if image != nil { return }
       failed = false
       do {
@@ -1192,6 +1206,7 @@ private struct RemoteThumbnailTile: View {
 
   @Environment(\.colorScheme) private var scheme
   @Environment(\.modexGestureFreeze) private var gestureFreeze
+  @Environment(\.modexImageReloadEpoch) private var imageReloadEpoch
   @State private var freezeToken = ModexGestureFreezeToken()
   @State private var image: UIImage?
   @State private var failed = false
@@ -1266,7 +1281,7 @@ private struct RemoteThumbnailTile: View {
       }
     }
     .onDisappear { freezeToken.cancel() }
-    .task(id: source.cacheIdentifier) {
+    .task(id: "\(source.cacheIdentifier)#\(imageReloadEpoch)") {
       if image != nil { return }
       failed = false
       do {

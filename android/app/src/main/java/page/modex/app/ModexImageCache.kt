@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -100,9 +102,17 @@ object ModexImageCache {
         peekMemory(cacheKey)?.let { return it }
 
         val created = CompletableDeferred<Bitmap?>()
-        val existing = inFlight.putIfAbsent(cacheKey, created)
-        if (existing != null) {
-            return existing.await()
+        while (true) {
+            val existing = inFlight.putIfAbsent(cacheKey, created) ?: break
+            try {
+                return existing.await()
+            } catch (ce: CancellationException) {
+                // A restarted tile may still be waiting on the previous tile's
+                // cancelled request. Only a live caller can take over loading.
+                currentCoroutineContext().ensureActive()
+                if (!existing.isCancelled) throw ce
+                inFlight.remove(cacheKey, existing)
+            }
         }
 
         return try {

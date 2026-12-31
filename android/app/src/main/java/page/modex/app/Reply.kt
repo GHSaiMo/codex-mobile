@@ -801,7 +801,7 @@ private fun ShareCardStaticImage(
 ) {
     val key = remember(room.s.device.id, doc) { ModexImageCache.cacheKey(room.s.device.id, doc, "preview") }
     var bitmap by remember(key) { mutableStateOf(ModexImageCache.peekMemory(key)) }
-    LaunchedEffect(key) {
+    LaunchedEffect(key, room.imageLoadPhase(doc.turn)) {
         if (bitmap != null) return@LaunchedEffect
         runCatching { room.loadCachedBitmap(doc, size = "preview", maxDimension = 960) }
             .getOrNull()

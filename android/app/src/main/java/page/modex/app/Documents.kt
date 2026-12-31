@@ -278,6 +278,23 @@ internal suspend fun Room.loadCachedBitmap(
     }
 }
 
+// A restored conversation can render before its first online sync. Keep the
+// disk-cache lookup then, and retry misses when the saved item becomes readable.
+internal enum class ImageLoadPhase { Offline, Live, Settled }
+
+internal fun Timeline.imageLoadPhase(turn: String) =
+    when {
+        !online -> ImageLoadPhase.Offline
+        live && current == turn -> ImageLoadPhase.Live
+        else -> ImageLoadPhase.Settled
+    }
+
+@Composable
+internal fun Room.imageLoadPhase(turn: String): ImageLoadPhase {
+    val phase by remember(this, turn) { derivedStateOf { timeline.imageLoadPhase(turn) } }
+    return phase
+}
+
 internal suspend fun Room.imageForCard(file: Document): Bitmap {
     if (!feature("canReadDocuments") || file.source != null) fail(Fault.DENIED)
     return loadCachedBitmap(file, size = null, maxDimension = 1024) ?: fail(Fault.INVALID)
@@ -288,8 +305,9 @@ fun InlinePhoto(room: Room, file: Document) {
     val key = remember(room.s.device.id, file) { ModexImageCache.cacheKey(room.s.device.id, file, "preview") }
     var bitmap by remember(key) { mutableStateOf(ModexImageCache.peekMemory(key)) }
     var failed by remember(key) { mutableStateOf(false) }
-    LaunchedEffect(key) {
+    LaunchedEffect(key, room.imageLoadPhase(file.turn)) {
         if (bitmap != null) return@LaunchedEffect
+        failed = false
         try {
             val thumb = room.loadCachedBitmap(file, size = "preview", maxDimension = 960)
             if (room.current) {
@@ -355,7 +373,7 @@ fun InlineLinkedImagesRow(room: Room, turnId: String, itemId: String, text: Stri
         itemsIndexed(linkedDocs, key = { _, pair -> pair.second.path }) { idx, (label, doc) ->
             val key = remember(room.s.device.id, doc) { ModexImageCache.cacheKey(room.s.device.id, doc, "thumb") }
             var thumb by remember(key) { mutableStateOf(ModexImageCache.peekMemory(key)) }
-            LaunchedEffect(key) {
+            LaunchedEffect(key, room.imageLoadPhase(doc.turn)) {
                 if (thumb != null) return@LaunchedEffect
                 runCatching { room.loadCachedBitmap(doc, size = "thumb", maxDimension = 360) }
                     .getOrNull()
@@ -502,7 +520,7 @@ private fun UserPhotoTile(
     var bmp by remember(cacheKey) { mutableStateOf(ModexImageCache.peekMemory(cacheKey)) }
     var menu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(cacheKey) {
+    LaunchedEffect(cacheKey, room.imageLoadPhase(doc.turn)) {
         if (bmp != null) return@LaunchedEffect
         runCatching { room.loadCachedBitmap(doc, size = sizeArg, maxDimension = maxPx) }
             .getOrNull()
@@ -605,7 +623,7 @@ fun ImageViewStrip(room: Room, turn: String, entries: List<Obj>) {
                     val doc = Document("", turn, item.id, source)
                     val key = remember(room.s.device.id, doc) { ModexImageCache.cacheKey(room.s.device.id, doc, "thumb") }
                     var thumb by remember(key) { mutableStateOf(ModexImageCache.peekMemory(key)) }
-                    LaunchedEffect(key) {
+                    LaunchedEffect(key, room.imageLoadPhase(turn), item.str("status")) {
                         if (thumb != null) return@LaunchedEffect
                         runCatching { room.loadCachedBitmap(doc, size = "thumb", maxDimension = 420) }
                             .getOrNull()
@@ -684,13 +702,14 @@ fun FullScreenImageGallery(
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val item = state.items.getOrNull(page)
-                LaunchedEffect(item, page) {
+                LaunchedEffect(item, page, room.imageLoadPhase(item?.document?.turn.orEmpty())) {
                     if (item == null || loadedBitmaps[page] != null) return@LaunchedEffect
                     if (item.bitmap != null && item.document == null) {
                         loadedBitmaps[page] = item.bitmap
                         return@LaunchedEffect
                     }
                     val doc = item.document ?: return@LaunchedEffect
+                    failedPages.remove(page)
                     try {
                         val bmp = room.loadCachedBitmap(doc, size = null, maxDimension = 2880)
                         if (bmp != null) loadedBitmaps[page] = bmp else failedPages[page] = true

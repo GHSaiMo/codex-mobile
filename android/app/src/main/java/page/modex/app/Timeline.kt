@@ -16,6 +16,15 @@ data class Turn(
     val live
         get() = status == "inProgress"
 
+    // Parallel views can complete out of order. A sync anchored at the last
+    // item could skip the reference for an earlier, still pending view.
+    val hasPendingImageView
+        get() = live && items.any {
+            it.str("role") == "activity" &&
+                it.str("text") in setOf("查看图像", "生成图像") &&
+                it["images"].rows().isEmpty()
+        }
+
     val prompt
         get() = items.firstOrNull { it.str("role") == "user" }?.str("text").orEmpty()
 

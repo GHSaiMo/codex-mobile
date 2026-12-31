@@ -329,11 +329,13 @@ enum ModexImageActions {
 
 struct FullScreenImageGallerySheet: View {
   let presentation: GalleryPresentation
+  var reloadEpoch: Int = 0
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     FullScreenGalleryRepresentable(
       presentation: presentation,
+      reloadEpoch: reloadEpoch,
       onDismiss: {
         var tx = Transaction()
         tx.disablesAnimations = true
@@ -347,13 +349,20 @@ struct FullScreenImageGallerySheet: View {
 
 private struct FullScreenGalleryRepresentable: UIViewControllerRepresentable {
   let presentation: GalleryPresentation
+  let reloadEpoch: Int
   let onDismiss: () -> Void
 
   func makeUIViewController(context: Context) -> ModexGalleryViewController {
-    ModexGalleryViewController(presentation: presentation, onDismiss: onDismiss)
+    ModexGalleryViewController(
+      presentation: presentation,
+      initialReloadEpoch: reloadEpoch,
+      onDismiss: onDismiss
+    )
   }
 
-  func updateUIViewController(_ uiViewController: ModexGalleryViewController, context: Context) {}
+  func updateUIViewController(_ uiViewController: ModexGalleryViewController, context: Context) {
+    uiViewController.updateReloadEpoch(reloadEpoch)
+  }
 }
 
 private final class ModexGalleryViewController: UIViewController,
@@ -372,16 +381,33 @@ private final class ModexGalleryViewController: UIViewController,
   private let bottomBar = PassthroughView()
   private var chromeVisible = true
   private var activeShareFile: SharedDocument?
+  private var lastReloadEpoch: Int
 
   override var prefersStatusBarHidden: Bool { true }
 
-  init(presentation: GalleryPresentation, onDismiss: @escaping () -> Void) {
+  init(
+    presentation: GalleryPresentation,
+    initialReloadEpoch: Int = 0,
+    onDismiss: @escaping () -> Void
+  ) {
     self.presentation = presentation
+    self.lastReloadEpoch = initialReloadEpoch
     self.onDismiss = onDismiss
     self.currentIndex = presentation.initialIndex
     super.init(nibName: nil, bundle: nil)
     modalPresentationStyle = .overFullScreen
     overrideUserInterfaceStyle = .dark
+  }
+
+  func updateReloadEpoch(_ epoch: Int) {
+    guard epoch != lastReloadEpoch else { return }
+    lastReloadEpoch = epoch
+    guard isViewLoaded, let pages = pageVC?.viewControllers as? [ModexZoomPageController] else {
+      return
+    }
+    for page in pages {
+      page.retryIfNeeded()
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -860,6 +886,12 @@ private final class ModexZoomPageController: UIViewController, UIScrollViewDeleg
     } else if scrollView.zoomScale <= 1.01 {
       updateImageFrame()
     }
+  }
+
+  func retryIfNeeded() {
+    guard originalData == nil || imageView.image == nil || !errorLabel.isHidden else { return }
+    errorLabel.isHidden = true
+    loadFullImage()
   }
 
   private func loadFullImage() {
