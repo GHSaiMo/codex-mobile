@@ -1017,8 +1017,13 @@ final class Conversation: ObservableObject {
     // and haven't bloated beyond 600 items in memory (old unwindowed 9MB caches cleanly
     // re-window to the newest 200 items on first open after upgrade).
     let totalItems = turns.reduce(0) { $0 + $1.items.count }
+    // An earlier image view may have completed during a disconnect. A tail
+    // sync from the last item would skip its newly available reference.
     guard let rev = itemsRevision, !rev.isEmpty, !turns.isEmpty, totalItems <= 600,
-      let lastTurn = turns.last
+      let lastTurn = turns.last,
+      lastTurn.status != "inProgress" || !lastTurn.items.contains(where: {
+        $0.role == "activity" && $0.text == "查看图像" && ($0.images ?? []).isEmpty
+      })
     else {
       return StreamSyncParams(itemWindow: window, sinceRev: nil, anchorTurn: nil, anchorItem: nil)
     }

@@ -64,6 +64,12 @@ func (n notification) eventFor(thread string, a access) wire {
 			return nil
 		}
 		item, ok := displayFor(p.Item, p.TurnID, a)
+		// Concurrent image views can start before thread/items/read can
+		// resolve them. Keep their order, but publish each thumbnail only
+		// when item/completed replaces the activity with the same ID.
+		if n.Method == "item/started" && item.Role == "activity" && len(item.Images) == 1 && item.Images[0].SourceKey == "imageView" {
+			item.Images = nil
+		}
 		if n.Method == "item/started" && (item.Role == "assistant" || item.Role == "plan") {
 			// A provider can recycle an item ID after steering. An empty
 			// start is an explicit boundary, not a zero-length delta.

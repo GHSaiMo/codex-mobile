@@ -481,6 +481,22 @@ func (c *rpc) threadCwd(thread string) string {
 	return t.Thread.Cwd
 }
 
+// Absolute paths can also belong to the thread's project, e.g. on another
+// drive. Keep the usual home/temp roots for paths they already cover so a
+// nested cwd cannot hide a sensitive directory from the path checks.
+func (c *rpc) imageCwd(thread, rawPath string) string {
+	path := filepath.FromSlash(fileRef(strings.TrimSpace(rawPath)))
+	if filepath.IsAbs(path) {
+		clean := normalizeTempPrefix(filepath.Clean(path))
+		for _, root := range allowedImageRoots("") {
+			if hostContains(root, clean) {
+				return ""
+			}
+		}
+	}
+	return c.threadCwd(thread)
+}
+
 func (c *rpc) readItemLocalImage(thread string, ref imageRef, sizeMode string) (any, error) {
 	if !validImageSize(sizeMode) {
 		return nil, errInput
@@ -522,10 +538,7 @@ func (c *rpc) readItemLocalImage(thread string, ref imageRef, sizeMode string) (
 	if localPath == "" {
 		return nil, errDenied
 	}
-	cwd := ""
-	if !filepath.IsAbs(filepath.FromSlash(fileRef(localPath))) {
-		cwd = c.threadCwd(thread)
-	}
+	cwd := c.imageCwd(thread, localPath)
 	name, data, err := c.readVerifiedImageViaRPC(localPath, cwd, sizeMode)
 	if err != nil {
 		return nil, err

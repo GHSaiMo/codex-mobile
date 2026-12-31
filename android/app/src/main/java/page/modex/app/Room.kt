@@ -629,7 +629,7 @@ class Room(val s: Session, val row: Obj) {
         val totalItems = timeline.turns.sumOf { it.items.size }
         val rev = timeline.itemsRevision
         val lastTurn = timeline.turns.lastOrNull()
-        if (rev.isBlank() || lastTurn == null || totalItems > 600) {
+        if (rev.isBlank() || lastTurn == null || totalItems > 600 || lastTurn.hasPendingImageView) {
             return StreamSyncParams(itemWindow = window)
         }
         val anchorItem = lastTurn.items.lastOrNull { !it.id.endsWith("-error") }?.id

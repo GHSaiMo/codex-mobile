@@ -1,5 +1,10 @@
 package page.modex.app
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -42,6 +47,59 @@ class TimelineTest {
     private fun update(t: Obj) = fields("kind" to "turn", "turn" to t)
 
     private fun delta(id: String, text: String) = event("delta", id, msg("same", "assistant", text))
+
+    @Test
+    fun imageLoadsResumeOnUnchangedSyncAndWhenTheirTurnSettles() {
+        val cached = Timeline().hydratedFromCache(connected().toCachedSnapshotObj())
+        assertEquals(ImageLoadPhase.Offline, cached.imageLoadPhase("now"))
+        val sync = fields("kind" to "sync", "unchanged" to true)
+        val online = cached.receive(sync)
+        assertEquals(cached.turns, online.turns)
+        assertEquals(ImageLoadPhase.Live, online.imageLoadPhase("now"))
+        assertEquals(ImageLoadPhase.Settled, online.imageLoadPhase("old"))
+        val streaming = online.receive(delta("now", " more"))
+        assertEquals(ImageLoadPhase.Live, streaming.imageLoadPhase("now"))
+        val done = streaming.receive(update(turn("now", "completed")))
+        assertEquals(ImageLoadPhase.Settled, done.imageLoadPhase("now"))
+        val offline = done.disconnected()
+        assertEquals(ImageLoadPhase.Offline, offline.imageLoadPhase("now"))
+        assertEquals(ImageLoadPhase.Settled, offline.receive(sync).imageLoadPhase("now"))
+    }
+
+    @Test
+    fun replacingAnImageTileDoesNotCancelItsNewLoad() = runBlocking {
+        val key = "restored-image"
+        val previous = launch(start = CoroutineStart.UNDISPATCHED) {
+            ModexImageCache.getOrLoad("device", key, 420, persistDisk = false) { awaitCancellation() }
+        }
+        var fetches = 0
+        val replacement = async(start = CoroutineStart.UNDISPATCHED) {
+            ModexImageCache.getOrLoad("device", key, 420, persistDisk = false) {
+                fetches++
+                byteArrayOf()
+            }
+        }
+        assertEquals(0, fetches)
+        previous.cancelAndJoin()
+        replacement.await()
+        assertEquals(1, fetches)
+    }
+
+    @Test
+    fun concurrentImageViewsGainReferencesWithoutChangingOrder() {
+        val views = (1..9).map { msg("view-$it", "activity", "查看图像") }
+        var timeline = connected()
+        for (view in views) timeline = timeline.receive(event("item", "now", view))
+        for (view in views.reversed()) {
+            assertTrue(timeline.turns.last().hasPendingImageView)
+            val ref = fields("turnId" to "now", "itemId" to view.id, "index" to 0, "sourceKey" to "imageView")
+            val completed = Obj(view + fields("images" to listOf(ref)))
+            timeline = timeline.receive(event("item", "now", completed))
+        }
+        assertFalse(timeline.turns.last().hasPendingImageView)
+        val items = timeline.turns.last().items.filter { it.str("role") == "activity" }
+        assertEquals(views.map { it.id }, items.map { it["images"].rows().single().str("itemId") })
+    }
 
     @Test
     fun deltasRequireAnActiveAuthorizedSnapshot() {

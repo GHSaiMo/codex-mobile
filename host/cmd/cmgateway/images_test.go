@@ -138,6 +138,23 @@ func TestLoadSavedPhoto(t *testing.T) {
 	}
 }
 
+func TestImageViewPublishesReferenceOnCompletion(t *testing.T) {
+	var n notification
+	n.Params.ThreadID, n.Params.TurnID = "thread", "turn"
+	n.Params.Item = json.RawMessage(`{"type":"imageView","id":"iv","path":"frames/01.jpg"}`)
+	n.Method = "item/started"
+	start, ok := n.event("thread")["item"].(entry)
+	if !ok || start.ID != "iv" || len(start.Images) != 0 {
+		t.Fatalf("expected activity without a premature image reference: %+v", start)
+	}
+	n.Method = "item/completed"
+	done, ok := n.event("thread")["item"].(entry)
+	want := imageRef{TurnID: "turn", ItemID: start.ID, SourceKey: "imageView"}
+	if !ok || done.ID != start.ID || len(done.Images) != 1 || done.Images[0] != want {
+		t.Fatalf("missing completed image reference: %+v", done)
+	}
+}
+
 func TestReadImageViewAndResize(t *testing.T) {
 	dir := t.TempDir()
 	var bigBuf bytes.Buffer
@@ -269,5 +286,77 @@ func TestReadImageViewAndResize(t *testing.T) {
 	// Invalid size param rejected before RPC
 	if _, err := c.readImage("a", url.Values{"turn": {"t1"}, "item": {"iv1"}, "index": {"0"}, "source": {"imageView"}, "size": {"huge"}}); err != errInput {
 		t.Fatalf("expected errInput for bad size, got %v", err)
+	}
+}
+
+func TestReadImageInExternalProject(t *testing.T) {
+	// Use synthetic paths outside HOME and the temporary directories. The
+	// app server supplies the file bytes, so no mounted drive is required.
+	project := fixturePath("/modex-external/project")
+	frame := filepath.Join(project, "frames", "测试 01.jpg")
+	nested := filepath.Join(t.TempDir(), ".ssh", "project")
+	jpg := makeTestJPEG(t)
+	for _, tc := range []struct {
+		name, path, cwd, threadID string
+		wantImage                 bool
+	}{
+		{"absolute", frame, project, "a", true},
+		{"relative", "frames/测试 01.jpg", project, "a", true},
+		{"sibling", filepath.Join(project+"-other", "frame.jpg"), project, "a", false},
+		{"sensitive", filepath.Join(project, ".ssh", "frame.jpg"), project, "a", false},
+		{"nested sensitive root", filepath.Join(nested, "frame.jpg"), nested, "a", false},
+		{"different thread", frame, project, "b", false},
+		{"volume root", frame, filepath.Dir(filepath.Dir(project)), "a", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, closeRPC := dialTestWS(t, func(ws *websocket.Conn) {
+				for {
+					var req struct {
+						ID     int
+						Method string
+						Params struct{ ThreadID, Path string }
+					}
+					if ws.ReadJSON(&req) != nil {
+						return
+					}
+					var result wire
+					switch req.Method {
+					case "thread/items/read":
+						item := wire{"type": "imageView", "id": "iv", "path": tc.path}
+						result = wire{"data": []wire{{"turnId": "t", "item": item}}}
+					case "thread/read":
+						if req.Params.ThreadID != "a" {
+							t.Errorf("unexpected thread %q", req.Params.ThreadID)
+						}
+						result = wire{"thread": wire{"id": tc.threadID, "cwd": tc.cwd}}
+					case "fs/getMetadata", "fs/readFile":
+						if !tc.wantImage || req.Params.Path != frame {
+							t.Errorf("unexpected file request: %s", req.Params.Path)
+							return
+						}
+						if req.Method == "fs/getMetadata" {
+							result = wire{"isFile": true, "sizeBytes": len(jpg)}
+						} else {
+							result = wire{"dataBase64": base64.StdEncoding.EncodeToString(jpg)}
+						}
+					default:
+						t.Errorf("unexpected request %s", req.Method)
+						return
+					}
+					if ws.WriteJSON(wire{"id": req.ID, "result": result}) != nil {
+						return
+					}
+				}
+			})
+			defer closeRPC()
+			out, err := c.readImage("a", url.Values{"turn": {"t"}, "item": {"iv"}, "index": {"0"}, "source": {"imageView"}, "size": {"thumb"}})
+			if tc.wantImage {
+				if err != nil || !bytes.Equal(out.(wire)["image"].([]byte), jpg) {
+					t.Fatalf("expected project image, got %v", err)
+				}
+			} else if err != errDenied {
+				t.Fatalf("expected access denied, got %v", err)
+			}
+		})
 	}
 }

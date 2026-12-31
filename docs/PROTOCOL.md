@@ -66,6 +66,7 @@ The [App Server method inventory](APP_SERVER.md) distinguishes the default and e
 | Older messages | GET /v1/history | thread/turns/list |
 | Earlier turn summaries | GET /v1/outline?thread=…&cursor=… | thread/turns/list with summary items and deferred images |
 | Selected photos and supported user images | POST /v1/action, GET /v1/image | Inline image input, thread/images/read by thread, turn, item and index |
+| Viewed and saved generated images | GET /v1/image | Verify the turn and item with thread/items/read. Resolve the saved path under the home or temporary directories, or use thread/read to check the conversation's working directory. Read the validated image with fs/getMetadata and fs/readFile. |
 | Live conversation | GET /v1/events | thread/resume, thread/turns/list, turn and item notifications |
 | Send, steer, stop | POST /v1/action | turn/start, turn/steer, turn/interrupt |
 | Questions while Codex continues working | GET /v1/events, POST /v1/action | agentMessage with async delivery and questions, thread/turns/list, turn/steer |
