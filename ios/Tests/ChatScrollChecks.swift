@@ -5,6 +5,7 @@ import UIKit
 @MainActor
 struct ChatScrollChecks {
   static func main() async {
+    checkTranscriptLayout()
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
     defer { withExtendedLifetime(window) {} }
     let scroll = UIScrollView(frame: window.bounds)
@@ -60,6 +61,22 @@ struct ChatScrollChecks {
       precondition(scroll.contentOffset.y == oldBottom)
     }
     print("Chat scroll checks passed")
+  }
+
+  private static func checkTranscriptLayout() {
+    func split(_ turnIDs: [String]) -> Int {
+      ModexTranscriptLayout.eagerStart(in: turnIDs, turnID: { $0 })
+    }
+
+    precondition(split([]) == 0)
+    precondition(split(["a", "a", "a", "b", "b", "b"]) == 0)
+    // A running turn has a prompt and status before the first reply arrives.
+    // Starting the reply must not move a tall prior message between stacks.
+    let history = Array(repeating: "previous", count: 12)
+    precondition(split(history + ["live", "live"]) == history.count)
+    precondition(split(history + ["live", "live", "live"]) == history.count)
+    precondition(split(history + ["live"]) == history.count)
+    precondition(split(history + Array(repeating: "live", count: 10)) == history.count + 4)
   }
 
   private static func finishLayout() async {

@@ -6,6 +6,21 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
+enum ModexTranscriptLayout {
+  /// Keep the latest turn mounted even when LazyVStack's estimated bottom contains no rows.
+  /// Limit eager rendering to the short-chat budget, and keep the boundary stable as a reply starts.
+  static func eagerStart<Row>(in rows: [Row], turnID: (Row) -> String) -> Int {
+    let limit = 6
+    guard rows.count > limit, let last = rows.last else { return rows.startIndex }
+    let latestID = turnID(last)
+    let tail = rows.suffix(limit)
+    if let previous = tail.lastIndex(where: { turnID($0) != latestID }) {
+      return rows.index(after: previous)
+    }
+    return tail.startIndex
+  }
+}
+
 // MARK: - Gesture Freeze Coordinator (Non-Observed, Zero Body Invalidations)
 
 @MainActor
