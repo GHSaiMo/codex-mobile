@@ -1383,6 +1383,7 @@ private struct ChatTranscriptScrollView: View, Equatable {
       loadingTurnItems: loadingTurnItems
     )
     let orderedTurnIDs = turns.map(\.id)
+    let useLazyStack = rows.count > 6 || !cursor.isEmpty
 
     GeometryReader { geo in
       let bubbleWidth = max(min(geo.size.width, 820) - 88, 200)
@@ -1390,10 +1391,10 @@ private struct ChatTranscriptScrollView: View, Equatable {
         ScrollView {
           // Center readable 820pt column on iPad / wide screens
           Group {
-            if rows.count <= 6 && cursor.isEmpty {
-              VStack(spacing: 12) { rowList(rows, scroll: scroll) }
-            } else {
+            if useLazyStack {
               LazyVStack(spacing: 12) { rowList(rows, scroll: scroll) }
+            } else {
+              VStack(spacing: 12) { rowList(rows, scroll: scroll) }
             }
           }
           .padding(.horizontal, 16)
@@ -1414,7 +1415,9 @@ private struct ChatTranscriptScrollView: View, Equatable {
             )
           )
         }
-        .defaultScrollAnchor(.bottom)
+        // A bottom anchor can land beyond the mounted rows when LazyVStack estimates
+        // a cached transcript's height. Let the scroll pinner position long histories.
+        .defaultScrollAnchor(useLazyStack ? nil : .bottom)
         .scrollDismissesKeyboard(.interactively)
         .overlay(alignment: .top) {
           if let jumpHUDLabel {
