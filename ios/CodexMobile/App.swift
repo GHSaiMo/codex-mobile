@@ -106,7 +106,7 @@ struct MainView: View {
   @State private var shareInbox = ShareInbox.shared
   @State private var pendingShareRoute: Route?
   @State private var shareAlertMessage: String?
-  @State private var pendingOpenThread: (deviceID: String?, threadID: String)?
+  @State private var pendingOpenThread: (deviceID: String, threadID: String, sourceID: String?)?
   @State private var pendingMarkRead: Set<String> = []
   @State private var recentMarkReadAt: [String: Date] = [:]
   @State private var pendingRenames: [String: String] = [:]
@@ -257,6 +257,8 @@ struct MainView: View {
           path.append(route(branch, on: peer))
           Task { await refresh(manual: false) }
         }
+        // Replacing a route at the same depth must also replace its Conversation state.
+        .id(chat.id)
       }
     }
   }
@@ -398,7 +400,11 @@ struct MainView: View {
         }
       }
       .onOpenURL { url in
-        handleIncomingShareURL(url)
+        if let threadID = ThreadLink.threadID(from: url) {
+          handleOpenThread(threadID: threadID, deviceID: nil)
+        } else {
+          handleIncomingShareURL(url)
+        }
       }
       .sheet(
         isPresented: $shareInbox.showSheet,
@@ -459,8 +465,9 @@ struct MainView: View {
           shareInbox.receiveFromAppGroup()
         }
       }
-      .onChange(of: path.isEmpty) { wasEmpty, isEmpty in
-        if !wasEmpty && isEmpty {
+      .onChange(of: path.last?.chat.id) { previous, current in
+        if pendingOpenThread?.sourceID != current { pendingOpenThread = nil }
+        if previous != nil && current == nil {
           Task { await refresh(manual: false) }
         }
       }
@@ -519,6 +526,7 @@ struct MainView: View {
     try Keychain.save(updated, replacing: catalog)
     let changed = updated.activeID != catalog.activeID
     if changed {
+      pendingOpenThread = nil
       requestNumber += 1
       snapshot = nil
       overrideGrantVersion = nil
@@ -538,7 +546,6 @@ struct MainView: View {
       next.devices.contains(device), next.activeID != device.id
     else { return }
     next.activeID = device.id
-    pendingOpenThread = nil
     do {
       try replace(next)
       UISelectionFeedbackGenerator().selectionChanged()
@@ -745,7 +752,7 @@ struct MainView: View {
       next.activeID = deviceID
       do {
         try replace(next)
-        pendingOpenThread = (deviceID: deviceID, threadID: cleanThread)
+        pendingOpenThread = (deviceID: deviceID, threadID: cleanThread, sourceID: nil)
         Task { await refresh(manual: false) }
       } catch {
         hostError = error.localizedDescription
@@ -754,9 +761,11 @@ struct MainView: View {
     }
     guard let activePeer = peer else { return }
     if let snap = snapshot, let chat = snap.chats.first(where: { $0.id == cleanThread }) {
+      // A later tap can resolve immediately while the previous one awaits a refresh.
+      pendingOpenThread = nil
       openThreadFromNotification(chat, on: activePeer, in: snap)
     } else {
-      pendingOpenThread = (deviceID: activePeer.id, threadID: cleanThread)
+      pendingOpenThread = (deviceID: activePeer.id, threadID: cleanThread, sourceID: path.last?.chat.id)
       Task { await refresh(manual: false) }
     }
   }
@@ -876,11 +885,18 @@ struct MainView: View {
         object: update,
         userInfo: info
       )
-      if let pending = pendingOpenThread,
-        pending.deviceID == nil || pending.deviceID == device.id
-      {
+      if let pending = pendingOpenThread, pending.deviceID == device.id {
+        var chat = reconciled.chats.first(where: { $0.id == pending.threadID })
+        if chat == nil, reconciled.full, let current = peer {
+          // A new thread can reach Bark before the cached overview updates.
+          let page = try? await API.fetch(ChatBrowser.Page.self, current, "threads")
+          guard ticket == requestNumber, !Task.isCancelled, peer?.id == device.id,
+            pendingOpenThread?.threadID == pending.threadID
+          else { return }
+          chat = page?.chats.first(where: { $0.id == pending.threadID })
+        }
         pendingOpenThread = nil
-        if let chat = reconciled.chats.first(where: { $0.id == pending.threadID }) {
+        if let chat {
           openThreadFromNotification(chat, on: device, in: reconciled)
         }
       }
