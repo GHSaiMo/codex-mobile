@@ -75,15 +75,24 @@ extension Snapshot.ThreadSection {
 }
 
 extension Snapshot.Chat {
+  // A running conversation can have several questions. Show it once in
+  // Attention without changing the underlying task or approval state.
+  private var listState: String? {
+    if active, pendingQuestionIDs?.isEmpty == false, state != "approval", state != "error" {
+      return "question"
+    }
+    return state
+  }
+
   var category: ConversationFilter {
-    switch state {
+    switch listState {
     case "question", "approval": return .attention
     case "error": return .error
     default: return active ? .running : .idle
     }
   }
   var badge: String? {
-    switch state {
+    switch listState {
     case "question": return String(localized: "待回答")
     case "approval": return String(localized: "待审批")
     case "error": return String(localized: "异常")

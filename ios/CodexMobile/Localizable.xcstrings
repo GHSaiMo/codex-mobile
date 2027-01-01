@@ -33604,6 +33604,34 @@
         }
       }
     },
+    "未回答 · 已结束": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unanswered · Turn ended"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未回答 · ターン終了"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未回答 · 已结束"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未回答 · 已結束"
+          }
+        }
+      }
+    },
     "未就绪（请确认桌面端 Codex 已打开）": {
       "localizations": {
         "en": {

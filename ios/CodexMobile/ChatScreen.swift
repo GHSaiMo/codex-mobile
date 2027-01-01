@@ -227,11 +227,14 @@ enum TranscriptRowBuilder {
             let isAssistantLike = item.role == "assistant" || item.role == "plan"
             let canForkHere = canForkBase && turn.status == "completed" && isAssistantLike
             let canRevertHere = canRevertBase && turn.status == "completed"
+            // An item update can arrive before the turn's terminal event.
+            var message = item
+            if turn.status == "inProgress" { message.unansweredQuestion = nil }
             rows.append(
               TranscriptRow(
                 id: "msg|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
                 kind: .message(
-                  item: item, streaming: isStreaming, canFork: canForkHere, canRevert: canRevertHere
+                  item: message, streaming: isStreaming, canFork: canForkHere, canRevert: canRevertHere
                 )))
           }
           if isLeadingUser && pendingOlderItemsBanner {
@@ -2216,6 +2219,16 @@ struct MessageBubble: View, Equatable {
               .padding(.vertical, 3.5)
               .background(Color.indigo.opacity(0.12), in: Capsule())
               .accessibilityIdentifier("plan.badge")
+            } else if item.role == "assistant", item.unansweredQuestion == true {
+              HStack(spacing: 6) {
+                Image(systemName: "questionmark.square").accessibilityHidden(true)
+                Text("未回答 · 已结束")
+              }
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+              .accessibilityElement(children: .combine)
+              .accessibilityIdentifier("question.unanswered")
+              Divider()
             }
 
             ChatMarkdown(
