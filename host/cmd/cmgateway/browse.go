@@ -25,10 +25,13 @@ type threadSummary struct {
 		Type        string
 		ActiveFlags []string
 	}
-	ForkedFromID     string
-	GitInfo          struct{ Branch string }
-	Section          *threadSectionRef `json:"section"`
-	SectionEnteredAt *int64            `json:"sectionEnteredAt"`
+	ForkedFromID       string
+	ParentThreadID     string
+	AttachedToThreadID string
+	Ephemeral          bool
+	GitInfo            struct{ Branch string }
+	Section            *threadSectionRef `json:"section"`
+	SectionEnteredAt   *int64            `json:"sectionEnteredAt"`
 }
 
 func (t threadSummary) card(projects []projectRecord) Chat {
