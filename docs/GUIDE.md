@@ -53,6 +53,14 @@ Opening or reconnecting loads the latest 12 turns. Scroll to the top to load ear
 - If a model offers speed options, use the speed button for the next direct send. Fast tiers may use more allowance or credits and require confirmation. Submitting clears the choice. Steering, queued messages and stopping never carry a speed override.
 - On compatible builds the chip beside the model switches between the default and plan modes. The selection is local until your next message starts a turn. The selected mode then applies to the shared desktop conversation. When Codex reports a step list, tap its progress indicator to expand or collapse it.
 
+### New chat drafts on iPhone
+
+Go back to the list, then tap **+** in the same project to pick up where you left off. Each project has one draft. Independent chats have a separate draft. Clearing the text or successfully sending the message removes that draft. If delivery is uncertain, check the desktop before sending again.
+
+When you switch workspaces from the new chat screen, your message moves with you if the destination has no draft. If it already has a draft, you’ll see that draft and your text will stay in the original workspace.
+
+The iPhone keeps up to eight recent new chat drafts in memory. Only text is restored. Add photos and files again and reconfirm any permissions you selected. These drafts are cleared when you switch hosts or accounts, when access changes or when the app process ends.
+
 ### Android drafts
 
 When leaving a conversation, the Android preview keeps up to eight recent drafts in memory, with a size limit for images. Drafts belong to their own conversation or to the selected project for a new chat. Switching computers, changing the account or grant, or ending the app process clears them. A draft never schedules a send. Recheck the active turn before sending.

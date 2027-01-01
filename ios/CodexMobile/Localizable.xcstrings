@@ -41136,6 +41136,34 @@
         }
       }
     },
+    "目标工作区已有草稿。请先发送或移除当前附件和引用，再切换工作区。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This workspace already has a draft. Send your message or remove its attachments and quotes before switching."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切り替え先のワークスペースには下書きがあります。先にメッセージを送信するか、添付ファイルと引用を削除してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目标工作区已有草稿。请先发送或移除当前附件和引用，再切换工作区。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目標工作區已有草稿。請先傳送或移除目前的附件和引用，再切換工作區。"
+          }
+        }
+      }
+    },
     "目标过长，请精简后再试。": {
       "localizations": {
         "en": {
