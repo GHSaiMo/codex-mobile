@@ -696,6 +696,7 @@ struct ChatScreen: View {
         }
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
+        .layoutPriority(1)
       }
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in

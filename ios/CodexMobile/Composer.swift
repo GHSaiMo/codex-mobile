@@ -1258,6 +1258,7 @@ struct ChatComposer: View {
               }
             }
             .frame(minHeight: 44, maxHeight: isWeChatVoiceBarVisible ? 44 : nil)
+            .clipShape(RoundedRectangle(cornerRadius: 22))
             .background(
               Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22)
             )
