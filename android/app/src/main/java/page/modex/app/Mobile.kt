@@ -602,16 +602,89 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun pair(text: String, done: () -> Unit) =
+    fun pair(text: String, done: () -> Unit) {
+        var refreshedDevice: Device? = null
+        var previousHost: Host? = null
         change(
             { before ->
                 val invite = Invitation.parse(text)
-                if (before.devices.any { it.host.pin == invite.host.pin }) fail(Fault.DUPLICATE)
-                val name = ("Android · " + Build.MODEL).replace(Regex("[\\p{Cntrl}]"), " ").take(45)
-                before.add(Gateway.pair(invite, name))
+                val existing = before.devices.firstOrNull { it.host.pin == invite.host.pin }
+                if (existing != null) {
+                    val latestExisting = latestDeviceFor(existing)
+                    val newLan = invite.host.addresses.filter(Host::lan).distinct().take(6)
+                    if (newLan.isEmpty()) fail(Fault.DUPLICATE)
+                    val verified =
+                        Gateway.verifyLanAddresses(
+                            Host(newLan, invite.host.port, existing.host.pin),
+                            existing.token,
+                        )
+                    val refreshedAddrs =
+                        (listOf(verified.verifiedIp) + verified.syncedAddresses + newLan)
+                            .filter(Host::lan)
+                            .distinct()
+                            .take(6)
+                    val nextRelay =
+                        verified.relayUrl
+                            ?: invite.host.relayUrl?.takeIf {
+                                it.isNotBlank() && RelayPoolResolver.isValidRelayUrl(it)
+                            }
+                            ?: latestExisting.host.relayUrl
+                    val refreshedHost =
+                        latestExisting.host.copy(
+                            addresses = refreshedAddrs,
+                            port = invite.host.port,
+                            relayUrl = nextRelay,
+                            e2eePub = latestExisting.host.e2eePub ?: invite.host.e2eePub,
+                            gatewayId = latestExisting.host.gatewayId ?: invite.host.gatewayId,
+                        )
+                    val refreshed =
+                        Device(
+                            id = latestExisting.id,
+                            host = refreshedHost,
+                            token = latestExisting.token,
+                            name = latestExisting.name,
+                            alias = latestExisting.alias,
+                            e2eeKey = latestExisting.e2eeKey,
+                        )
+                    previousHost = latestExisting.host
+                    refreshedDevice = refreshed
+                    before.copy(
+                        devices = before.devices.map { if (it.id == refreshed.id) refreshed else it }
+                    )
+                } else {
+                    val name =
+                        ("Android · " + Build.MODEL).replace(Regex("[\\p{Cntrl}]"), " ").take(45)
+                    before.add(Gateway.pair(invite, name))
+                }
             },
-            done,
+            {
+                val updated = refreshedDevice
+                if (updated != null) {
+                    previousHost?.let { ModexRouteCache.invalidateLan(it) }
+                    ModexRouteCache.invalidateLan(updated.host)
+                    ModexE2EE.updateState(
+                        updated.id,
+                        ModexE2EE.RuntimeRelayState(
+                            pin = updated.host.pin,
+                            relayUrl = updated.host.relayUrl,
+                            e2eePub = updated.host.e2eePub,
+                            gatewayId = updated.host.gatewayId,
+                            e2eeKey = updated.e2eeKey,
+                            addresses = updated.host.addresses,
+                            port = updated.host.port,
+                        ),
+                    )
+                    api?.clearRouteCache()
+                    Gateway.clearAllRouteCaches()
+                    showSwitchBanner("已更新主机局域网地址".loc, 2200L)
+                    if (updated.id == hosts.active) {
+                        refreshNow(userInitiated = true)
+                    }
+                }
+                done()
+            },
         )
+    }
 
     fun select(id: String, done: () -> Unit = {}) = change({ it.copy(active = id) }, done)
 

@@ -31,6 +31,9 @@ const (
 	HeaderCaps = "X-Modex-E2EE-Caps"
 	// HeaderCloudURL is injected inside encrypted inner responses so clients track active relay URLs.
 	HeaderCloudURL = "X-Modex-Cloud-URL"
+	// HeaderLANAddresses carries active RFC 1918 IPv4 LAN addresses inside authenticated responses
+	// (encrypted inside E2EE RPC envelopes on relay) so paired clients follow DHCP/network changes.
+	HeaderLANAddresses = "X-Modex-LAN-Addresses"
 	// HeaderError carries a machine-readable E2EE error code on non-200 responses.
 	HeaderError = "X-Modex-Error"
 
@@ -367,7 +370,7 @@ func isRestrictedInnerHeader(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "origin", "accept-encoding", "cf-connecting-ip", "cf-ipcountry", "cf-ray",
 		"x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "forwarded",
-		"x-modex-relay", "x-modex-e2ee-device", "x-modex-e2ee-enc", "x-modex-cloud-url":
+		"x-modex-relay", "x-modex-e2ee-device", "x-modex-e2ee-enc", "x-modex-cloud-url", "x-modex-lan-addresses":
 		return true
 	}
 	return false
@@ -405,6 +408,7 @@ type Handler struct {
 	InnerHandler   http.Handler
 	PairDispatcher func(rawPairBody []byte, clientPubB64 string, outerReq *http.Request) (respJSON []byte, deviceID string, status int, err error)
 	CloudURL       func() string
+	LANAddresses   func() string
 	ReplayGuard    *ReplayGuard
 	StrictReplay   bool
 
@@ -695,6 +699,11 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	if h.CloudURL != nil {
 		if cloudURL := strings.TrimSpace(h.CloudURL()); cloudURL != "" {
 			respHeaders[HeaderCloudURL] = cloudURL
+		}
+	}
+	if h.LANAddresses != nil {
+		if lanAddrs := strings.TrimSpace(h.LANAddresses()); lanAddrs != "" {
+			respHeaders[HeaderLANAddresses] = lanAddrs
 		}
 	}
 

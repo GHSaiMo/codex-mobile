@@ -26,7 +26,7 @@ enum LinkFailure: LocalizedError {
 }
 struct Host: Codable, Equatable {
   var addresses: [String]
-  let port: Int
+  var port: Int
   let pin: String
   var relayURL: String? = nil
   var e2eePub: String? = nil

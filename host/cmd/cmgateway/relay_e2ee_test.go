@@ -28,6 +28,7 @@ func TestGatewayRelayE2EEFullFlow(t *testing.T) {
 	}
 	g.updated = time.Now()
 	g.cached = Overview{Host: "TestMac", Connected: true, desktop: true, account: desktopAccount{Type: "apiKey"}.key(), Projects: []Project{}, Chats: []Chat{}}
+	g.lanAddressesFunc = func() []string { return []string{"10.10.20.50", "192.168.50.88"} }
 
 	// 1. Without relay URL, uri() emits v=1 (strict v0.3.0 compatibility)
 	g.issue()
@@ -184,8 +185,11 @@ func TestGatewayRelayE2EEFullFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, hdrs, body, err := e2ee.DecodeBinaryHTTPResponse(sPlain)
-	if err != nil || status != 200 || hdrs[e2ee.HeaderCloudURL] != fakeRelayURL {
+	if err != nil || status != 200 || hdrs[e2ee.HeaderCloudURL] != fakeRelayURL || hdrs[e2ee.HeaderLANAddresses] != "10.10.20.50,192.168.50.88" {
 		t.Fatalf("inner state status=%d hdrs=%v err=%v", status, hdrs, err)
+	}
+	if sResp.Header.Get(e2ee.HeaderLANAddresses) != "" {
+		t.Fatalf("outer relay response leaked LAN addresses: %q", sResp.Header.Get(e2ee.HeaderLANAddresses))
 	}
 	var ov Overview
 	if err := json.Unmarshal(body, &ov); err != nil || !ov.Connected || ov.Host != "TestMac" {

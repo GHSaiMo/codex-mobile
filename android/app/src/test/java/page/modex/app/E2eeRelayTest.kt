@@ -302,4 +302,54 @@ class E2eeRelayTest {
         assertEquals("turn-9", obj.str("anchorTurn"))
         assertEquals("item-42", obj.str("anchorItem"))
     }
+
+    @Test
+    fun lanAddressesHeaderHotSyncUpdatesGatewayCandidatesAndDevicePersistence() {
+        val parsed =
+            ModexE2EE.parseLanAddressesHeader(
+                " 10.10.20.50 , 127.0.0.1, 8.8.8.8, 100.64.1.2, 192.168.50.88, 10.10.20.50, 172.16.0.1, 172.31.255.1, 10.0.0.2, 10.0.0.3, 10.0.0.4"
+            )
+        assertEquals(
+            listOf("10.10.20.50", "192.168.50.88", "172.16.0.1", "172.31.255.1", "10.0.0.2", "10.0.0.3"),
+            parsed,
+        )
+        assertTrue(ModexE2EE.parseLanAddressesHeader("127.0.0.1,203.0.113.5,invalid").isEmpty())
+        assertTrue(ModexE2EE.parseLanAddressesHeader(null).isEmpty())
+
+        val devId = "dev-hot-lan-1"
+        val oldHost = Host(listOf("192.168.1.10"), 47357, fp, "https://r-a1b2c3d4.hk1.modex.page")
+        val dev = Device(devId, oldHost, code, "Mac")
+        val gw = Gateway(dev)
+        assertEquals(listOf("192.168.1.10"), gw.candidates())
+
+        try {
+            val state =
+                ModexE2EE.RuntimeRelayState(
+                    pin = fp,
+                    relayUrl = oldHost.relayUrl,
+                    e2eePub = null,
+                    gatewayId = null,
+                    e2eeKey = null,
+                    addresses = listOf("10.10.20.50", "192.168.50.88"),
+                    port = 47357,
+                )
+            ModexE2EE.updateState(devId, state)
+
+            // Existing Gateway instance immediately switches to hot-synced LAN addresses (dropping stale last IP).
+            assertEquals(listOf("10.10.20.50", "192.168.50.88"), gw.candidates())
+
+            // Device.withRelayState persists new LAN addresses cleanly without losing relayUrl.
+            val persisted = dev.withRelayState(state)
+            assertEquals(listOf("10.10.20.50", "192.168.50.88"), persisted.host.addresses)
+            assertEquals(oldHost.relayUrl, persisted.host.relayUrl)
+
+            // Empty addresses in RuntimeRelayState never wipe existing LAN addresses.
+            val emptyUpdate = state.copy(addresses = emptyList())
+            ModexE2EE.updateState(devId, emptyUpdate)
+            assertEquals(listOf("192.168.1.10"), gw.candidates())
+            assertEquals(listOf("10.10.20.50", "192.168.50.88"), persisted.withRelayState(emptyUpdate).host.addresses)
+        } finally {
+            ModexE2EE.forgetDevice(devId)
+        }
+    }
 }

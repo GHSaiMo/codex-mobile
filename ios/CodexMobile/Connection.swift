@@ -156,19 +156,8 @@ private final class PinnedSession: NSObject, URLSessionTaskDelegate, @unchecked 
     _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
-    guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-      let trust = challenge.protectionSpace.serverTrust,
-      let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first,
-      SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map({ String(format: "%02x", $0) })
-        .joined() == fingerprint,
-      SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
-      SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
-      SecTrustEvaluateWithError(trust, nil)
-    else {
-      completionHandler(.cancelAuthenticationChallenge, nil)
-      return
-    }
-    completionHandler(.useCredential, URLCredential(trust: trust))
+    ModexPinnedTrust.handleChallenge(
+      challenge, fingerprint: fingerprint, completionHandler: completionHandler)
   }
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
@@ -579,16 +568,103 @@ enum API {
     return snippet.contains("gateway_offline") || snippet.contains("gateway_unreachable")
   }
 
-  private static func applyHotCloudURL(_ headers: [String: String], to device: Device) {
-    let raw = headers.first(where: { $0.key.caseInsensitiveCompare(ModexE2EE.cloudURLHeader) == .orderedSame })?.value
-    guard let raw else { return }
-    let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    guard RelayPoolResolver.isValidRelayURL(clean),
-      clean.caseInsensitiveCompare(device.host.relayURL ?? "") != .orderedSame
-    else { return }
-    var updated = device
-    updated.host.relayURL = clean
-    ModexE2EE.shared.updateDevice(updated)
+  private static func applyHotResponseHeaders(_ headers: [String: String], to device: Device) {
+    var updated = ModexE2EE.shared.latestDevice(device)
+    var changed = false
+
+    if let rawCloud = headers.first(where: {
+      $0.key.caseInsensitiveCompare(ModexE2EE.cloudURLHeader) == .orderedSame
+    })?.value {
+      let clean =
+        rawCloud
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+      if RelayPoolResolver.isValidRelayURL(clean),
+        clean.caseInsensitiveCompare(updated.host.relayURL ?? "") != .orderedSame
+      {
+        updated.host.relayURL = clean
+        changed = true
+      }
+    }
+
+    if let rawLAN = headers.first(where: {
+      $0.key.caseInsensitiveCompare(ModexE2EE.lanAddressesHeader) == .orderedSame
+    })?.value {
+      let parsedLAN = ModexE2EE.parseLANAddressesHeader(rawLAN)
+      if !parsedLAN.isEmpty && parsedLAN != updated.host.addresses {
+        let oldHost = updated.host
+        updated.host.addresses = parsedLAN
+        ModexConnectionPool.shared.invalidateLANRoute(for: oldHost)
+        ModexConnectionPool.shared.invalidateLANRoute(for: updated.host)
+        changed = true
+      }
+    }
+
+    if changed {
+      ModexE2EE.shared.updateDevice(updated)
+    }
+  }
+
+  private static func extractHotResponseHeaders(from response: URLResponse) -> [String: String] {
+    guard let http = response as? HTTPURLResponse else { return [:] }
+    var out: [String: String] = [:]
+    if let cloud = http.value(forHTTPHeaderField: ModexE2EE.cloudURLHeader) {
+      out[ModexE2EE.cloudURLHeader] = cloud
+    }
+    if let lan = http.value(forHTTPHeaderField: ModexE2EE.lanAddressesHeader) {
+      out[ModexE2EE.lanAddressesHeader] = lan
+    }
+    return out
+  }
+
+  /// Authenticates an existing device token against candidate LAN addresses under the pinned TLS
+  /// certificate before accepting an in-place LAN address refresh (prevents QR address poisoning).
+  static func verifyLANAddresses(
+    _ probeHost: Host, token: String
+  ) async throws -> (verifiedIP: String, syncedAddresses: [String], relayURL: String?) {
+    let validLAN = probeHost.addresses.filter(Host.lan)
+    guard !validLAN.isEmpty else { throw LinkFailure.offline }
+    let lanOnly = Host(addresses: validLAN, port: probeHost.port, pin: probeHost.pin)
+    let session = makeLANSession(lanOnly.pin, requestTimeout: 6)
+    defer { session.finishTasksAndInvalidate() }
+
+    var capturedHeaders: [String: String] = [:]
+    var lastAttemptedIP: String?
+    let exchange: (URLRequest) async throws -> (Data, URLResponse) = { req in
+      lastAttemptedIP = req.url?.host
+      let (data, resp) = try await session.data(for: req)
+      capturedHeaders = extractHotResponseHeaders(from: resp)
+      return (data, resp)
+    }
+
+    let verifiedIP: String
+    do {
+      let pingReq = GatewayRequest(
+        host: lanOnly, path: "ping", method: "GET", body: nil, token: token, grantVersion: nil)
+      let (_, ip) = try await pingReq.send(using: exchange)
+      verifiedIP = ip
+    } catch LinkFailure.rejected {
+      // Legacy gateways without /v1/ping still authenticate Bearer + peerEntry before returning
+      // 200 or 503 on GET /v1/state.
+      let stateReq = GatewayRequest(
+        host: lanOnly, path: "state", method: "GET", body: nil, token: token, grantVersion: nil)
+      do {
+        let (_, ip) = try await stateReq.send(using: exchange)
+        verifiedIP = ip
+      } catch LinkFailure.serviceUnavailable {
+        guard let ip = lastAttemptedIP, Host.lan(ip) else { throw LinkFailure.offline }
+        verifiedIP = ip
+      }
+    }
+
+    let syncedAddrs = ModexE2EE.parseLANAddressesHeader(
+      capturedHeaders[ModexE2EE.lanAddressesHeader])
+    let rawRelay =
+      capturedHeaders[ModexE2EE.cloudURLHeader]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    let validRelay = rawRelay.flatMap { RelayPoolResolver.isValidRelayURL($0) ? $0 : nil }
+    return (verifiedIP, syncedAddrs, validRelay)
   }
 
   private static func silentUpgradeOnLAN(_ device: Device, ip: String) {
@@ -702,7 +778,7 @@ enum API {
             (timeout ?? 0) > 20 ? makeLANSession(current.host.pin, requestTimeout: timeout!) : nil
           defer { customSession?.finishTasksAndInvalidate() }
           let session = customSession ?? ModexConnectionPool.shared.lanSession(pin: current.host.pin)
-          var cloudHdr: String?
+          var hotHeaders: [String: String] = [:]
           let request = GatewayRequest(
             host: singleHost, path: cleanPath, method: upperMethod, body: body,
             token: current.token, grantVersion: grantVersion)
@@ -720,11 +796,7 @@ enum API {
                 outgoing.timeoutInterval = timeout
               }
               let (d, r) = try await session.data(for: outgoing)
-              if let http = r as? HTTPURLResponse,
-                let h = http.value(forHTTPHeaderField: ModexE2EE.cloudURLHeader)
-              {
-                cloudHdr = h
-              }
+              hotHeaders = extractHotResponseHeaders(from: r)
               return (d, r)
             }
             let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
@@ -732,8 +804,8 @@ enum API {
             ModexConnectionPool.shared.recordActiveTransport(
               for: current.host, kind: .lan, endpoint: ip, rttMs: rttMs,
               isLightweightProbe: cleanPath == "ping")
-            if let cloudHdr {
-              applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
+            if !hotHeaders.isEmpty {
+              applyHotResponseHeaders(hotHeaders, to: current)
             }
             return (data, ip)
           } catch LinkFailure.offline {
@@ -746,7 +818,7 @@ enum API {
           (timeout ?? 0) > 20 ? makeLANSession(current.host.pin, requestTimeout: timeout!) : nil
         defer { customSession?.finishTasksAndInvalidate() }
         let session = customSession ?? ModexConnectionPool.shared.lanSession(pin: current.host.pin)
-        var cloudHdr: String?
+        var hotHeaders: [String: String] = [:]
         let request = GatewayRequest(
           host: current.host, path: cleanPath, method: upperMethod, body: body,
           token: current.token, grantVersion: grantVersion)
@@ -763,11 +835,7 @@ enum API {
             outgoing.timeoutInterval = timeout
           }
           let (d, r) = try await session.data(for: outgoing)
-          if let http = r as? HTTPURLResponse,
-            let h = http.value(forHTTPHeaderField: ModexE2EE.cloudURLHeader)
-          {
-            cloudHdr = h
-          }
+          hotHeaders = extractHotResponseHeaders(from: r)
           return (d, r)
         }
         let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
@@ -775,8 +843,8 @@ enum API {
         ModexConnectionPool.shared.recordActiveTransport(
           for: current.host, kind: .lan, endpoint: ip, rttMs: rttMs,
           isLightweightProbe: cleanPath == "ping")
-        if let cloudHdr {
-          applyHotCloudURL([ModexE2EE.cloudURLHeader: cloudHdr], to: current)
+        if !hotHeaders.isEmpty {
+          applyHotResponseHeaders(hotHeaders, to: current)
         }
         silentUpgradeOnLAN(current, ip: ip)
         return (data, ip)
@@ -895,7 +963,7 @@ enum API {
     } catch {
       throw writing ? LinkFailure.unknown : LinkFailure.rejected
     }
-    applyHotCloudURL(inner.headers, to: device)
+    applyHotResponseHeaders(inner.headers, to: device)
     try mapInnerStatus(inner.statusCode, writing: writing, body: inner.body)
     let rttMs = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
     ModexConnectionPool.shared.recordActiveTransport(

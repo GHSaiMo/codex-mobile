@@ -14,8 +14,10 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSession
 import javax.net.ssl.X509TrustManager
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.*
@@ -27,9 +29,22 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.internal.tls.OkHostnameVerifier
 import okio.BufferedSink
 
-/** The QR code pins the complete self-signed leaf. OkHttp still verifies the address SAN. */
+internal fun leafSha256Hex(cert: X509Certificate): String =
+    MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
+
+internal fun constantTimePinMatches(cert: X509Certificate, expectedPin: String): Boolean {
+    val actual = leafSha256Hex(cert).encodeToByteArray()
+    val expected = expectedPin.encodeToByteArray()
+    return actual.size == 64 && MessageDigest.isEqual(actual, expected)
+}
+
+/**
+ * The QR code pins the complete self-signed leaf DER SHA-256.
+ * Validity period and self-signature remain strictly enforced.
+ */
 internal class LeafTrust(private val pin: String) : X509TrustManager {
     override fun checkClientTrusted(chain: Array<X509Certificate>, type: String): Unit =
         throw CertificateException()
@@ -38,13 +53,25 @@ internal class LeafTrust(private val pin: String) : X509TrustManager {
 
     override fun checkServerTrusted(chain: Array<X509Certificate>, type: String) {
         val leaf = chain.firstOrNull() ?: throw CertificateException()
-        val hash =
-            MessageDigest.getInstance("SHA-256").digest(leaf.encoded).joinToString("") {
-                "%02x".format(it)
-            }
-        if (hash != pin) throw CertificateException()
+        if (!constantTimePinMatches(leaf, pin)) throw CertificateException()
         leaf.checkValidity()
         leaf.verify(leaf.publicKey)
+    }
+}
+
+/**
+ * Relaxes IP SAN hostname matching strictly for canonical RFC 1918 private IPv4 targets after
+ * re-verifying the pinned leaf certificate SHA-256 fingerprint on the TLS session. Non-private
+ * hosts (domains, public IPs, loopback) remain subject to `OkHostnameVerifier`.
+ */
+internal class PinnedLanHostnameVerifier(private val pin: String) : HostnameVerifier {
+    override fun verify(hostname: String, session: SSLSession): Boolean {
+        val leaf =
+            runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }
+                .getOrNull() ?: return false
+        if (!constantTimePinMatches(leaf, pin)) return false
+        if (Host.lan(hostname)) return true
+        return OkHostnameVerifier.verify(hostname, session)
     }
 }
 
@@ -56,6 +83,7 @@ internal fun pinned(host: Host): OkHttpClient {
         ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS).tlsVersions(TlsVersion.TLS_1_3).build()
     return OkHttpClient.Builder()
         .sslSocketFactory(tls.socketFactory, trust)
+        .hostnameVerifier(PinnedLanHostnameVerifier(host.pin))
         .connectionSpecs(listOf(spec))
         .proxy(Proxy.NO_PROXY)
         // Expire idle sockets before the gateway's 28 s idle timeout.
@@ -343,8 +371,15 @@ private constructor(
     }
     @Volatile private var last: String? = host.addresses.firstOrNull()
 
-    private fun candidates(): List<String> =
-        listOfNotNull(last).plus(host.addresses).distinct().filter(Host::lan)
+    internal fun candidates(mergedHost: Host = currentRelayState().first): List<String> {
+        val valid = mergedHost.addresses.filter(Host::lan).distinct()
+        val preferred = last?.takeIf { it in valid }
+        return if (preferred != null) {
+            listOf(preferred) + valid.filterNot { it == preferred }
+        } else {
+            valid
+        }
+    }
 
     private fun currentRelayState(): Triple<Host, String?, ByteArray?> {
         val (mergedHost, mergedKeyB64) = ModexE2EE.latestState(deviceId, host, initialE2eeKey)
@@ -353,9 +388,14 @@ private constructor(
         return Triple(mergedHost, mergedHost.relayUrl?.takeIf { it.isNotBlank() }, keyBytes)
     }
 
-    internal fun buildLanUrl(ip: String, path: String, query: Map<String, String>): HttpUrl {
+    internal fun buildLanUrl(
+        ip: String,
+        path: String,
+        query: Map<String, String>,
+        port: Int = currentRelayState().first.port,
+    ): HttpUrl {
         val clean = normalizeGatewayPath(path)
-        val url = HttpUrl.Builder().scheme("https").host(ip).port(host.port).addPathSegment("v1")
+        val url = HttpUrl.Builder().scheme("https").host(ip).port(port).addPathSegment("v1")
         if (clean.isNotEmpty()) url.addPathSegments(clean)
         query.forEach { (k, v) -> url.addQueryParameter(k, v) }
         return url.build()
@@ -397,11 +437,11 @@ private constructor(
         return req.build()
     }
 
-    private suspend fun probeLanReachable(mergedHost: Host = host): String? {
+    private suspend fun probeLanReachable(mergedHost: Host = currentRelayState().first): String? {
         val probeRtts = ConcurrentHashMap<String, Int>()
         val winner =
             LanProbePolicy.probeCandidates(
-                candidates = candidates(),
+                candidates = candidates(mergedHost),
                 preferRetryOnTimeout = ModexRouteCache.wasRecentlyOnLan(mergedHost),
             ) { ip, isRetry ->
                 currentCoroutineContext().ensureActive()
@@ -445,18 +485,54 @@ private constructor(
     }
 
     private fun applyCloudHeader(rawHeader: String?, mergedHost: Host, keyB64: String?) {
+        applyHotResponseHeaders(rawHeader, null, mergedHost, keyB64)
+    }
+
+    private fun applyHotResponseHeaders(
+        rawCloudHeader: String?,
+        rawLanHeader: String?,
+        mergedHost: Host,
+        keyB64: String?,
+    ) {
         val id = deviceId ?: return
-        val clean = rawHeader?.trim()?.trimEnd('/').orEmpty()
-        if (clean.isEmpty() || !RelayPoolResolver.isValidRelayUrl(clean)) return
-        if (clean.equals(mergedHost.relayUrl.orEmpty(), ignoreCase = true)) return
+        val (latestHost, _, latestKeyBytes) = currentRelayState()
+        val effectiveKeyB64 = keyB64 ?: latestKeyBytes?.let(ModexE2EE::base64UrlEncode)
+        var nextRelay = latestHost.relayUrl
+        var nextAddresses = latestHost.addresses
+        var changed = false
+
+        val cleanCloud = rawCloudHeader?.trim()?.trimEnd('/').orEmpty()
+        if (
+            cleanCloud.isNotEmpty() &&
+                RelayPoolResolver.isValidRelayUrl(cleanCloud) &&
+                !cleanCloud.equals(latestHost.relayUrl.orEmpty(), ignoreCase = true)
+        ) {
+            nextRelay = cleanCloud
+            changed = true
+        }
+
+        val parsedLan = ModexE2EE.parseLanAddressesHeader(rawLanHeader)
+        if (parsedLan.isNotEmpty() && parsedLan != latestHost.addresses) {
+            val updatedHost = latestHost.copy(addresses = parsedLan)
+            ModexRouteCache.invalidateLan(latestHost)
+            ModexRouteCache.invalidateLan(mergedHost)
+            ModexRouteCache.invalidateLan(updatedHost)
+            if (last !in parsedLan) last = null
+            nextAddresses = parsedLan
+            changed = true
+        }
+
+        if (!changed) return
         ModexE2EE.updateState(
             id,
             ModexE2EE.RuntimeRelayState(
-                pin = mergedHost.pin,
-                relayUrl = clean,
-                e2eePub = mergedHost.e2eePub,
-                gatewayId = mergedHost.gatewayId,
-                e2eeKey = keyB64,
+                pin = latestHost.pin,
+                relayUrl = nextRelay,
+                e2eePub = latestHost.e2eePub,
+                gatewayId = latestHost.gatewayId,
+                e2eeKey = effectiveKeyB64,
+                addresses = nextAddresses,
+                port = latestHost.port,
             ),
         )
     }
@@ -493,6 +569,8 @@ private constructor(
                             gatewayId =
                                 obj.str("gateway_id").ifBlank { ModexE2EE.deriveGatewayId(gwPub) },
                             e2eeKey = ModexE2EE.base64UrlEncode(devKey),
+                            addresses = currentRelayState().first.addresses,
+                            port = currentRelayState().first.port,
                         ),
                     )
                 }
@@ -509,7 +587,7 @@ private constructor(
         clientOverride: OkHttpClient? = null,
         timeoutSec: Long? = null,
         probeTimeoutMs: Long? = null,
-        onCloudUrl: ((String) -> Unit)? = null,
+        onHotHeaders: ((cloudUrl: String?, lanAddresses: String?) -> Unit)? = null,
     ): Pair<Int, ByteArray> = suspendCancellableCoroutine { cont ->
         val baseClient =
             clientOverride ?: (if (req.method == "GET" || req.method == "HEAD") reads else http)
@@ -543,7 +621,11 @@ private constructor(
                     val result = runCatching {
                         response.use { r ->
                             if (probe) return@use r.code to ByteArray(0)
-                            r.header(ModexE2EE.HEADER_CLOUD_URL)?.let { onCloudUrl?.invoke(it) }
+                            val cloudHdr = r.header(ModexE2EE.HEADER_CLOUD_URL)
+                            val lanHdr = r.header(ModexE2EE.HEADER_LAN_ADDRESSES)
+                            if (cloudHdr != null || lanHdr != null) {
+                                onHotHeaders?.invoke(cloudHdr, lanHdr)
+                            }
                             val source = r.body?.source()
                             val bytes =
                                 if (source == null) {
@@ -771,10 +853,17 @@ private constructor(
             } catch (_: Exception) {
                 fail(if (writing) Fault.UNKNOWN else Fault.INVALID)
             }
-        decrypted.headers.entries
-            .firstOrNull { it.key.equals(ModexE2EE.HEADER_CLOUD_URL, ignoreCase = true) }
-            ?.value
-            ?.let { applyCloudHeader(it, mergedHost, ModexE2EE.base64UrlEncode(devKey)) }
+        val cloudHdr =
+            decrypted.headers.entries
+                .firstOrNull { it.key.equals(ModexE2EE.HEADER_CLOUD_URL, ignoreCase = true) }
+                ?.value
+        val lanHdr =
+            decrypted.headers.entries
+                .firstOrNull { it.key.equals(ModexE2EE.HEADER_LAN_ADDRESSES, ignoreCase = true) }
+                ?.value
+        if (cloudHdr != null || lanHdr != null) {
+            applyHotResponseHeaders(cloudHdr, lanHdr, mergedHost, ModexE2EE.base64UrlEncode(devKey))
+        }
 
         if (decrypted.status !in listOf(200, 204)) {
             val detail = extractServerError(decrypted.body)
@@ -823,7 +912,7 @@ private constructor(
                 !token.isNullOrBlank()
 
         var certError = false
-        val allLanCandidates = candidates()
+        val allLanCandidates = candidates(mergedHost)
         var usedCachedLanHit = false
         val lanCandidates =
             when {
@@ -873,9 +962,10 @@ private constructor(
                             extraHeaders,
                         ),
                         timeoutSec = timeoutSec,
-                    ) { cloudHdr ->
-                        applyCloudHeader(
+                    ) { cloudHdr, lanHdr ->
+                        applyHotResponseHeaders(
                             cloudHdr,
+                            lanHdr,
                             mergedHost,
                             devKey?.let(ModexE2EE::base64UrlEncode),
                         )
@@ -1002,9 +1092,9 @@ private constructor(
         if (isDemo) return false
         val active = ModexRouteCache.lastTransport(host)
         if (active != null) return active.isRelay
-        val (_, relayUrl, devKey) = currentRelayState()
+        val (mergedHost, relayUrl, devKey) = currentRelayState()
         val hasRelay = relayUrl != null && devKey != null && !deviceId.isNullOrBlank()
-        return candidates().isEmpty() && hasRelay
+        return candidates(mergedHost).isEmpty() && hasRelay
     }
 
     suspend fun uploadAttachment(
@@ -1032,7 +1122,7 @@ private constructor(
                 !deviceId.isNullOrBlank() &&
                 !token.isNullOrBlank()
 
-        val allLan = candidates()
+        val allLan = candidates(mergedHost)
         val lanIp: String? =
             when {
                 allLan.isEmpty() -> null
@@ -1084,9 +1174,10 @@ private constructor(
             if (grant.isNotBlank()) reqBuilder.header("X-Modex-Grant", grant)
             try {
                 val (_, bytes) =
-                    exchangeRaw(reqBuilder.build(), timeoutSec = timeoutSec) { cloudHdr ->
-                        applyCloudHeader(
+                    exchangeRaw(reqBuilder.build(), timeoutSec = timeoutSec) { cloudHdr, lanHdr ->
+                        applyHotResponseHeaders(
                             cloudHdr,
+                            lanHdr,
                             mergedHost,
                             devKey?.let(ModexE2EE::base64UrlEncode),
                         )
@@ -1413,7 +1504,7 @@ private constructor(
                 !token.isNullOrBlank()
 
         var problem: Fault = Fault.OFFLINE
-        val allLan = candidates()
+        val allLan = candidates(mergedHost)
         var usedCachedLanHit = false
         val lanList =
             when {
@@ -1566,12 +1657,90 @@ private constructor(
     }
 
     companion object {
+        data class LanVerifyResult(
+            val verifiedIp: String,
+            val syncedAddresses: List<String>,
+            val relayUrl: String?,
+        )
+
         fun clearAllRouteCaches() {
             ModexRouteCache.clearAllRoutes()
         }
 
         fun invalidatePin(pin: String) {
             ModexRouteCache.invalidatePin(pin)
+        }
+
+        /**
+         * Authenticates an existing device token against candidate LAN addresses under the pinned
+         * TLS 1.3 leaf certificate before accepting an in-place LAN address refresh.
+         */
+        suspend fun verifyLanAddresses(probeHost: Host, token: String): LanVerifyResult {
+            val validLan = probeHost.addresses.filter(Host::lan).distinct().take(6)
+            if (validLan.isEmpty()) fail(Fault.OFFLINE)
+            val lanOnly = Host(validLan, probeHost.port, probeHost.pin)
+            val transport = Gateway(lanOnly, token, null, null)
+            var certError = false
+            for (ip in validLan) {
+                currentCoroutineContext().ensureActive()
+                var cloudHdr: String? = null
+                var lanHdr: String? = null
+                try {
+                    transport.exchangeRaw(
+                        transport.request(ip, "ping", emptyMap(), "", "GET"),
+                        timeoutSec = 6L,
+                    ) { c, l ->
+                        cloudHdr = c
+                        lanHdr = l
+                    }
+                    val synced = ModexE2EE.parseLanAddressesHeader(lanHdr)
+                    val cleanRelay =
+                        cloudHdr?.trim()?.trimEnd('/')?.takeIf {
+                            it.isNotEmpty() && RelayPoolResolver.isValidRelayUrl(it)
+                        }
+                    return LanVerifyResult(ip, synced, cleanRelay)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: GatewayException) {
+                    if (e.fault == Fault.REVOKED || e.fault == Fault.DENIED) throw e
+                    if (e.httpCode == 404 || (e.httpCode == null && e.fault == Fault.REJECTED)) {
+                        // Legacy gateway without /v1/ping: fall back to authenticated GET /v1/state.
+                        // Both 200 and 503 (Fault.SERVICE) occur strictly after Bearer + peerEntry auth.
+                        try {
+                            transport.exchangeRaw(
+                                transport.request(ip, "state", emptyMap(), "", "GET"),
+                                timeoutSec = 6L,
+                            ) { c, l ->
+                                cloudHdr = c
+                                lanHdr = l
+                            }
+                            val synced = ModexE2EE.parseLanAddressesHeader(lanHdr)
+                            val cleanRelay =
+                                cloudHdr?.trim()?.trimEnd('/')?.takeIf {
+                                    it.isNotEmpty() && RelayPoolResolver.isValidRelayUrl(it)
+                                }
+                            return LanVerifyResult(ip, synced, cleanRelay)
+                        } catch (se: GatewayException) {
+                            if (se.fault == Fault.SERVICE) {
+                                val synced = ModexE2EE.parseLanAddressesHeader(lanHdr)
+                                val cleanRelay =
+                                    cloudHdr?.trim()?.trimEnd('/')?.takeIf {
+                                        it.isNotEmpty() && RelayPoolResolver.isValidRelayUrl(it)
+                                    }
+                                return LanVerifyResult(ip, synced, cleanRelay)
+                            }
+                            if (se.fault == Fault.REVOKED || se.fault == Fault.DENIED) throw se
+                        } catch (se: SSLException) {
+                            certError = true
+                        } catch (_: IOException) {
+                        }
+                    }
+                } catch (_: SSLException) {
+                    certError = true
+                } catch (_: IOException) {
+                }
+            }
+            fail(if (certError) Fault.CERTIFICATE else Fault.OFFLINE)
         }
 
         private suspend fun pairViaRelay(

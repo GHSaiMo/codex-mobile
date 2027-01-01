@@ -178,6 +178,7 @@ func (g *gateway) newE2EEHandler() *e2ee.Handler {
 		ValidateToken: g.validateBearerToken,
 		InnerHandler:  http.HandlerFunc(g.mobile),
 		CloudURL:      g.activeRelayURL,
+		LANAddresses:  g.activeLANAddressesHeader,
 		StrictReplay:  true,
 		PairDispatcher: func(rawPairBody []byte, clientPubB64 string, _ *http.Request) ([]byte, string, int, error) {
 			var req struct {

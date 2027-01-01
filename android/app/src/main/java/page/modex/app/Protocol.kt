@@ -225,11 +225,20 @@ class Device(
 
     fun rename(text: String) = Device(id, host, token, name, text.trim().take(48), e2eeKey)
 
-    fun withRelayState(state: ModexE2EE.RuntimeRelayState): Device =
-        Device(
+    fun withRelayState(state: ModexE2EE.RuntimeRelayState): Device {
+        val nextAddresses =
+            state.addresses
+                ?.filter(Host::lan)
+                ?.distinct()
+                ?.take(6)
+                ?.takeIf { it.isNotEmpty() } ?: host.addresses
+        val nextPort = state.port?.takeIf { it in 1024..65535 } ?: host.port
+        return Device(
             id = id,
             host =
                 host.copy(
+                    addresses = nextAddresses,
+                    port = nextPort,
                     relayUrl = state.relayUrl?.takeIf { it.isNotBlank() } ?: host.relayUrl,
                     e2eePub = state.e2eePub?.takeIf { it.isNotBlank() } ?: host.e2eePub,
                     gatewayId = state.gatewayId?.takeIf { it.isNotBlank() } ?: host.gatewayId,
@@ -239,6 +248,7 @@ class Device(
             alias = alias,
             e2eeKey = state.e2eeKey?.takeIf { it.isNotBlank() } ?: e2eeKey,
         )
+    }
 
     fun encode() =
         fields(

@@ -581,6 +581,15 @@ struct MainView: View {
       target.host.gatewayID = gw
       changed = true
     }
+    let validLAN = updated.host.addresses.filter(Host.lan)
+    if !validLAN.isEmpty && validLAN.count <= 6 && target.host.addresses != validLAN {
+      target.host.addresses = validLAN
+      changed = true
+    }
+    if (1024...65535).contains(updated.host.port) && target.host.port != updated.host.port {
+      target.host.port = updated.host.port
+      changed = true
+    }
     guard changed else { return }
     next.devices[idx] = target
     try? replace(next)
@@ -691,7 +700,57 @@ struct MainView: View {
         let deviceName = UIDevice.current.model
       #endif
       let (candidate, _) = try Host.parse(text)
-      if catalog?.contains(candidate) == true { throw LinkFailure.duplicate }
+      if let existingDevice = catalog?.devices.first(where: { $0.host.pin == candidate.pin }) {
+        let existing = ModexE2EE.shared.latestDevice(existingDevice)
+        let newLAN = candidate.addresses.filter(Host.lan)
+        guard !newLAN.isEmpty else { throw LinkFailure.duplicate }
+
+        let verified = try await API.verifyLANAddresses(
+          Host(addresses: newLAN, port: candidate.port, pin: existing.host.pin),
+          token: existing.token
+        )
+        guard var updated = catalog,
+          let existingIdx = updated.devices.firstIndex(where: {
+            $0.id == existing.id && $0.host.pin == existing.host.pin
+          })
+        else { throw LinkFailure.keychain }
+        var seen = Set<String>()
+        var refreshedAddrs: [String] = []
+        for ip in ([verified.verifiedIP] + verified.syncedAddresses + newLAN) where Host.lan(ip) {
+          if seen.insert(ip).inserted {
+            refreshedAddrs.append(ip)
+            if refreshedAddrs.count == 6 { break }
+          }
+        }
+        var refreshed = ModexE2EE.shared.latestDevice(updated.devices[existingIdx])
+        let oldHost = refreshed.host
+        refreshed.host.addresses = refreshedAddrs
+        refreshed.host.port = candidate.port
+        if let r = verified.relayURL ?? candidate.relayURL, RelayPoolResolver.isValidRelayURL(r) {
+          refreshed.host.relayURL = r
+        }
+        if refreshed.host.e2eePub == nil, let pk = candidate.e2eePub {
+          refreshed.host.e2eePub = pk
+        }
+        if refreshed.host.gatewayID == nil, let gw = candidate.gatewayID {
+          refreshed.host.gatewayID = gw
+        }
+        updated.devices[existingIdx] = refreshed
+        try replace(updated)
+        ModexConnectionPool.shared.invalidateLANRoute(for: oldHost)
+        ModexConnectionPool.shared.invalidateLANRoute(for: refreshed.host)
+        ModexE2EE.shared.updateDevice(refreshed)
+        addingHost = false
+        if updated.activeID == refreshed.id {
+          message = nil
+          failureKind = nil
+          pollDebouncer.reset()
+          Task { await refresh(manual: true) }
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        CopiedHUD.show(String(localized: "已更新主机局域网地址"))
+        return
+      }
       let next = try await API.pair(text, name: deviceName)
       do {
         guard var updated = catalog else { throw LinkFailure.keychain }

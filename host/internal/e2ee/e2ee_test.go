@@ -106,10 +106,12 @@ func TestHandlerRPCReplayAndStreamSSE(t *testing.T) {
 
 	largeJSON := fmt.Sprintf(`{"ok":true,"pad":%q}`, strings.Repeat("hello-modex-e2ee-", 80))
 
+	var sawSpoofedLANHeader bool
 	h := &Handler{
 		Identity:     gwID,
 		StrictReplay: true,
 		CloudURL:     func() string { return "https://r-a1b2c3d4.hk1.modex.page" },
+		LANAddresses: func() string { return "10.10.20.50,192.168.50.88" },
 		LookupKey: func(id string) ([]byte, bool) {
 			if id == devID {
 				return devKey, true
@@ -130,6 +132,9 @@ func TestHandlerRPCReplayAndStreamSSE(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
+			if r.Header.Get(HeaderLANAddresses) != "" {
+				sawSpoofedLANHeader = true
+			}
 			switch r.URL.Path {
 			case "/v1/state":
 				w.Header().Set("Content-Type", "application/json")
@@ -148,13 +153,25 @@ func TestHandlerRPCReplayAndStreamSSE(t *testing.T) {
 		}),
 	}
 
-	// 1. Binary v2 + flate RPC round-trip
+	// 0. /healthz must never leak LAN addresses in plaintext
+	hzReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	hzReq = hzReq.WithContext(WithRelayTransport(hzReq.Context()))
+	hzRec := httptest.NewRecorder()
+	h.ServeHTTP(hzRec, hzReq)
+	if hzRec.Code != http.StatusOK || hzRec.Header().Get(HeaderLANAddresses) != "" || strings.Contains(hzRec.Body.String(), "10.10.20.50") {
+		t.Fatalf("/healthz leaked LAN addresses: code=%d hdr=%q body=%s", hzRec.Code, hzRec.Header().Get(HeaderLANAddresses), hzRec.Body.String())
+	}
+
+	// 1. Binary v2 + flate RPC round-trip (spoofed inbound X-Modex-LAN-Addresses must be stripped)
 	meta := InnerHTTPReqMeta{
-		Method:  "GET",
-		Path:    "/v1/state",
-		Headers: map[string]string{"Authorization": "Bearer " + validTok},
-		TSMs:    time.Now().UnixMilli(),
-		ReqID:   "req-12345678",
+		Method: "GET",
+		Path:   "/v1/state",
+		Headers: map[string]string{
+			"Authorization":    "Bearer " + validTok,
+			HeaderLANAddresses: "192.168.99.99",
+		},
+		TSMs:  time.Now().UnixMilli(),
+		ReqID: "req-12345678",
 	}
 	reqPlain, err := EncodeBinaryHTTPRequest(meta, nil, false)
 	if err != nil {
@@ -186,6 +203,15 @@ func TestHandlerRPCReplayAndStreamSSE(t *testing.T) {
 	}
 	if hdrs[HeaderCloudURL] != "https://r-a1b2c3d4.hk1.modex.page" {
 		t.Fatalf("missing encrypted cloud url header: %#v", hdrs)
+	}
+	if hdrs[HeaderLANAddresses] != "10.10.20.50,192.168.50.88" {
+		t.Fatalf("missing encrypted lan addresses header: %#v", hdrs)
+	}
+	if rpcRec.Header().Get(HeaderLANAddresses) != "" {
+		t.Fatalf("outer relay response must not expose %s in plaintext", HeaderLANAddresses)
+	}
+	if sawSpoofedLANHeader {
+		t.Fatalf("inbound spoofed %s header was not stripped", HeaderLANAddresses)
 	}
 
 	// 2. Replay attack with identical ciphertext must return 409

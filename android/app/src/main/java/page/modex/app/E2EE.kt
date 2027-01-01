@@ -45,6 +45,7 @@ object ModexE2EE {
     const val HEADER_DEVICE_ID = "X-Modex-E2EE-Device"
     const val HEADER_ACCEPT_ENC = "X-Modex-E2EE-Enc"
     const val HEADER_CLOUD_URL = "X-Modex-Cloud-URL"
+    const val HEADER_LAN_ADDRESSES = "X-Modex-LAN-Addresses"
     const val SUPPORTED_ENC = "bin2,flate"
     const val FRAME_BIN_RAW: Byte = 0x01
     const val FRAME_BIN_FLATE: Byte = 0x02
@@ -66,6 +67,8 @@ object ModexE2EE {
         val e2eePub: String?,
         val gatewayId: String?,
         val e2eeKey: String?,
+        val addresses: List<String>? = null,
+        val port: Int? = null,
     )
 
     private val runtimeStates = ConcurrentHashMap<String, RuntimeRelayState>()
@@ -81,12 +84,34 @@ object ModexE2EE {
         persistHook.set(handler)
     }
 
+    fun parseLanAddressesHeader(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val seen = LinkedHashSet<String>()
+        for (part in raw.split(',')) {
+            val ip = part.trim()
+            if (Host.lan(ip)) {
+                seen.add(ip)
+                if (seen.size == 6) break
+            }
+        }
+        return seen.toList()
+    }
+
     fun latestState(deviceId: String?, host: Host, e2eeKey: String?): Pair<Host, String?> {
         if (deviceId.isNullOrBlank()) return host to e2eeKey
         val cached = runtimeStates[deviceId] ?: return host to e2eeKey
         if (cached.pin != host.pin) return host to e2eeKey
+        val mergedAddresses =
+            cached.addresses
+                ?.filter(Host::lan)
+                ?.distinct()
+                ?.take(6)
+                ?.takeIf { it.isNotEmpty() } ?: host.addresses
+        val mergedPort = cached.port?.takeIf { it in 1024..65535 } ?: host.port
         val mergedHost =
             host.copy(
+                addresses = mergedAddresses,
+                port = mergedPort,
                 relayUrl = cached.relayUrl?.takeIf { it.isNotBlank() } ?: host.relayUrl,
                 e2eePub = host.e2eePub ?: cached.e2eePub,
                 gatewayId = host.gatewayId ?: cached.gatewayId,

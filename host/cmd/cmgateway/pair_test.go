@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"codex-mobile/host/internal/e2ee"
 )
 
 func TestGrant(t *testing.T) {
@@ -65,5 +68,71 @@ func TestGrant(t *testing.T) {
 	next.offer.Until = time.Now().Add(-time.Second)
 	if _, _, e = next.pair(next.offer.Code, "old"); e == nil {
 		t.Fatal("expired invitation")
+	}
+}
+
+func TestLANAddressesHeaderFilteringAndPingSync(t *testing.T) {
+	got := lanAddressesHeader([]string{
+		" 10.10.20.50 ",
+		"127.0.0.1",
+		"100.64.0.1",
+		"8.8.8.8",
+		"fe80::1",
+		"192.168.50.88",
+		"10.10.20.50",
+		"172.16.0.1",
+		"172.31.255.1",
+		"172.32.0.1",
+		"10.0.0.2",
+		"10.0.0.3",
+		"10.0.0.4",
+	})
+	want := "10.10.20.50,192.168.50.88,172.16.0.1,172.31.255.1,10.0.0.2,10.0.0.3"
+	if got != want {
+		t.Fatalf("lanAddressesHeader=%q want %q", got, want)
+	}
+	if empty := lanAddressesHeader([]string{"127.0.0.1", "203.0.113.5", "not-an-ip"}); empty != "" {
+		t.Fatalf("expected empty header for non-private inputs, got %q", empty)
+	}
+
+	dir := t.TempDir()
+	g, _, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.issue()
+	tok, _, err := g.pair(g.offer.Code, "iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.lanAddressesFunc = func() []string { return []string{"10.10.20.50", "192.168.50.88"} }
+
+	// Unauthenticated /v1/ping must NOT leak LAN addresses.
+	unauth := httptest.NewRequest("GET", "https://127.0.0.1:47357/v1/ping", nil)
+	unauth.RemoteAddr = "127.0.0.1:50000"
+	unauth.TLS = &tls.ConnectionState{}
+	uRec := httptest.NewRecorder()
+	g.mobile(uRec, unauth)
+	if uRec.Code != 401 || uRec.Header().Get(e2ee.HeaderLANAddresses) != "" {
+		t.Fatalf("unauth ping code=%d lanHdr=%q", uRec.Code, uRec.Header().Get(e2ee.HeaderLANAddresses))
+	}
+
+	// Authenticated /v1/ping emits active private LAN addresses.
+	auth := httptest.NewRequest("GET", "https://127.0.0.1:47357/v1/ping", nil)
+	auth.RemoteAddr = "127.0.0.1:50001"
+	auth.TLS = &tls.ConnectionState{}
+	auth.Header.Set("Authorization", "Bearer "+tok)
+	aRec := httptest.NewRecorder()
+	g.mobile(aRec, auth)
+	if aRec.Code != 200 || aRec.Header().Get(e2ee.HeaderLANAddresses) != "10.10.20.50,192.168.50.88" {
+		t.Fatalf("auth ping code=%d lanHdr=%q", aRec.Code, aRec.Header().Get(e2ee.HeaderLANAddresses))
+	}
+
+	// Empty addresses omits the header cleanly.
+	g.lanAddressesFunc = func() []string { return nil }
+	eRec := httptest.NewRecorder()
+	g.mobile(eRec, auth)
+	if eRec.Code != 200 || eRec.Header().Get(e2ee.HeaderLANAddresses) != "" {
+		t.Fatalf("empty-addr ping code=%d lanHdr=%q", eRec.Code, eRec.Header().Get(e2ee.HeaderLANAddresses))
 	}
 }

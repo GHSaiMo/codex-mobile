@@ -21003,6 +21003,34 @@
         }
       }
     },
+    "已更新主机局域网地址": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host LAN Address Updated"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホストの LAN アドレスを更新しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新主机局域网地址"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新主機區域網路位址"
+          }
+        }
+      }
+    },
     "已复制输出": {
       "localizations": {
         "en": {

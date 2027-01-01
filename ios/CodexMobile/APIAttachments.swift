@@ -303,19 +303,8 @@ nonisolated private final class PinnedUploadDelegate: NSObject, URLSessionTaskDe
     _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
-    guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-      let trust = challenge.protectionSpace.serverTrust,
-      let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first,
-      SHA256.hash(data: SecCertificateCopyData(leaf) as Data).map({ String(format: "%02x", $0) })
-        .joined() == fingerprint,
-      SecTrustSetAnchorCertificates(trust, [leaf] as CFArray) == errSecSuccess,
-      SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
-      SecTrustEvaluateWithError(trust, nil)
-    else {
-      completionHandler(.cancelAuthenticationChallenge, nil)
-      return
-    }
-    completionHandler(.useCredential, URLCredential(trust: trust))
+    ModexPinnedTrust.handleChallenge(
+      challenge, fingerprint: fingerprint, completionHandler: completionHandler)
   }
 
   func urlSession(

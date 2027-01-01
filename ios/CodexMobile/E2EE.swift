@@ -21,6 +21,7 @@ final class ModexE2EE: Sendable {
   static let deviceHeader = "X-Modex-E2EE-Device"
   static let acceptEncHeader = "X-Modex-E2EE-Enc"
   static let cloudURLHeader = "X-Modex-Cloud-URL"
+  static let lanAddressesHeader = "X-Modex-LAN-Addresses"
   static let supportedEncValue = "bin2,flate"
   static let pairSalt = Data("modex-e2ee-pair-v1".utf8)
   static let domainPrefix = "modex-e2ee-v1"
@@ -37,11 +38,32 @@ final class ModexE2EE: Sendable {
     persistHook.withLock { $0 = handler }
   }
 
-  /// Returns the freshest known Device snapshot (incorporating hot-updated relay URLs or silent E2EE upgrades).
+  /// Parses an authenticated `X-Modex-LAN-Addresses` header into up to 6 unique RFC 1918 IPv4s.
+  static func parseLANAddressesHeader(_ raw: String?) -> [String] {
+    guard let raw else { return [] }
+    var seen = Set<String>()
+    var out: [String] = []
+    for part in raw.split(separator: ",") {
+      let ip = part.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard Host.lan(ip), seen.insert(ip).inserted else { continue }
+      out.append(ip)
+      if out.count == 6 { break }
+    }
+    return out
+  }
+
+  /// Returns the freshest known Device snapshot (incorporating hot-updated LAN addresses, relay URLs, or silent E2EE upgrades).
   func latestDevice(_ device: Device) -> Device {
     let cached = runtimeDevices.withLock { $0[device.id] }
     guard let cached, cached.host.pin == device.host.pin else { return device }
     var merged = device
+    let cachedLAN = cached.host.addresses.filter(Host.lan)
+    if !cachedLAN.isEmpty && cachedLAN.count <= 6 {
+      merged.host.addresses = cachedLAN
+    }
+    if (1024...65535).contains(cached.host.port) {
+      merged.host.port = cached.host.port
+    }
     if merged.e2eeKey == nil, let k = cached.e2eeKey { merged.e2eeKey = k }
     if let r = cached.host.relayURL, !r.isEmpty { merged.host.relayURL = r }
     if merged.host.e2eePub == nil, let pk = cached.host.e2eePub { merged.host.e2eePub = pk }

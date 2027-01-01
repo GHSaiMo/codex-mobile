@@ -1880,5 +1880,6 @@
   "下载中…": "Downloading…",
   "点击安装": "Tap to Install",
   "安装应用内更新 (REQUEST_INSTALL_PACKAGES)": "Install In-App Updates (REQUEST_INSTALL_PACKAGES)",
-  "仅用于在您手动确认更新后，校验官方发布的 APK 哈希与签名证书并拉起系统安装器完成覆盖升级，绝不静默下载或安装。": "Used only after you explicitly confirm an update to verify the official APK hash and signing certificate and launch the system installer. Never downloads or installs silently."
+  "仅用于在您手动确认更新后，校验官方发布的 APK 哈希与签名证书并拉起系统安装器完成覆盖升级，绝不静默下载或安装。": "Used only after you explicitly confirm an update to verify the official APK hash and signing certificate and launch the system installer. Never downloads or installs silently.",
+  "已更新主机局域网地址": "Host LAN Address Updated"
 }

@@ -1,7 +1,9 @@
 // Native, offline checks. Build with Pairing.swift and QRImageDecoder.swift as
 // described in CONTRIBUTING.md. Never read the clipboard, Keychain or network.
 import CoreImage
+import CryptoKit
 import Foundation
+import Security
 
 @main
 struct PairingChecks {
@@ -30,6 +32,7 @@ struct PairingChecks {
     try profiles(host)
     try await addresses(host)
     try e2eeAndV2Checks()
+    try pinnedTrustAndLANHeaderChecks()
     pictures()
     print("Pairing checks passed")
   }
@@ -72,6 +75,133 @@ struct PairingChecks {
       b64Frame: ModexE2EE.base64URLEncode(enc), deviceID: "dev1", key: devKey, seq: 0)
     precondition(dec == plain)
     precondition(RelayPoolResolver.extractSID(from: relayURL) == "a1b2c3d4")
+  }
+
+  static func pinnedTrustAndLANHeaderChecks() throws {
+    // 1. Parse X-Modex-LAN-Addresses header: private IPv4 only, deduped, capped at 6.
+    let parsed = ModexE2EE.parseLANAddressesHeader(
+      " 10.10.20.50 , 127.0.0.1, 8.8.8.8, 100.64.1.2, 192.168.50.88, 10.10.20.50, 172.16.0.1, 172.31.255.1, 10.0.0.2, 10.0.0.3, 10.0.0.4"
+    )
+    precondition(
+      parsed == ["10.10.20.50", "192.168.50.88", "172.16.0.1", "172.31.255.1", "10.0.0.2", "10.0.0.3"]
+    )
+    precondition(ModexE2EE.parseLANAddressesHeader("127.0.0.1,203.0.113.5,invalid").isEmpty)
+    precondition(ModexE2EE.parseLANAddressesHeader(nil).isEmpty)
+
+    // 2. ModexE2EE.latestDevice merges hot-updated LAN addresses while preserving relay URL.
+    let initialHost = Host(
+      addresses: ["192.168.1.10"], port: 47357, pin: fingerprint,
+      relayURL: "https://r-a1b2c3d4.hk1.modex.page")
+    let initialDev = Device(host: initialHost, token: key, name: "Mac", id: "dev-hot-lan")
+    var updatedDev = initialDev
+    updatedDev.host.addresses = ["10.10.20.50", "192.168.50.88"]
+    ModexE2EE.shared.updateDevice(updatedDev)
+    let merged = ModexE2EE.shared.latestDevice(initialDev)
+    precondition(merged.host.addresses == ["10.10.20.50", "192.168.50.88"])
+    precondition(merged.host.relayURL == "https://r-a1b2c3d4.hk1.modex.page")
+    ModexE2EE.shared.forgetDevice(initialDev.id)
+
+    // 3. Real Security.framework evaluation: self-signed P-256 cert with SAN=192.168.1.10.
+    let certDER = try makeSelfSignedP256CertDER(sanIPv4: [192, 168, 1, 10])
+    guard let cert = SecCertificateCreateWithData(nil, certDER as CFData) else {
+      preconditionFailure("Failed to construct test SecCertificate")
+    }
+    let pin = ModexPinnedTrust.sha256Hex(of: cert)
+    let wrongPin = String(repeating: "0", count: 64)
+
+    func eval(host: String, expectedPin: String) -> Bool {
+      var trust: SecTrust?
+      let policy = SecPolicyCreateSSL(true, host as CFString)
+      precondition(
+        SecTrustCreateWithCertificates([cert] as CFArray, policy, &trust) == errSecSuccess)
+      guard let trust else { preconditionFailure("Missing SecTrust") }
+      return ModexPinnedTrust.evaluate(trust: trust, host: host, fingerprint: expectedPin)
+    }
+
+    // Original SAN IP matches
+    precondition(eval(host: "192.168.1.10", expectedPin: pin))
+    // New RFC 1918 IP (not in SAN) succeeds when exact leaf SHA-256 pin matches
+    precondition(eval(host: "10.10.20.50", expectedPin: pin))
+    precondition(eval(host: "172.16.8.9", expectedPin: pin))
+    // Wrong pin ALWAYS fails, even for matching or private IPs
+    precondition(!eval(host: "192.168.1.10", expectedPin: wrongPin))
+    precondition(!eval(host: "10.10.20.50", expectedPin: wrongPin))
+    // Non-private hosts (DNS names, public IPs, loopback not in SAN) still enforce strict SAN
+    precondition(!eval(host: "wrong.test", expectedPin: pin))
+    precondition(!eval(host: "203.0.113.5", expectedPin: pin))
+    precondition(!eval(host: "127.0.0.1", expectedPin: pin))
+  }
+
+  /// Builds an ephemeral, valid self-signed X.509 v3 ECDSA P-256 certificate in memory
+  /// matching `host/cmd/cmgateway/pair.go` (DigitalSignature, ServerAuth, codex-mobile.local + IP SAN).
+  private static func makeSelfSignedP256CertDER(sanIPv4: [UInt8]) throws -> Data {
+    func derLen(_ n: Int) -> [UInt8] {
+      if n < 0x80 { return [UInt8(n)] }
+      if n < 0x100 { return [0x81, UInt8(n)] }
+      return [0x82, UInt8((n >> 8) & 0xFF), UInt8(n & 0xFF)]
+    }
+    func der(_ tag: UInt8, _ content: [UInt8]) -> [UInt8] {
+      [tag] + derLen(content.count) + content
+    }
+    func seq(_ items: [[UInt8]]) -> [UInt8] { der(0x30, items.flatMap { $0 }) }
+    func set(_ items: [[UInt8]]) -> [UInt8] { der(0x31, items.flatMap { $0 }) }
+    func oid(_ bytes: [UInt8]) -> [UInt8] { der(0x06, bytes) }
+    func utf8(_ s: String) -> [UInt8] { der(0x0C, Array(s.utf8)) }
+    func bitString(_ bytes: [UInt8]) -> [UInt8] { der(0x03, [0x00] + bytes) }
+    func octets(_ bytes: [UInt8]) -> [UInt8] { der(0x04, bytes) }
+    func utcTime(_ date: Date) -> [UInt8] {
+      let fmt = DateFormatter()
+      fmt.calendar = Calendar(identifier: .gregorian)
+      fmt.locale = Locale(identifier: "en_US_POSIX")
+      fmt.timeZone = TimeZone(secondsFromGMT: 0)
+      fmt.dateFormat = "yyMMddHHmmss'Z'"
+      return der(0x17, Array(fmt.string(from: date).utf8))
+    }
+
+    let signingKey = P256.Signing.PrivateKey()
+    let pubX963 = Array(signingKey.publicKey.x963Representation)  // 65B 0x04 || X || Y
+
+    let oidECDSASHA256 = oid([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02])
+    let oidECPublicKey = oid([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01])
+    let oidPrime256v1 = oid([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07])
+    let oidCN = oid([0x55, 0x04, 0x03])
+    let oidKeyUsage = oid([0x55, 0x1D, 0x0F])
+    let oidBasicConstraints = oid([0x55, 0x1D, 0x13])
+    let oidExtKeyUsage = oid([0x55, 0x1D, 0x25])
+    let oidServerAuth = oid([0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01])
+    let oidSAN = oid([0x55, 0x1D, 0x11])
+
+    let algID = seq([oidECDSASHA256])
+    let name = seq([set([seq([oidCN, utf8("Modex LAN")])])])
+    let now = Date()
+    let validity = seq([
+      utcTime(now.addingTimeInterval(-3600)),
+      utcTime(now.addingTimeInterval(86400)),
+    ])
+    let spki = seq([seq([oidECPublicKey, oidPrime256v1]), bitString(pubX963)])
+
+    let extBasic = seq([oidBasicConstraints, der(0x01, [0xFF]), octets(seq([]))])
+    let extKeyUsage = seq([oidKeyUsage, der(0x01, [0xFF]), octets(der(0x03, [0x07, 0x80]))])
+    let extEKU = seq([oidExtKeyUsage, octets(seq([oidServerAuth]))])
+    let sanSeq = seq([
+      der(0x82, Array("codex-mobile.local".utf8)),
+      der(0x87, sanIPv4),
+    ])
+    let extSAN = seq([oidSAN, octets(sanSeq)])
+    let extensions = der(0xA3, seq([extBasic, extKeyUsage, extEKU, extSAN]))
+
+    let tbs = seq([
+      der(0xA0, der(0x02, [0x02])),  // version v3
+      der(0x02, [0x01, 0x23, 0x45, 0x67]),  // serial
+      algID,
+      name,
+      validity,
+      name,
+      spki,
+      extensions,
+    ])
+    let sigDER = Array(try signingKey.signature(for: Data(tbs)).derRepresentation)
+    return Data(seq([tbs, algID, bitString(sigDER)]))
   }
 
   static func profiles(_ host: Host) throws {

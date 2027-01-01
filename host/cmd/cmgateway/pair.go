@@ -21,6 +21,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -68,6 +69,7 @@ type gateway struct {
 	probeSocket               func(path string, isControl bool) overviewProbeResult
 	checkSocketPrivate        func(path string) bool
 	nowFunc                   func() time.Time
+	lanAddressesFunc          func() []string
 	e2eeID                    *e2ee.Identity
 	relayMu                   sync.RWMutex
 	relayPool                 *relay.PoolProvider
@@ -159,6 +161,34 @@ func addresses() []string {
 		ips = append(ips, lan.Addr().String())
 	}
 	return ips
+}
+
+func lanAddressesHeader(addrs []string) string {
+	seen := make(map[string]struct{}, len(addrs))
+	out := make([]string, 0, min(len(addrs), 6))
+	for _, raw := range addrs {
+		addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err != nil || !addr.Is4() || !addr.IsPrivate() {
+			continue
+		}
+		canon := addr.String()
+		if _, dup := seen[canon]; dup {
+			continue
+		}
+		seen[canon] = struct{}{}
+		out = append(out, canon)
+		if len(out) == 6 {
+			break
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func (g *gateway) activeLANAddressesHeader() string {
+	if g != nil && g.lanAddressesFunc != nil {
+		return lanAddressesHeader(g.lanAddressesFunc())
+	}
+	return lanAddressesHeader(addresses())
 }
 func (g *gateway) issue() {
 	g.mu.Lock()
@@ -407,6 +437,9 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set(e2ee.HeaderCloudURL, relayURL)
 			}
 		}
+		if lanAddrs := g.activeLANAddressesHeader(); lanAddrs != "" {
+			w.Header().Set(e2ee.HeaderLANAddresses, lanAddrs)
+		}
 		jsonOut(w, map[string]any{
 			"ok":             true,
 			"host":           g.hostname,
@@ -426,14 +459,17 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		if _, ok := g.peerEntry(id); !ok {
+			w.WriteHeader(401)
+			return
+		}
 		if decDevID == "" {
 			if relayURL := g.activeRelayURL(); relayURL != "" {
 				w.Header().Set(e2ee.HeaderCloudURL, relayURL)
 			}
 		}
-		if _, ok := g.peerEntry(id); !ok {
-			w.WriteHeader(401)
-			return
+		if lanAddrs := g.activeLANAddressesHeader(); lanAddrs != "" {
+			w.Header().Set(e2ee.HeaderLANAddresses, lanAddrs)
 		}
 		if !ov.desktop || ov.account == "" {
 			if reason := ov.unavailableCode(); reason != "" {
