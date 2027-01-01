@@ -1664,6 +1664,8 @@ final class Conversation: ObservableObject {
       do {
         let receipt = try await API.mutate(device, req)
         guard !receipt.thread.isEmpty, !receipt.turn.isEmpty else { throw LinkFailure.unknown }
+        ModexNotificationManager.shared.recordStart(
+          device: device, threadID: receipt.thread, turnID: receipt.turn)
         permissionDraft = .inherit
         files.removeAll { sentFileIDs.contains($0.id) }
         DraftFileStore.shared.clearDraft(key: draftStorageKey)
@@ -1736,6 +1738,9 @@ final class Conversation: ObservableObject {
       let ok = try await API.mutate(device, request)
       guard ok.thread == chat.id, kind == "start" ? !ok.turn.isEmpty : ok.turn == prev else {
         throw LinkFailure.changed
+      }
+      if kind == "start" {
+        ModexNotificationManager.shared.recordStart(device: device, threadID: ok.thread, turnID: ok.turn)
       }
       if request.permission != nil { permissionDraft = .inherit }
       if let mode {
