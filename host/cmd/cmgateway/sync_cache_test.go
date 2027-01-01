@@ -341,8 +341,8 @@ func TestEventsIncrementalSyncAndGrantIsolation(t *testing.T) {
 
 	// 1. Cold open with itemWindow=200 -> returns windowed snapshot with grant-scoped itemsRevision.
 	e1 := openOnce("dev-full", "thread=t1&itemWindow=200")
-	if e1["kind"] != "snapshot" || e1["itemsRevision"] != "REV-A:11" {
-		t.Fatalf("expected snapshot with REV-A:11, got %v", e1)
+	if e1["kind"] != "snapshot" || e1["itemsRevision"] != "REV-A:11:v2" {
+		t.Fatalf("expected snapshot with a versioned revision, got %v", e1)
 	}
 	if turnsFullCalls.Load() != 0 {
 		t.Fatalf("windowed open should not call itemsView=full, got %d", turnsFullCalls.Load())
@@ -350,31 +350,35 @@ func TestEventsIncrementalSyncAndGrantIsolation(t *testing.T) {
 
 	// 2. Re-open unchanged idle thread with matching sinceRev -> returns sync(unchanged=true) with ZERO items/list calls!
 	beforeItems := itemsListCalls.Load()
-	e2 := openOnce("dev-full", "thread=t1&itemWindow=200&sinceRev=REV-A:11&anchorTurn=turn-1&anchorItem=a1")
-	if e2["kind"] != "sync" || e2["unchanged"] != true || e2["itemsRevision"] != "REV-A:11" {
+	e2 := openOnce("dev-full", "thread=t1&itemWindow=200&sinceRev=REV-A:11:v2&anchorTurn=turn-1&anchorItem=a1")
+	if e2["kind"] != "sync" || e2["unchanged"] != true || e2["itemsRevision"] != "REV-A:11:v2" {
 		t.Fatalf("expected sync unchanged, got %v", e2)
 	}
 	if itemsListCalls.Load() != beforeItems {
 		t.Fatalf("unchanged idle sync should make zero items/list calls")
 	}
 
-	// 3. Stale/mismatched revision suffix (e.g. REV-A:00 vs REV-A:11) forces fresh snapshot.
-	eMismatch := openOnce("dev-full", "thread=t1&itemWindow=200&sinceRev=REV-A:00")
-	if eMismatch["kind"] != "snapshot" || eMismatch["itemsRevision"] != "REV-A:11" {
-		t.Fatalf("revision mismatch must force fresh snapshot with REV-A:11, got %v", eMismatch)
+	// 3. Refresh older message formats and mismatched grants, even with a valid anchor.
+	for _, rev := range []string{"REV-A:11", "REV-A:00:v2"} {
+		eMismatch := openOnce("dev-full", "thread=t1&itemWindow=200&sinceRev="+rev+"&anchorTurn=turn-1&anchorItem=a1")
+		if eMismatch["kind"] != "snapshot" || eMismatch["itemsRevision"] != "REV-A:11:v2" {
+			t.Fatalf("expected a new snapshot for %s, got %v", rev, eMismatch)
+		}
 	}
 
 	// 4. Thread becomes active and advances to REV-B -> anchorTurn + anchorItem yields incremental sync delta!
 	currentStatus.Store("active")
 	currentRev.Store("REV-B")
-	e3 := openOnce("dev-full", "thread=t1&itemWindow=200&sinceRev=REV-A:11&anchorTurn=turn-1&anchorItem=a1")
-	if e3["kind"] != "sync" || e3["unchanged"] == true || e3["itemsRevision"] != "REV-B:11" {
-		t.Fatalf("expected incremental delta sync, got %v", e3)
-	}
-	deltaTurn, _ := e3["turn"].(map[string]any)
-	items, _ := deltaTurn["items"].([]any)
-	if len(items) != 2 {
-		t.Fatalf("expected anchor + 1 new item in delta sync, got %v", deltaTurn)
+	for _, since := range []string{"&sinceRev=REV-A:11:v2", ""} {
+		e3 := openOnce("dev-full", "thread=t1&itemWindow=200&anchorTurn=turn-1&anchorItem=a1"+since)
+		if e3["kind"] != "sync" || e3["unchanged"] == true || e3["itemsRevision"] != "REV-B:11:v2" {
+			t.Fatalf("expected incremental delta sync, got %v", e3)
+		}
+		deltaTurn, _ := e3["turn"].(map[string]any)
+		items, _ := deltaTurn["items"].([]any)
+		if len(items) != 2 {
+			t.Fatalf("expected anchor + 1 new item in delta sync, got %v", deltaTurn)
+		}
 	}
 }
 

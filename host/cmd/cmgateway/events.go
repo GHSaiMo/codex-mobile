@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -171,6 +172,10 @@ func formatSyncRevision(raw string, a access) string {
 	if raw == "" {
 		return ""
 	}
+	return raw + syncRevisionSuffix(a)
+}
+
+func syncRevisionSuffix(a access) string {
 	c := "0"
 	if a.allowsCommandDetails() {
 		c = "1"
@@ -179,7 +184,7 @@ func formatSyncRevision(raw string, a access) string {
 	if a.allowsRichTools() {
 		r = "1"
 	}
-	return raw + ":" + c + r
+	return ":" + c + r + ":v2"
 }
 
 // One device stream owns one App Server subscription. Fetch history after
@@ -226,8 +231,10 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	sinceRev := q.Get("sinceRev")
 	anchorTurn := q.Get("anchorTurn")
 	anchorItem := q.Get("anchorItem")
-	if len(sinceRev) > 256 {
-		sinceRev = ""
+	// A tail delta cannot replace earlier cached messages rendered with a
+	// different grant or the old desktop image wrapper. Refresh the window once.
+	if len(sinceRev) > 256 || (sinceRev != "" && !strings.HasSuffix(sinceRev, syncRevisionSuffix(a))) {
+		sinceRev, anchorTurn, anchorItem = "", "", ""
 	}
 	if !validEntityID(anchorTurn) {
 		anchorTurn = ""

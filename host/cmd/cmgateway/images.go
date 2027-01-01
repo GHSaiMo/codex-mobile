@@ -37,6 +37,12 @@ func isImageExt(ext string) bool {
 	return false
 }
 
+// A desktop localImage is a structured, absolute file path. Never resolve a
+// URL or a relative reference from the accompanying display text.
+func validLocalImagePath(path string) bool {
+	return len(path) <= 2048 && filepath.IsAbs(path) && validReference(path) && isImageExt(filepath.Ext(path))
+}
+
 func validImageSize(size string) bool {
 	return size == "" || size == "thumb" || size == "preview"
 }
@@ -446,8 +452,8 @@ func validateVerifiedLocalPath(rawPath, cwd string, allowExt func(string) bool) 
 }
 
 // validateVerifiedImagePath normalizes and checks an image path that was already
-// verified against a saved Codex thread item (agentMessage link, imageView path,
-// or imageGeneration savedPath).
+// verified against a saved Codex thread item (user attachment, agentMessage
+// link, imageView path or imageGeneration savedPath).
 func validateVerifiedImagePath(rawPath, cwd string) (cleanPath, rootDir, relSlash string, err error) {
 	return validateVerifiedLocalPath(rawPath, cwd, isImageExt)
 }
@@ -572,6 +578,7 @@ func (c *rpc) readItemLocalImage(thread string, ref imageRef, sizeMode string) (
 			TurnID string
 			Item   struct {
 				Type, ID, Path, SavedPath, Result string
+				Content                           []struct{ Type, Path string }
 			}
 		}
 	}
@@ -587,10 +594,20 @@ func (c *rpc) readItemLocalImage(thread string, ref imageRef, sizeMode string) (
 		return nil, errDenied
 	}
 	var localPath string
-	switch it.Type {
-	case "imageView":
+	switch {
+	case ref.SourceKey == "localImage":
+		// Index is the position in the original content, including text.
+		if it.Type != "userMessage" || ref.Index < 0 || ref.Index >= len(it.Content) {
+			return nil, errDenied
+		}
+		part := it.Content[ref.Index]
+		if part.Type != "localImage" || !validLocalImagePath(part.Path) {
+			return nil, errDenied
+		}
+		localPath = part.Path
+	case it.Type == "imageView":
 		localPath = it.Path
-	case "imageGeneration":
+	case it.Type == "imageGeneration":
 		localPath = it.SavedPath
 		if localPath == "" && it.Result != "" && len(it.Result) <= 14<<20 {
 			data, err := base64.StdEncoding.DecodeString(it.Result)
@@ -609,6 +626,9 @@ func (c *rpc) readItemLocalImage(thread string, ref imageRef, sizeMode string) (
 	if err != nil {
 		return nil, err
 	}
+	if ref.SourceKey == "localImage" {
+		return wire{"image": data}, nil
+	}
 	return wire{"image": data, "name": name}, nil
 }
 
@@ -619,7 +639,7 @@ func (c *rpc) readImage(thread string, query url.Values) (any, error) {
 	if err != nil || !ref.valid() || !validImageSize(sizeMode) {
 		return nil, errInput
 	}
-	if ref.SourceKey == "imageView" || ref.SourceKey == "imageGeneration" {
+	if ref.SourceKey == "imageView" || ref.SourceKey == "imageGeneration" || ref.SourceKey == "localImage" {
 		return c.readItemLocalImage(thread, ref, sizeMode)
 	}
 	args := wire{"threadId": thread, "turnId": ref.TurnID, "itemId": ref.ItemID, "index": ref.Index}

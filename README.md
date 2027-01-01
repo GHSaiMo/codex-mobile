@@ -160,6 +160,7 @@ These instructions describe the current source tree. If you use a release, check
 - **Conversation permissions** · Tap the shield beside the model in a draft or idle chat. After enabling **允许切换会话权限** under **已配对设备**, choose read-only or workspace access. Full access requires a second grant and confirmation. Sending applies the choice to this chat and subsequent turns on both devices. [See the risks and how to switch back](docs/GUIDE.md#conversation-permissions).
 - **Long conversations** · Tap the turn counter below the title. In **设置 → 对话界面 → 工具执行详情** choose a one-line summary, expanded steps or hidden tool activity. Failures and approval prompts remain visible.
 - **Steer or queue** · The curved arrow adds to the active turn. **加入队列** queues a separate message that may run automatically. The red square interrupts the displayed turn. A background command can continue after interruption.
+- **Desktop photos** · Tap a supported image above your message to preview it. On iPhone, tap **Retry** if the preview fails. A deleted temporary image may no longer be available.
 
 See the [user guide](docs/GUIDE.md) for photos, quotes, branches, file review, approvals and desktop boundaries.
 
