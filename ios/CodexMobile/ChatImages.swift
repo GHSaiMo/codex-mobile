@@ -991,6 +991,13 @@ struct UserPhotoStripView: View, Equatable {
   }
 }
 
+private extension GalleryImageSource {
+  var isDesktopPhoto: Bool {
+    guard case .chatImage(let ref) = self else { return false }
+    return ref.sourceKey == "localImage"
+  }
+}
+
 private struct SingleAspectRemotePhotoTile: View {
   let source: GalleryImageSource
   let device: Device
@@ -1006,6 +1013,7 @@ private struct SingleAspectRemotePhotoTile: View {
   @State private var freezeToken = ModexGestureFreezeToken()
   @State private var image: UIImage?
   @State private var failed = false
+  @State private var imageRetry = 0
 
   init(
     source: GalleryImageSource,
@@ -1045,7 +1053,10 @@ private struct SingleAspectRemotePhotoTile: View {
   }
 
   var body: some View {
-    Button(action: action) {
+    let canRetry = image == nil && failed && source.isDesktopPhoto
+    Button {
+      if canRetry { imageRetry += 1 } else { action() }
+    } label: {
       Group {
         if let image {
           let size = fittedSize(for: image)
@@ -1058,6 +1069,17 @@ private struct SingleAspectRemotePhotoTile: View {
               RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .stroke(Color.primary.opacity(scheme == .dark ? 0.16 : 0.10), lineWidth: 0.6)
             )
+        } else if canRetry {
+          VStack(spacing: 4) {
+            Text("图片暂时无法读取")
+            Label("重试", systemImage: "arrow.clockwise")
+          }
+          .font(.footnote)
+          .foregroundStyle(.secondary)
+          .multilineTextAlignment(.center)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 8)
+          .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         } else {
           ZStack {
             Color(uiColor: .secondarySystemBackground)
@@ -1080,7 +1102,9 @@ private struct SingleAspectRemotePhotoTile: View {
     }
     .buttonStyle(.plain)
     .contextMenu {
-      Button("查看大图", systemImage: "arrow.up.left.and.arrow.down.right", action: action)
+      if !canRetry {
+        Button("查看大图", systemImage: "arrow.up.left.and.arrow.down.right", action: action)
+      }
       if let image {
         Button("保存到相册", systemImage: "square.and.arrow.down") {
           Task { await ModexImageActions.saveWithFeedback(data: nil, fallbackImage: image) }
@@ -1093,7 +1117,7 @@ private struct SingleAspectRemotePhotoTile: View {
       }
     }
     .onDisappear { freezeToken.cancel() }
-    .task(id: "\(source.cacheIdentifier)#\(imageReloadEpoch)") {
+    .task(id: "\(source.cacheIdentifier)#\(imageReloadEpoch)#\(imageRetry)") {
       if image != nil { return }
       failed = false
       do {
@@ -1210,6 +1234,7 @@ private struct RemoteThumbnailTile: View {
   @State private var freezeToken = ModexGestureFreezeToken()
   @State private var image: UIImage?
   @State private var failed = false
+  @State private var imageRetry = 0
 
   init(
     source: GalleryImageSource,
@@ -1237,13 +1262,23 @@ private struct RemoteThumbnailTile: View {
   }
 
   var body: some View {
-    let tile = Button(action: action) {
+    let canRetry = image == nil && failed && source.isDesktopPhoto
+    let tile = Button {
+      if canRetry { imageRetry += 1 } else { action() }
+    } label: {
       ZStack {
         Color(uiColor: .secondarySystemBackground)
         if let image {
           Image(uiImage: image)
             .resizable()
             .scaledToFill()
+        } else if canRetry {
+          Label("重试", systemImage: "arrow.clockwise")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .accessibilityLabel("轻点重新加载图片")
         } else if failed {
           Image(systemName: "photo")
             .font(.system(size: 16))
@@ -1262,7 +1297,7 @@ private struct RemoteThumbnailTile: View {
     .buttonStyle(.plain)
 
     Group {
-      if enableContextMenu {
+      if enableContextMenu && !canRetry {
         tile.contextMenu {
           Button("查看大图", systemImage: "arrow.up.left.and.arrow.down.right", action: action)
           if let image {
@@ -1281,7 +1316,7 @@ private struct RemoteThumbnailTile: View {
       }
     }
     .onDisappear { freezeToken.cancel() }
-    .task(id: "\(source.cacheIdentifier)#\(imageReloadEpoch)") {
+    .task(id: "\(source.cacheIdentifier)#\(imageReloadEpoch)#\(imageRetry)") {
       if image != nil { return }
       failed = false
       do {

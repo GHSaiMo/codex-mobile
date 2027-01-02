@@ -581,16 +581,25 @@ func displayFor(raw json.RawMessage, turnID string, a access) (entry, bool) {
 	switch it.Type {
 	case "userMessage":
 		var parts []struct {
-			Type, Text, Name, URL string
-			ImageRef              *imageRef
+			Type, Text, Name, URL, Path string
+			ImageRef                    *imageRef
 		}
 		if json.Unmarshal(it.Content, &parts) != nil {
 			return entry{}, false
+		}
+		var imagePaths []string
+		for _, p := range parts {
+			if p.Type == "localImage" {
+				imagePaths = append(imagePaths, p.Path)
+			}
 		}
 		var lines []string
 		for index, p := range parts {
 			switch p.Type {
 			case "text":
+				if len(lines) == 0 && len(imagePaths) != 0 {
+					p.Text = desktopImageRequest(p.Text, imagePaths)
+				}
 				if strings.TrimSpace(p.Text) != "" {
 					lines = append(lines, strings.TrimRight(p.Text, " \t\r\n"))
 				}
@@ -598,14 +607,21 @@ func displayFor(raw json.RawMessage, turnID string, a access) (entry, bool) {
 				if name := strings.TrimSpace(p.Name); name != "" {
 					lines = append(lines, name)
 				}
-			case "image", "localImage":
-				if p.Type == "image" && p.ImageRef != nil && p.ImageRef.ItemID == it.ID && p.ImageRef.TurnID == turnID && p.ImageRef.valid() {
+			case "localImage":
+				ref := imageRef{TurnID: turnID, ItemID: it.ID, Index: index, SourceKey: "localImage"}
+				if ref.valid() && validLocalImagePath(p.Path) {
+					e.Images = append(e.Images, ref)
+				} else {
+					lines = append(lines, "[图片]")
+				}
+			case "image":
+				if p.ImageRef != nil && p.ImageRef.ItemID == it.ID && p.ImageRef.TurnID == turnID && p.ImageRef.valid() {
 					e.Images = append(e.Images, *p.ImageRef)
 					continue
 				}
 				// Small images can remain inline even with deferImages. The
 				// read endpoint indexes the original content array including text.
-				if p.Type == "image" && p.ImageRef == nil && len(p.URL) <= 14<<20 && (strings.HasPrefix(p.URL, "data:image/jpeg;base64,") || strings.HasPrefix(p.URL, "data:image/png;base64,")) {
+				if p.ImageRef == nil && len(p.URL) <= 14<<20 && (strings.HasPrefix(p.URL, "data:image/jpeg;base64,") || strings.HasPrefix(p.URL, "data:image/png;base64,")) {
 					ref := imageRef{TurnID: turnID, ItemID: it.ID, Index: index}
 					if ref.valid() {
 						e.Images = append(e.Images, ref)
@@ -619,7 +635,11 @@ func displayFor(raw json.RawMessage, turnID string, a access) (entry, bool) {
 		}
 		e.Role = "user"
 		e.Text = strings.TrimRight(strings.Join(lines, "\n"), " \t\r\n")
-		if e.answered = parseAnswers(e.Text); len(e.answered) > 0 {
+		// A photo caption may itself contain an example of a question reply.
+		if len(imagePaths) == 0 {
+			e.answered = parseAnswers(e.Text)
+		}
+		if len(e.answered) > 0 {
 			var answers []string
 			for _, a := range e.answered {
 				answers = append(answers, strings.TrimRight(a.Answer, " \t\r\n"))

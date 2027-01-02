@@ -168,14 +168,18 @@ func (l *outputLimiter) trim(e wire) (wire, bool) {
 	return e, item.ToolOutput != ""
 }
 
-// Cached transcripts from before unanswered-question support can have the
-// same upstream revision but different rows. Refresh that window once.
-const syncProjection = "v2:"
+// Cached transcripts from before unanswered-question or desktop-image support
+// can have the same upstream revision but different rows. Refresh once.
+const syncProjection = "v3:"
 
 func formatSyncRevision(raw string, a access) string {
 	if raw == "" {
 		return ""
 	}
+	return syncProjection + raw + syncRevisionSuffix(a)
+}
+
+func syncRevisionSuffix(a access) string {
 	c := "0"
 	if a.allowsCommandDetails() {
 		c = "1"
@@ -184,7 +188,7 @@ func formatSyncRevision(raw string, a access) string {
 	if a.allowsRichTools() {
 		r = "1"
 	}
-	return syncProjection + raw + ":" + c + r
+	return ":" + c + r
 }
 
 // One device stream owns one App Server subscription. Fetch history after
@@ -243,11 +247,12 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	sinceRev := q.Get("sinceRev")
 	anchorTurn := q.Get("anchorTurn")
 	anchorItem := q.Get("anchorItem")
-	if sinceRev != "" && !strings.HasPrefix(sinceRev, syncProjection) {
-		anchorTurn, anchorItem = "", ""
-	}
-	if len(sinceRev) > 256 {
-		sinceRev = ""
+	// A tail delta cannot replace earlier cached messages rendered with a
+	// different grant, without unanswered-question labels, or with the old
+	// desktop image wrapper. Refresh the window once.
+	if len(sinceRev) > 256 ||
+		(sinceRev != "" && (!strings.HasPrefix(sinceRev, syncProjection) || !strings.HasSuffix(sinceRev, syncRevisionSuffix(a)))) {
+		sinceRev, anchorTurn, anchorItem = "", "", ""
 	}
 	if !validEntityID(anchorTurn) {
 		anchorTurn = ""

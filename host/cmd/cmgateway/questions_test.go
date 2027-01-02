@@ -352,7 +352,7 @@ func TestAsyncQuestionsReconnect(t *testing.T) {
 				}
 			})
 			defer closeWS()
-			req := httptest.NewRequest("GET", "https://gateway/v1/events?thread=chat&itemWindow=200&sinceRev=v2:R:11&anchorTurn=turn&anchorItem=anchor", nil)
+			req := httptest.NewRequest("GET", "https://gateway/v1/events?thread=chat&itemWindow=200&sinceRev=v3:R:11&anchorTurn=turn&anchorItem=anchor", nil)
 			req.RemoteAddr = "127.0.0.1:12345"
 			rec := httptest.NewRecorder()
 			g.events(rec, req, c, "phone", grant, "chat")

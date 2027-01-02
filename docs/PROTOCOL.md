@@ -66,6 +66,7 @@ The [App Server method inventory](APP_SERVER.md) distinguishes the default and e
 | Older messages | GET /v1/history | thread/turns/list |
 | Earlier turn summaries | GET /v1/outline?thread=…&cursor=… | thread/turns/list with summary items and deferred images |
 | Selected photos and supported user images | POST /v1/action, GET /v1/image | Inline image input, thread/images/read by thread, turn, item and index |
+| Desktop photo attachments | GET /v1/image | For `source=localImage`, verify the saved `userMessage` and original content index with `thread/items/read`, then use the same path and image checks as viewed images. |
 | Viewed and saved generated images | GET /v1/image | Verify the turn and item with thread/items/read. Resolve the saved path under the home or temporary directories, or use thread/read to check the conversation's working directory. Read the validated image with fs/getMetadata and fs/readFile. |
 | Live conversation | GET /v1/events | thread/resume, thread/turns/list, turn and item notifications |
 | Send, steer, stop | POST /v1/action | turn/start, turn/steer, turn/interrupt |
@@ -130,6 +131,8 @@ The model catalog bounds traversal to eight pages of 100, rejects a repeated cur
 **Current limits** require full scope. The gateway uses the returned durations, percentages and reset times, and reports a bounded set of anonymous additional pools. It merges alternate keys for the same limit ID, fills missing slots and retains spending controls. It never adds percentages across windows. A missing observation stays unavailable. Remaining reset credits are informational. No redemption method is exposed.
 
 **Backup quotas** require full scope and a separate per-device opt-in. On demand the gateway calls the installed [Cockpit Tools CLI](https://github.com/jlcodes99/cockpit-tools/blob/main/skills/cockpit-local/SKILL.md) with the read-only Codex list and quota commands, without a refresh flag. It excludes the desktop email across workspaces and reads up to 32 other records with two workers. No raw email, account identifier, credential, CLI output or error detail is sent to the phone. Only masked labels, recognized plans, cache status, times and quota figures are retained. The local in-memory report is bound to the desktop account for 60 seconds, or ten seconds on incomplete results. It does not switch accounts, read credential stores or change Cockpit settings. The reported data can be older than this cache.
+
+**Desktop photo messages** carry an image reference with `sourceKey=localImage` and the original content index, counting text parts. The gateway removes the desktop's leading attachment instructions from the display text only when the full image list matches the structured local attachments in order. It never takes a file path from the phone or the message text. An expired file can fail to load independently of the text. Clients should treat `itemsRevision` as opaque. A reconnect with an earlier display format refreshes the message window before resuming incremental updates.
 
 ## Device capabilities and safeguards
 
