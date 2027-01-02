@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -114,11 +115,26 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 		diagnostics += restartHint
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	var png template.URL
+	offer := g.offer
+	peers := append([]device(nil), g.peers...)
+	last := make(map[string]lastSync, len(g.last))
+	for k, v := range g.last {
+		last[k] = v
+	}
+	note := g.note
+	switching := g.switching
+	pin := g.pin
+	e2eePub := ""
+	if g.e2eeID != nil {
+		e2eePub = g.e2eeID.PublicKeyB64()
+	}
+	g.mu.Unlock()
+
+	addrs := addresses()
 	relayURL := g.activeRelayURL()
-	if time.Now().Before(g.offer.Until) && (len(addresses()) > 0 || relayURL != "") {
-		data, err := qr.Encode(g.uri(), qr.Medium, 540)
+	var png template.URL
+	if time.Now().Before(offer.Until) && (len(addrs) > 0 || relayURL != "") {
+		data, err := qr.Encode(pairingURI(pin, offer.Code, relayURL, e2eePub, addrs), qr.Medium, 540)
 		if err == nil {
 			png = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(data))
 		}
@@ -128,7 +144,27 @@ func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	if ov.desktop && canBindPermissions(ov.account) {
 		permissionAccount = ov.account
 	}
-	panel.Execute(w, map[string]any{"Code": png, "Expires": g.offer.Until.Format("15:04:05"), "Peers": g.peers, "Account": permissionAccount, "Last": g.last, "Live": ov.Connected, "Diagnostics": diagnostics, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addresses(), " · "), "RelayURL": relayURL, "Note": g.note, "Waiting": g.switching, "Launch": profile, "Windows": windowsHost})
+	panel.Execute(w, map[string]any{"Code": png, "Expires": offer.Until.Format("15:04:05"), "Peers": peers, "Account": permissionAccount, "Last": last, "Live": ov.Connected, "Diagnostics": diagnostics, "Count": len(ov.Chats), "Host": g.hostname, "IPs": strings.Join(addrs, " · "), "RelayURL": relayURL, "Note": note, "Waiting": switching, "Launch": profile, "Windows": windowsHost})
+}
+
+func pairingURI(pin, offerCode, relayURL, e2eePub string, addrs []string) string {
+	ips := strings.Join(addrs, ",")
+	if relayURL != "" && e2eePub != "" {
+		q := url.Values{
+			"v":  {"2"},
+			"p":  {port},
+			"fp": {pin},
+			"k":  {offerCode},
+			"r":  {relayURL},
+			"pk": {e2eePub},
+		}
+		if ips != "" {
+			q.Set("h", ips)
+		}
+		return "codexmobile://pair?" + q.Encode()
+	}
+	q := url.Values{"v": {"1"}, "h": {ips}, "p": {port}, "fp": {pin}, "k": {offerCode}}
+	return "codexmobile://pair?" + q.Encode()
 }
 func server(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 28 * time.Second, MaxHeaderBytes: 4096}

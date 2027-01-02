@@ -469,6 +469,7 @@ func (c *rpc) historyWindowedFor(id string, a access, itemWindow int) (history, 
 				"limit":         itemWindow,
 				"sortDirection": "desc",
 				"deferImages":   true,
+				"deferOutput":   defaultDeferOutput,
 			}, &threadItemsResp); err != nil {
 				for i := 1; i < len(sumPage.Data); i++ {
 					t := sumPage.Data[i].viewFor(a)

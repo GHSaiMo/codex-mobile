@@ -102,24 +102,66 @@ func private(path string, mode os.FileMode) bool {
 	return ok && st.Uid == uint32(os.Getuid())
 }
 
-func checkPeer(pid int, socket string, _ net.Conn) error {
+func isAllowedUnixBackendPath(path, home string) bool {
+	if path == "" {
+		return false
+	}
+	cleanPath := filepath.Clean(path)
+	if path == cli || cleanPath == cli {
+		return true
+	}
+	if home == "" {
+		return false
+	}
+	daemonPrefix := filepath.Join(filepath.Clean(home), ".codex", "packages", "app-server-daemon", "releases") + string(filepath.Separator)
+	return strings.HasPrefix(cleanPath, daemonPrefix) && strings.HasSuffix(cleanPath, "/MacOS/codex")
+}
+
+func resolveUnixPeerExecPath(pid int) (string, error) {
+	if path, err := unixProcessPath(pid); err == nil && strings.TrimSpace(path) != "" {
+		return strings.TrimSpace(path), nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/bin/ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func verifyUnixPeer(pid int, socket string, conn net.Conn, allowed func(execPath string) bool) error {
 	if pid <= 1 {
 		return fmt.Errorf("invalid pid")
 	}
-	p := strconv.Itoa(pid)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*2)
-	defer cancel()
-	out, e := exec.CommandContext(ctx, "/bin/ps", "-p", p, "-o", "comm=").Output()
-	path := strings.TrimSpace(string(out))
-	home, _ := os.UserHomeDir()
-	if e != nil || !(path == cli || strings.HasPrefix(filepath.Clean(path), home+"/.codex/packages/app-server-daemon/releases/") && strings.HasSuffix(path, "/MacOS/codex")) {
+	peerPID, peerUID, supported, credErr := unixPeerCredentials(conn)
+	if supported {
+		if credErr != nil || peerPID != pid || peerUID != uint32(os.Getuid()) {
+			return fmt.Errorf("unverified socket")
+		}
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		out, e := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-U", "-Fn").Output()
+		if e != nil || !strings.Contains(string(out), "\nn"+socket+"\n") {
+			return fmt.Errorf("unverified socket")
+		}
+	}
+	path, err := resolveUnixPeerExecPath(pid)
+	if err != nil || !allowed(path) {
 		return fmt.Errorf("unexpected backend")
 	}
-	out, e = exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", p, "-U", "-Fn").Output()
-	if e != nil || !strings.Contains(string(out), "\nn"+socket+"\n") {
-		return fmt.Errorf("unverified socket")
-	}
 	return nil
+}
+
+func checkPeer(pid int, socket string, conn net.Conn) error {
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		home = ""
+	}
+	return verifyUnixPeer(pid, socket, conn, func(execPath string) bool {
+		return isAllowedUnixBackendPath(execPath, home)
+	})
 }
 func desktopRunning() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)

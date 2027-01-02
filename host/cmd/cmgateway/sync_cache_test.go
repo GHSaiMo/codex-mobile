@@ -664,3 +664,89 @@ func TestRPCNullErrorAndHooksListTransportError(t *testing.T) {
 		t.Fatal("expected transport error from hooksList on closed socket")
 	}
 }
+
+func TestWindowedHistoryDefersOutputForEarlierTurns(t *testing.T) {
+	fullGrant := access{Account: "acc1", Scope: "*"}
+	var threadWideSawDeferOutput atomic.Bool
+
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params map[string]any
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "thread/turns/list":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"itemsRevision": "REV-EARLIER",
+						"data": []wire{
+							{"id": "turn-2", "status": "completed", "startedAt": 200},
+							{"id": "turn-1", "status": "completed", "startedAt": 100},
+						},
+					},
+				})
+			case "thread/items/list":
+				turnID, _ := req.Params["turnId"].(string)
+				if turnID == "turn-2" {
+					// Small latest turn (< itemWindow, no nextCursor) triggers thread-wide RPC for earlier turns.
+					_ = ws.WriteJSON(wire{
+						"id": req.ID,
+						"result": wire{
+							"data": []wire{
+								{"turnId": "turn-2", "item": wire{"id": "a2", "type": "agentMessage", "text": "done"}},
+							},
+						},
+					})
+					continue
+				}
+				if deferMap, ok := req.Params["deferOutput"].(map[string]any); ok && deferMap["commandExecution"] == true && deferMap["mcpToolCall"] == true {
+					threadWideSawDeferOutput.Store(true)
+				}
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"data": []wire{
+							{"turnId": "turn-2", "item": wire{"id": "a2", "type": "agentMessage", "text": "done"}},
+							{
+								"turnId":         "turn-1",
+								"outputDeferred": true,
+								"item":           wire{"id": "cmd-old", "type": "commandExecution", "status": "completed", "command": "make test"},
+							},
+						},
+					},
+				})
+			}
+		}
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	c := &rpc{ws: ws, pid: 103}
+
+	h, err := c.historyWindowedFor("t1", fullGrant, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !threadWideSawDeferOutput.Load() {
+		t.Fatal("thread-wide thread/items/list RPC must pass deferOutput for earlier turns")
+	}
+	if len(h.Turns) != 2 || len(h.Turns[0].Items) != 1 || !h.Turns[0].Items[0].OutputDeferred {
+		t.Fatalf("expected earlier turn command item to preserve OutputDeferred=true, got %+v", h.Turns)
+	}
+}

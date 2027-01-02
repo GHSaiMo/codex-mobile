@@ -628,6 +628,31 @@ func (g *gateway) probeOverviewRPCWithDial(c *rpc, path string, isControl bool, 
 	return overviewProbeResult{ov: ov, ready: ready, hardDesktopOff: !ready}, false
 }
 
+func sortPathsByModTimeDesc(paths []string) {
+	if len(paths) < 2 {
+		return
+	}
+	type stampedPath struct {
+		path    string
+		ok      bool
+		modTime time.Time
+	}
+	items := make([]stampedPath, len(paths))
+	for i, p := range paths {
+		if fi, err := os.Stat(p); err == nil {
+			items[i] = stampedPath{path: p, ok: true, modTime: fi.ModTime()}
+		} else {
+			items[i] = stampedPath{path: p}
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].ok && (!items[j].ok || items[i].modTime.After(items[j].modTime))
+	})
+	for i, it := range items {
+		paths[i] = it.path
+	}
+}
+
 func (g *gateway) overview() Overview {
 	g.counter.Lock()
 	defer g.counter.Unlock()
@@ -646,11 +671,7 @@ func (g *gateway) overview() Overview {
 	}
 	result := Overview{Host: g.hostname, Platform: runtime.GOOS, GatewayVersion: gatewayVersion, Projects: []Project{}, Chats: []Chat{}}
 	paths, _ := filepath.Glob(filepath.Join(g.dir, "run", "run-*", "rpc.sock"))
-	sort.SliceStable(paths, func(i, j int) bool {
-		a, ea := os.Stat(paths[i])
-		b, eb := os.Stat(paths[j])
-		return ea == nil && (eb != nil || a.ModTime().After(b.ModTime()))
-	})
+	sortPathsByModTimeDesc(paths)
 	control := filepath.Join(filepath.Dir(g.dir), ".codex", "app-server-control", "app-server-control.sock")
 	paths = append(paths, control)
 

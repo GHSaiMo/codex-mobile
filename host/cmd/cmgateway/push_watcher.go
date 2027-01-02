@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1197,11 +1196,7 @@ func (m *muxedWSConn) Close() {
 
 func (g *gateway) discoverDesktopSocket() string {
 	paths, _ := filepath.Glob(filepath.Join(g.dir, "run", "run-*", "rpc.sock"))
-	sort.SliceStable(paths, func(i, j int) bool {
-		a, ea := os.Stat(paths[i])
-		b, eb := os.Stat(paths[j])
-		return ea == nil && (eb != nil || a.ModTime().After(b.ModTime()))
-	})
+	sortPathsByModTimeDesc(paths)
 	for _, p := range paths {
 		if _, err := privateSocket(p); err == nil {
 			return p

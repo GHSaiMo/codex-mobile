@@ -131,3 +131,101 @@ func TestPruneDesktopRunsUnix(t *testing.T) {
 		t.Fatalf("legacy run dir %s must NOT be pruned: %v", legacyDir, err)
 	}
 }
+
+func TestUnixPeerCredentialsAndVerifyPeer(t *testing.T) {
+	base, err := os.MkdirTemp("/tmp", "mgy-peer-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(base)
+
+	sock := filepath.Join(base, "rpc.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	acceptDone := make(chan net.Conn, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			acceptDone <- c
+		}
+	}()
+
+	clientConn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientConn.Close()
+	serverConn := <-acceptDone
+	defer serverConn.Close()
+
+	pid, uid, supported, err := unixPeerCredentials(clientConn)
+	if !supported {
+		t.Skip("kernel unix peer credentials unsupported on this OS")
+	}
+	if err != nil {
+		t.Fatalf("unixPeerCredentials failed: %v", err)
+	}
+	if pid != os.Getpid() || uid != uint32(os.Getuid()) {
+		t.Fatalf("unexpected peer creds: pid=%d (want %d) uid=%d (want %d)", pid, os.Getpid(), uid, os.Getuid())
+	}
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfReal, _ := filepath.EvalSymlinks(selfExe)
+	gotPath, err := resolveUnixPeerExecPath(os.Getpid())
+	if err != nil || gotPath == "" {
+		t.Fatalf("resolveUnixPeerExecPath failed: path=%q err=%v", gotPath, err)
+	}
+	gotReal, _ := filepath.EvalSymlinks(gotPath)
+	if gotPath != selfExe && (selfReal == "" || gotReal != selfReal) {
+		t.Fatalf("exec path mismatch: got %q (%q) want %q (%q)", gotPath, gotReal, selfExe, selfReal)
+	}
+
+	allowSelf := func(p string) bool {
+		if p == selfExe {
+			return true
+		}
+		r, _ := filepath.EvalSymlinks(p)
+		return selfReal != "" && r == selfReal
+	}
+	if err := verifyUnixPeer(os.Getpid(), sock, clientConn, allowSelf); err != nil {
+		t.Fatalf("verifyUnixPeer should pass for matching peer PID and executable: %v", err)
+	}
+	if err := verifyUnixPeer(os.Getpid()+1, sock, clientConn, allowSelf); err == nil {
+		t.Fatal("verifyUnixPeer must fail closed on peer PID mismatch")
+	}
+	if err := verifyUnixPeer(os.Getpid(), sock, clientConn, func(string) bool { return false }); err == nil {
+		t.Fatal("verifyUnixPeer must fail closed on disallowed executable path")
+	}
+	if err := verifyUnixPeer(1, sock, clientConn, allowSelf); err == nil {
+		t.Fatal("verifyUnixPeer must reject pid <= 1")
+	}
+
+	// Verify backend allowlist path rules.
+	home := "/Users/alice"
+	if !isAllowedUnixBackendPath(cli, home) {
+		t.Fatal("official CLI path must be allowed")
+	}
+	if !isAllowedUnixBackendPath("/Users/alice/.codex/packages/app-server-daemon/releases/0.1.0/CodexCLI.app/Contents/MacOS/codex", home) {
+		t.Fatal("official daemon release path must be allowed")
+	}
+	for _, bad := range []string{
+		"",
+		"/tmp/codex",
+		"/Users/alice/.codex/packages/app-server-daemon/releases/../../evil/MacOS/codex",
+		"/Users/bob/.codex/packages/app-server-daemon/releases/0.1.0/MacOS/codex",
+	} {
+		if isAllowedUnixBackendPath(bad, home) {
+			t.Fatalf("unexpected backend path allowed: %q", bad)
+		}
+	}
+	if isAllowedUnixBackendPath("/.codex/packages/app-server-daemon/releases/0.1.0/MacOS/codex", "") {
+		t.Fatal("empty home must not match root daemon prefix")
+	}
+}

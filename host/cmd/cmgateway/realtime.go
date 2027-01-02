@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"regexp"
@@ -801,6 +800,35 @@ func (g *gateway) handleRealtimeEvents(w http.ResponseWriter, r *http.Request, d
 	}
 }
 
+// isValidStdBase64 validates standard Base64 syntax (matching encoding/base64
+// StdEncoding.DecodeString, ignoring \r/\n) without allocating a decoded buffer.
+func isValidStdBase64(s string) bool {
+	n := 0
+	pad := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\r' || c == '\n' {
+			continue
+		}
+		if c == '=' {
+			pad++
+			if pad > 2 {
+				return false
+			}
+			n++
+			continue
+		}
+		if pad > 0 {
+			return false
+		}
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/') {
+			return false
+		}
+		n++
+	}
+	return n > 0 && n%4 == 0
+}
+
 func (g *gateway) handleRealtimeAudio(w http.ResponseWriter, r *http.Request, deviceID string) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -836,7 +864,7 @@ func (g *gateway) handleRealtimeAudio(w http.ResponseWriter, r *http.Request, de
 		writePushJSONError(w, http.StatusBadRequest, "empty audio data")
 		return
 	}
-	if _, err := base64.StdEncoding.DecodeString(dataStr); err != nil {
+	if !isValidStdBase64(dataStr) {
 		writePushJSONError(w, http.StatusBadRequest, "invalid base64 audio data")
 		return
 	}

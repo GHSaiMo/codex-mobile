@@ -1999,3 +1999,92 @@ func TestPushDirectIdleToApprovalAdvancesEpoch(t *testing.T) {
 		t.Fatalf("expected 2 approval pushes across two idle->approval turns, got %d: %#v", approvals, events)
 	}
 }
+
+func TestIsValidStdBase64MatchesStdlibAndZeroAlloc(t *testing.T) {
+	cases := []string{
+		"",
+		"====",
+		"===",
+		"==",
+		"=",
+		"a",
+		"ab",
+		"abc",
+		"a===",
+		"ab==",
+		"abc=",
+		"abcd",
+		"ab=c",
+		"a=bc",
+		"abc=d",
+		"ab==\r\n",
+		"ab\r\n==",
+		"YWJj\nZGVm",
+		"YWJj-ZGVm", // URL-safe '-' invalid for StdEncoding
+		"YWJj_ZGVm", // URL-safe '_' invalid for StdEncoding
+		"YWJj+/==",
+		"YWJj+/09",
+		"YWJj!def",
+		"not base64!",
+		base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x12, 0x34, 0x56}, 1024)),
+	}
+	for _, tc := range cases {
+		_, stdErr := base64.StdEncoding.DecodeString(tc)
+		want := tc != "" && stdErr == nil
+		if got := isValidStdBase64(tc); got != want {
+			t.Fatalf("isValidStdBase64(%q) = %v, want %v (stdlib err=%v)", tc, got, want, stdErr)
+		}
+	}
+
+	large := base64.StdEncoding.EncodeToString(make([]byte, 48000))
+	if allocs := testing.AllocsPerRun(50, func() {
+		if !isValidStdBase64(large) {
+			t.Fatal("expected valid base64")
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 allocations for isValidStdBase64, got %v", allocs)
+	}
+}
+
+func TestPushChannelStoreCachedEnvAndPathSorting(t *testing.T) {
+	t.Setenv("MODEX_BARK_URL", "https://api.day.app/testkey1234567890")
+	store := newPushChannelStore(t.TempDir())
+	if !store.HasEnabledChannels() {
+		t.Fatal("expected cached env channel to report HasEnabledChannels=true")
+	}
+	if all := store.ListAll(); len(all) != 1 || all[0].ID != "env-bark" {
+		t.Fatalf("expected cached env-bark channel, got %+v", all)
+	}
+	// Custom envProvider hook must still override default cachedEnv.
+	store.mu.Lock()
+	store.envProvider = func() []pushChannel { return nil }
+	store.mu.Unlock()
+	if store.HasEnabledChannels() {
+		t.Fatal("expected custom envProvider override to take precedence")
+	}
+
+	// Verify sortPathsByModTimeDesc orders newest-first and puts missing paths last.
+	dir := t.TempDir()
+	oldFile := filepath.Join(dir, "old")
+	midFile := filepath.Join(dir, "mid")
+	newFile := filepath.Join(dir, "new")
+	missing := filepath.Join(dir, "missing")
+	for _, p := range []string{oldFile, midFile, newFile} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	_ = os.Chtimes(oldFile, now.Add(-3*time.Minute), now.Add(-3*time.Minute))
+	_ = os.Chtimes(midFile, now.Add(-2*time.Minute), now.Add(-2*time.Minute))
+	_ = os.Chtimes(newFile, now.Add(-1*time.Minute), now.Add(-1*time.Minute))
+
+	paths := []string{missing, oldFile, newFile, midFile}
+	sortPathsByModTimeDesc(paths)
+	want := []string{newFile, midFile, oldFile, missing}
+	for i := range want {
+		if paths[i] != want[i] {
+			t.Fatalf("sortPathsByModTimeDesc[%d] = %s, want %s (full=%v)", i, paths[i], want[i], paths)
+		}
+	}
+}
