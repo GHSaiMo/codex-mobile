@@ -266,3 +266,79 @@ func TestPredictionDisabledWithoutDesktop(t *testing.T) {
 		t.Fatal("unexpected observer")
 	}
 }
+
+func TestPredictionSharedWatcherAndLargeFrames(t *testing.T) {
+	dir, logPath := predictionFixture(t)
+	request, response, stop := observePredictions(t.Context(), dir, 4231)
+	defer stop()
+	addr := filepath.Join(dir, "pred.sock")
+	subscribe := func(thread string) net.Conn {
+		c, err := net.DialTimeout("unix", addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		if err := json.NewEncoder(c).Encode(map[string]string{"threadId": thread}); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	read := func(c net.Conn, thread, turn, want string) {
+		t.Helper()
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		var event prediction
+		if err := json.NewDecoder(c).Decode(&event); err != nil || event != (prediction{thread, turn, want}) {
+			t.Fatalf("unexpected prediction: got=%+v want={%s %s %q} err=%v", event, thread, turn, want, err)
+		}
+	}
+	silence := func(c net.Conn) {
+		t.Helper()
+		c.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+		var buf [1]byte
+		if n, err := c.Read(buf[:]); n != 0 || !os.IsTimeout(err) {
+			t.Fatalf("unexpected traffic on unrelated thread: n=%d err=%v", n, err)
+		}
+	}
+
+	const threadB = fixtureOther
+	const turnB = "01234567-89ab-4cde-9000-000000000004"
+	reqB := strings.NewReplacer(
+		fixtureThread, threadB,
+		fixtureTurn, turnB,
+		"sample:test", "sample:b",
+	).Replace(checkRequest)
+	replyB := strings.NewReplacer(
+		fixtureTurn, turnB,
+		"sample:test", "sample:b",
+	).Replace(checkReply)
+
+	subA, subB := subscribe(fixtureThread), subscribe(threadB)
+	request([]byte(checkRequest))
+	response([]byte(checkReply))
+	writeDecision(t, logPath, false)
+	read(subA, fixtureThread, fixtureTurn, checkDisplay)
+
+	// Register a second thread while the single shared watcher is already running.
+	request([]byte(reqB))
+	response([]byte(replyB))
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(time.Now().UTC().Format(time.RFC3339Nano) + decisionMarker + "sourceThreadId=" + threadB + " sourceTurnId=" + turnB + " suppressed=false\n")
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read(subB, threadB, turnB, checkDisplay)
+
+	// Large numeric-ID JSON-RPC results must NOT wipe confirmed suggestions.
+	response([]byte(`{"jsonrpc":"2.0","id":42,"result":{"history":"` + strings.Repeat("x", maxObservedFrame) + `"}}`))
+	silence(subA)
+	silence(subB)
+
+	// Large turn/start attachment in threadB must invalidate ONLY threadB, not threadA.
+	request([]byte(`{"method":"turn/start","id":99,"params":{"threadId":"` + threadB + `","input":"` + strings.Repeat("x", maxObservedFrame) + `"}}`))
+	read(subB, threadB, turnB, "")
+	silence(subA)
+}

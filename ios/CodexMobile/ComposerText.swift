@@ -361,7 +361,7 @@ struct ComposerText: UIViewRepresentable {
       return !view.hasText && view.markedTextRange == nil
     }
   }
-  let editor: Editor
+  var editor: Editor? = nil
   @Binding var text: String
   @Binding var selection: DraftSelection
   @Binding var pendingSelection: PendingSelection?
@@ -395,7 +395,7 @@ struct ComposerText: UIViewRepresentable {
 
   func makeUIView(context: Context) -> ModexComposerTextView {
     let view = ModexComposerTextView()
-    editor.view = view
+    editor?.view = view
     view.accessibilityIdentifier = "chat.composer"
     view.accessibilityLabel = placeholder
     view.backgroundColor = .clear

@@ -184,3 +184,103 @@ func TestPredictionDecisionTail(t *testing.T) {
 		t.Fatal("expected untrusted log to fail closed")
 	}
 }
+
+func TestPredictionDecisionSustainedTraffic(t *testing.T) {
+	root := t.TempDir()
+	const thread = "01234567-89ab-4cde-9000-000000000005"
+	const turn = "01234567-89ab-4cde-9000-000000000006"
+	now := time.Now().UTC().Add(-time.Second)
+	day := filepath.Join(root, now.Format("2006/01/02"))
+	if err := os.MkdirAll(day, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(day, "codex-desktop-"+thread+"-4231-t0-i0-local-0.log")
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	allow := now.Format(time.RFC3339Nano) + decisionMarker + "sourceThreadId=" + thread + " sourceTurnId=" + turn + " suppressed=false\n"
+	deny := now.Format(time.RFC3339Nano) + decisionMarker + "sourceThreadId=" + thread + " sourceTurnId=" + turn + " suppressed=true\n"
+	if _, err := f.WriteString(allow); err != nil {
+		t.Fatal(err)
+	}
+	// Write >16 MiB cumulatively across separate polls after confirmation so a
+	// per-tick budget stays healthy while routine desktop logs grow.
+	chunk := strings.Repeat(now.Format(time.RFC3339Nano)+" info [other] "+strings.Repeat("a", 1000)+"\n", 4500) // ~4.6 MiB per write
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	calls := 0
+	doneWriting := make(chan struct{})
+	err = watchDecisions(ctx, root, 4231, now, thread, turn, func(suppressed bool) {
+		calls++
+		switch calls {
+		case 1:
+			if suppressed {
+				t.Fatal("initial allow rejected")
+			}
+			go func() {
+				defer close(doneWriting)
+				for range 4 {
+					if _, err := f.WriteString(chunk); err != nil {
+						return
+					}
+					time.Sleep(450 * time.Millisecond)
+				}
+				_, _ = f.WriteString(deny)
+			}()
+		case 2:
+			if !suppressed {
+				t.Fatal("late suppression ignored after >16 MiB cumulative log growth")
+			}
+			cancel()
+		default:
+			t.Fatal("unexpected callback")
+		}
+	})
+	<-doneWriting
+	if !errors.Is(err, context.Canceled) || calls != 2 {
+		t.Fatalf("expected confirmed offer to survive >16 MiB cumulative logs then revoke cleanly: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestPredictionDecisionMultilineAnchor(t *testing.T) {
+	root := t.TempDir()
+	const thread = "01234567-89ab-4cde-9000-000000000007"
+	const turn = "01234567-89ab-4cde-9000-000000000008"
+	now := time.Now().UTC().Add(-time.Second)
+	day := filepath.Join(root, now.Format("2006/01/02"))
+	if err := os.MkdirAll(day, 0700); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(day, "codex-desktop-"+thread+"-4231-t0-i0-local-0.log")
+	f, err := os.OpenFile(name, os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Seek(32<<20, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Place untimestamped stack-trace lines across the 512 KiB tail boundary before a valid old anchor.
+	stackLines := strings.Repeat("    at worker.js:42:13\n", 15)
+	old := now.Add(-time.Minute).Format(time.RFC3339Nano) + " info [fixture] other\n"
+	allow := now.Format(time.RFC3339Nano) + decisionMarker + "sourceThreadId=" + thread + " sourceTurnId=" + turn + " suppressed=false\n"
+	// Keep post-stack bytes slightly under 512 KiB so size-512KiB lands right inside stackLines.
+	if _, err := f.WriteString(stackLines + strings.Repeat(old, (511<<10)/len(old)) + allow); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	allowed := false
+	err = watchDecisions(ctx, root, 4231, now, thread, turn, func(suppressed bool) {
+		if suppressed {
+			t.Fatal("decision after stack-trace tail anchor rejected")
+		}
+		allowed = true
+		cancel()
+	})
+	if !allowed || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected decision to anchor past stack trace lines: allowed=%v err=%v", allowed, err)
+	}
+}

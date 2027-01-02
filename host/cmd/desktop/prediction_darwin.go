@@ -35,17 +35,19 @@ type sample struct {
 	id        string
 	since     time.Time
 	published bool
-	cancel    context.CancelFunc
+	watch     *decisionWatch
 	timer     *time.Timer
 }
 
 type predictions struct {
-	ctx     context.Context
-	logs    string
-	pid     int
-	mu      sync.Mutex
-	current map[string]*sample
-	changed chan struct{}
+	ctx            context.Context
+	logs           string
+	pid            int
+	mu             sync.Mutex
+	current        map[string]*sample
+	changed        chan struct{}
+	watcherRunning bool
+	watchWake      chan struct{}
 }
 
 func (p *predictions) notify() {
@@ -53,12 +55,22 @@ func (p *predictions) notify() {
 	p.changed = make(chan struct{})
 }
 
+func (p *predictions) signalWatcherLocked() {
+	if p.watchWake == nil {
+		return
+	}
+	select {
+	case p.watchWake <- struct{}{}:
+	default:
+	}
+}
+
 // Keep a rejected attempt as a tombstone. Two predictions for
 // the same turn cannot be distinguished by the desktop's decision record.
 func (p *predictions) reject(s *sample) {
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
+	if s.watch != nil {
+		s.watch = nil
+		p.signalWatcherLocked()
 	}
 	s.Text, s.id = "", ""
 	if s.published {
@@ -78,22 +90,134 @@ func (p *predictions) gap() {
 }
 
 // A history read in another tab can produce a very large JSON-RPC result.
-// Inspect only the ID-first envelope used by the desktop server. Unknown
-// envelopes and replies to an observed sample still invalidate the feed.
+// Inspect only a bounded prefix for a valid ID + result envelope (string or
+// numeric ID, with optional "jsonrpc":"2.0"). Unknown envelopes and replies
+// to an observed sample still invalidate the feed.
 func (p *predictions) unrelatedResult(line []byte) bool {
 	d := json.NewDecoder(bytes.NewReader(line[:min(len(line), 1024)]))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return false
 	}
-	if key, err := d.Token(); err != nil || key != "id" {
-		return false
+	var strID string
+	hasID := false
+	for range 4 {
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return false
+		}
+		switch key {
+		case "jsonrpc":
+			var v string
+			if d.Decode(&v) != nil || v != "2.0" {
+				return false
+			}
+		case "id":
+			if hasID {
+				return false
+			}
+			var raw json.RawMessage
+			if d.Decode(&raw) != nil || len(raw) == 0 {
+				return false
+			}
+			var s string
+			var num float64
+			if json.Unmarshal(raw, &s) == nil && s != "" {
+				strID = s
+				hasID = true
+			} else if json.Unmarshal(raw, &num) == nil {
+				hasID = true
+			} else {
+				return false
+			}
+		case "result":
+			return hasID && (strID == "" || p.pending(strID) == nil)
+		default:
+			return false
+		}
 	}
-	var id string
-	if d.Decode(&id) != nil || id == "" {
-		return false
+	return false
+}
+
+// Inspect only a bounded prefix of an oversized desktop request (such as a
+// turn/start carrying a large image attachment) to scope invalidation to that
+// thread rather than clearing confirmed offers on unrelated conversations.
+func (p *predictions) largeRequestThread(line []byte) (string, bool) {
+	d := json.NewDecoder(bytes.NewReader(line[:min(len(line), 2048)]))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return "", false
 	}
-	key, err := d.Token()
-	return err == nil && key == "result" && p.pending(id) == nil
+	var method, strID string
+	for range 5 {
+		tok, err := d.Token()
+		if err != nil {
+			return "", false
+		}
+		key, ok := tok.(string)
+		if !ok {
+			return "", false
+		}
+		switch key {
+		case "jsonrpc":
+			var v string
+			if d.Decode(&v) != nil || v != "2.0" {
+				return "", false
+			}
+		case "method":
+			if d.Decode(&method) != nil {
+				return "", false
+			}
+			switch method {
+			case "turn/start", "thread/revert", "thread/archive", "thread/delete":
+			default:
+				return "", false
+			}
+		case "id":
+			var raw json.RawMessage
+			if d.Decode(&raw) != nil {
+				return "", false
+			}
+			_ = json.Unmarshal(raw, &strID)
+		case "params":
+			if method == "" {
+				return "", false
+			}
+			if strID != "" && p.pending(strID) != nil {
+				return "", false
+			}
+			if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+				return "", false
+			}
+			for range 6 {
+				pk, err := d.Token()
+				if err != nil {
+					return "", false
+				}
+				pkey, ok := pk.(string)
+				if !ok {
+					return "", false
+				}
+				if pkey == "threadId" {
+					var tid string
+					if d.Decode(&tid) != nil || !predictionUUID.MatchString(tid) {
+						return "", false
+					}
+					return tid, true
+				}
+				var skip json.RawMessage
+				if d.Decode(&skip) != nil {
+					return "", false
+				}
+			}
+			return "", false
+		default:
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // Only unconfirmed samples time out. Keep confirmed text solely in this
@@ -120,6 +244,14 @@ func (p *predictions) makeRoom() bool {
 
 func (p *predictions) request(line []byte) {
 	if len(line) > maxObservedFrame {
+		if tid, ok := p.largeRequestThread(line); ok {
+			p.mu.Lock()
+			if s := p.current[tid]; s != nil {
+				p.reject(s)
+			}
+			p.mu.Unlock()
+			return
+		}
 		p.gap()
 		return
 	}
@@ -293,10 +425,26 @@ func (p *predictions) response(line []byte) {
 		p.reject(s)
 		return
 	}
+	w := newDecisionWatch(s.since, s.Thread, s.Turn, func(deny bool) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.current[s.Thread] != s || s.id == "" || s.watch == nil {
+			return
+		}
+		if deny || p.ctx.Err() != nil || s.published || time.Since(s.since) >= predictionDecisionTimeout {
+			p.reject(s)
+			return
+		}
+		s.published = true
+		p.notify()
+	})
+	if w == nil {
+		p.reject(s)
+		return
+	}
 	s.Text = text
-	ctx, cancel := context.WithCancel(p.ctx)
-	s.cancel = cancel
-	go p.confirm(ctx, s)
+	s.watch = w
+	p.ensureWatcherLocked()
 }
 
 func (p *predictions) pending(id string) *sample {
@@ -310,23 +458,57 @@ func (p *predictions) pending(id string) *sample {
 	return nil
 }
 
-func (p *predictions) confirm(ctx context.Context, s *sample) {
-	update := func(deny bool) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if p.current[s.Thread] != s || s.id == "" {
-			return
-		}
-		if deny || ctx.Err() != nil || s.published || time.Since(s.since) >= predictionDecisionTimeout {
-			p.reject(s)
-			return
-		}
-		s.published = true
-		p.notify()
+func (p *predictions) ensureWatcherLocked() {
+	if p.watchWake == nil {
+		p.watchWake = make(chan struct{}, 1)
 	}
-	// A decision is evidence of approval, not of the window's visibility.
-	if watchDecisions(ctx, p.logs, p.pid, s.since, s.Thread, s.Turn, update) != nil {
-		update(true)
+	if p.watcherRunning {
+		p.signalWatcherLocked()
+		return
+	}
+	p.watcherRunning = true
+	wake := p.watchWake
+	go p.runDecisionWatcher(wake)
+}
+
+func (p *predictions) runDecisionWatcher(wake <-chan struct{}) {
+	for {
+		snapshot := func() []*decisionWatch {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			var list []*decisionWatch
+			for _, s := range p.current {
+				if s.watch != nil {
+					list = append(list, s.watch)
+				}
+			}
+			return list
+		}
+		// A decision is evidence of approval, not of the window's visibility.
+		err := watchDecisionSet(p.ctx, p.logs, p.pid, snapshot, wake)
+		p.mu.Lock()
+		if err != nil {
+			for _, s := range p.current {
+				if s.watch != nil {
+					p.reject(s)
+				}
+			}
+		}
+		hasMore := false
+		if p.ctx.Err() == nil && err == nil {
+			for _, s := range p.current {
+				if s.watch != nil {
+					hasMore = true
+					break
+				}
+			}
+		}
+		if !hasMore {
+			p.watcherRunning = false
+			p.mu.Unlock()
+			return
+		}
+		p.mu.Unlock()
 	}
 }
 

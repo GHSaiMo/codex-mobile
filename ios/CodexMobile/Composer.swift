@@ -1800,7 +1800,7 @@ struct ChatComposer: View {
         if slash { slashShortcutMenu(compact: false) }
         if full && !chat.chat.localDraft { skillsButton }
         if chat.canReadChanges || chat.canSearchFiles { workspaceButton }
-      }.padding(.horizontal, 16).padding(.top, 6)
+      }.padding(.horizontal, 16).padding(.top, 8)
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarWidth = $0 }
   }
