@@ -63,6 +63,51 @@ final class RelayPoolResolver: Sendable {
     return host.hasSuffix(".modex.page") || host == "modex.page"
   }
 
+  private static let disallowedTLDs: Set<String> = [
+    "local", "localhost", "internal", "lan", "arpa", "home", "invalid", "test",
+  ]
+
+  private static func parseCanonicalIPv4(_ host: String) -> [Int]? {
+    let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 4 else { return nil }
+    var octets: [Int] = []
+    octets.reserveCapacity(4)
+    for part in parts {
+      let s = String(part)
+      guard let v = Int(s), (0...255).contains(v), String(v) == s else { return nil }
+      octets.append(v)
+    }
+    return octets
+  }
+
+  static func isPublicIPv4(_ host: String) -> Bool {
+    guard let o = parseCanonicalIPv4(host) else { return false }
+    let (a, b, c) = (o[0], o[1], o[2])
+    if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
+    if a == 100 && (64...127).contains(b) { return false }
+    if a == 169 && b == 254 { return false }
+    if a == 172 && (16...31).contains(b) { return false }
+    if a == 192 && b == 0 && (c == 0 || c == 2) { return false }
+    if a == 192 && b == 168 { return false }
+    if a == 198 && (b == 18 || b == 19) { return false }
+    if a == 198 && b == 51 && c == 100 { return false }
+    if a == 203 && b == 0 && c == 113 { return false }
+    return true
+  }
+
+  private static func isValidPublicTLD(_ tld: String) -> Bool {
+    if disallowedTLDs.contains(tld) { return false }
+    if tld.hasPrefix("xn--") {
+      let rest = tld.dropFirst(4)
+      guard rest.count >= 2, rest.count <= 59 else { return false }
+      return rest.unicodeScalars.allSatisfy { v in
+        (v.value >= 97 && v.value <= 122) || (v.value >= 48 && v.value <= 57) || v.value == 45
+      }
+    }
+    guard tld.count >= 2, tld.count <= 24 else { return false }
+    return tld.unicodeScalars.allSatisfy { v in v.value >= 97 && v.value <= 122 }
+  }
+
   static func isValidRelayURL(_ raw: String) -> Bool {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, trimmed.utf8.count <= 256,
@@ -70,18 +115,36 @@ final class RelayPoolResolver: Sendable {
       comps.scheme?.lowercased() == "https",
       comps.user == nil, comps.password == nil,
       comps.query == nil, comps.fragment == nil,
+      comps.port.map({ (1...65535).contains($0) }) ?? true,
       comps.path.isEmpty || comps.path == "/",
-      let host = comps.host?.lowercased(),
-      !host.isEmpty, !Host.lan(host), host != "localhost", !host.hasSuffix(".local")
+      let parsedHost = comps.host, !parsedHost.isEmpty
     else { return false }
+    // Use the exact ASCII authority host before Foundation IDNA-decodes punycode labels (e.g. xn--*).
+    guard let schemeSep = trimmed.range(of: "://") else { return false }
+    var authority = String(trimmed[schemeSep.upperBound...])
+    if authority.hasSuffix("/") { authority.removeLast() }
+    if let port = comps.port {
+      let portSuffix = ":\(port)"
+      guard authority.hasSuffix(portSuffix) else { return false }
+      authority.removeLast(portSuffix.count)
+    }
+    let host = authority.lowercased()
+    guard !host.isEmpty, !Host.lan(host), host != "localhost", !host.hasSuffix(".local") else {
+      return false
+    }
+    if parseCanonicalIPv4(host) != nil {
+      return isPublicIPv4(host)
+    }
     let labels = host.split(separator: ".", omittingEmptySubsequences: false)
     guard labels.count >= 2 else { return false }
-    return labels.allSatisfy { label in
+    let validLabels = labels.allSatisfy { label in
       !label.isEmpty && label.count <= 63 && !label.hasPrefix("-") && !label.hasSuffix("-")
         && label.unicodeScalars.allSatisfy { v in
           (v.value >= 97 && v.value <= 122) || (v.value >= 48 && v.value <= 57) || v.value == 45
         }
     }
+    guard validLabels, let tld = labels.last.map(String.init) else { return false }
+    return isValidPublicTLD(tld)
   }
 
   func fetchPoolNodes(forceRefresh: Bool = false) async -> [PoolNode] {

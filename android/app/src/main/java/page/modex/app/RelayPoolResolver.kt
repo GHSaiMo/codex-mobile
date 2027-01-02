@@ -34,8 +34,38 @@ object RelayPoolResolver {
     private const val MAX_HEALTHZ_BODY_BYTES = 64L * 1024L
 
     private val DNS_LABEL = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-    private val PUBLIC_TLD = Regex("^[a-z]{2,24}$")
+    private val PUBLIC_TLD = Regex("^(?:[a-z]{2,24}|xn--[a-z0-9-]{2,59})$")
     private val DISALLOWED_TLDS = setOf("local", "localhost", "internal", "lan", "arpa", "home", "invalid", "test")
+
+    private fun parseCanonicalIPv4(host: String): IntArray? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val octets = IntArray(4)
+        for (i in 0 until 4) {
+            val part = parts[i]
+            val v = part.toIntOrNull() ?: return null
+            if (v !in 0..255 || v.toString() != part) return null
+            octets[i] = v
+        }
+        return octets
+    }
+
+    internal fun isPublicIPv4(host: String): Boolean {
+        val o = parseCanonicalIPv4(host) ?: return false
+        val a = o[0]
+        val b = o[1]
+        val c = o[2]
+        if (a == 0 || a == 10 || a == 127 || a >= 224) return false
+        if (a == 100 && b in 64..127) return false
+        if (a == 169 && b == 254) return false
+        if (a == 172 && b in 16..31) return false
+        if (a == 192 && b == 0 && (c == 0 || c == 2)) return false
+        if (a == 192 && b == 168) return false
+        if (a == 198 && (b == 18 || b == 19)) return false
+        if (a == 198 && b == 51 && c == 100) return false
+        if (a == 203 && b == 0 && c == 113) return false
+        return true
+    }
 
     data class PoolNode(val id: String, val region: String, val priority: Int, val hostTemplate: String)
 
@@ -63,10 +93,14 @@ object RelayPoolResolver {
         }
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         if (uri.userInfo != null || uri.rawQuery != null || uri.rawFragment != null) return false
+        if (uri.port != -1 && uri.port !in 1..65535) return false
         val path = uri.rawPath.orEmpty()
         if (path.isNotEmpty() && path != "/") return false
         val host = uri.host?.lowercase() ?: return false
-        if (Host.lan(host) || host == "localhost" || host.endsWith(".local")) return false
+        if (host.isEmpty() || Host.lan(host) || host == "localhost" || host.endsWith(".local")) return false
+        if (parseCanonicalIPv4(host) != null) {
+            return isPublicIPv4(host)
+        }
         val labels = host.split('.')
         if (labels.size < 2 || labels.any { !DNS_LABEL.matches(it) }) return false
         val tld = labels.last()

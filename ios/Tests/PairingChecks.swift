@@ -165,6 +165,51 @@ struct PairingChecks {
     } catch ModexE2EEError.invalidEnvelope {}
 
     // S4: RelayPoolResolver official-host template validation & fail-closed gateway_id pinning
+    for goodRelay in [
+      "https://8.148.25.176:8443",
+      "https://8.148.25.176",
+      "https://1.1.1.1:443/",
+      "https://relay.example.com:8443",
+      "https://r-a1b2c3d4.hk1.modex.page",
+      "https://relay.xn--fiqs8s:8443",
+    ] {
+      precondition(RelayPoolResolver.isValidRelayURL(goodRelay), "Expected valid: \(goodRelay)")
+    }
+    for badRelay in [
+      "http://8.148.25.176:8443",
+      "https://127.0.0.1:8443",
+      "https://10.0.0.1:8443",
+      "https://172.16.0.1:8443",
+      "https://192.168.1.1:8443",
+      "https://100.64.0.1:8443",
+      "https://169.254.169.254",
+      "https://0.0.0.0:8443",
+      "https://192.0.2.1:8443",
+      "https://198.51.100.1:8443",
+      "https://203.0.113.1:8443",
+      "https://198.18.0.1:8443",
+      "https://224.0.0.1:8443",
+      "https://255.255.255.255:8443",
+      "https://08.148.25.176:8443",
+      "https://8.148.25.999:8443",
+      "https://8.148:8443",
+      "https://localhost:8443",
+      "https://relay.local:8443",
+      "https://relay.internal:8443",
+      "https://relay.test:8443",
+      "https://8.148.25.176:8443/path",
+      "https://user@8.148.25.176:8443",
+      "https://8.148.25.176:0",
+    ] {
+      precondition(!RelayPoolResolver.isValidRelayURL(badRelay), "Expected rejected: \(badRelay)")
+    }
+    let ipRelayLink =
+      "codexmobile://pair?v=2&p=47357&fp=\(fingerprint)&k=\(key)&r=https%3A%2F%2F8.148.25.176%3A8443&pk=\(gwPub)"
+    let (ipHost, _) = try Host.parse(ipRelayLink)
+    precondition(ipHost.relayURL == "https://8.148.25.176:8443")
+    precondition(!RelayPoolResolver.isOfficialRelayHost(ipHost.relayURL ?? ""))
+    precondition(RelayPoolResolver.extractSID(from: ipHost.relayURL) == nil)
+
     precondition(RelayPoolResolver.isValidHostTemplate("r-{sid}.hk1.modex.page"))
     precondition(RelayPoolResolver.isValidHostTemplate("r-{sid}.us1.modex.page"))
     for badTemplate in [

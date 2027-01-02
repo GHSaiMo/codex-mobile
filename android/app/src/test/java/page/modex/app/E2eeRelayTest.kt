@@ -537,6 +537,61 @@ class E2eeRelayTest {
         )
     }
 
+    @Test
+    fun relayUrlAcceptsPublicIPv4AndDomainsWhileBlockingPrivateAndReservedIPs() {
+        val (_, gwPub) = ModexE2EE.generateEphemeralKeyPair()
+
+        // Valid self-hosted public IPv4 relays (with/without custom port) and public domains
+        for (good in listOf(
+            "https://8.148.25.176:8443",
+            "https://8.148.25.176",
+            "https://1.1.1.1:443/",
+            "https://relay.example.com:8443",
+            "https://r-a1b2c3d4.hk1.modex.page",
+            "https://relay.xn--fiqs8s:8443",
+        )) {
+            assertTrue("Expected valid relay URL: $good", RelayPoolResolver.isValidRelayUrl(good))
+        }
+
+        // Invitation v2 parsing accepts public IPv4:port self-hosted relay URLs end-to-end
+        val ipRelay = "https://8.148.25.176:8443"
+        val encIpRelay = URLEncoder.encode(ipRelay, "UTF-8")
+        val inv = Invitation.parse("codexmobile://pair?v=2&p=47357&fp=$fp&k=$code&r=$encIpRelay&pk=$gwPub")
+        assertEquals(ipRelay, inv.host.relayUrl)
+        assertFalse(RelayPoolResolver.isOfficialRelayHost(ipRelay))
+        assertNull(RelayPoolResolver.extractSid(ipRelay))
+
+        // Reject private, loopback, link-local/metadata, CGNAT, test-net, multicast, malformed IPs, and disallowed TLDs
+        for (bad in listOf(
+            "http://8.148.25.176:8443",
+            "https://127.0.0.1:8443",
+            "https://10.0.0.1:8443",
+            "https://172.16.0.1:8443",
+            "https://192.168.1.1:8443",
+            "https://100.64.0.1:8443",
+            "https://169.254.169.254",
+            "https://0.0.0.0:8443",
+            "https://192.0.2.1:8443",
+            "https://198.51.100.1:8443",
+            "https://203.0.113.1:8443",
+            "https://198.18.0.1:8443",
+            "https://224.0.0.1:8443",
+            "https://255.255.255.255:8443",
+            "https://08.148.25.176:8443",
+            "https://8.148.25.999:8443",
+            "https://8.148:8443",
+            "https://localhost:8443",
+            "https://relay.local:8443",
+            "https://relay.internal:8443",
+            "https://relay.test:8443",
+            "https://8.148.25.176:8443/path",
+            "https://user@8.148.25.176:8443",
+            "https://8.148.25.176:0",
+        )) {
+            assertFalse("Expected rejected relay URL: $bad", RelayPoolResolver.isValidRelayUrl(bad))
+        }
+    }
+
     private fun encodeBinaryRpcResponsePlain(
         status: Int,
         headers: Map<String, String>,
