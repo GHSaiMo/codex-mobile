@@ -2,10 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func writeHeartbeat(t *testing.T, home, id, text string) string {
@@ -175,5 +180,84 @@ func TestHeartbeatRecurrence(t *testing.T) {
 		if (heartbeat{Rule: v}).timing() != nil {
 			t.Fatal("lossy schedule accepted", v)
 		}
+	}
+}
+
+func TestUpdateScheduleFailsFastOnToolError(t *testing.T) {
+	home := t.TempDir()
+	gwDir := filepath.Join(home, ".codex-mobile")
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(gwDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeHeartbeat(t, codexDir, "workdays", sampleTask)
+	rows, _, err := localHeartbeats(codexDir)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("seed heartbeat: err=%v len=%d", err, len(rows))
+	}
+	old := rows[0]
+
+	accKey := (desktopAccount{Type: "chatgpt", Email: "u@test", ID: "acc1"}).key()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "mcpServerStatus/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{
+					"name": "codex_app",
+					"tools": wire{"automation_update": wire{"inputSchema": wire{
+						"properties": wire{
+							"kind": wire{"const": "heartbeat"},
+							"mode": wire{"enum": []string{"create", "update", "suggested_create"}},
+						},
+					}}},
+				}}}})
+			case "config/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"layers": []wire{{
+					"name": wire{"type": "user", "file": filepath.Join(codexDir, "config.toml")},
+				}}}})
+			case "account/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": wire{"type": "chatgpt", "email": "u@test", "id": "acc1"}}})
+			case "thread/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{"id": old.Thread}}}})
+			case "mcpServer/tool/call":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"isError": true}})
+			}
+		}
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	g := &gateway{dir: gwDir, peers: []device{{ID: "dev1"}}}
+	grant := g.accessFor("dev1", accKey)
+	c := &rpc{ws: ws, pid: 55}
+	req := action{Kind: "resumeSchedule", Thread: old.Thread, Entry: old.key, Version: old.revision}
+
+	started := time.Now()
+	if _, err := g.updateSchedule(c, "dev1", grant, req); err == nil {
+		t.Fatal("expected error when automation_update returns isError=true")
+	}
+	if elapsed := time.Since(started); elapsed > 400*time.Millisecond {
+		t.Fatalf("updateSchedule should fail fast on tool error instead of polling 840ms, took %v", elapsed)
 	}
 }

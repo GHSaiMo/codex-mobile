@@ -85,3 +85,42 @@ func TestRotatingLogRejectsSymlink(t *testing.T) {
 		t.Fatal("expected symlink log path to be rejected")
 	}
 }
+
+func TestRotatingLogRecoversAfterBackupRotationFailure(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "gateway.log")
+	rw, err := openRotatingLog(logPath, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+
+	// Pre-create a directory at gateway.log.1 so rotation fails validation before closing w.file.
+	badBackup := logPath + ".1"
+	if err := os.Mkdir(badBackup, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := rw.Write([]byte(strings.Repeat("a", 40) + "\n")); err != nil {
+		t.Fatalf("initial write failed: %v", err)
+	}
+	// This write triggers rotation, which must NOT close/nil w.file or break subsequent logging.
+	if _, err := rw.Write([]byte(strings.Repeat("b", 40) + "\n")); err != nil {
+		t.Fatalf("write during blocked rotation should still append safely, got %v", err)
+	}
+	if err := os.Remove(badBackup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.Write([]byte(strings.Repeat("c", 40) + "\n")); err != nil {
+		t.Fatalf("write after clearing bad backup failed: %v", err)
+	}
+	if fi, err := os.Stat(badBackup); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("expected rotated backup file after recovery, err=%v", err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.Write([]byte("after close\n")); err != os.ErrClosed {
+		t.Fatalf("expected os.ErrClosed after Close, got %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -469,5 +470,283 @@ func TestCachedAppliedChangesHitsByRevision(t *testing.T) {
 	}
 	if fullListCalls.Load() != 1 {
 		t.Fatalf("expected second appliedChanges to hit revision cache (1 full call), got %d", fullListCalls.Load())
+	}
+}
+
+func TestRPCReadLimitRestoredAfterLargeCall(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			payload := strings.Repeat("x", 2048)
+			_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"blob": payload}})
+		}
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	c := &rpc{ws: ws, pid: 101, defaultReadLimit: 512}
+	// Large RPC method temporarily lifts the limit (128 MiB) and must succeed.
+	var largeOut map[string]string
+	if err := c.call("thread/turns/list", wire{}, &largeOut); err != nil {
+		t.Fatalf("large RPC failed: %v", err)
+	}
+	// Subsequent ordinary RPC must enforce defaultReadLimit again (512 bytes < 2048-byte response).
+	var smallOut map[string]string
+	err = c.call("account/read", wire{}, &smallOut)
+	if !errors.Is(err, websocket.ErrReadLimit) {
+		t.Fatalf("expected websocket.ErrReadLimit after read limit restoration, got %v", err)
+	}
+}
+
+func TestEventsActiveDeltaSyncDoesNotDuplicateReplayedItem(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params map[string]any
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "collaborationMode/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{"mode": "default"}, {"mode": "plan"}}}})
+			case "thread/resume":
+				// Emit an in-flight streaming delta BEFORE replying to thread/resume.
+				_ = ws.WriteJSON(wire{
+					"method": "item/agentMessage/delta",
+					"params": wire{"threadId": "t1", "turnId": "turn-1", "itemId": "stream-2", "delta": "hello live"},
+				})
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"thread":        wire{"id": "t1", "status": wire{"type": "active"}},
+						"itemsRevision": "REV-LIVE",
+					},
+				})
+			case "account/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": wire{"type": "chatgpt", "email": "u@test", "id": "acc1"}}})
+			case "thread/turns/list":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"itemsRevision": "REV-LIVE",
+						"data":          []wire{{"id": "turn-1", "status": "inProgress", "startedAt": 100}},
+					},
+				})
+			case "thread/items/read":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"data": []wire{{"turnId": "turn-1", "item": wire{"id": "a1", "type": "agentMessage", "text": "anchor"}}},
+					},
+				})
+			case "thread/items/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{}, "nextCursor": ""}})
+			}
+		}
+	}))
+	defer s.Close()
+
+	accKey := (desktopAccount{Type: "chatgpt", Email: "u@test", ID: "acc1"}).key()
+	g := &gateway{
+		dir:     t.TempDir(),
+		last:    map[string]lastSync{},
+		updated: time.Now(),
+		cached:  Overview{Connected: true, desktop: true, account: accKey},
+		peers:   []device{{ID: "dev-full"}},
+	}
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &rpc{ws: ws, pid: 888}
+	req := httptest.NewRequest("GET", "https://gateway/v1/events?thread=t1&itemWindow=200&anchorTurn=turn-1&anchorItem=a1", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	rec := httptest.NewRecorder()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		ws.Close()
+	}()
+	g.events(rec, req, c, "dev-full", g.access("dev-full"), "t1")
+
+	lines := strings.Split(strings.TrimSpace(rec.Body.String()), "\n")
+	syncHasStream := false
+	dupItemEvents := 0
+	for _, line := range lines {
+		var evt map[string]any
+		if err := json.Unmarshal([]byte(line), &evt); err != nil {
+			t.Fatalf("invalid ndjson %q: %v", line, err)
+		}
+		if evt["kind"] == "sync" {
+			turnMap, _ := evt["turn"].(map[string]any)
+			items, _ := turnMap["items"].([]any)
+			for _, raw := range items {
+				if it, ok := raw.(map[string]any); ok && it["id"] == "stream-2" && it["text"] == "hello live" {
+					syncHasStream = true
+				}
+			}
+		}
+		if evt["kind"] == "item" {
+			if it, ok := evt["item"].(map[string]any); ok && it["id"] == "stream-2" {
+				dupItemEvents++
+			}
+		}
+	}
+	if !syncHasStream {
+		t.Fatalf("expected merged partial item stream-2 inside sync payload, body=%s", rec.Body.String())
+	}
+	if dupItemEvents != 0 {
+		t.Fatalf("expected 0 duplicate item events after active delta sync merge, got %d; body=%s", dupItemEvents, rec.Body.String())
+	}
+}
+
+func TestRPCNullErrorAndHooksListTransportError(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		var req struct {
+			ID     int
+			Method string
+		}
+		if ws.ReadJSON(&req) != nil {
+			return
+		}
+		// Explicitly include "error": null alongside result.
+		_ = ws.WriteJSON(wire{"id": req.ID, "error": nil, "result": wire{"ok": true}})
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &rpc{ws: ws, pid: 102}
+	var out struct{ OK bool }
+	if err := c.call("ping/test", wire{}, &out); err != nil || !out.OK {
+		t.Fatalf("expected error:null to succeed, got err=%v out=%+v", err, out)
+	}
+
+	// Transport failure on hooks/list must return an error rather than swallowing it as empty slice.
+	ws.Close()
+	if _, err := c.hooksList(nil); err == nil {
+		t.Fatal("expected transport error from hooksList on closed socket")
+	}
+}
+
+func TestWindowedHistoryDefersOutputForEarlierTurns(t *testing.T) {
+	fullGrant := access{Account: "acc1", Scope: "*"}
+	var threadWideSawDeferOutput atomic.Bool
+
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params map[string]any
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "thread/turns/list":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"itemsRevision": "REV-EARLIER",
+						"data": []wire{
+							{"id": "turn-2", "status": "completed", "startedAt": 200},
+							{"id": "turn-1", "status": "completed", "startedAt": 100},
+						},
+					},
+				})
+			case "thread/items/list":
+				turnID, _ := req.Params["turnId"].(string)
+				if turnID == "turn-2" {
+					// Small latest turn (< itemWindow, no nextCursor) triggers thread-wide RPC for earlier turns.
+					_ = ws.WriteJSON(wire{
+						"id": req.ID,
+						"result": wire{
+							"data": []wire{
+								{"turnId": "turn-2", "item": wire{"id": "a2", "type": "agentMessage", "text": "done"}},
+							},
+						},
+					})
+					continue
+				}
+				if deferMap, ok := req.Params["deferOutput"].(map[string]any); ok && deferMap["commandExecution"] == true && deferMap["mcpToolCall"] == true {
+					threadWideSawDeferOutput.Store(true)
+				}
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"data": []wire{
+							{"turnId": "turn-2", "item": wire{"id": "a2", "type": "agentMessage", "text": "done"}},
+							{
+								"turnId":         "turn-1",
+								"outputDeferred": true,
+								"item":           wire{"id": "cmd-old", "type": "commandExecution", "status": "completed", "command": "make test"},
+							},
+						},
+					},
+				})
+			}
+		}
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	c := &rpc{ws: ws, pid: 103}
+
+	h, err := c.historyWindowedFor("t1", fullGrant, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !threadWideSawDeferOutput.Load() {
+		t.Fatal("thread-wide thread/items/list RPC must pass deferOutput for earlier turns")
+	}
+	if len(h.Turns) != 2 || len(h.Turns[0].Items) != 1 || !h.Turns[0].Items[0].OutputDeferred {
+		t.Fatalf("expected earlier turn command item to preserve OutputDeferred=true, got %+v", h.Turns)
 	}
 }

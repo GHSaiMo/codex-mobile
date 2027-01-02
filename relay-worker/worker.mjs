@@ -455,7 +455,6 @@ async function verifyAndBindRelayOwner(env, shortId, ownerHash) {
       if (!ownerOK) {
         return { ok: false, status: 403, error: "Forbidden: relay subdomain ownership verification failed" };
       }
-      rememberRelayOwner(shortId, stored.trim());
       return { ok: true };
     }
     try {
@@ -464,7 +463,6 @@ async function verifyAndBindRelayOwner(env, shortId, ownerHash) {
       console.error("Failed to write RELAY_OWNERS KV:", shortId, e);
       return { ok: false, status: 503, error: "Relay ownership store temporarily unavailable" };
     }
-    rememberRelayOwner(shortId, ownerHash);
     return { ok: true };
   }
 
@@ -550,6 +548,7 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
       ...extraHeaders,
     },
   });
@@ -565,9 +564,18 @@ async function handleTunnelRegister(request, env) {
     }, 503);
   }
 
+  // Require application/json before consuming IP rate-limit quota so cross-origin
+  // simple requests (e.g. text/plain no-cors POSTs) cannot burn victim quota or KV writes.
+  const mediaType = String(request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (mediaType !== "application/json") {
+    return jsonResponse({ error: "Content-Type must be application/json" }, 415);
+  }
+
   const clientIP = normalizeRateLimitIP(request.headers.get("CF-Connecting-IP") || "unknown");
   if (!checkIPRegisterLimit(clientIP)) {
-    return jsonResponse({ error: "Too many registration requests, please retry later" }, 429);
+    return jsonResponse({ error: "Too many registration requests, please retry later" }, 429, {
+      "Retry-After": "60",
+    });
   }
 
   const contentLen = Number(request.headers.get("content-length") || "0");
@@ -595,14 +603,18 @@ async function handleTunnelRegister(request, env) {
     return jsonResponse({ error: "JSON body must be an object" }, 400);
   }
 
-  const machineId = String(body.machine_id || "").trim();
+  if (typeof body.machine_id !== "string") {
+    return jsonResponse({ error: "machine_id must be a string" }, 400);
+  }
+  const machineId = body.machine_id.trim();
   if (machineId.length < 16 || machineId.length > 256) {
     return jsonResponse({ error: "machine_id must be between 16 and 256 characters" }, 400);
   }
 
   const requiredInvite = String(env.INVITE_CODE || "").trim();
   if (requiredInvite !== "") {
-    const inviteCode = String(body.invite_code || request.headers.get("X-Invite-Code") || "").trim();
+    const bodyInvite = typeof body.invite_code === "string" ? body.invite_code : "";
+    const inviteCode = String(bodyInvite || request.headers.get("X-Invite-Code") || "").trim();
     const inviteOK = await constantTimeStringEqual(inviteCode, requiredInvite);
     if (!inviteOK) {
       return jsonResponse({ error: "Invalid invite code" }, 403);
@@ -676,7 +688,8 @@ export default {
         status: 200,
         headers: {
           "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "public, max-age=300",
+          "Cache-Control": "private, max-age=300",
+          "X-Content-Type-Options": "nosniff",
         },
       });
     }

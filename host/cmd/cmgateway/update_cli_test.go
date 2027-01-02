@@ -206,3 +206,68 @@ func TestExtractTarGzRejectsPathTraversal(t *testing.T) {
 		t.Fatal("expected path traversal rejection")
 	}
 }
+
+func TestUpdateAuthScopingRedirectsAndSafeExtract(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "ghp_secret_test_token_123456")
+
+	// Auth header must be attached only to trusted GitHub/configured HTTPS hosts, never third-party asset hosts or HTTP.
+	reqGH, err := newUpdateRequest(context.Background(), http.MethodGet, "https://api.github.com/repos/GHSaiMo/codex-mobile/releases/latest", defaultGitHubAPIBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqGH.Header.Get("Authorization") != "Bearer ghp_secret_test_token_123456" {
+		t.Fatalf("expected Authorization on api.github.com, got %q", reqGH.Header.Get("Authorization"))
+	}
+
+	reqThirdParty, err := newUpdateRequest(context.Background(), http.MethodGet, "https://attacker.example/dl/modex.tar.gz", defaultGitHubAPIBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth := reqThirdParty.Header.Get("Authorization"); auth != "" {
+		t.Fatalf("must not leak GITHUB_TOKEN to third-party host, got %q", auth)
+	}
+
+	reqLocal, err := newUpdateRequest(context.Background(), http.MethodGet, "http://127.0.0.1:9999/dl/modex.tar.gz", "http://127.0.0.1:9999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth := reqLocal.Header.Get("Authorization"); auth != "" {
+		t.Fatalf("must not send GITHUB_TOKEN over plaintext HTTP, got %q", auth)
+	}
+
+	if allowedUpdateURL("https://user:pass@github.com/a") {
+		t.Fatal("allowedUpdateURL must reject userinfo")
+	}
+
+	// CheckRedirect must block HTTPS->HTTP downgrade, non-loopback HTTP, and strip Authorization across hosts.
+	check := updateCheckRedirect(defaultGitHubAPIBase)
+	origHTTPS, _ := http.NewRequest(http.MethodGet, "https://github.com/GHSaiMo/codex-mobile/releases/download/v1/a.tar.gz", nil)
+	origHTTPS.Header.Set("Authorization", "Bearer ghp_secret_test_token_123456")
+
+	downgrade, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/payload", nil)
+	if err := check(downgrade, []*http.Request{origHTTPS}); err == nil {
+		t.Fatal("expected HTTPS->HTTP downgrade redirect to be rejected")
+	}
+
+	plainRemote, _ := http.NewRequest(http.MethodGet, "http://evil.example/payload", nil)
+	if err := check(plainRemote, []*http.Request{origHTTPS}); err == nil {
+		t.Fatal("expected remote HTTP redirect to be rejected")
+	}
+
+	s3Redirect, _ := http.NewRequest(http.MethodGet, "https://objects.githubusercontent.com/blob/123", nil)
+	s3Redirect.Header.Set("Authorization", "Bearer ghp_secret_test_token_123456")
+	if err := check(s3Redirect, []*http.Request{origHTTPS}); err != nil {
+		t.Fatalf("expected HTTPS CDN redirect to succeed, got %v", err)
+	}
+	if auth := s3Redirect.Header.Get("Authorization"); auth != "" {
+		t.Fatalf("expected Authorization stripped on cross-host redirect, got %q", auth)
+	}
+
+	// Reject Windows drive-relative and colon paths in archive extraction.
+	root := t.TempDir()
+	for _, bad := range []string{"C:evil.exe", `C:\evil.exe`, "../escape", `a\..\../escape`} {
+		if _, err := safeExtractTarget(root, bad); err == nil {
+			t.Fatalf("safeExtractTarget must reject %q", bad)
+		}
+	}
+}

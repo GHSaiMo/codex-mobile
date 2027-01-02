@@ -63,9 +63,9 @@ object ModexImageCache {
                 id = "modex_image_l1",
                 sizeProvider = { 0L }, // Disk bytes are accounted inside ModexCache media/
                 clearMemory = { clearMemory() },
+                trimMemory = { level -> trimMemory(level) },
                 clearAll = { clearMemory() },
             )
-            MainActivity.registerTrimMemoryHook { clearMemory() }
         }
     }
 
@@ -85,6 +85,14 @@ object ModexImageCache {
 
     fun clearMemory() {
         l1.evictAll()
+    }
+
+    fun trimMemory(level: Int) {
+        when (ModexCache.classifyTrimMemoryAction(level)) {
+            ModexCache.TrimAction.FULL -> l1.evictAll()
+            ModexCache.TrimAction.HALF -> l1.trimToSize(L1_MAX_BYTES / 2)
+            ModexCache.TrimAction.NONE -> Unit
+        }
     }
 
     /**

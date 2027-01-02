@@ -276,4 +276,101 @@ class AppUpdateInstallerSecurityTest {
         assertFalse(AppUpdateInstaller.isSafeExternalUpdateUrl("file:///etc/passwd"))
         assertFalse(AppUpdateInstaller.isSafeExternalUpdateUrl("https://example.com/a b"))
     }
+
+    @Test
+    fun evaluateArchiveVersion_blocksRollbackSpoofedChecksumAndSameVersionLoops() {
+        // Normal in-place upgrade: versionName matches release, newer SemVer & higher versionCode.
+        val validInPlace =
+            AppUpdateInstaller.evaluateArchiveVersion(
+                archiveVersionName = "0.3.6",
+                archiveVersionCode = 14L,
+                expectedReleaseVersionName = "v0.3.6",
+                installedVersionName = "0.3.5",
+                installedVersionCode = 13L,
+                sideBySideInstall = false,
+            )
+        assertTrue(validInPlace.isAllowed)
+
+        // Side-by-side preview -> official release upgrade with same versionCode is allowed.
+        val validPreviewSideBySide =
+            AppUpdateInstaller.evaluateArchiveVersion(
+                archiveVersionName = "0.3.5",
+                archiveVersionCode = 13L,
+                expectedReleaseVersionName = "0.3.5",
+                installedVersionName = "0.3.5-preview",
+                installedVersionCode = 13L,
+                sideBySideInstall = true,
+            )
+        assertTrue(validPreviewSideBySide.isAllowed)
+
+        // Malicious mirror maps modex-v9.9.9.apk checksum to an older officially signed 0.3.4 APK.
+        val spoofedRollback =
+            AppUpdateInstaller.evaluateArchiveVersion(
+                archiveVersionName = "0.3.4",
+                archiveVersionCode = 12L,
+                expectedReleaseVersionName = "9.9.9",
+                installedVersionName = "0.3.5",
+                installedVersionCode = 13L,
+                sideBySideInstall = false,
+            )
+        assertFalse(spoofedRollback.isAllowed)
+
+        // Even if release metadata claims 0.3.4, downgrading below installed 0.3.5 is rejected.
+        val directDowngrade =
+            AppUpdateInstaller.evaluateArchiveVersion(
+                archiveVersionName = "0.3.4",
+                archiveVersionCode = 12L,
+                expectedReleaseVersionName = "0.3.4",
+                installedVersionName = "0.3.5",
+                installedVersionCode = 13L,
+                sideBySideInstall = false,
+            )
+        assertFalse(directDowngrade.isAllowed)
+
+        // Same version triggers endless update loop and must be rejected.
+        val sameVersion =
+            AppUpdateInstaller.evaluateArchiveVersion(
+                archiveVersionName = "0.3.5",
+                archiveVersionCode = 14L,
+                expectedReleaseVersionName = "0.3.5",
+                installedVersionName = "0.3.5",
+                installedVersionCode = 13L,
+                sideBySideInstall = false,
+            )
+        assertFalse(sameVersion.isAllowed)
+
+        // In-place upgrade with non-increasing versionCode must be rejected.
+        val nonIncreasingCode =
+            AppUpdateInstaller.evaluateArchiveVersion(
+                archiveVersionName = "0.3.6",
+                archiveVersionCode = 13L,
+                expectedReleaseVersionName = "0.3.6",
+                installedVersionName = "0.3.5",
+                installedVersionCode = 13L,
+                sideBySideInstall = false,
+            )
+        assertFalse(nonIncreasingCode.isAllowed)
+
+        // Missing or invalid archive metadata fails closed.
+        assertFalse(
+            AppUpdateInstaller.evaluateArchiveVersion(
+                archiveVersionName = null,
+                archiveVersionCode = 14L,
+                expectedReleaseVersionName = "0.3.6",
+                installedVersionName = "0.3.5",
+                installedVersionCode = 13L,
+                sideBySideInstall = false,
+            ).isAllowed
+        )
+        assertFalse(
+            AppUpdateInstaller.evaluateArchiveVersion(
+                archiveVersionName = "0.3.6",
+                archiveVersionCode = 0L,
+                expectedReleaseVersionName = "0.3.6",
+                installedVersionName = "0.3.5",
+                installedVersionCode = 13L,
+                sideBySideInstall = false,
+            ).isAllowed
+        )
+    }
 }

@@ -57,11 +57,34 @@ public final class ShareInbox {
 
   private init() {}
 
-  private var root: URL {
+  public nonisolated static var stagingRootURL: URL {
     let base =
       FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
       ?? FileManager.default.temporaryDirectory
     return base.appendingPathComponent("pending_share", isDirectory: true)
+  }
+
+  private var root: URL {
+    Self.stagingRootURL
+  }
+
+  public nonisolated static func removeStagedFileDirectory(
+    for fileURL: URL,
+    inside root: URL = stagingRootURL
+  ) {
+    ShareExtensionHandoff.removeContainedParentDirectory(of: fileURL, inside: root)
+  }
+
+  public nonisolated static func removeStagedFileDirectories(
+    for fileURLs: [URL],
+    inside root: URL = stagingRootURL
+  ) {
+    guard !fileURLs.isEmpty else { return }
+    Task.detached(priority: .utility) {
+      for fileURL in fileURLs {
+        ShareExtensionHandoff.removeContainedParentDirectory(of: fileURL, inside: root)
+      }
+    }
   }
 
   public func cleanupStale() {

@@ -9,6 +9,8 @@ struct ShareExtensionChecks {
     checkUploadLimits()
     checkWeChatAndBlockParsing()
     checkPathContainment()
+    checkAttachmentPathSegmentValidation()
+    checkPreviewTempStoreAndFilenameSanitization()
     checkDraftFileStore()
     print("ShareExtension & Attachment checks passed")
   }
@@ -91,11 +93,110 @@ struct ShareExtensionChecks {
   }
 
   static func checkPathContainment() {
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent("modex-check-\(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory.appendingPathComponent("modex-check-\(UUID().uuidString)", isDirectory: true)
     let inside = base.appendingPathComponent("files/a.zip")
     let escaped = base.appendingPathComponent("../outside.zip")
     precondition(ShareExtensionHandoff.isPathContained(inside, inside: base, resolveSymlinks: false))
     precondition(!ShareExtensionHandoff.isPathContained(escaped, inside: base, resolveSymlinks: false))
+
+    // B7: removeContainedParentDirectory removes staged subdir inside root, never root itself or outside dirs
+    let root = base.appendingPathComponent("pending_share", isDirectory: true)
+    let stagedSubdir = root.appendingPathComponent("batch-1", isDirectory: true)
+    let stagedFile = stagedSubdir.appendingPathComponent("doc.pdf")
+    let rootDirectFile = root.appendingPathComponent("direct.pdf")
+    let outsideSubdir = base.appendingPathComponent("keep_dir", isDirectory: true)
+    let outsideFile = outsideSubdir.appendingPathComponent("keep.txt")
+    try! fm.createDirectory(at: stagedSubdir, withIntermediateDirectories: true)
+    try! fm.createDirectory(at: outsideSubdir, withIntermediateDirectories: true)
+    try! Data("staged".utf8).write(to: stagedFile)
+    try! Data("direct".utf8).write(to: rootDirectFile)
+    try! Data("keep".utf8).write(to: outsideFile)
+    defer { try? fm.removeItem(at: base) }
+
+    precondition(ShareExtensionHandoff.removeContainedParentDirectory(of: stagedFile, inside: root))
+    precondition(!fm.fileExists(atPath: stagedSubdir.path))
+    precondition(!ShareExtensionHandoff.removeContainedParentDirectory(of: rootDirectFile, inside: root))
+    precondition(fm.fileExists(atPath: rootDirectFile.path))
+    precondition(!ShareExtensionHandoff.removeContainedParentDirectory(of: outsideFile, inside: root))
+    precondition(fm.fileExists(atPath: outsideFile.path))
+  }
+
+  static func checkAttachmentPathSegmentValidation() {
+    precondition(AttachmentRules.validatedAttachmentPathSegment("0123456789abcdef") == "0123456789abcdef")
+    precondition(AttachmentRules.validatedAttachmentPathSegment("demo_att-1") == "demo_att-1")
+    for invalid in [
+      "",
+      " ",
+      " 0123456789abcdef",
+      "../state",
+      "..",
+      ".",
+      "abc/def",
+      "abc\\def",
+      "abc?x=1",
+      "abc#frag",
+      "abc%2fdef",
+      "abc def",
+      "abc\n123",
+      String(repeating: "a", count: 129),
+    ] {
+      precondition(
+        AttachmentRules.validatedAttachmentPathSegment(invalid) == nil,
+        "Expected invalid attachmentId to be rejected: \(invalid)")
+    }
+  }
+
+  static func checkPreviewTempStoreAndFilenameSanitization() {
+    precondition(AttachmentRules.sanitizedPreviewFilename("../../etc/passwd") == "passwd")
+    precondition(AttachmentRules.sanitizedPreviewFilename("..\\..\\secret.pdf") == "secret.pdf")
+    precondition(AttachmentRules.sanitizedPreviewFilename("..") == "attachment")
+    precondition(AttachmentRules.sanitizedPreviewFilename(".", fallback: "Modex.md") == "Modex.md")
+    precondition(AttachmentRules.sanitizedPreviewFilename("...") == "attachment")
+    precondition(AttachmentRules.sanitizedPreviewFilename("   ") == "attachment")
+    precondition(AttachmentRules.sanitizedPreviewFilename(".hidden") == "hidden")
+    precondition(AttachmentRules.sanitizedPreviewFilename("foo:bar\u{0000}\u{0007}baz.txt") == "foo_bar__baz.txt")
+    precondition(AttachmentRules.sanitizedPreviewFilename("聊天记录(2026-12-26).zip") == "聊天记录(2026-12-26).zip")
+    let longName = String(repeating: "a", count: 220) + ".pdf"
+    let shortened = AttachmentRules.sanitizedPreviewFilename(longName)
+    precondition(shortened.utf8.count <= 160 && shortened.hasSuffix(".pdf"))
+
+    let fm = FileManager.default
+    let sandbox = fm.temporaryDirectory.appendingPathComponent(
+      "modex-preview-test-\(UUID().uuidString)", isDirectory: true)
+    try! fm.createDirectory(at: sandbox, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: sandbox) }
+
+    let written = try! AttachmentPreviewTempStore.writeProtectedPreviewFile(
+      data: Data("preview-bytes".utf8),
+      name: "../../evil:report.pdf",
+      baseTempDir: sandbox)
+    let previewRoot = AttachmentPreviewTempStore.previewRootURL(baseTempDir: sandbox)
+    precondition(fm.fileExists(atPath: written.path))
+    precondition(written.lastPathComponent == "evil_report.pdf")
+    precondition(
+      ShareExtensionHandoff.isPathContained(written, inside: previewRoot, resolveSymlinks: false))
+    precondition((try? Data(contentsOf: written)) == Data("preview-bytes".utf8))
+
+    // removePreviewFile cleans up both the file and its unique parent directory
+    let uniqueDir = written.deletingLastPathComponent()
+    AttachmentPreviewTempStore.removePreviewFile(written, baseTempDir: sandbox)
+    precondition(!fm.fileExists(atPath: written.path))
+    precondition(!fm.fileExists(atPath: uniqueDir.path))
+
+    // removePreviewFile refuses to delete files outside modex_preview
+    let outsideFile = sandbox.appendingPathComponent("keep.txt")
+    try! Data("keep".utf8).write(to: outsideFile)
+    AttachmentPreviewTempStore.removePreviewFile(outsideFile, baseTempDir: sandbox)
+    precondition(fm.fileExists(atPath: outsideFile.path))
+
+    // clearAllPreviewFiles wipes the entire modex_preview subtree
+    let second = try! AttachmentPreviewTempStore.writeProtectedPreviewFile(
+      data: Data("more".utf8), name: "doc.txt", baseTempDir: sandbox)
+    precondition(fm.fileExists(atPath: second.path))
+    AttachmentPreviewTempStore.clearAllPreviewFiles(baseTempDir: sandbox)
+    precondition(!fm.fileExists(atPath: previewRoot.path))
+    precondition(fm.fileExists(atPath: outsideFile.path))
   }
 
   static func checkDraftFileStore() {

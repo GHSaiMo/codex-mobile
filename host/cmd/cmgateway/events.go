@@ -373,7 +373,9 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		if len(initial.Turns) > 0 {
 			latest = initial.Turns[len(initial.Turns)-1]
 		}
-	} else {
+	} else if latest.ID == "" {
+		// When sync returned unchanged=true without a delta turn, emit any
+		// partial text observed for anchorTurn; delta turns already ran partial.mergeTurn.
 		replayEvents = partial.asEvents(anchorTurn)
 	}
 

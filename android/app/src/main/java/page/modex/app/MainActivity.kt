@@ -31,16 +31,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val expiration = System.currentTimeMillis() - 3600_000
-        File(cacheDir, "exports")
-            .listFiles()
-            ?.filter { it.lastModified() < expiration }
-            ?.forEach { it.delete() }
-        File(cacheDir, "attachment_preview")
-            .listFiles()
-            ?.filter { it.lastModified() < expiration }
-            ?.forEach { it.delete() }
-        ShareInbox.cleanupStale(applicationContext)
+        val appCtx = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            val expiration = System.currentTimeMillis() - 3600_000
+            val dir = appCtx.cacheDir
+            File(dir, "exports")
+                .listFiles()
+                ?.filter { it.lastModified() < expiration }
+                ?.forEach { runCatching { it.delete() } }
+            File(dir, "attachment_preview")
+                .listFiles()
+                ?.filter { it.lastModified() < expiration }
+                ?.forEach { runCatching { it.delete() } }
+            File(dir, HTML_PREVIEW_SUBDIR)
+                .listFiles()
+                ?.filter { it.lastModified() < expiration }
+                ?.forEach { runCatching { it.delete() } }
+            dir
+                .listFiles { f -> f.isFile && f.name.startsWith("html-preview-") && f.name.endsWith(".html") }
+                ?.filter { it.lastModified() < expiration }
+                ?.forEach { runCatching { it.delete() } }
+            ShareInbox.cleanupStale(appCtx)
+        }
         handleLaunchIntent(intent, allowShareIntake = savedInstanceState == null)
         ModexNotificationManager.attach(applicationContext, mobile)
         setContent {
@@ -77,7 +89,7 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         if (intent.getBooleanExtra(EXTRA_DEMO_MODE, false)) {
             intent.removeExtra(EXTRA_DEMO_MODE)
-            mobile.enterDemoMode()
+            mobile.enterDemoModeFromIntent(allowWhenPaired = BuildConfig.DEBUG)
             return
         }
         val threadId = intent.getStringExtra(EXTRA_THREAD_ID)?.trim().orEmpty()
@@ -167,7 +179,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        ModexCache.onTrimMemory(level)
+        // Application.onTrimMemory already dispatches ModexCache.onTrimMemory(level) once.
         trimMemoryHooks.forEach { hook -> runCatching { hook(level) } }
     }
 

@@ -31,6 +31,7 @@ const (
 	sttMaxSettingsBodyBytes = 64 * 1024
 	sttDictateTimeout       = 35 * time.Second
 	sttTestTimeout          = 15 * time.Second
+	maxVoiceSTTAPIKeys      = 32
 )
 
 var senseVoiceTagRe = regexp.MustCompile(`<\|[^|<>\r\n]{1,32}\|>`)
@@ -172,9 +173,32 @@ func (m *voiceSTTManager) load() {
 	}
 	if loaded.APIKeys == nil {
 		loaded.APIKeys = make(map[string]string)
+	} else {
+		trimSTTAPIKeys(loaded.APIKeys, normalizeSTTOriginSlot(loaded.BaseURL), maxVoiceSTTAPIKeys)
 	}
 	loaded.TrailingPunctuation = normalizeTrailingPunctuation(loaded.TrailingPunctuation)
 	m.cfg = loaded
+}
+
+func trimSTTAPIKeys(keys map[string]string, keepSlot string, maxKeys int) {
+	if maxKeys <= 0 || len(keys) <= maxKeys {
+		return
+	}
+	for len(keys) > maxKeys {
+		var victim string
+		for k := range keys {
+			if k == keepSlot {
+				continue
+			}
+			if victim == "" || k < victim {
+				victim = k
+			}
+		}
+		if victim == "" {
+			break
+		}
+		delete(keys, victim)
+	}
 }
 
 func (m *voiceSTTManager) saveLocked() error {
@@ -435,6 +459,7 @@ func (m *voiceSTTManager) Update(patch voiceSTTSettingsPatch) (voiceSTTSettingsR
 		key := strings.TrimSpace(*patch.APIKey)
 		if key != "" && slot != "" {
 			next.APIKeys[slot] = key
+			trimSTTAPIKeys(next.APIKeys, slot, maxVoiceSTTAPIKeys)
 		}
 	}
 

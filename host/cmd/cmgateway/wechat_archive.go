@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -499,7 +500,110 @@ func (g *gateway) zipEntryCacheDir() string {
 	return filepath.Join(stateDir(g.dir), "cache", "zip-entries")
 }
 
-var zipCacheMu sync.Mutex
+var (
+	zipCacheMu       sync.Mutex
+	zipMaterializeMu sync.Mutex
+	zipMaterializing = make(map[string]chan struct{})
+)
+
+func openOrMaterializeZipCacheEntry(cacheDir, cacheFile string, target *zip.File) (*os.File, int, string, string) {
+	openCached := func() (*os.File, bool) {
+		zipCacheMu.Lock()
+		defer zipCacheMu.Unlock()
+		info, err := os.Stat(cacheFile)
+		if err != nil || !info.Mode().IsRegular() || uint64(info.Size()) != target.UncompressedSize64 {
+			return nil, false
+		}
+		cf, err := os.Open(cacheFile)
+		if err != nil {
+			return nil, false
+		}
+		return cf, true
+	}
+
+	if cf, ok := openCached(); ok {
+		return cf, 0, "", ""
+	}
+
+	for {
+		zipMaterializeMu.Lock()
+		if waitCh, busy := zipMaterializing[cacheFile]; busy {
+			zipMaterializeMu.Unlock()
+			<-waitCh
+			if cf, ok := openCached(); ok {
+				return cf, 0, "", ""
+			}
+			continue
+		}
+		doneCh := make(chan struct{})
+		zipMaterializing[cacheFile] = doneCh
+		zipMaterializeMu.Unlock()
+
+		release := func() {
+			zipMaterializeMu.Lock()
+			delete(zipMaterializing, cacheFile)
+			close(doneCh)
+			zipMaterializeMu.Unlock()
+		}
+
+		if cf, ok := openCached(); ok {
+			release()
+			return cf, 0, "", ""
+		}
+
+		src, err := target.Open()
+		if err != nil {
+			release()
+			return nil, http.StatusInternalServerError, "read_failed", "无法解压目标文件"
+		}
+		tmp, err := os.CreateTemp(cacheDir, ".zip-entry-*.tmp")
+		if err != nil {
+			_ = src.Close()
+			release()
+			return nil, http.StatusInternalServerError, "cache_failed", "临时缓存不可用"
+		}
+		tmpPath := tmp.Name()
+		_ = tmp.Chmod(0o600)
+		n, copyErr := io.Copy(tmp, io.LimitReader(src, maxWeChatZipEntryReadBytes+1))
+		_ = src.Close()
+		closeErr := tmp.Close()
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(tmpPath)
+			release()
+			return nil, http.StatusInternalServerError, "read_failed", "无法解压目标文件"
+		}
+		if n > maxWeChatZipEntryReadBytes {
+			_ = os.Remove(tmpPath)
+			release()
+			return nil, http.StatusRequestEntityTooLarge, "entry_too_large", "压缩包内文件超过预览体积上限"
+		}
+		if target.UncompressedSize64 > 0 && uint64(n) != target.UncompressedSize64 {
+			_ = os.Remove(tmpPath)
+			release()
+			return nil, http.StatusBadRequest, "invalid_archive", "压缩包内文件大小校验失败"
+		}
+
+		zipCacheMu.Lock()
+		renameErr := os.Rename(tmpPath, cacheFile)
+		if renameErr != nil {
+			_ = os.Remove(tmpPath)
+			// On Windows, an active reader holding cacheFile can block replace-rename;
+			// reuse the existing valid cache file if present.
+			if info, statErr := os.Stat(cacheFile); statErr != nil || !info.Mode().IsRegular() || uint64(info.Size()) != uint64(n) {
+				zipCacheMu.Unlock()
+				release()
+				return nil, http.StatusInternalServerError, "cache_failed", "临时缓存不可用"
+			}
+		}
+		cf, openErr := os.Open(cacheFile)
+		zipCacheMu.Unlock()
+		release()
+		if openErr != nil {
+			return nil, http.StatusInternalServerError, "read_failed", "无法读取缓存文件"
+		}
+		return cf, 0, "", ""
+	}
+}
 
 func CleanupZipEntryCache(dir string, ttl time.Duration, maxTotalBytes int64) int {
 	if dir == "" {
@@ -558,6 +662,43 @@ func CleanupZipEntryCache(dir string, ttl time.Duration, maxTotalBytes int64) in
 	return removed
 }
 
+func isUnsafeInlineZipMedia(baseName, mimeType string) bool {
+	ext := strings.ToLower(path.Ext(baseName))
+	switch ext {
+	case ".html", ".htm", ".xhtml", ".xht", ".shtml", ".mhtml", ".mht",
+		".svg", ".svgz", ".xml", ".xsl", ".xslt", ".js", ".mjs", ".cjs", ".swf":
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(mimeType, ";", 2)[0]))
+	} else {
+		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	switch mediaType {
+	case "text/html", "application/xhtml+xml", "image/svg+xml",
+		"text/xml", "application/xml", "text/xsl",
+		"text/javascript", "application/javascript", "application/x-javascript",
+		"text/ecmascript", "application/ecmascript",
+		"application/x-shockwave-flash", "multipart/related":
+		return true
+	}
+	return strings.HasSuffix(mediaType, "+xml")
+}
+
+func setZipEntryContentHeaders(w http.ResponseWriter, baseName string) {
+	mimeType := attachmentMimeForName(baseName)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	if isUnsafeInlineZipMedia(baseName, mimeType) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(baseName)))
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", url.PathEscape(baseName)))
+}
+
 func (g *gateway) serveWeChatZipEntry(w http.ResponseWriter, r *http.Request, inbox, relPath, entryPath string) {
 	f, fi, zr, err := openZipInInbox(inbox, relPath)
 	if err != nil {
@@ -578,11 +719,6 @@ func (g *gateway) serveWeChatZipEntry(w http.ResponseWriter, r *http.Request, in
 	}
 
 	baseName := path.Base(norm)
-	mimeType := attachmentMimeForName(baseName)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", url.PathEscape(baseName)))
-
 	if target.UncompressedSize64 <= maxWeChatZipEntryMemBytes {
 		src, err := target.Open()
 		if err != nil {
@@ -599,6 +735,7 @@ func (g *gateway) serveWeChatZipEntry(w http.ResponseWriter, r *http.Request, in
 			writeAttachmentError(w, http.StatusRequestEntityTooLarge, "entry_too_large", "压缩包内文件超过预览体积上限")
 			return
 		}
+		setZipEntryContentHeaders(w, baseName)
 		http.ServeContent(w, r, baseName, fi.ModTime(), bytes.NewReader(raw))
 		return
 	}
@@ -615,39 +752,12 @@ func (g *gateway) serveWeChatZipEntry(w http.ResponseWriter, r *http.Request, in
 		ext = ""
 	}
 	cacheFile := filepath.Join(cacheDir, hex.EncodeToString(keySum[:16])+ext)
-	if info, err := os.Stat(cacheFile); err != nil || !info.Mode().IsRegular() || uint64(info.Size()) != target.UncompressedSize64 {
-		src, err := target.Open()
-		if err != nil {
-			writeAttachmentError(w, http.StatusInternalServerError, "read_failed", "无法解压目标文件")
-			return
-		}
-		tmp, err := os.CreateTemp(cacheDir, ".zip-entry-*.tmp")
-		if err != nil {
-			_ = src.Close()
-			writeAttachmentError(w, http.StatusInternalServerError, "cache_failed", "临时缓存不可用")
-			return
-		}
-		tmpPath := tmp.Name()
-		_ = tmp.Chmod(0o600)
-		n, copyErr := io.Copy(tmp, io.LimitReader(src, maxWeChatZipEntryReadBytes+1))
-		_ = src.Close()
-		closeErr := tmp.Close()
-		if copyErr != nil || closeErr != nil || n > maxWeChatZipEntryReadBytes {
-			_ = os.Remove(tmpPath)
-			writeAttachmentError(w, http.StatusInternalServerError, "read_failed", "无法解压目标文件")
-			return
-		}
-		if err := os.Rename(tmpPath, cacheFile); err != nil {
-			_ = os.Remove(tmpPath)
-			writeAttachmentError(w, http.StatusInternalServerError, "cache_failed", "临时缓存不可用")
-			return
-		}
-	}
-	cf, err := os.Open(cacheFile)
-	if err != nil {
-		writeAttachmentError(w, http.StatusInternalServerError, "read_failed", "无法读取缓存文件")
+	cf, errStatus, errCode, errMsg := openOrMaterializeZipCacheEntry(cacheDir, cacheFile, target)
+	if errStatus != 0 {
+		writeAttachmentError(w, errStatus, errCode, errMsg)
 		return
 	}
 	defer cf.Close()
+	setZipEntryContentHeaders(w, baseName)
 	http.ServeContent(w, r, baseName, fi.ModTime(), cf)
 }

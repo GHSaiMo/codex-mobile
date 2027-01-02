@@ -1358,8 +1358,7 @@ struct HomeView: View {
       showBranch: branchLabels,
       isRecentlyReturned: highlightReturningID == chat.id,
       open: show,
-      focusProject: !hideProjectTag && projectTap && project != chat.project
-        ? { project = chat.project } : nil
+      projectFilter: projectTap ? $project : nil
     )
     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
     .accessibilityElement(children: .combine)
@@ -1766,6 +1765,30 @@ private enum RecentlyReturnedCardStyle {
   }
 }
 
+private struct CompactRelativeTimeLabel: View {
+  let timestamp: Int
+  let prefix: String?
+  let fontSize: CGFloat
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 60)) { context in
+      let formatted = CompactRelativeTime.string(for: timestamp, now: context.date)
+      if let prefix {
+        Text("\(prefix) \(formatted)")
+          .font(.system(size: fontSize))
+          .monospacedDigit()
+          .lineLimit(1)
+      } else {
+        Text(formatted)
+          .font(.system(size: fontSize))
+          .monospacedDigit()
+          .lineLimit(1)
+          .fixedSize()
+      }
+    }
+  }
+}
+
 struct ConversationCard: View {
   @Environment(\.colorScheme) private var colorScheme
   let item: Snapshot.Chat
@@ -1779,7 +1802,7 @@ struct ConversationCard: View {
   let showBranch: Bool
   var isRecentlyReturned: Bool = false
   let open: () -> Void
-  let focusProject: (() -> Void)?
+  let projectFilter: Binding<String?>?
 
   private var formattedModel: String? {
     guard let raw = item.model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
@@ -1788,89 +1811,51 @@ struct ConversationCard: View {
   }
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 60)) { context in
-      VStack(alignment: .leading, spacing: 8) {
-        HStack(alignment: .center, spacing: 6) {
-          if pinned {
-            Image(systemName: "pin.fill")
-              .font(.system(size: 11, weight: .bold))
-              .foregroundStyle(.orange)
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .center, spacing: 6) {
+        if pinned {
+          Image(systemName: "pin.fill")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.orange)
+        }
+        if branch {
+          Image(systemName: "arrow.triangle.branch")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(.indigo)
+            .accessibilityLabel("分叉会话")
+        }
+        Text(item.title)
+          .font(.system(size: 15.5, weight: .semibold))
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .foregroundStyle(.primary)
+
+        Spacer(minLength: 4)
+
+        statusAccessory
+
+        if locked {
+          Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      HStack(spacing: 6) {
+        if hideProjectTag {
+          if showBranch, let ref = item.branch, !ref.isEmpty {
+            branchBadge(ref)
+          } else if sortOrder == "created", let created = item.created, created > 0 {
+            HStack(spacing: 3.5) {
+              Image(systemName: "calendar")
+                .font(.system(size: 10))
+              CompactRelativeTimeLabel(
+                timestamp: created, prefix: String(localized: "创建"), fontSize: 11.5)
+            }
           }
-          if branch {
-            Image(systemName: "arrow.triangle.branch")
-              .font(.system(size: 12, weight: .bold))
-              .foregroundStyle(.indigo)
-              .accessibilityLabel("分叉会话")
-          }
-          Text(item.title)
-            .font(.system(size: 15.5, weight: .semibold))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .foregroundStyle(.primary)
-
-          Spacer(minLength: 4)
-
-          statusAccessory
-
-          if locked {
-            Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
+        } else {
+          projectTag.layoutPriority(2)
+          if showBranch, let ref = item.branch, !ref.isEmpty {
+            branchBadge(ref)
           }
         }
-        HStack(spacing: 6) {
-          if hideProjectTag {
-            if showBranch, let ref = item.branch, !ref.isEmpty {
-              branchBadge(ref)
-            } else if sortOrder == "created", let created = item.created, created > 0 {
-              HStack(spacing: 3.5) {
-                Image(systemName: "calendar")
-                  .font(.system(size: 10))
-                Text("创建 \(CompactRelativeTime.string(for: created, now: context.date))")
-                  .font(.system(size: 11.5))
-                  .monospacedDigit()
-                  .lineLimit(1)
-              }
-            }
-          } else {
-            if let focusProject {
-              Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                focusProject()
-              } label: {
-                HStack(spacing: 4) {
-                  Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
-                    .font(.system(size: item.project.isEmpty ? 10.5 : 11))
-                    .frame(width: 15, height: 14)
-                  Text(project)
-                    .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 5)
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.borderless)
-              .foregroundStyle(.secondary)
-              .padding(.vertical, -6)
-              .padding(.horizontal, -5)
-              .layoutPriority(2)
-              .accessibilityLabel("筛选 \(project) 的会话")
-            } else {
-              HStack(spacing: 4) {
-                Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
-                  .font(.system(size: item.project.isEmpty ? 10.5 : 11))
-                  .frame(width: 15, height: 14)
-                Text(project)
-                  .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-              }
-              .layoutPriority(2)
-            }
-            if showBranch, let ref = item.branch, !ref.isEmpty {
-              branchBadge(ref)
-            }
-          }
 
           if let section {
             sectionBadge(section)
@@ -1908,11 +1893,7 @@ struct ConversationCard: View {
               if formattedModel != nil {
                 Text("·").font(.system(size: 12))
               }
-              Text(CompactRelativeTime.string(for: date, now: context.date))
-                .font(.system(size: 12))
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize()
+              CompactRelativeTimeLabel(timestamp: date, prefix: nil, fontSize: 12)
                 .layoutPriority(2)
             }
           }
@@ -1938,6 +1919,40 @@ struct ConversationCard: View {
       }
       .contentShape(Rectangle())
       .onTapGesture { open() }
+  }
+
+  private var projectTag: some View {
+    HStack(spacing: 4) {
+      let icon = Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
+        .font(.system(size: item.project.isEmpty ? 10.5 : 11))
+        .frame(width: 15, height: 14)
+      if let projectFilter {
+        let selected = projectFilter.wrappedValue == item.project
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          projectFilter.wrappedValue = selected ? nil : item.project
+        } label: {
+          icon
+            .padding(.vertical, 6)
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .padding(.vertical, -6)
+        .padding(.horizontal, -4)
+        .accessibilityLabel(selected ? Text("退出项目筛选") : Text("筛选 \(project) 的会话"))
+      } else {
+        icon.allowsHitTesting(false)
+      }
+
+      // An explicit tap keeps iOS from extending the icon's hit area over the first letters.
+      Text(project)
+        .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
     }
   }
 
@@ -2279,6 +2294,7 @@ private struct HomeListScrollObserver: UIViewRepresentable {
 
   func updateUIView(_ uiView: ScrollObserverHostView, context: Context) {
     context.coordinator.state = state
+    guard !context.coordinator.isAttachedToLiveScrollView else { return }
     DispatchQueue.main.async { [weak uiView, weak coordinator = context.coordinator] in
       guard let uiView, let coordinator else { return }
       coordinator.attachIfNeeded(from: uiView)
@@ -2298,6 +2314,10 @@ private struct HomeListScrollObserver: UIViewRepresentable {
     private var sizeObserver: NSKeyValueObservation?
     private var boundsObserver: NSKeyValueObservation?
 
+    var isAttachedToLiveScrollView: Bool {
+      scrollView != nil && scrollView?.window != nil
+    }
+
     init(state: HomeEdgeJumpState) {
       self.state = state
     }
@@ -2308,19 +2328,22 @@ private struct HomeListScrollObserver: UIViewRepresentable {
       detach()
       scrollView = target
       offsetObserver = target.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
-        Task { @MainActor [weak self, weak sv] in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { [weak self, weak sv] in
           guard let self, let sv else { return }
           self.emit(for: sv)
         }
       }
       sizeObserver = target.observe(\.contentSize, options: [.new]) { [weak self] sv, _ in
-        Task { @MainActor [weak self, weak sv] in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { [weak self, weak sv] in
           guard let self, let sv else { return }
           self.emit(for: sv)
         }
       }
       boundsObserver = target.observe(\.bounds, options: [.new]) { [weak self] sv, _ in
-        Task { @MainActor [weak self, weak sv] in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { [weak self, weak sv] in
           guard let self, let sv else { return }
           self.emit(for: sv)
         }

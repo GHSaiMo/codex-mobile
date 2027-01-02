@@ -29,7 +29,11 @@ func prepareState(dir string) error {
 	if err := winlaunch.CreatePrivate(state, true); err != nil {
 		return err
 	}
-	for _, name := range []string{"server.pem", "panel-url", "peers.json"} {
+	for _, name := range []string{
+		"server.pem", "panel-url", "peers.json",
+		"e2ee_identity.json", "relay_machine_id",
+		"push_channels.json", "voice_stt.json", "push_devices.json", "push_settings.json",
+	} {
 		p := filepath.Join(state, name)
 		if _, err := os.Lstat(p); !os.IsNotExist(err) && !private(p, 0) {
 			return os.ErrPermission

@@ -241,15 +241,20 @@ enum ReadingTarget: Identifiable {
   }
 }
 
-struct SharedDocument: Identifiable {
+struct SharedDocument: Identifiable, Sendable {
   let id = UUID()
   let url: URL
   init(data: Data, name: String) throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
       "Modex-" + id.uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-    let clean = (name as NSString).lastPathComponent
-    url = dir.appendingPathComponent(["", ".", ".."].contains(clean) ? "Modex.md" : clean)
+    let clean = AttachmentRules.sanitizedPreviewFilename(name, fallback: "Modex.md")
+    let candidate = dir.appendingPathComponent(clean, isDirectory: false)
+    guard ShareExtensionHandoff.isPathContained(candidate, inside: dir, resolveSymlinks: false) else {
+      try? FileManager.default.removeItem(at: dir)
+      throw CocoaError(.fileWriteInvalidFileName)
+    }
+    url = candidate
     do { try data.write(to: url, options: [.atomic, .completeFileProtection]) } catch {
       try? FileManager.default.removeItem(at: dir)
       throw error

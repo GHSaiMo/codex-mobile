@@ -1031,21 +1031,30 @@ fun ComposeBar(
     editingDraftPhotoIndex?.let { idx ->
         val photo = room.photos.getOrNull(idx)
         if (photo != null) {
-            val fullBmp =
-                remember(photo.jpeg) {
-                    runCatching {
-                        val bytes = android.util.Base64.decode(photo.jpeg, android.util.Base64.DEFAULT)
-                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    }.getOrNull() ?: photo.thumbnail
+            val fullBmp by
+                produceState<android.graphics.Bitmap?>(initialValue = null, key1 = photo.jpeg) {
+                    value = null
+                    val decoded =
+                        withContext(Dispatchers.Default) {
+                            runCatching {
+                                    android.util.Base64.decode(photo.jpeg, android.util.Base64.DEFAULT)
+                                }
+                                .getOrNull()
+                        }
+                            ?.let { ModexImageCache.decodeBounded(it, 2880) }
+                    value = decoded ?: photo.thumbnail
                 }
-            QuickImageEditorSheet(
-                sourceBitmap = fullBmp,
-                onCancel = { editingDraftPhotoIndex = null },
-                onDone = { edited ->
-                    room.replacePhoto(idx, edited)
-                    editingDraftPhotoIndex = null
-                },
-            )
+            val readyBmp = fullBmp
+            if (readyBmp != null) {
+                QuickImageEditorSheet(
+                    sourceBitmap = readyBmp,
+                    onCancel = { editingDraftPhotoIndex = null },
+                    onDone = { edited ->
+                        room.replacePhoto(idx, edited)
+                        editingDraftPhotoIndex = null
+                    },
+                )
+            }
         } else {
             editingDraftPhotoIndex = null
         }
@@ -1089,6 +1098,11 @@ data class GlassPopoverCallbacks(
     val onOpenTemplates: () -> Unit,
     val onExpandEditor: () -> Unit,
 )
+
+@Stable
+class GlassPopoverCallbackHolder {
+    var callbacks: GlassPopoverCallbacks? = null
+}
 
 /**
  * Single-slot right composer action button following exact priority:
@@ -1348,19 +1362,32 @@ private fun DraftPhotoPreviewSheet(
         Box(Modifier.fillMaxSize().background(Color(0xFF07080B)).systemBarsPadding()) {
             HorizontalPager(pagerState, Modifier.fillMaxSize()) { idx ->
                 val photo = photos.getOrNull(idx)
-                val fullBmp =
-                    remember(photo?.jpeg) {
-                        photo?.let {
-                            runCatching {
-                                val bytes = android.util.Base64.decode(it.jpeg, android.util.Base64.DEFAULT)
-                                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            }.getOrNull() ?: it.thumbnail
+                val fullBmp by
+                    produceState<android.graphics.Bitmap?>(
+                        initialValue = photo?.thumbnail,
+                        key1 = photo?.jpeg,
+                    ) {
+                        val p = photo
+                        if (p == null) {
+                            value = null
+                            return@produceState
                         }
+                        value = p.thumbnail
+                        val decoded =
+                            withContext(Dispatchers.Default) {
+                                runCatching {
+                                        android.util.Base64.decode(p.jpeg, android.util.Base64.DEFAULT)
+                                    }
+                                    .getOrNull()
+                            }
+                                ?.let { ModexImageCache.decodeBounded(it, 2880) }
+                        value = decoded ?: p.thumbnail
                     }
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    if (fullBmp != null) {
+                    val bmp = fullBmp
+                    if (bmp != null) {
                         Image(
-                            fullBmp.asImageBitmap(),
+                            bmp.asImageBitmap(),
                             "预览待发图片".loc,
                             Modifier.fillMaxSize(),
                             contentScale = ContentScale.Fit,

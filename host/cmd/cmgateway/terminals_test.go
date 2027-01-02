@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestTerminalProjection(t *testing.T) {
@@ -86,5 +88,80 @@ func TestStopTerminalIdentity(t *testing.T) {
 	pg := terminalPage{Data: []hostTerminal{{ItemID: "x", ProcessID: "other", Command: "sleep 60"}, p}}
 	if process, err := pg.target(req, 72, a); err != nil || process != "p" {
 		t.Fatal("identity lost after reordering or CPU change", err)
+	}
+}
+
+func TestStopTerminalRechecksOwnerBeforeTerminate(t *testing.T) {
+	acctA := desktopAccount{Type: "chatgpt", Email: "a@example.test"}
+	acctB := desktopAccount{Type: "chatgpt", Email: "b@example.test"}
+	grant := fullAccess(acctA.key())
+	p := hostTerminal{ItemID: "item-1", ProcessID: "proc-1", Command: "sleep 60", Cwd: "/work"}
+	v := p.present("thread-1", 72, grant)
+	req := action{Kind: "stopTerminal", Thread: "thread-1", RequestID: random(16), Entry: v.ID, Version: v.Version}
+
+	for _, tc := range []struct {
+		name           string
+		switchAccount  bool
+		markStale      bool
+		wantErr        error
+		wantTerminated bool
+	}{
+		{"matching account terminates", false, false, nil, true},
+		{"account switched mid-call denied", true, false, errDenied, false},
+		{"stale account rejected", false, true, errDesktopUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &gateway{peers: []device{{ID: "dev-1"}}}
+			terminated := false
+			accountReads := 0
+			c, closeRPC := dialTestWS(t, func(ws *websocket.Conn) {
+				for {
+					var call struct {
+						ID     int
+						Method string
+					}
+					if ws.ReadJSON(&call) != nil {
+						return
+					}
+					var res wire
+					switch call.Method {
+					case "account/read":
+						accountReads++
+						if tc.switchAccount && accountReads >= 2 {
+							res = wire{"account": wire{"type": acctB.Type, "email": acctB.Email}}
+						} else {
+							res = wire{"account": wire{"type": acctA.Type, "email": acctA.Email}}
+						}
+					case "thread/list":
+						res = wire{"data": []wire{{"id": "thread-1"}}}
+					case "thread/backgroundTerminals/list":
+						if tc.markStale {
+							_ = ws.WriteJSON(wire{"method": "account/updated"})
+						}
+						res = wire{"data": []wire{{"itemId": p.ItemID, "processId": p.ProcessID, "command": p.Command, "cwd": p.Cwd}}}
+					case "thread/backgroundTerminals/terminate":
+						terminated = true
+						res = wire{"terminated": true}
+					default:
+						t.Errorf("unexpected method %s", call.Method)
+						return
+					}
+					if ws.WriteJSON(wire{"id": call.ID, "result": res}) != nil {
+						return
+					}
+				}
+			})
+			defer closeRPC()
+			c.pid = 72
+			c.watchingAccount = true
+
+			_, err := g.stopTerminal(c, "dev-1", grant, req)
+			if err != tc.wantErr {
+				t.Fatalf("stopTerminal err=%v, want %v", err, tc.wantErr)
+			}
+			if terminated != tc.wantTerminated {
+				t.Fatalf("terminated=%v, want %v", terminated, tc.wantTerminated)
+			}
+		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -403,5 +404,135 @@ func TestAttachmentUploadViaE2EERelay(t *testing.T) {
 	}
 	if att.Name != "聊天记录.zip" || att.Size != int64(len(payload)) {
 		t.Fatalf("unexpected relay attachment: %+v", att)
+	}
+}
+
+func TestAttachmentDownloadSanitizesActiveWebContent(t *testing.T) {
+	g, devID, tok, _ := makeAttachmentTestGateway(t)
+	grantVer := g.access(devID).version()
+
+	cases := []struct {
+		name            string
+		body            []byte
+		wantType        string
+		wantDisposition string
+	}{
+		{"poc.html", []byte("<html><script>alert(1)</script></html>"), "application/octet-stream", "attachment;"},
+		{"icon.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`), "application/octet-stream", "attachment;"},
+		{"data.xml", []byte(`<?xml version="1.0"?><x/>`), "application/octet-stream", "attachment;"},
+		{"app.js", []byte("alert(1)"), "application/octet-stream", "attachment;"},
+		{"safe.pdf", []byte("%PDF-1.7\n%%EOF\n"), "application/pdf", "inline;"},
+		{"photo.png", []byte("\x89PNG\r\n\x1a\n12345678"), "image/png", "inline;"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upReq := newLANMobileReq(http.MethodPost, "/v1/attachments", tc.body, tok, grantVer)
+			upReq.Header.Set("X-File-Name", url.PathEscape(tc.name))
+			upRec := httptest.NewRecorder()
+			g.mobile(upRec, upReq)
+			if upRec.Code != http.StatusOK {
+				t.Fatalf("upload %s status=%d body=%s", tc.name, upRec.Code, upRec.Body.String())
+			}
+			var att Attachment
+			if err := json.Unmarshal(upRec.Body.Bytes(), &att); err != nil {
+				t.Fatal(err)
+			}
+			dlReq := newLANMobileReq(http.MethodGet, "/v1/attachments/"+att.ID, nil, tok, grantVer)
+			dlRec := httptest.NewRecorder()
+			g.mobile(dlRec, dlReq)
+			if dlRec.Code != http.StatusOK {
+				t.Fatalf("download %s status=%d", tc.name, dlRec.Code)
+			}
+			if got := dlRec.Header().Get("Content-Security-Policy"); got != "sandbox; default-src 'none'" {
+				t.Fatalf("%s CSP=%q", tc.name, got)
+			}
+			if got := dlRec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("%s nosniff=%q", tc.name, got)
+			}
+			if got := dlRec.Header().Get("Content-Type"); got != tc.wantType {
+				t.Fatalf("%s Content-Type=%q want %q", tc.name, got, tc.wantType)
+			}
+			if got := dlRec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, tc.wantDisposition) {
+				t.Fatalf("%s Content-Disposition=%q want prefix %q", tc.name, got, tc.wantDisposition)
+			}
+			if !bytes.Equal(dlRec.Body.Bytes(), tc.body) {
+				t.Fatalf("%s body mismatch", tc.name)
+			}
+		})
+	}
+}
+
+func TestAttachmentConcurrentIdenticalUploadsGlobDirAndMetaPrune(t *testing.T) {
+	dir := t.TempDir()
+	// Include glob metacharacters in inbox path to verify ReadDir-based lookup.
+	inbox := filepath.Join(t.TempDir(), "inbox-[v1]*")
+	t.Setenv("MODEX_INBOX_DIR", inbox)
+	t.Setenv("MODEX_MAX_UPLOAD_MB", "50")
+	invalidateInboxSizeCache(inbox)
+
+	g, _, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := random(32)
+	devID := "dev-race-1"
+	if err := g.persist([]device{{ID: devID, Name: "Phone", Digest: digest([]byte(tok)), Created: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	g.updated = time.Now()
+	g.cached = Overview{Connected: true, desktop: true, account: "acct-1"}
+	grantVer := g.access(devID).version()
+
+	payload := bytes.Repeat([]byte("concurrent-dedup-payload-"), 128)
+	const workers = 12
+	results := make([]Attachment, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			req := newLANMobileReq(http.MethodPost, "/v1/attachments", payload, tok, grantVer)
+			req.Header.Set("X-File-Name", url.PathEscape("copy-"+string(rune('a'+idx))+".txt"))
+			rec := httptest.NewRecorder()
+			g.mobile(rec, req)
+			if rec.Code != http.StatusOK {
+				errs[idx] = os.ErrInvalid
+				return
+			}
+			errs[idx] = json.Unmarshal(rec.Body.Bytes(), &results[idx])
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, e := range errs {
+		if e != nil {
+			t.Fatalf("worker %d failed: %v", i, e)
+		}
+		if results[i].ID != results[0].ID || results[i].Path != results[0].Path {
+			t.Fatalf("worker %d diverged: got %+v, want %+v", i, results[i], results[0])
+		}
+	}
+	// Quota accounting must count payload exactly once, not 12x.
+	if got := inboxSize(inbox); got != int64(len(payload)) {
+		t.Fatalf("tracked inboxSize=%d, want %d (single dedup copy)", got, len(payload))
+	}
+	// Only one file should exist in the month directory.
+	monthEntries, err := os.ReadDir(filepath.Dir(results[0].Path))
+	if err != nil || len(monthEntries) != 1 {
+		t.Fatalf("expected 1 file in month dir, got %d (err=%v)", len(monthEntries), err)
+	}
+
+	// Externally deleting the file and running CleanupAttachmentInbox must prune stale metadata.
+	if err := os.Remove(results[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	CleanupAttachmentInbox(inbox, 30*24*time.Hour)
+	if attachmentOwnedByDeviceInInbox(inbox, results[0].ID, devID) {
+		t.Fatalf("expected stale metadata for externally removed file %s to be pruned", results[0].ID)
 	}
 }

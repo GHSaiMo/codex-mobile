@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
+	"time"
 
 	"codex-mobile/host/internal/e2ee"
 )
@@ -101,8 +103,17 @@ func (g *gateway) routeAllowsReq(r *http.Request, id string) bool {
 	return g.routeAllows(sourceIP(r), id)
 }
 
+const lanNetworksCacheTTL = 5 * time.Second
+
+var (
+	lanNetworksMu      sync.RWMutex
+	lanNetworksCached  []netip.Prefix
+	lanNetworksExpires time.Time
+	lanNetworksScanFn  = scanLANNetworks
+)
+
 // Use the same set of physical interfaces for pairing and admission.
-func lanNetworks() []netip.Prefix {
+func scanLANNetworks() []netip.Prefix {
 	var networks []netip.Prefix
 	interfaces, _ := net.Interfaces()
 	for _, it := range interfaces {
@@ -117,6 +128,25 @@ func lanNetworks() []netip.Prefix {
 			}
 		}
 	}
+	return networks
+}
+
+func lanNetworks() []netip.Prefix {
+	now := time.Now()
+	lanNetworksMu.RLock()
+	if !lanNetworksExpires.IsZero() && now.Before(lanNetworksExpires) {
+		cached := lanNetworksCached
+		lanNetworksMu.RUnlock()
+		return cached
+	}
+	scanFn := lanNetworksScanFn
+	lanNetworksMu.RUnlock()
+
+	networks := scanFn()
+	lanNetworksMu.Lock()
+	lanNetworksCached = networks
+	lanNetworksExpires = now.Add(lanNetworksCacheTTL)
+	lanNetworksMu.Unlock()
 	return networks
 }
 

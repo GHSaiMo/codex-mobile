@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/cipher"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,86 @@ func (g *gateway) activeRelayURL() string {
 		return strings.TrimRight(strings.TrimSpace(pool.PublicURL()), "/")
 	}
 	return ""
+}
+
+type cachedPeerAEAD struct {
+	rawKey string
+	aead   cipher.AEAD
+}
+
+func (g *gateway) syncE2EECacheLocked(peers []device) {
+	next := make(map[string]cachedPeerAEAD, len(peers))
+	g.e2eeCacheMu.RLock()
+	prev := g.e2eeCache
+	g.e2eeCacheMu.RUnlock()
+	for _, p := range peers {
+		if p.ID == "" || p.E2EEKey == "" {
+			continue
+		}
+		if prev != nil {
+			if ent, ok := prev[p.ID]; ok && ent.rawKey == p.E2EEKey && ent.aead != nil {
+				next[p.ID] = ent
+				continue
+			}
+		}
+		raw, err := e2ee.DecodeBase64Flexible(p.E2EEKey)
+		if err != nil || len(raw) != e2ee.KeySize {
+			continue
+		}
+		gcm, err := e2ee.NewAEAD(raw)
+		if err != nil {
+			continue
+		}
+		next[p.ID] = cachedPeerAEAD{rawKey: p.E2EEKey, aead: gcm}
+	}
+	g.e2eeCacheMu.Lock()
+	g.e2eeCache = next
+	g.e2eeCacheMu.Unlock()
+}
+
+func (g *gateway) e2eeAEADByDevice(deviceID string) (cipher.AEAD, bool) {
+	var rawKey string
+	g.mu.Lock()
+	for _, p := range g.peers {
+		if p.ID == deviceID {
+			rawKey = p.E2EEKey
+			break
+		}
+	}
+	g.mu.Unlock()
+	if rawKey == "" {
+		g.e2eeCacheMu.RLock()
+		_, stale := g.e2eeCache[deviceID]
+		g.e2eeCacheMu.RUnlock()
+		if stale {
+			g.e2eeCacheMu.Lock()
+			delete(g.e2eeCache, deviceID)
+			g.e2eeCacheMu.Unlock()
+		}
+		return nil, false
+	}
+	g.e2eeCacheMu.RLock()
+	if ent, ok := g.e2eeCache[deviceID]; ok && ent.rawKey == rawKey && ent.aead != nil {
+		g.e2eeCacheMu.RUnlock()
+		return ent.aead, true
+	}
+	g.e2eeCacheMu.RUnlock()
+
+	raw, err := e2ee.DecodeBase64Flexible(rawKey)
+	if err != nil || len(raw) != e2ee.KeySize {
+		return nil, false
+	}
+	gcm, err := e2ee.NewAEAD(raw)
+	if err != nil {
+		return nil, false
+	}
+	g.e2eeCacheMu.Lock()
+	if g.e2eeCache == nil {
+		g.e2eeCache = make(map[string]cachedPeerAEAD, 4)
+	}
+	g.e2eeCache[deviceID] = cachedPeerAEAD{rawKey: rawKey, aead: gcm}
+	g.e2eeCacheMu.Unlock()
+	return gcm, true
 }
 
 func (g *gateway) e2eeKeyByDevice(deviceID string) ([]byte, bool) {
@@ -69,6 +150,19 @@ func (g *gateway) pairWithE2EE(code, name, clientPub string) (tok, id, saltB64 s
 	if g.e2eeID == nil {
 		return "", "", "", errors.New("e2ee unavailable")
 	}
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 48 || strings.ContainsAny(name, "\x00\r\n") {
+		return "", "", "", errors.New("invalid name")
+	}
+	// Pre-check offer validity before running P-256 ECDH so unauthenticated
+	// callers cannot burn host CPU when no valid pairing offer is active.
+	g.mu.Lock()
+	offerValid := matches(g.offer.Code, code) && time.Now().Before(g.offer.Until) && len(g.peers) < 12
+	g.mu.Unlock()
+	if !offerValid {
+		return "", "", "", errors.New("invalid offer")
+	}
+
 	shared, err := g.e2eeID.ECDH(clientPub)
 	if err != nil {
 		return "", "", "", err
@@ -83,10 +177,6 @@ func (g *gateway) pairWithE2EE(code, name, clientPub string) (tok, id, saltB64 s
 	if !matches(g.offer.Code, code) || !time.Now().Before(g.offer.Until) || len(g.peers) >= 12 {
 		return "", "", "", errors.New("invalid offer")
 	}
-	name = strings.TrimSpace(name)
-	if name == "" || len([]rune(name)) > 48 || strings.ContainsAny(name, "\x00\r\n") {
-		return "", "", "", errors.New("invalid name")
-	}
 	tok = random(32)
 	id = random(12)
 	devKey := e2ee.DeriveDeviceKey(shared, salt, id)
@@ -97,7 +187,8 @@ func (g *gateway) pairWithE2EE(code, name, clientPub string) (tok, id, saltB64 s
 		E2EEKey: base64.RawURLEncoding.EncodeToString(devKey),
 		Created: time.Now(),
 	}
-	if err = g.persist(append(g.peers, peer)); err != nil {
+	next := append(append([]device(nil), g.peers...), peer)
+	if err = g.persist(next); err != nil {
 		return "", "", "", err
 	}
 	g.offer = grant{}
@@ -175,6 +266,7 @@ func (g *gateway) newE2EEHandler() *e2ee.Handler {
 	return &e2ee.Handler{
 		Identity:      g.e2eeID,
 		LookupKey:     g.e2eeKeyByDevice,
+		LookupAEAD:    g.e2eeAEADByDevice,
 		ValidateToken: g.validateBearerToken,
 		InnerHandler:  http.HandlerFunc(g.mobile),
 		CloudURL:      g.activeRelayURL,

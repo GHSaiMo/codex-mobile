@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -40,9 +42,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -95,10 +99,65 @@ object AppUpdateInstaller {
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
     @Volatile private var checkJob: Job? = null
-    private val checkGenCounter = AtomicLong(0L)
-    private val checkCallbacksLock = Any()
-    private var checkInFlight: Boolean = false
-    private val pendingCheckCallbacks = mutableListOf<(AppUpdateState) -> Unit>()
+    private val checkJobLock = Any()
+    private val checkCallbackQueue = CheckCallbackQueue<AppUpdateState>()
+
+    internal class CheckCallbackQueue<T> {
+        private var generation = 0L
+        private var inFlight = false
+        private val pending = mutableListOf<(T) -> Unit>()
+
+        @Synchronized
+        fun isInFlight(): Boolean = inFlight
+
+        @Synchronized
+        fun isCurrent(gen: Long): Boolean = gen == generation
+
+        /**
+         * Enqueues [callback] and returns the active generation if a new check job should be
+         * launched, or `null` if joining an existing in-flight check. When [forceRestart] is true,
+         * existing queued callbacks are preserved so earlier callers still receive the restarted
+         * check's completion state.
+         */
+        @Synchronized
+        fun enqueue(forceRestart: Boolean, callback: ((T) -> Unit)?): Long? {
+            if (forceRestart && inFlight) {
+                generation++
+                inFlight = false
+            }
+            if (callback != null) {
+                pending.add(callback)
+            }
+            if (inFlight) return null
+            inFlight = true
+            generation++
+            return generation
+        }
+
+        @Synchronized
+        fun complete(gen: Long): List<(T) -> Unit> {
+            if (gen != generation) return emptyList()
+            inFlight = false
+            val copy = pending.toList()
+            pending.clear()
+            return copy
+        }
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!cont.isCancelled) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isCancelled) response.close() else cont.resume(response)
+                }
+            }
+        )
+    }
 
     @Volatile private var downloadJob: Job? = null
     private val downloadGenCounter = AtomicLong(0L)
@@ -108,6 +167,11 @@ object AppUpdateInstaller {
     internal data class ArchivePackageVerification(
         val isAllowed: Boolean,
         val sideBySideInstall: Boolean,
+        val reason: String? = null,
+    )
+
+    internal data class ArchiveVersionVerification(
+        val isAllowed: Boolean,
         val reason: String? = null,
     )
 
@@ -179,6 +243,55 @@ object AppUpdateInstaller {
             sideBySideInstall = false,
             reason = "Unsupported installed package '$installedPackageName'",
         )
+    }
+
+    /**
+     * Validates that the downloaded APK's manifest version matches the expected release version and
+     * cannot roll back or replay an older/equal officially signed APK (e.g. via a spoofed mirror
+     * `checksums.txt`).
+     */
+    internal fun evaluateArchiveVersion(
+        archiveVersionName: String?,
+        archiveVersionCode: Long?,
+        expectedReleaseVersionName: String,
+        installedVersionName: String,
+        installedVersionCode: Long,
+        sideBySideInstall: Boolean,
+    ): ArchiveVersionVerification {
+        val rawArchiveVer = archiveVersionName?.trim().orEmpty()
+        if (rawArchiveVer.isEmpty()) {
+            return ArchiveVersionVerification(
+                isAllowed = false,
+                reason = "Archive versionName missing",
+            )
+        }
+        if (archiveVersionCode == null || archiveVersionCode <= 0L) {
+            return ArchiveVersionVerification(
+                isAllowed = false,
+                reason = "Archive versionCode missing or invalid ($archiveVersionCode)",
+            )
+        }
+        val archiveVer = AppUpdateParser.normalizeVersion(rawArchiveVer)
+        val expectedVer = AppUpdateParser.normalizeVersion(expectedReleaseVersionName)
+        if (expectedVer.isEmpty() || !archiveVer.equals(expectedVer, ignoreCase = true)) {
+            return ArchiveVersionVerification(
+                isAllowed = false,
+                reason = "Archive version '$archiveVer' does not match expected release '$expectedVer'",
+            )
+        }
+        if (!AppUpdateParser.isNewerVersion(archiveVer, installedVersionName)) {
+            return ArchiveVersionVerification(
+                isAllowed = false,
+                reason = "Archive version '$archiveVer' is not newer than installed '$installedVersionName'",
+            )
+        }
+        if (!sideBySideInstall && installedVersionCode > 0L && archiveVersionCode <= installedVersionCode) {
+            return ArchiveVersionVerification(
+                isAllowed = false,
+                reason = "Archive versionCode ($archiveVersionCode) is not newer than installed ($installedVersionCode)",
+            )
+        }
+        return ArchiveVersionVerification(isAllowed = true)
     }
 
     /**
@@ -447,25 +560,19 @@ object AppUpdateInstaller {
             onComplete?.invoke(currentState)
             return
         }
-        synchronized(checkCallbacksLock) {
-            if (forceRestart && checkInFlight) {
-                checkGenCounter.incrementAndGet()
+        synchronized(checkJobLock) {
+            if (forceRestart && checkCallbackQueue.isInFlight()) {
                 checkJob?.cancel()
                 checkJob = null
-                checkInFlight = false
-                pendingCheckCallbacks.clear()
             }
-            if (onComplete != null) {
-                pendingCheckCallbacks.add(onComplete)
-            }
-            if (checkInFlight) {
+            val checkGen =
+                checkCallbackQueue.enqueue(forceRestart = forceRestart, callback = onComplete)
+            if (checkGen == null) {
                 if (!silent && _state.value !is AppUpdateState.Checking) {
                     _state.value = AppUpdateState.Checking
                 }
                 return
             }
-            checkInFlight = true
-            val checkGen = checkGenCounter.incrementAndGet()
             if (!silent) {
                 _state.value = AppUpdateState.Checking
             }
@@ -475,7 +582,7 @@ object AppUpdateInstaller {
                     try {
                         val installedVersion = getInstalledVersionName(appContext)
                         val result = fetchLatestRelease()
-                        if (checkGenCounter.get() != checkGen) return@launch
+                        if (!checkCallbackQueue.isCurrent(checkGen)) return@launch
                         val now = System.currentTimeMillis()
                         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
                             putLong(KEY_LAST_CHECK_MS, now)
@@ -497,14 +604,30 @@ object AppUpdateInstaller {
                                             val expectedSha =
                                                 normalizeValidSha256Hex(release.expectedSha256)
                                             val pkgCheck = verifyApkPackage(appContext, cachedApk)
+                                            val verCheck =
+                                                if (pkgCheck.isAllowed) {
+                                                    verifyApkVersion(
+                                                        appContext,
+                                                        cachedApk,
+                                                        release = release,
+                                                        sideBySideInstall =
+                                                            pkgCheck.sideBySideInstall,
+                                                    )
+                                                } else {
+                                                    ArchiveVersionVerification(
+                                                        isAllowed = false,
+                                                        reason = pkgCheck.reason,
+                                                    )
+                                                }
                                             if (
                                                 expectedSha == null ||
                                                     !pkgCheck.isAllowed ||
+                                                    !verCheck.isAllowed ||
                                                     !verifyApkSha256(cachedApk, expectedSha)
                                             ) {
                                                 Log.e(
                                                     TAG,
-                                                    "Cached APK failed SHA-256/package verification; deleting ${cachedApk.name}",
+                                                    "Cached APK failed SHA-256/package/version verification (pkg=${pkgCheck.reason}, ver=${verCheck.reason}); deleting ${cachedApk.name}",
                                                 )
                                                 cachedApk.delete()
                                                 AppUpdateState.Error(
@@ -559,21 +682,11 @@ object AppUpdateInstaller {
                                 },
                             )
 
-                        if (checkGenCounter.get() != checkGen) return@launch
+                        if (!checkCallbackQueue.isCurrent(checkGen)) return@launch
                         _state.value = nextState
                         completedState = nextState
                     } finally {
-                        val callbacks =
-                            synchronized(checkCallbacksLock) {
-                                if (checkGenCounter.get() != checkGen) {
-                                    emptyList()
-                                } else {
-                                    checkInFlight = false
-                                    val copy = pendingCheckCallbacks.toList()
-                                    pendingCheckCallbacks.clear()
-                                    copy
-                                }
-                            }
+                        val callbacks = checkCallbackQueue.complete(checkGen)
                         if (callbacks.isNotEmpty()) {
                             val dispatchState = completedState ?: _state.value
                             withContext(NonCancellable + Dispatchers.Main) {
@@ -731,7 +844,7 @@ object AppUpdateInstaller {
 
                     if (downloadGenCounter.get() != gen) return@launch
 
-                    // 2. Verify APK package name matches Modex policy.
+                    // 2. Verify APK package name and manifest version (anti-rollback).
                     val pkgCheck = verifyApkPackage(appContext, targetFile)
                     if (!pkgCheck.isAllowed) {
                         Log.e(TAG, "Downloaded APK failed package verification: ${pkgCheck.reason}")
@@ -740,6 +853,25 @@ object AppUpdateInstaller {
                             _state.value =
                                 AppUpdateState.Error(
                                     message = "安装包结构异常，已取消安装".loc,
+                                    release = release,
+                                )
+                        }
+                        return@launch
+                    }
+                    val verCheck =
+                        verifyApkVersion(
+                            appContext,
+                            targetFile,
+                            release = release,
+                            sideBySideInstall = pkgCheck.sideBySideInstall,
+                        )
+                    if (!verCheck.isAllowed) {
+                        Log.e(TAG, "Downloaded APK failed version verification: ${verCheck.reason}")
+                        runCatching { targetFile.delete() }
+                        if (downloadGenCounter.get() == gen) {
+                            _state.value =
+                                AppUpdateState.Error(
+                                    message = "安装包校验未通过，请重试或前往 GitHub 手动下载".loc,
                                     release = release,
                                 )
                         }
@@ -873,14 +1005,26 @@ object AppUpdateInstaller {
                 }
                 val expectedSha = normalizeValidSha256Hex(release.expectedSha256)
                 val pkgCheck = verifyApkPackage(appContext, apkFile)
+                val verCheck =
+                    if (pkgCheck.isAllowed) {
+                        verifyApkVersion(
+                            appContext,
+                            apkFile,
+                            release = release,
+                            sideBySideInstall = pkgCheck.sideBySideInstall,
+                        )
+                    } else {
+                        ArchiveVersionVerification(isAllowed = false, reason = pkgCheck.reason)
+                    }
                 if (
                     expectedSha == null ||
                         !pkgCheck.isAllowed ||
+                        !verCheck.isAllowed ||
                         !verifyApkSha256(apkFile, expectedSha)
                 ) {
                     Log.e(
                         TAG,
-                        "Pending APK failed fail-closed integrity verification before install; deleting ${apkFile.name}",
+                        "Pending APK failed fail-closed integrity verification before install (pkg=${pkgCheck.reason}, ver=${verCheck.reason}); deleting ${apkFile.name}",
                     )
                     apkFile.delete()
                     _state.value =
@@ -1005,7 +1149,7 @@ object AppUpdateInstaller {
                     .header("Accept", "application/vnd.github+json")
                     .header("User-Agent", USER_AGENT)
                     .build()
-            probeClient.newCall(req).execute().use { resp ->
+            probeClient.newCall(req).awaitResponse().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val body = readBoundedResponseText(resp.body).orEmpty()
                 val (release, checksumsUrl) =
@@ -1033,10 +1177,11 @@ object AppUpdateInstaller {
                 resolved
             }
         }
+        directResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         if (directResult.isSuccess) return directResult
 
         // 2. Fallback: Race China mirrors for `checksums.txt` (+ `docs/releases/vX.Y.Z.md`).
-        return runCatching {
+        val mirrorResult = runCatching {
             val checksumsText =
                 fetchFirstText(AppUpdateParser.buildLatestChecksumsMirrorUrls()) { text ->
                     AppUpdateParser.buildReleaseFromChecksums(text) != null
@@ -1057,17 +1202,22 @@ object AppUpdateInstaller {
                     .orEmpty()
             parsedBase.copy(releaseNotes = notesText.trim())
         }
+        mirrorResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        return mirrorResult
     }
 
-    private fun fetchTextOrNull(url: String): String? {
-        return runCatching {
-                val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-                probeClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    readBoundedResponseText(resp.body)
-                }
+    private suspend fun fetchTextOrNull(url: String): String? {
+        return try {
+            val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+            probeClient.newCall(req).awaitResponse().use { resp ->
+                if (!resp.isSuccessful) return null
+                readBoundedResponseText(resp.body)
             }
-            .getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private suspend fun fetchFirstText(
@@ -1092,7 +1242,7 @@ object AppUpdateInstaller {
                             createdCall.cancel()
                             return@launch
                         }
-                        createdCall.execute().use { resp ->
+                        createdCall.awaitResponse().use { resp ->
                             if (!resp.isSuccessful) return@launch
                             val text = readBoundedResponseText(resp.body) ?: return@launch
                             if (validator(text)) {
@@ -1493,6 +1643,41 @@ object AppUpdateInstaller {
             archivePackageName = archiveInfo?.packageName,
             installedPackageName = context.packageName,
             isDebugBuild = BuildConfig.DEBUG,
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getInstalledVersionCode(context: Context): Long {
+        return runCatching {
+                val pm = context.packageManager
+                val info =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.getPackageInfo(
+                            context.packageName,
+                            PackageManager.PackageInfoFlags.of(0L),
+                        )
+                    } else {
+                        pm.getPackageInfo(context.packageName, 0)
+                    }
+                info.longVersionCode
+            }
+            .getOrElse { BuildConfig.VERSION_CODE.toLong() }
+    }
+
+    private fun verifyApkVersion(
+        context: Context,
+        apkFile: File,
+        release: AppReleaseInfo,
+        sideBySideInstall: Boolean,
+    ): ArchiveVersionVerification {
+        val archiveInfo = getArchivePackageInfo(context, apkFile, withSignatures = false)
+        return evaluateArchiveVersion(
+            archiveVersionName = archiveInfo?.versionName,
+            archiveVersionCode = archiveInfo?.longVersionCode,
+            expectedReleaseVersionName = release.versionName,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            installedVersionCode = getInstalledVersionCode(context),
+            sideBySideInstall = sideBySideInstall,
         )
     }
 

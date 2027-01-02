@@ -28,6 +28,7 @@ const (
 	presenceCacheTTL                   = 3 * time.Second
 
 	pushDedupTTL          = 4 * time.Hour
+	maxPushDedupEntries   = 4096
 	maxPushDevices        = 32
 	maxPushBodyBytes      = 64 * 1024
 	pushUntitledThreadMsg = "未命名对话"
@@ -784,6 +785,41 @@ func newPushDedupCache(nowFunc func() time.Time) *pushDedupCache {
 	}
 }
 
+func (c *pushDedupCache) pruneLocked(now time.Time, ttl time.Duration) {
+	if len(c.entries) < maxPushDedupEntries {
+		return
+	}
+	if ttl <= 0 {
+		ttl = pushDedupTTL
+	}
+	for k, ts := range c.entries {
+		if now.Sub(ts) >= ttl {
+			delete(c.entries, k)
+		}
+	}
+	if len(c.entries) < maxPushDedupEntries {
+		return
+	}
+	// Amortize hard-cap eviction by dropping the oldest batch down to 90% capacity.
+	target := maxPushDedupEntries - (maxPushDedupEntries / 10)
+	for len(c.entries) > target {
+		var oldestKey string
+		var oldestTS time.Time
+		first := true
+		for k, ts := range c.entries {
+			if first || ts.Before(oldestTS) {
+				oldestKey = k
+				oldestTS = ts
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(c.entries, oldestKey)
+	}
+}
+
 func (c *pushDedupCache) TryNotify(key string, ttl time.Duration) bool {
 	if c == nil || key == "" {
 		return true
@@ -797,14 +833,10 @@ func (c *pushDedupCache) TryNotify(key string, ttl time.Duration) bool {
 	if ts, ok := c.entries[key]; ok && now.Sub(ts) < ttl {
 		return false
 	}
-	c.entries[key] = now
-	if len(c.entries) > 2048 {
-		for k, ts := range c.entries {
-			if now.Sub(ts) >= ttl {
-				delete(c.entries, k)
-			}
-		}
+	if _, exists := c.entries[key]; !exists {
+		c.pruneLocked(now, ttl)
 	}
+	c.entries[key] = now
 	return true
 }
 
@@ -812,8 +844,12 @@ func (c *pushDedupCache) Mark(key string) {
 	if c == nil || key == "" {
 		return
 	}
+	now := c.nowFunc()
 	c.mu.Lock()
-	c.entries[key] = c.nowFunc()
+	if _, exists := c.entries[key]; !exists {
+		c.pruneLocked(now, pushDedupTTL)
+	}
+	c.entries[key] = now
 	c.mu.Unlock()
 }
 

@@ -413,3 +413,116 @@ func TestStartRelay_PoolStartFailureCleansUpServerAndPool(t *testing.T) {
 		t.Fatalf("expected empty activeRelayURL after pool.Start failure, got %q", got)
 	}
 }
+
+func TestGatewayAEADCacheInvalidatedOnUpgradeRevokeAndMutation(t *testing.T) {
+	dir := t.TempDir()
+	g, _, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.updated = time.Now()
+	g.cached = Overview{Host: "TestMac", Connected: true, desktop: true, account: desktopAccount{Type: "apiKey"}.key()}
+
+	// 1. Pair device with E2EE and confirm cached AEAD reuse.
+	g.issue()
+	c1, err := e2ee.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, devID, salt1B64, err := g.pairWithE2EE(g.offer.Code, "Phone", c1.PublicKeyB64())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, ok := g.e2eeAEADByDevice(devID)
+	if !ok || a1 == nil {
+		t.Fatal("expected cached AEAD after pairing")
+	}
+	a2, ok := g.e2eeAEADByDevice(devID)
+	if !ok || a1 != a2 {
+		t.Fatal("expected identical cached AEAD instance on repeated lookups")
+	}
+
+	shared1, _ := c1.ECDH(g.e2eeID.PublicKeyB64())
+	salt1, _ := e2ee.DecodeBase64Flexible(salt1B64)
+	oldKey := e2ee.DeriveDeviceKey(shared1, salt1, devID)
+
+	// 2. Rotate key via upgradeDeviceE2EE -> old cached AEAD must be rejected immediately.
+	c2, err := e2ee.GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt2B64, err := g.upgradeDeviceE2EE(devID, c2.PublicKeyB64())
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared2, _ := c2.ECDH(g.e2eeID.PublicKeyB64())
+	salt2, _ := e2ee.DecodeBase64Flexible(salt2B64)
+	newKey := e2ee.DeriveDeviceKey(shared2, salt2, devID)
+
+	h := g.newE2EEHandler()
+	sendPing := func(key []byte, reqID string) int {
+		meta := e2ee.InnerHTTPReqMeta{
+			Method:  "GET",
+			Path:    "/v1/ping",
+			Headers: map[string]string{"Authorization": "Bearer " + tok},
+			TSMs:    time.Now().UnixMilli(),
+			ReqID:   reqID,
+		}
+		plain, _ := e2ee.EncodeBinaryHTTPRequest(meta, nil, false)
+		enc, _ := e2ee.Encrypt(key, plain, e2ee.FrameAAD(devID, "c2s"))
+		req := httptest.NewRequest(http.MethodPost, "https://relay.local/v1/e2ee/rpc", bytes.NewReader(enc))
+		req = req.WithContext(e2ee.WithRelayTransport(req.Context()))
+		req.Header.Set(e2ee.HeaderDeviceID, devID)
+		req.Header.Set(e2ee.HeaderAcceptEnc, "bin2,flate")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := sendPing(oldKey, "stale-old-key-1"); code != http.StatusUnauthorized {
+		t.Fatalf("stale key after upgrade got %d, want 401", code)
+	}
+	if code := sendPing(newKey, "fresh-new-key-1"); code != http.StatusOK {
+		t.Fatalf("new key after upgrade got %d, want 200", code)
+	}
+
+	// 3. Revoke device -> cached AEAD evicted immediately; new key fails with 401.
+	if err := g.revoke(devID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.e2eeAEADByDevice(devID); ok {
+		t.Fatal("revoked device must not return cached AEAD")
+	}
+	if code := sendPing(newKey, "revoked-key-1"); code != http.StatusUnauthorized {
+		t.Fatalf("revoked device got %d, want 401", code)
+	}
+
+	// 4. Direct peer slice mutation (as in unit tests) also purges stale cache entries safely under -race.
+	g.issue()
+	_, dev2, _, err := g.pairWithE2EE(g.offer.Code, "Phone2", c1.PublicKeyB64())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.e2eeAEADByDevice(dev2); !ok {
+		t.Fatal("expected dev2 cached")
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if idx == 0 && j == 10 {
+					g.mu.Lock()
+					g.peers = nil
+					g.mu.Unlock()
+				} else {
+					_, _ = g.e2eeAEADByDevice(dev2)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	if _, ok := g.e2eeAEADByDevice(dev2); ok {
+		t.Fatal("direct peer removal must invalidate cached AEAD")
+	}
+}

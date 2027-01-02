@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -109,11 +110,12 @@ type Chat struct {
 	PendingQuestionIDs []string `json:"pendingQuestionIDs,omitempty"`
 }
 type rpc struct {
-	observe  func(notification)
-	ws       *websocket.Conn
-	n        int
-	pid      int
-	endpoint string // Original desktop path, even when rpc.sock is a symlink.
+	observe          func(notification)
+	ws               *websocket.Conn
+	n                int
+	pid              int
+	defaultReadLimit int64
+	endpoint         string // Original desktop path, even when rpc.sock is a symlink.
 	// A notice during a final thread/turns/list or other prerequisite
 	// invalidates the request even if the same mailbox signs back in.
 	watchingAccount bool
@@ -252,21 +254,30 @@ func (c *rpc) callWithTimeout(method string, params, result any, timeout time.Du
 		return errDesktopUnavailable
 	}
 	c.n++
+	baseReadLimit := c.defaultReadLimit
+	if baseReadLimit <= 0 {
+		baseReadLimit = 32 << 20
+	}
+	readLimit := baseReadLimit
 	deadline := time.Now().Add(8 * time.Second)
 	if method == "account/usage/read" || method == "accountSession/list" || method == "accountSession/switch" || method == "account/rateLimitResetCredit/consume" {
 		deadline = time.Now().Add(15 * time.Second)
 	}
 	if method == "plugin/installed" || method == "plugin/list" {
-		c.ws.SetReadLimit(100 << 20)
+		readLimit = 100 << 20
 		deadline = time.Now().Add(18 * time.Second)
 	}
 	if method == "thread/turns/list" || method == "thread/items/list" || method == "thread/items/read" {
-		c.ws.SetReadLimit(128 << 20)
+		readLimit = 128 << 20
 		deadline = time.Now().Add(15 * time.Second)
 	}
 	if method == "fs/readFile" {
-		c.ws.SetReadLimit(128 << 20)
+		readLimit = 128 << 20
 		deadline = time.Now().Add(25 * time.Second)
+	}
+	c.ws.SetReadLimit(readLimit)
+	if readLimit != baseReadLimit {
+		defer c.ws.SetReadLimit(baseReadLimit)
 	}
 	if timeout > 0 {
 		deadline = time.Now().Add(timeout)
@@ -310,7 +321,7 @@ func (c *rpc) callWithTimeout(method string, params, result any, timeout time.Du
 		if string(env.ID) != strconv.Itoa(c.n) {
 			continue
 		}
-		if len(env.Error) > 0 {
+		if len(env.Error) > 0 && !bytes.Equal(bytes.TrimSpace(env.Error), []byte("null")) {
 			if method == "config/value/write" {
 				var detail struct {
 					Data struct {
@@ -619,6 +630,31 @@ func (g *gateway) probeOverviewRPCWithDial(c *rpc, path string, isControl bool, 
 	return overviewProbeResult{ov: ov, ready: ready, hardDesktopOff: !ready}, false
 }
 
+func sortPathsByModTimeDesc(paths []string) {
+	if len(paths) < 2 {
+		return
+	}
+	type stampedPath struct {
+		path    string
+		ok      bool
+		modTime time.Time
+	}
+	items := make([]stampedPath, len(paths))
+	for i, p := range paths {
+		if fi, err := os.Stat(p); err == nil {
+			items[i] = stampedPath{path: p, ok: true, modTime: fi.ModTime()}
+		} else {
+			items[i] = stampedPath{path: p}
+		}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].ok && (!items[j].ok || items[i].modTime.After(items[j].modTime))
+	})
+	for i, it := range items {
+		paths[i] = it.path
+	}
+}
+
 func (g *gateway) overview() Overview {
 	g.counter.Lock()
 	defer g.counter.Unlock()
@@ -637,11 +673,7 @@ func (g *gateway) overview() Overview {
 	}
 	result := Overview{Host: g.hostname, Platform: runtime.GOOS, GatewayVersion: gatewayVersion, Projects: []Project{}, Chats: []Chat{}}
 	paths, _ := filepath.Glob(filepath.Join(g.dir, "run", "run-*", "rpc.sock"))
-	sort.SliceStable(paths, func(i, j int) bool {
-		a, ea := os.Stat(paths[i])
-		b, eb := os.Stat(paths[j])
-		return ea == nil && (eb != nil || a.ModTime().After(b.ModTime()))
-	})
+	sortPathsByModTimeDesc(paths)
 	control := filepath.Join(filepath.Dir(g.dir), ".codex", "app-server-control", "app-server-control.sock")
 	paths = append(paths, control)
 

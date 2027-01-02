@@ -502,6 +502,7 @@ final class ModexSessionCache: @unchecked Sendable {
       ioQueue.async {
         try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        AttachmentPreviewTempStore.clearAllPreviewFiles()
         continuation.resume()
       }
     }

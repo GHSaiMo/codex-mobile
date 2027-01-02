@@ -20,8 +20,34 @@ var blockedDotEnvExact = map[string]bool{
 	"WINDIR":                            true,
 	"COMSPEC":                           true,
 	"PATHEXT":                           true,
+	"USERPROFILE":                       true,
+	"APPDATA":                           true,
+	"LOCALAPPDATA":                      true,
+	"MODEX_ENV":                         true,
 	"GODEBUG":                           true,
 	"GOTOOLCHAIN":                       true,
+	"GOFLAGS":                           true,
+	"GOPATH":                            true,
+	"BASH_ENV":                          true,
+	"ENV":                               true,
+	"ZDOTDIR":                           true,
+	"IFS":                               true,
+	"PROMPT_COMMAND":                    true,
+	"NODE_OPTIONS":                      true,
+	"NODE_EXTRA_CA_CERTS":               true,
+	"PYTHONSTARTUP":                     true,
+	"PYTHONPATH":                        true,
+	"PERL5OPT":                          true,
+	"RUBYOPT":                           true,
+	"JAVA_TOOL_OPTIONS":                 true,
+	"SSL_CERT_FILE":                     true,
+	"SSL_CERT_DIR":                      true,
+	"GIT_SSH_COMMAND":                   true,
+	"GIT_SSH":                           true,
+	"GIT_EXEC_PATH":                     true,
+	"GIT_EXTERNAL_DIFF":                 true,
+	"GIT_TEMPLATE_DIR":                  true,
+	"GIT_ASKPASS":                       true,
 	"CODEX_CLI_PATH":                    true,
 	"CODEX_APP_SERVER_WS_URL":           true,
 	"CODEX_APP_SERVER_USE_LOCAL_DAEMON": true,
@@ -54,7 +80,7 @@ func isBlockedDotEnvKey(key string) bool {
 	if blockedDotEnvExact[upper] {
 		return true
 	}
-	return strings.HasPrefix(upper, "DYLD_") || strings.HasPrefix(upper, "LD_")
+	return strings.HasPrefix(upper, "DYLD_") || strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "GIT_CONFIG_")
 }
 
 func parseDotEnvLine(raw string) (key, val string, ok bool) {
@@ -110,18 +136,8 @@ func loadDotEnv(dir string) []string {
 }
 
 func loadDotEnvFile(path string) []string {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return nil
-	}
-	if !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
-		return nil
-	}
-	if !verifyAndRestrictDotEnvFile(path, fi) {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
+	f, ok := openVerifiedDotEnvFile(path)
+	if !ok {
 		return nil
 	}
 	defer f.Close()

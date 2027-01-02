@@ -221,4 +221,55 @@ class ShareAndAttachmentTest {
             DemoGateway.requestRaw("attachments/${uploaded.id}", "GET", emptyMap(), null, "application/json")
         assertTrue(rawBytes.isNotEmpty())
     }
+
+    @Test
+    fun `AttachmentRules blocks APK install bypass validates attachmentId and contains preview paths`() {
+        // Installer extensions and package-archive MIME types are blocked from ACTION_VIEW
+        // and downgraded to application/octet-stream for ACTION_SEND.
+        assertTrue(
+            AttachmentRules.isBlockedExternalViewFile(
+                "update.apk",
+                "application/vnd.android.package-archive",
+            )
+        )
+        assertTrue(AttachmentRules.isBlockedExternalViewFile("bundle.APK ", null))
+        assertTrue(AttachmentRules.isBlockedExternalViewFile("split.apks", null))
+        assertTrue(AttachmentRules.isBlockedExternalViewFile("split.xapk", null))
+        assertTrue(
+            AttachmentRules.isBlockedExternalViewFile(
+                "disguised.bin",
+                "application/vnd.android.package-archive; charset=binary",
+            )
+        )
+        assertEquals(
+            "application/octet-stream",
+            AttachmentRules.safeExternalMimeType(
+                "update.apk",
+                "application/vnd.android.package-archive",
+            ),
+        )
+        assertFalse(AttachmentRules.isBlockedExternalViewFile("report.pdf", "application/pdf"))
+        assertEquals("application/pdf", AttachmentRules.safeExternalMimeType("report.pdf", "application/pdf"))
+
+        // attachmentId validation prevents path traversal and query injection.
+        assertTrue(AttachmentRules.isValidAttachmentId("0123456789abcdef"))
+        assertTrue(AttachmentRules.isValidAttachmentId("att_123-abc.bin"))
+        assertFalse(AttachmentRules.isValidAttachmentId(""))
+        assertFalse(AttachmentRules.isValidAttachmentId("../state"))
+        assertFalse(AttachmentRules.isValidAttachmentId("a/b"))
+        assertFalse(AttachmentRules.isValidAttachmentId("a\\b"))
+        assertFalse(AttachmentRules.isValidAttachmentId("id?grant=x"))
+        assertFalse(AttachmentRules.isValidAttachmentId("id#frag"))
+        assertThrows(GatewayException::class.java) {
+            AttachmentRules.requireValidAttachmentId("../device")
+        }
+
+        // resolveSafePreviewFile neutralizes traversal in attachmentId and filename.
+        val previewDir = temp.newFolder("attachment_preview")
+        val safe = AttachmentRules.resolveSafePreviewFile(previewDir, "../../evil", "../../bad/name.apk")
+        assertNotNull(safe)
+        assertEquals(previewDir.canonicalFile, safe!!.canonicalFile.parentFile)
+        assertFalse(safe.name.contains(".."))
+        assertFalse(safe.name.contains('/'))
+    }
 }

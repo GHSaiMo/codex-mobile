@@ -147,6 +147,7 @@ struct LinkedDocumentSheet: View {
   @ObservedObject var chat: Conversation
   let ref: DocumentReference
   @State private var file: SharedDocument?
+  @State private var pdfDocument: PDFDocument?
   @State private var error: String?
   @State private var attempt = 0
 
@@ -166,7 +167,7 @@ struct LinkedDocumentSheet: View {
               HTMLDocumentWebView(url: file.url)
                 .ignoresSafeArea(edges: .bottom)
             } else if ref.ext == "pdf" {
-              PortableDocument(url: file.url)
+              PortableDocument(url: file.url, document: pdfDocument)
             } else if QLPreviewController.canPreview(file.url as NSURL) {
               QuickLookContent(url: file.url)
             } else {
@@ -200,11 +201,13 @@ struct LinkedDocumentSheet: View {
       .onDisappear {
         file?.remove()
         file = nil
+        pdfDocument = nil
       }
       .onChange(of: chat.canReadDocuments) { _, allowed in
         if !allowed {
           file?.remove()
           file = nil
+          pdfDocument = nil
         }
       }
       .presentationDragIndicator(.visible)
@@ -216,10 +219,40 @@ struct LinkedDocumentSheet: View {
     error = nil
     do {
       let result = try await chat.linkedFile(ref)
-      if ref.ext == "pdf", (PDFDocument(data: result.data)?.pageCount ?? 0) == 0 {
-        throw LinkFailure.changed
+      if ref.ext == "pdf" {
+        let rawData = result.data
+        let rawName = result.name
+        let (docFile, parsedDoc): (SharedDocument, PDFDocument) = try await Task.detached(
+          priority: .userInitiated
+        ) {
+          let created = try SharedDocument(data: rawData, name: rawName)
+          guard let parsed = PDFDocument(url: created.url), parsed.pageCount > 0 else {
+            created.remove()
+            throw LinkFailure.changed
+          }
+          return (created, parsed)
+        }.value
+        guard !Task.isCancelled else {
+          docFile.remove()
+          return
+        }
+        file?.remove()
+        pdfDocument = parsedDoc
+        file = docFile
+      } else {
+        let rawData = result.data
+        let rawName = result.name
+        let docFile = try await Task.detached(priority: .userInitiated) {
+          try SharedDocument(data: rawData, name: rawName)
+        }.value
+        guard !Task.isCancelled else {
+          docFile.remove()
+          return
+        }
+        file?.remove()
+        pdfDocument = nil
+        file = docFile
       }
-      file = try SharedDocument(data: result.data, name: result.name)
     } catch LinkFailure.gitUnavailable {
       self.error = LinkFailure.gitUnavailable.localizedDescription
     } catch LinkFailure.offline {
@@ -236,6 +269,7 @@ struct LinkedDocumentSheet: View {
 
 private struct PortableDocument: View {
   let url: URL
+  let document: PDFDocument?
   @State private var enableTextSelection = false
 
   var body: some View {
@@ -260,13 +294,14 @@ private struct PortableDocument: View {
 
       Divider()
 
-      PortableDocumentPDFView(url: url, enableTextSelection: enableTextSelection)
+      PortableDocumentPDFView(url: url, document: document, enableTextSelection: enableTextSelection)
     }
   }
 }
 
 private struct PortableDocumentPDFView: UIViewRepresentable {
   let url: URL
+  let document: PDFDocument?
   let enableTextSelection: Bool
   func makeUIView(context: Context) -> PDFView {
     let view = PDFView()
@@ -275,12 +310,16 @@ private struct PortableDocumentPDFView: UIViewRepresentable {
     view.displayDirection = .vertical
     view.displaysPageBreaks = true
     view.backgroundColor = .systemBackground
-    view.document = PDFDocument(url: url)
+    view.document = document ?? PDFDocument(url: url)
     view.documentView?.isUserInteractionEnabled = enableTextSelection
     return view
   }
   func updateUIView(_ uiView: PDFView, context: Context) {
-    if uiView.document?.documentURL != url {
+    if let document {
+      if uiView.document !== document {
+        uiView.document = document
+      }
+    } else if uiView.document?.documentURL != url {
       uiView.document = PDFDocument(url: url)
     }
     uiView.documentView?.isUserInteractionEnabled = enableTextSelection
@@ -318,7 +357,7 @@ private struct HTMLDocumentWebView: UIViewRepresentable {
 
   private static let previewScheme = "modex-preview"
   private static let strictCSP =
-    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob: https:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';"
+    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';"
 
   private final class OneShotCompletion<Value> {
     private var handler: ((Value) -> Void)?

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"image"
+	"image/color"
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
@@ -67,8 +68,8 @@ func webpDimensions(data []byte) (int, int, bool) {
 		w = int(bits&0x3fff) + 1
 		h = int((bits>>14)&0x3fff) + 1
 	case "VP8X":
-		w = 1 + int(data[24]) | (int(data[25]) << 8) | (int(data[26]) << 16)
-		h = 1 + int(data[27]) | (int(data[28]) << 8) | (int(data[29]) << 16)
+		w = 1 + (int(data[24]) | (int(data[25]) << 8) | (int(data[26]) << 16))
+		h = 1 + (int(data[27]) | (int(data[28]) << 8) | (int(data[29]) << 16))
 	default:
 		return 0, 0, false
 	}
@@ -172,6 +173,157 @@ func resizeImageBytes(data []byte, sizeMode string) []byte {
 }
 
 func downsampleAreaRGBA(src image.Image, dstW, dstH int) *image.RGBA {
+	switch img := src.(type) {
+	case *image.RGBA:
+		return downsampleAreaRGBAFast(img, dstW, dstH)
+	case *image.NRGBA:
+		return downsampleAreaNRGBAFast(img, dstW, dstH)
+	case *image.YCbCr:
+		return downsampleAreaYCbCrFast(img, dstW, dstH)
+	default:
+		return downsampleAreaRGBAGeneric(src, dstW, dstH)
+	}
+}
+
+func downsampleAreaRGBAFast(src *image.RGBA, dstW, dstH int) *image.RGBA {
+	b := src.Bounds()
+	srcW, srcH := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for dy := 0; dy < dstH; dy++ {
+		sy0 := b.Min.Y + (dy*srcH)/dstH
+		sy1 := b.Min.Y + ((dy+1)*srcH)/dstH
+		if sy1 <= sy0 {
+			sy1 = min(b.Max.Y, sy0+1)
+		}
+		for dx := 0; dx < dstW; dx++ {
+			sx0 := b.Min.X + (dx*srcW)/dstW
+			sx1 := b.Min.X + ((dx+1)*srcW)/dstW
+			if sx1 <= sx0 {
+				sx1 = min(b.Max.X, sx0+1)
+			}
+			var rSum, gSum, bSum, aSum, count uint64
+			for sy := sy0; sy < sy1; sy++ {
+				rowOff := src.PixOffset(sx0, sy)
+				for sx := sx0; sx < sx1; sx++ {
+					rSum += uint64(src.Pix[rowOff+0])
+					gSum += uint64(src.Pix[rowOff+1])
+					bSum += uint64(src.Pix[rowOff+2])
+					aSum += uint64(src.Pix[rowOff+3])
+					rowOff += 4
+					count++
+				}
+			}
+			if count == 0 {
+				continue
+			}
+			off := dst.PixOffset(dx, dy)
+			dst.Pix[off+0] = uint8(((rSum * 0x101) / count) >> 8)
+			dst.Pix[off+1] = uint8(((gSum * 0x101) / count) >> 8)
+			dst.Pix[off+2] = uint8(((bSum * 0x101) / count) >> 8)
+			dst.Pix[off+3] = uint8(((aSum * 0x101) / count) >> 8)
+		}
+	}
+	return dst
+}
+
+func downsampleAreaNRGBAFast(src *image.NRGBA, dstW, dstH int) *image.RGBA {
+	b := src.Bounds()
+	srcW, srcH := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for dy := 0; dy < dstH; dy++ {
+		sy0 := b.Min.Y + (dy*srcH)/dstH
+		sy1 := b.Min.Y + ((dy+1)*srcH)/dstH
+		if sy1 <= sy0 {
+			sy1 = min(b.Max.Y, sy0+1)
+		}
+		for dx := 0; dx < dstW; dx++ {
+			sx0 := b.Min.X + (dx*srcW)/dstW
+			sx1 := b.Min.X + ((dx+1)*srcW)/dstW
+			if sx1 <= sx0 {
+				sx1 = min(b.Max.X, sx0+1)
+			}
+			var rSum, gSum, bSum, aSum, count uint64
+			for sy := sy0; sy < sy1; sy++ {
+				rowOff := src.PixOffset(sx0, sy)
+				for sx := sx0; sx < sx1; sx++ {
+					a := uint32(src.Pix[rowOff+3])
+					switch a {
+					case 0xff:
+						rSum += uint64(uint32(src.Pix[rowOff+0]) * 0x101)
+						gSum += uint64(uint32(src.Pix[rowOff+1]) * 0x101)
+						bSum += uint64(uint32(src.Pix[rowOff+2]) * 0x101)
+						aSum += 0xffff
+					case 0:
+						// Zero alpha contributes 0 to all premultiplied channels.
+					default:
+						r := (uint32(src.Pix[rowOff+0]) * 0x101 * a) / 0xff
+						g := (uint32(src.Pix[rowOff+1]) * 0x101 * a) / 0xff
+						bl := (uint32(src.Pix[rowOff+2]) * 0x101 * a) / 0xff
+						rSum += uint64(r)
+						gSum += uint64(g)
+						bSum += uint64(bl)
+						aSum += uint64(a * 0x101)
+					}
+					rowOff += 4
+					count++
+				}
+			}
+			if count == 0 {
+				continue
+			}
+			off := dst.PixOffset(dx, dy)
+			dst.Pix[off+0] = uint8((rSum / count) >> 8)
+			dst.Pix[off+1] = uint8((gSum / count) >> 8)
+			dst.Pix[off+2] = uint8((bSum / count) >> 8)
+			dst.Pix[off+3] = uint8((aSum / count) >> 8)
+		}
+	}
+	return dst
+}
+
+func downsampleAreaYCbCrFast(src *image.YCbCr, dstW, dstH int) *image.RGBA {
+	b := src.Bounds()
+	srcW, srcH := b.Dx(), b.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for dy := 0; dy < dstH; dy++ {
+		sy0 := b.Min.Y + (dy*srcH)/dstH
+		sy1 := b.Min.Y + ((dy+1)*srcH)/dstH
+		if sy1 <= sy0 {
+			sy1 = min(b.Max.Y, sy0+1)
+		}
+		for dx := 0; dx < dstW; dx++ {
+			sx0 := b.Min.X + (dx*srcW)/dstW
+			sx1 := b.Min.X + ((dx+1)*srcW)/dstW
+			if sx1 <= sx0 {
+				sx1 = min(b.Max.X, sx0+1)
+			}
+			var rSum, gSum, bSum, count uint64
+			for sy := sy0; sy < sy1; sy++ {
+				yOff := src.YOffset(sx0, sy)
+				for sx := sx0; sx < sx1; sx++ {
+					cOff := src.COffset(sx, sy)
+					r, g, bl, _ := (color.YCbCr{Y: src.Y[yOff], Cb: src.Cb[cOff], Cr: src.Cr[cOff]}).RGBA()
+					rSum += uint64(r)
+					gSum += uint64(g)
+					bSum += uint64(bl)
+					yOff++
+					count++
+				}
+			}
+			if count == 0 {
+				continue
+			}
+			off := dst.PixOffset(dx, dy)
+			dst.Pix[off+0] = uint8((rSum / count) >> 8)
+			dst.Pix[off+1] = uint8((gSum / count) >> 8)
+			dst.Pix[off+2] = uint8((bSum / count) >> 8)
+			dst.Pix[off+3] = 0xff
+		}
+	}
+	return dst
+}
+
+func downsampleAreaRGBAGeneric(src image.Image, dstW, dstH int) *image.RGBA {
 	b := src.Bounds()
 	srcW, srcH := b.Dx(), b.Dy()
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
@@ -215,6 +367,28 @@ func hasNonOpaqueAlpha(img image.Image) bool {
 	b := img.Bounds()
 	stepX := max(1, b.Dx()/32)
 	stepY := max(1, b.Dy()/32)
+	switch typed := img.(type) {
+	case *image.YCbCr:
+		return false
+	case *image.RGBA:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				if uint32(typed.Pix[typed.PixOffset(x, y)+3])*0x101 < 0xf800 {
+					return true
+				}
+			}
+		}
+		return false
+	case *image.NRGBA:
+		for y := b.Min.Y; y < b.Max.Y; y += stepY {
+			for x := b.Min.X; x < b.Max.X; x += stepX {
+				if uint32(typed.Pix[typed.PixOffset(x, y)+3])*0x101 < 0xf800 {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	for y := b.Min.Y; y < b.Max.Y; y += stepY {
 		for x := b.Min.X; x < b.Max.X; x += stepX {
 			_, _, _, a := img.At(x, y).RGBA()
@@ -500,6 +674,52 @@ func loadVerifiedLocalImage(rawPath, cwd, sizeMode string) (string, []byte, erro
 	return filepath.Base(bestRel), resizeImageBytes(data, sizeMode), nil
 }
 
+// verifyNoSymlinkPath verifies via App Server fs/getMetadata that no ancestor
+// directory between the allowed root and clean is a symlink, closing intermediate
+// directory symlink escapes without triggering local LaunchAgent TCC prompts.
+func (c *rpc) verifyNoSymlinkPath(clean, bestRoot, bestRel string) error {
+	walkRoot := bestRoot
+	walkRel := bestRel
+	foundStd := false
+	for _, stdRoot := range allowedImageRoots("") {
+		rel, err := filepath.Rel(stdRoot, clean)
+		if err == nil && filepath.IsLocal(rel) && rel != "." {
+			if !foundStd || len(stdRoot) < len(walkRoot) {
+				walkRoot = stdRoot
+				walkRel = filepath.ToSlash(rel)
+				foundStd = true
+			}
+		}
+	}
+	checkDir := func(dirPath string) error {
+		var meta struct {
+			IsDirectory bool `json:"isDirectory"`
+			IsSymlink   bool `json:"isSymlink"`
+		}
+		if err := c.call("fs/getMetadata", wire{"path": dirPath}, &meta); err != nil {
+			return err
+		}
+		if !meta.IsDirectory || meta.IsSymlink {
+			return errDenied
+		}
+		return nil
+	}
+	if !foundStd {
+		if err := checkDir(walkRoot); err != nil {
+			return err
+		}
+	}
+	parts := strings.Split(walkRel, "/")
+	cur := walkRoot
+	for i := 0; i < len(parts)-1; i++ {
+		cur = filepath.Join(cur, parts[i])
+		if err := checkDir(cur); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // readVerifiedImageViaRPC reads an already-verified image through the shared Codex
 // App Server (`fs/getMetadata` + `fs/readFile`), matching how Codex Desktop renders
 // local images without triggering LaunchAgent TCC prompts on macOS.
@@ -507,9 +727,12 @@ func (c *rpc) readVerifiedImageViaRPC(rawPath, cwd, sizeMode string) (string, []
 	if !validImageSize(sizeMode) {
 		return "", nil, errInput
 	}
-	clean, _, bestRel, err := validateVerifiedImagePath(rawPath, cwd)
+	clean, bestRoot, bestRel, err := validateVerifiedImagePath(rawPath, cwd)
 	if err != nil {
 		return "", nil, err
+	}
+	if err := c.verifyNoSymlinkPath(clean, bestRoot, bestRel); err != nil {
+		return "", nil, errDenied
 	}
 	var meta struct {
 		IsDirectory bool   `json:"isDirectory"`

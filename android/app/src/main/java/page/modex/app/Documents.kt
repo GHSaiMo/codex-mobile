@@ -11,6 +11,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.*
@@ -58,13 +59,18 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import page.modex.app.markdown.WebViewSafety
 
 private val drive = Regex("^/?[A-Za-z]:[/\\\\]")
 private val markdownExt = setOf("md", "mdx", "markdown", "rmd")
@@ -72,8 +78,36 @@ private val htmlExt = setOf("htm", "html")
 private val textExt = markdownExt + setOf("rst", "txt", "csv", "tsv")
 private val imageExt = setOf("png", "jpg", "jpeg", "gif", "webp")
 private const val HTML_DOCUMENT_LIMIT = 64 * 1024 * 1024
-private const val HTML_STRICT_CSP =
-    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob: https:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';"
+internal const val HTML_PREVIEW_SUBDIR = "html_preview"
+internal const val HTML_STRICT_CSP =
+    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src 'self' data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';"
+
+internal enum class HtmlPreviewRequestAction {
+    SERVE_PREVIEW_FILE,
+    PASS_LOCAL_SCHEME,
+    BLOCK,
+}
+
+internal fun classifyHtmlPreviewRequest(
+    scheme: String?,
+    host: String?,
+    path: String?,
+    previewHost: String,
+    previewPath: String,
+): HtmlPreviewRequestAction {
+    val cleanScheme = scheme?.lowercase().orEmpty()
+    if (
+        cleanScheme == "https" &&
+            host.equals(previewHost, ignoreCase = true) &&
+            path == previewPath
+    ) {
+        return HtmlPreviewRequestAction.SERVE_PREVIEW_FILE
+    }
+    if (cleanScheme == "data" || cleanScheme == "blob") {
+        return HtmlPreviewRequestAction.PASS_LOCAL_SCHEME
+    }
+    return HtmlPreviewRequestAction.BLOCK
+}
 private val binaryTypes =
     mapOf(
         "jpg" to "image/jpeg",
@@ -1090,51 +1124,107 @@ private fun Zoom(bitmap: Bitmap, name: String) {
     )
 }
 
+private val pdfCloseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+private class PdfSession(
+    val fd: ParcelFileDescriptor,
+    val renderer: PdfRenderer,
+    val mutex: Mutex = Mutex(),
+) {
+    @Volatile var closed: Boolean = false
+
+    fun closeQuietly() {
+        closed = true
+        runCatching { renderer.close() }
+        runCatching { fd.close() }
+    }
+}
+
 @Composable
 private fun PdfPage(file: Payload) {
     val cache = LocalContext.current.cacheDir
     var index by remember(file) { mutableIntStateOf(0) }
     var count by remember(file) { mutableIntStateOf(0) }
+    var session by remember(file) { mutableStateOf<PdfSession?>(null) }
     var failed by remember(file, index) { mutableStateOf(false) }
     var bitmap by remember(file, index) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(file, index) {
+
+    LaunchedEffect(file) {
+        var opened: PdfSession? = null
         try {
-            val page = index
-            val (n, image) =
+            opened =
                 withContext(Dispatchers.IO) {
                     val temp = File.createTempFile("view-", ".pdf", cache)
                     try {
                         temp.writeBytes(file.bytes)
-                        ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                            temp.delete()
-                            PdfRenderer(fd).use { pdf ->
-                                pdf.pageCount to
-                                    pdf.openPage(page).use { p ->
-                                        val scale =
-                                            2048f / maxOf(p.width, p.height).coerceAtLeast(1)
-                                        val bmp =
-                                            createBitmap(
-                                                (p.width * scale).toInt().coerceAtLeast(1),
-                                                (p.height * scale).toInt().coerceAtLeast(1),
-                                                Bitmap.Config.ARGB_8888,
-                                            )
-                                        bmp.eraseColor(android.graphics.Color.WHITE)
-                                        p.render(
-                                            bmp,
-                                            null,
-                                            null,
-                                            PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
-                                        )
-                                        bmp
-                                    }
-                            }
+                        val fd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+                        temp.delete()
+                        try {
+                            PdfSession(fd, PdfRenderer(fd))
+                        } catch (t: Throwable) {
+                            runCatching { fd.close() }
+                            throw t
                         }
                     } finally {
                         temp.delete()
                     }
                 }
-            count = n
-            bitmap = image
+            count = opened.renderer.pageCount
+            session = opened
+            opened = null
+        } catch (e: CancellationException) {
+            opened?.let { s ->
+                pdfCloseScope.launch { s.mutex.withLock { s.closeQuietly() } }
+            }
+            throw e
+        } catch (_: Exception) {
+            opened?.let { s ->
+                pdfCloseScope.launch { s.mutex.withLock { s.closeQuietly() } }
+            }
+            failed = true
+        }
+    }
+
+    DisposableEffect(session) {
+        val currentSession = session
+        onDispose {
+            if (currentSession != null) {
+                currentSession.closed = true
+                pdfCloseScope.launch {
+                    currentSession.mutex.withLock { currentSession.closeQuietly() }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(session, index) {
+        val active = session ?: return@LaunchedEffect
+        try {
+            val page = index
+            val image =
+                withContext(Dispatchers.IO) {
+                    active.mutex.withLock {
+                        if (active.closed || page !in 0 until active.renderer.pageCount) return@withLock null
+                        active.renderer.openPage(page).use { p ->
+                            val scale = 2048f / maxOf(p.width, p.height).coerceAtLeast(1)
+                            val bmp =
+                                createBitmap(
+                                    (p.width * scale).toInt().coerceAtLeast(1),
+                                    (p.height * scale).toInt().coerceAtLeast(1),
+                                    Bitmap.Config.ARGB_8888,
+                                )
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            p.render(
+                                bmp,
+                                null,
+                                null,
+                                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
+                            )
+                            bmp
+                        }
+                    }
+                }
+            if (image != null) bitmap = image
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1182,7 +1272,8 @@ private fun HtmlPage(file: Payload) {
         try {
             val out =
                 withContext(Dispatchers.IO) {
-                    val f = File.createTempFile("html-preview-", ".html", ctx.cacheDir)
+                    val dir = File(ctx.cacheDir, HTML_PREVIEW_SUBDIR).apply { mkdirs() }
+                    val f = File.createTempFile("html-preview-", ".html", dir)
                     f.writeBytes(file.bytes)
                     f
                 }
@@ -1215,15 +1306,7 @@ private fun HtmlPage(file: Payload) {
                         val wv = webViewRef
                         webViewRef = null
                         if (wv != null) {
-                            runCatching {
-                                wv.stopLoading()
-                                wv.webViewClient = WebViewClient()
-                                wv.webChromeClient = null
-                                wv.loadUrl("about:blank")
-                                wv.clearHistory()
-                                wv.removeAllViews()
-                                wv.destroy()
-                            }
+                            WebViewSafety.releaseSafeWebView(wv)
                         }
                     }
                 }
@@ -1231,7 +1314,10 @@ private fun HtmlPage(file: Payload) {
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewCtx ->
                         runCatching {
-                            WebView(viewCtx).apply {
+                            val wv =
+                                WebViewSafety.createSafeWebView(viewCtx, "HtmlPage")
+                                    ?: error("WebView unavailable")
+                            wv.apply {
                                 webViewRef = this
                                 layoutParams =
                                     ViewGroup.LayoutParams(
@@ -1283,59 +1369,62 @@ private fun HtmlPage(file: Payload) {
                                             view: WebView?,
                                             request: WebResourceRequest?,
                                         ): WebResourceResponse? {
-                                            val uri = request?.url ?: return null
-                                            val scheme = uri.scheme?.lowercase().orEmpty()
-                                            if (
-                                                scheme == "https" &&
-                                                    uri.host.equals(previewHost, ignoreCase = true) &&
-                                                    uri.path == previewPath
+                                            val uri = request?.url
+                                            return when (
+                                                classifyHtmlPreviewRequest(
+                                                    scheme = uri?.scheme,
+                                                    host = uri?.host,
+                                                    path = uri?.path,
+                                                    previewHost = previewHost,
+                                                    previewPath = previewPath,
+                                                )
                                             ) {
-                                                return try {
-                                                    WebResourceResponse(
-                                                        "text/html",
-                                                        "UTF-8",
-                                                        200,
-                                                        "OK",
-                                                        mapOf(
-                                                            "Cache-Control" to "no-store",
-                                                            "Content-Security-Policy" to HTML_STRICT_CSP,
-                                                        ),
-                                                        FileInputStream(readyFile),
-                                                    )
-                                                } catch (_: Throwable) {
+                                                HtmlPreviewRequestAction.SERVE_PREVIEW_FILE ->
+                                                    try {
+                                                        WebResourceResponse(
+                                                            "text/html",
+                                                            "UTF-8",
+                                                            200,
+                                                            "OK",
+                                                            mapOf(
+                                                                "Cache-Control" to "no-store",
+                                                                "Content-Security-Policy" to HTML_STRICT_CSP,
+                                                            ),
+                                                            FileInputStream(readyFile),
+                                                        )
+                                                    } catch (_: Throwable) {
+                                                        WebResourceResponse(
+                                                            "text/plain",
+                                                            "UTF-8",
+                                                            404,
+                                                            "Not Found",
+                                                            emptyMap(),
+                                                            ByteArrayInputStream(ByteArray(0)),
+                                                        )
+                                                    }
+                                                HtmlPreviewRequestAction.PASS_LOCAL_SCHEME ->
+                                                    super.shouldInterceptRequest(view, request)
+                                                HtmlPreviewRequestAction.BLOCK ->
                                                     WebResourceResponse(
                                                         "text/plain",
                                                         "UTF-8",
-                                                        404,
-                                                        "Not Found",
+                                                        403,
+                                                        "Forbidden",
                                                         emptyMap(),
                                                         ByteArrayInputStream(ByteArray(0)),
                                                     )
-                                                }
                                             }
-                                            if (scheme == "data" || scheme == "blob") {
-                                                return super.shouldInterceptRequest(view, request)
-                                            }
-                                            if (
-                                                scheme == "https" &&
-                                                    !uri.host.equals(previewHost, ignoreCase = true)
-                                            ) {
-                                                return super.shouldInterceptRequest(view, request)
-                                            }
-                                            return WebResourceResponse(
-                                                "text/plain",
-                                                "UTF-8",
-                                                403,
-                                                "Forbidden",
-                                                emptyMap(),
-                                                ByteArrayInputStream(ByteArray(0)),
-                                            )
                                         }
 
                                         override fun onRenderProcessGone(
                                             view: WebView?,
                                             detail: RenderProcessGoneDetail?,
                                         ): Boolean {
+                                            val crashed = view ?: webViewRef
+                                            webViewRef = null
+                                            if (crashed != null) {
+                                                WebViewSafety.releaseSafeWebView(crashed)
+                                            }
                                             renderCrashed = true
                                             return true
                                         }
@@ -1344,9 +1433,14 @@ private fun HtmlPage(file: Payload) {
                                     @Suppress("SetJavaScriptEnabled")
                                     javaScriptEnabled = true
                                     domStorageEnabled = false
-                                    databaseEnabled = false
                                     allowFileAccess = false
                                     allowContentAccess = false
+                                    @Suppress("DEPRECATION")
+                                    allowFileAccessFromFileURLs = false
+                                    @Suppress("DEPRECATION")
+                                    allowUniversalAccessFromFileURLs = false
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    cacheMode = WebSettings.LOAD_NO_CACHE
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
                                     builtInZoomControls = true

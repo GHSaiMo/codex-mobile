@@ -95,6 +95,8 @@ func TestRefuseAccess(t *testing.T) {
 			visit(h, "GET", p, "", nil),
 			visit(h, "GET", p, phone4+", 100.64.0.3", nil),
 			visit(h, "GET", p, phone4, func(r *http.Request) { r.Header.Add("X-Forwarded-For", phone4) }),
+			visit(h, "GET", p, phone4, func(r *http.Request) { r.Header.Add("X-Forwarded-Host", testHost) }),
+			visit(h, "GET", p, phone4, func(r *http.Request) { r.Header.Add("X-Forwarded-Proto", "https") }),
 			visit(h, "GET", p, phone4, func(r *http.Request) { r.Header.Set("X-Forwarded-Host", "other.example.ts.net") }),
 			visit(h, "GET", p, phone4, func(r *http.Request) { r.Header.Set("X-Forwarded-Proto", "http") }),
 			visit(h, "GET", "https://"+testHost+"/wrong"+suffix, phone4, nil),

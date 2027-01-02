@@ -31,6 +31,7 @@ type rotatingLogWriter struct {
 	maxBytes int64
 	file     *os.File
 	size     int64
+	closed   bool
 }
 
 func openRotatingLog(path string, maxBytes int64) (*rotatingLogWriter, error) {
@@ -64,23 +65,54 @@ func openRotatingLog(path string, maxBytes int64) (*rotatingLogWriter, error) {
 func (w *rotatingLogWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.file == nil {
+	if w.closed {
 		return 0, os.ErrClosed
 	}
+	if w.file == nil {
+		if err := w.reopenLocked(); err != nil {
+			return 0, err
+		}
+	}
 	if w.size > 0 && w.size+int64(len(p)) > w.maxBytes {
-		_ = w.rotateLocked()
+		if err := w.rotateLocked(); err != nil && w.file == nil {
+			return 0, err
+		}
 	}
 	n, err := w.file.Write(p)
 	w.size += int64(n)
 	return n, err
 }
 
+func (w *rotatingLogWriter) reopenLocked() error {
+	if fi, err := os.Lstat(w.path); err == nil {
+		if fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+			return errors.New("refusing non-regular gateway log path")
+		}
+	}
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(w.path, 0600)
+	}
+	var size int64
+	if st, err := f.Stat(); err == nil {
+		size = st.Size()
+	}
+	w.file = f
+	w.size = size
+	return nil
+}
+
 func (w *rotatingLogWriter) rotateLocked() error {
-	_ = w.file.Close()
-	w.file = nil
 	backup := w.path + ".1"
 	if fi, err := os.Lstat(backup); err == nil && (fi.IsDir() || fi.Mode()&os.ModeSymlink != 0) {
 		return errors.New("refusing non-regular backup log path")
+	}
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
 	}
 	_ = os.Remove(backup)
 	_ = os.Rename(w.path, backup)
@@ -99,6 +131,7 @@ func (w *rotatingLogWriter) rotateLocked() error {
 func (w *rotatingLogWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.closed = true
 	if w.file == nil {
 		return nil
 	}
@@ -137,12 +170,12 @@ func readFileTailBytes(path string, maxBytes int64) ([]byte, error) {
 	defer f.Close()
 	size := fi.Size()
 	if size <= maxBytes {
-		return io.ReadAll(f)
+		return io.ReadAll(io.LimitReader(f, maxBytes))
 	}
 	if _, err := f.Seek(size-maxBytes, io.SeekStart); err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes))
 	if err != nil {
 		return nil, err
 	}

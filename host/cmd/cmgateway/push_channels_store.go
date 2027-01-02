@@ -176,6 +176,7 @@ type pushChannelStore struct {
 	channels     []pushChannel
 	envDisabled  map[string]bool
 	urlValidator func(string) error
+	cachedEnv    []pushChannel
 	envProvider  func() []pushChannel
 }
 
@@ -185,7 +186,7 @@ func newPushChannelStore(dir string) *pushChannelStore {
 		channels:     make([]pushChannel, 0),
 		envDisabled:  make(map[string]bool),
 		urlValidator: func(u string) error { return validateWebhookURL(u, nil) },
-		envProvider:  loadModexEnvPushChannels,
+		cachedEnv:    loadModexEnvPushChannels(),
 	}
 	if strings.TrimSpace(dir) != "" {
 		s.filePath = filepath.Join(stateDir(dir), "push_channels.json")
@@ -193,6 +194,24 @@ func newPushChannelStore(dir string) *pushChannelStore {
 		_ = s.loadEnvState()
 	}
 	return s
+}
+
+func (s *pushChannelStore) envChannels() []pushChannel {
+	s.mu.RLock()
+	envFn := s.envProvider
+	cached := s.cachedEnv
+	s.mu.RUnlock()
+	if envFn != nil {
+		return envFn()
+	}
+	if len(cached) == 0 {
+		return nil
+	}
+	out := make([]pushChannel, len(cached))
+	for i, ch := range cached {
+		out[i] = clonePushChannel(ch)
+	}
+	return out
 }
 
 func (s *pushChannelStore) SetURLValidator(fn func(string) error) {
@@ -214,6 +233,7 @@ func (s *pushChannelStore) ListAll() []pushChannel {
 	}
 	s.mu.RLock()
 	envFn := s.envProvider
+	cachedEnv := s.cachedEnv
 	var disabledEnv map[string]bool
 	if len(s.envDisabled) > 0 {
 		disabledEnv = make(map[string]bool, len(s.envDisabled))
@@ -232,10 +252,15 @@ func (s *pushChannelStore) ListAll() []pushChannel {
 	var envChannels []pushChannel
 	if envFn != nil {
 		envChannels = envFn()
-		for i := range envChannels {
-			if disabledEnv[envChannels[i].ID] {
-				envChannels[i].Enabled = false
-			}
+	} else if len(cachedEnv) > 0 {
+		envChannels = make([]pushChannel, len(cachedEnv))
+		for i, ch := range cachedEnv {
+			envChannels[i] = clonePushChannel(ch)
+		}
+	}
+	for i := range envChannels {
+		if disabledEnv[envChannels[i].ID] {
+			envChannels[i].Enabled = false
 		}
 	}
 	out := make([]pushChannel, 0, len(envChannels)+len(stored))
@@ -265,6 +290,27 @@ func (s *pushChannelStore) ListEnabled() []pushChannel {
 }
 
 func (s *pushChannelStore) HasEnabledChannels() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	if s.envProvider == nil {
+		for _, ch := range s.cachedEnv {
+			if ch.Enabled && !s.envDisabled[ch.ID] {
+				s.mu.RUnlock()
+				return true
+			}
+		}
+		for _, ch := range s.channels {
+			if ch.Enabled {
+				s.mu.RUnlock()
+				return true
+			}
+		}
+		s.mu.RUnlock()
+		return false
+	}
+	s.mu.RUnlock()
 	return len(s.ListEnabled()) > 0
 }
 
@@ -330,17 +376,12 @@ func (s *pushChannelStore) Update(id string, input pushChannelInput) (maskedPush
 	if s == nil || id == "" {
 		return maskedPushChannel{}, errPushChannelNotFound
 	}
-	s.mu.RLock()
-	envFn := s.envProvider
-	s.mu.RUnlock()
-	if envFn != nil {
-		for _, envCh := range envFn() {
-			if envCh.ID == id {
-				if !isToggleOnlyInput(input) {
-					return maskedPushChannel{}, errReadOnlyEnvChannel
-				}
-				return s.setEnvChannelEnabled(envCh, *input.Enabled)
+	for _, envCh := range s.envChannels() {
+		if envCh.ID == id {
+			if !isToggleOnlyInput(input) {
+				return maskedPushChannel{}, errReadOnlyEnvChannel
 			}
+			return s.setEnvChannelEnabled(envCh, *input.Enabled)
 		}
 	}
 
@@ -392,14 +433,9 @@ func (s *pushChannelStore) Delete(id string) error {
 	if s == nil || id == "" {
 		return errPushChannelNotFound
 	}
-	s.mu.RLock()
-	envFn := s.envProvider
-	s.mu.RUnlock()
-	if envFn != nil {
-		for _, envCh := range envFn() {
-			if envCh.ID == id {
-				return errReadOnlyEnvChannel
-			}
+	for _, envCh := range s.envChannels() {
+		if envCh.ID == id {
+			return errReadOnlyEnvChannel
 		}
 	}
 

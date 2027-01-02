@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -493,7 +492,7 @@ func (pm *pushManager) fireDeferredApproval(dedupKey string) {
 		if !isWatchedActiveState(cur.State) || !slices.Contains(ids, id) {
 			return
 		}
-	} else if exists && cur.State != "approval" && cur.State != "question" {
+	} else if !exists || (cur.State != "approval" && cur.State != "question") {
 		return
 	}
 	settings := pm.settings.Get()
@@ -560,6 +559,17 @@ func (pm *pushManager) cancelDeferredApproval(threadID string) bool {
 	return cancelled > 0 && allUnpushed
 }
 
+func (pm *pushManager) clearDeferred() {
+	pm.deferredMu.Lock()
+	for k, e := range pm.deferred {
+		if e.timer != nil {
+			e.timer.Stop()
+		}
+		delete(pm.deferred, k)
+	}
+	pm.deferredMu.Unlock()
+}
+
 func (pm *pushManager) closeDeferred() {
 	pm.deferredMu.Lock()
 	pm.closed = true
@@ -612,6 +622,9 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 		}
 		pm.seeded = true
 		pm.stateMu.Unlock()
+		if accountChanged {
+			pm.clearDeferred()
+		}
 		return anyActive
 	}
 
@@ -639,7 +652,7 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 		if epoch == 0 {
 			epoch = 1
 		}
-		if prevState != nextState && nextState == "running" {
+		if prevState != nextState && (nextState == "running" || (!isWatchedActiveState(prevState) && isWatchedActiveState(nextState))) {
 			epoch++
 		}
 		pm.threads[t.ID] = watchedThreadState{State: nextState, Title: cleanTitle, Epoch: epoch}
@@ -713,6 +726,7 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 		pm.questionIDs = nil
 		pm.threads = make(map[string]watchedThreadState)
 		pm.stateMu.Unlock()
+		pm.clearDeferred()
 		return true
 	}
 
@@ -752,7 +766,7 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 			if epoch == 0 {
 				epoch = 1
 			}
-			if prev.State != nextState && nextState == "running" {
+			if prev.State != nextState && (nextState == "running" || (!isWatchedActiveState(prev.State) && isWatchedActiveState(nextState))) {
 				epoch++
 			}
 			pm.threads[p.ThreadID] = watchedThreadState{State: nextState, Title: prev.Title, Epoch: epoch}
@@ -797,6 +811,9 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 		if epoch == 0 {
 			epoch = 1
 		}
+		if !isWatchedActiveState(prev.State) {
+			epoch++
+		}
 		pm.threads[p.ThreadID] = watchedThreadState{State: "approval", Title: prev.Title, Epoch: epoch}
 		pm.stateMu.Unlock()
 
@@ -825,6 +842,9 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 		epoch := prev.Epoch
 		if epoch == 0 {
 			epoch = 1
+		}
+		if !isWatchedActiveState(prev.State) {
+			epoch++
 		}
 		pm.threads[p.ThreadID] = watchedThreadState{State: "question", Title: prev.Title, Epoch: epoch}
 		pm.stateMu.Unlock()
@@ -992,34 +1012,53 @@ func (m *muxedWSConn) enqueueNotice(notice wsRPCNotice) bool {
 		}
 		return true
 	}
-	for {
+	select {
+	case m.notices <- notice:
+		return true
+	case <-m.closing:
+		return false
+	default:
+	}
+
+	// Drain buffered notices without blocking readLoop, evicting the oldest
+	// non-critical frame first while preserving critical lifecycle ordering.
+	// If the buffer is already 100% critical notices, evict the oldest so
+	// readLoop never deadlocks pending RPC callers.
+	capacity := cap(m.notices)
+	if capacity <= 0 {
+		return true
+	}
+	buf := make([]wsRPCNotice, 0, capacity)
+	for len(buf) < capacity {
 		select {
-		case m.notices <- notice:
-			return true
+		case item := <-m.notices:
+			buf = append(buf, item)
+		default:
+			goto drained
+		}
+	}
+drained:
+	evicted := false
+	for i := range buf {
+		if !isCriticalLifecycleNotice(buf[i].method) {
+			buf = append(buf[:i], buf[i+1:]...)
+			evicted = true
+			break
+		}
+	}
+	if !evicted && len(buf) >= capacity {
+		buf = buf[1:]
+	}
+	buf = append(buf, notice)
+	for _, item := range buf {
+		select {
+		case m.notices <- item:
 		case <-m.closing:
 			return false
 		default:
-			select {
-			case dropped := <-m.notices:
-				if isCriticalLifecycleNotice(dropped.method) {
-					select {
-					case m.notices <- dropped:
-					case <-m.closing:
-						return false
-					}
-					select {
-					case m.notices <- notice:
-						return true
-					case <-m.closing:
-						return false
-					}
-				}
-			case <-m.closing:
-				return false
-			default:
-			}
 		}
 	}
+	return true
 }
 
 func (m *muxedWSConn) readLoop() {
@@ -1157,11 +1196,7 @@ func (m *muxedWSConn) Close() {
 
 func (g *gateway) discoverDesktopSocket() string {
 	paths, _ := filepath.Glob(filepath.Join(g.dir, "run", "run-*", "rpc.sock"))
-	sort.SliceStable(paths, func(i, j int) bool {
-		a, ea := os.Stat(paths[i])
-		b, eb := os.Stat(paths[j])
-		return ea == nil && (eb != nil || a.ModTime().After(b.ModTime()))
-	})
+	sortPathsByModTimeDesc(paths)
 	for _, p := range paths {
 		if _, err := privateSocket(p); err == nil {
 			return p

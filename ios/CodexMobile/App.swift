@@ -12,6 +12,8 @@ extension Notification.Name {
 struct ModexSnapshotUpdate {
   let deviceID: String
   let deviceName: String
+  let device: Device
+  let isMultiHost: Bool
   let snapshot: Snapshot
   let activeThreadID: String?
 }
@@ -465,8 +467,6 @@ struct MainView: View {
       .onChange(of: phase) { _, value in
         if value != .active {
           picker.dismiss()
-        } else if hasPairedHost {
-          shareInbox.receiveFromAppGroup()
         }
       }
       .onChange(of: path.last?.chat.id) { previous, current in
@@ -606,9 +606,12 @@ struct MainView: View {
     }
     guard var next = catalog, next.devices.contains(where: { $0.id == device.id }) else { return }
     ModexE2EE.shared.forgetDevice(device.id)
+    ModexE2EE.shared.clearCapabilities(
+      hostOrURL: device.host.relayURL, gatewayID: device.host.expectedGatewayID)
     ModexConnectionPool.shared.invalidate(pin: device.host.pin)
     ModexSessionCache.shared.clear(deviceID: device.id)
     ModexMediaDiskCache.shared.clear(deviceID: device.id)
+    AttachmentPreviewTempStore.clearAllPreviewFiles()
     ModexImageCache.shared.clearAll()
     DocumentLinkCache.shared.clearAll()
     InlineMarkdownCache.shared.clearAll()
@@ -684,6 +687,7 @@ struct MainView: View {
     ModexConnectionPool.shared.invalidate(pin: demo.host.pin)
     ModexSessionCache.shared.clear(deviceID: demo.id)
     ModexMediaDiskCache.shared.clear(deviceID: demo.id)
+    AttachmentPreviewTempStore.clearAllPreviewFiles()
     BranchHints.clear(demo)
     ProjectOrder.clear(demo)
     UserDefaults.standard.removeObject(forKey: "pinned-" + BranchHints.digest(demo.id))
@@ -932,9 +936,12 @@ struct MainView: View {
         failureKind = nil
       }
       let activeThreadID = path.last?.owner == device.id ? path.last?.chat.id : nil
+      let isMultiHost = (effectiveCatalog?.devices.count ?? 1) > 1
       let update = ModexSnapshotUpdate(
         deviceID: device.id,
         deviceName: device.displayName,
+        device: device,
+        isMultiHost: isMultiHost,
         snapshot: reconciled,
         activeThreadID: activeThreadID
       )

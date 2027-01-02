@@ -732,4 +732,31 @@ class L10nTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun allFaultNotesAndNoticeCallsUseLocalization() {
+        val srcRoot = File(resolveAndroidMainDir(), "java/page/modex/app")
+        val noteRegex = Regex("""\b(?:Fault\.[A-Z_]+|fault)\.note\b(?!\.loc\b)""")
+        val noticeRegex = Regex("""\.notice\(\)(?!\.loc\b)""")
+        val offenders = mutableListOf<String>()
+        srcRoot
+            .walkTopDown()
+            .filter { it.isFile && it.extension == "kt" && it.name != "Protocol.kt" }
+            .sortedBy { it.path }
+            .forEach { file ->
+                val rel = file.relativeTo(srcRoot).path
+                file.readLines(Charsets.UTF_8).forEachIndexed { idx, line ->
+                    val trimmed = line.trim()
+                    if (trimmed.startsWith("//") || trimmed.startsWith("*")) return@forEachIndexed
+                    if (noteRegex.containsMatchIn(line) || noticeRegex.containsMatchIn(line)) {
+                        offenders.add("$rel:${idx + 1}: $trimmed")
+                    }
+                }
+            }
+        assertEquals(
+            "Found unlocalized Fault.note / .notice() display calls: $offenders",
+            emptyList<String>(),
+            offenders,
+        )
+    }
 }

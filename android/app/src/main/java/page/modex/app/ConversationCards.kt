@@ -31,6 +31,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.*
 import java.security.MessageDigest
 import java.util.Base64
@@ -705,6 +707,26 @@ private fun MoveSectionSheet(
     }
 }
 
+@Composable
+private fun ProjectFilterIcon(icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+    // Limit touch expansion to the 4 dp gap before the project name.
+    val config = LocalViewConfiguration.current
+    val iconConfig = remember(config) {
+        object : ViewConfiguration by config {
+            override val minimumTouchTargetSize = DpSize(22.dp, 26.dp)
+        }
+    }
+    CompositionLocalProvider(LocalViewConfiguration provides iconConfig) {
+        Glyph(
+            icon,
+            paint.muted,
+            14,
+            if (selected) "退出项目筛选".loc else "仅看此工作区".loc,
+            Modifier.clickable(onClick = onClick),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ConversationCard(
@@ -713,6 +735,7 @@ fun ConversationCard(
     archived: Boolean,
     pinned: Boolean,
     tray: MutableState<String?>,
+    projectFilter: String?,
     hideProjectTag: Boolean = false,
     sortOrder: String = "updated",
     section: ThreadSection? = null,
@@ -725,7 +748,7 @@ fun ConversationCard(
     onMoveSection: ((sectionId: String) -> Unit)? = null,
     onQuickCreateSectionAndMove: ((chat: Obj) -> Unit)? = null,
     onMutated: (() -> Unit)? = null,
-    filter: (String) -> Unit,
+    filter: (String?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -937,21 +960,20 @@ fun ConversationCard(
                                 }
                             }
                         } else {
-                            val projectTapEnabled = s.prefs.bool("projectTap") && !archived
                             Row(
-                                Modifier.weight(1f, fill = false)
-                                    .then(
-                                        if (projectTapEnabled) Modifier.clickable { filter(project) }
-                                        else Modifier
-                                    ),
+                                Modifier.weight(1f, fill = false),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Glyph(
-                                    if (project.isBlank()) RI.Forum else RI.FolderOpen,
-                                    paint.muted,
-                                    14,
-                                )
+                                val icon = if (project.isBlank()) RI.Forum else RI.FolderOpen
+                                if (!archived && s.prefs.bool("projectTap")) {
+                                    val selected = projectFilter == project
+                                    ProjectFilterIcon(icon, selected) {
+                                        if (!closeTray()) filter(if (selected) null else project)
+                                    }
+                                } else {
+                                    Glyph(icon, paint.muted, 14)
+                                }
                                 Label(
                                     s.snapshot.projectName(project),
                                     12,

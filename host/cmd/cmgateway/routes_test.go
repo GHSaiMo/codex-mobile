@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -157,5 +159,152 @@ func TestTailscalePanel(t *testing.T) {
 		if (tc.want == 303 && p.TailscaleIP != tc.ip) || (tc.want != 303 && p.TailscaleIP != "") {
 			t.Fatal("panel binding")
 		}
+	}
+}
+
+type blockingPanelWriter struct {
+	header      http.Header
+	code        int
+	onFirstData func()
+	once        sync.Once
+}
+
+func (w *blockingPanelWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *blockingPanelWriter) WriteHeader(code int) { w.code = code }
+
+func (w *blockingPanelWriter) Write(p []byte) (int, error) {
+	if w.onFirstData != nil {
+		w.once.Do(w.onFirstData)
+	}
+	return len(p), nil
+}
+
+func TestControlPanelDoesNotHoldGatewayLockDuringWrite(t *testing.T) {
+	g, _, err := load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.peers = []device{{ID: "one", Name: "Phone"}}
+	g.updated = time.Now()
+	g.cached = Overview{Host: "test", Projects: []Project{}, Chats: []Chat{}}
+	g.issue()
+
+	// Verify pairingURI matches g.uri() for both v1 and v2 relay URIs.
+	addrs := addresses()
+	e2eePub := g.e2eeID.PublicKeyB64()
+	if got, want := pairingURI(g.pin, g.offer.Code, "", e2eePub, addrs), g.uri(); got != want {
+		t.Fatalf("v1 pairingURI mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+	g.relayMu.Lock()
+	g.relayURLOverride = "https://relay.modex.page"
+	g.relayMu.Unlock()
+	if got, want := pairingURI(g.pin, g.offer.Code, "https://relay.modex.page", e2eePub, addrs), g.uri(); got != want {
+		t.Fatalf("v2 pairingURI mismatch:\ngot:  %s\nwant: %s", got, want)
+	}
+
+	writeStarted := make(chan struct{})
+	releaseWrite := make(chan struct{})
+	bw := &blockingPanelWriter{
+		onFirstData: func() {
+			close(writeStarted)
+			<-releaseWrite
+		},
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.control(bw, r)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		resp, err := srv.Client().Get(srv.URL + "/" + g.admin)
+		if err == nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+
+	select {
+	case <-writeStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for panel.Execute write")
+	}
+
+	// While panel.Execute is blocked writing to the HTTP response, g.mu MUST be free.
+	lockAcquired := make(chan struct{})
+	go func() {
+		_, ok := g.peerEntry("one")
+		if !ok {
+			t.Error("expected peer one")
+		}
+		close(lockAcquired)
+	}()
+	select {
+	case <-lockAcquired:
+	case <-time.After(1 * time.Second):
+		close(releaseWrite)
+		t.Fatal("g.mu was held while g.control wrote HTTP response")
+	}
+	close(releaseWrite)
+	if err := <-done; err != nil {
+		t.Fatalf("panel GET failed: %v", err)
+	}
+}
+
+func TestLanNetworksCacheTTL(t *testing.T) {
+	var scans atomic.Int32
+	lanNetworksMu.Lock()
+	origFn := lanNetworksScanFn
+	origCached := lanNetworksCached
+	origExp := lanNetworksExpires
+	lanNetworksScanFn = func() []netip.Prefix {
+		scans.Add(1)
+		return []netip.Prefix{netip.MustParsePrefix("192.168.10.5/24")}
+	}
+	lanNetworksCached = nil
+	lanNetworksExpires = time.Time{}
+	lanNetworksMu.Unlock()
+	t.Cleanup(func() {
+		lanNetworksMu.Lock()
+		lanNetworksScanFn = origFn
+		lanNetworksCached = origCached
+		lanNetworksExpires = origExp
+		lanNetworksMu.Unlock()
+	})
+
+	// Prime cache, then hammer concurrently under -race: must scan only once.
+	if got := lanNetworks(); len(got) != 1 {
+		t.Fatalf("expected 1 prefix, got %v", got)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 5 {
+				_ = lanNetworks()
+			}
+		}()
+	}
+	wg.Wait()
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("expected 1 cached lanNetworks scan within TTL, got %d", got)
+	}
+
+	// Expire cache and verify next call rescans.
+	lanNetworksMu.Lock()
+	lanNetworksExpires = time.Now().Add(-time.Second)
+	lanNetworksMu.Unlock()
+	_ = lanNetworks()
+	if got := scans.Load(); got != 2 {
+		t.Fatalf("expected rescan after TTL expiry, got %d", got)
 	}
 }

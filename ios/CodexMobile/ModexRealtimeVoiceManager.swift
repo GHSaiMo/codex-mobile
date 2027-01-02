@@ -228,6 +228,7 @@ final class ModexRealtimeVoiceManager {
   @ObservationIgnored private let audioGenLock = OSAllocatedUnfairLock(initialState: UInt64(0))
   @ObservationIgnored private let micStateLock = OSAllocatedUnfairLock(
     initialState: RealtimeMicState())
+  @ObservationIgnored private let ownsIdleTimer = OSAllocatedUnfairLock(initialState: false)
 
   @ObservationIgnored private var audioEngine: AVAudioEngine?
   @ObservationIgnored private var playerNode: AVAudioPlayerNode?
@@ -273,7 +274,15 @@ final class ModexRealtimeVoiceManager {
     lifecycleTask?.cancel()
     eventStreamTask?.cancel()
     audioUploadTask?.cancel()
+    jitterFlushTask?.cancel()
+    agentSpeakingDecayTask?.cancel()
+    transcriptClearTask?.cancel()
     audioChunkContinuation?.finish()
+    if ownsIdleTimer.withLock({ $0 }) {
+      Task { @MainActor in
+        UIApplication.shared.isIdleTimerDisabled = false
+      }
+    }
     let qState = audioQueueState
     audioQueue.async {
       qState.stopAndClearActiveBundle()
@@ -310,6 +319,7 @@ final class ModexRealtimeVoiceManager {
     soundLevels = Array(repeating: 0.12, count: 16)
     callState = .connecting
     isInCall = true
+    ownsIdleTimer.withLock { $0 = true }
     UIApplication.shared.isIdleTimerDisabled = true
 
     micStateLock.withLock { st in
@@ -473,6 +483,7 @@ final class ModexRealtimeVoiceManager {
 
     callGeneration &+= 1
     playbackGeneration &+= 1
+    ownsIdleTimer.withLock { $0 = false }
     UIApplication.shared.isIdleTimerDisabled = false
 
     lifecycleTask?.cancel()
@@ -1117,133 +1128,147 @@ final class ModexRealtimeVoiceManager {
       allowClockRetry: true, allowFailover: true, receive: receive)
   }
 
-  nonisolated private static func buildEncryptedRealtimeStreamRequest(
-    relayBaseURL: String, deviceID: String, key: Data, token: String,
-    sessionID: String, grantVersion: String?
-  ) throws -> URLRequest {
-    let cleanBase =
-      relayBaseURL
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
-      let outerURL = URL(string: cleanBase + "/v1/e2ee/stream")
-    else { throw URLError(.badURL) }
-
-    struct RealtimeStreamOpen: Encodable {
-      let session: String
-      let path: String
-      let grant: String?
-      let auth: String
-      let ts: Int64
-      let id: String
-    }
-
-    let open = RealtimeStreamOpen(
-      session: sessionID,
-      path: "/v1/realtime/events",
-      grant: grantVersion,
-      auth: "Bearer " + token,
-      ts: ModexE2EE.shared.adjustedTimestampMs(forHost: host),
-      id: ModexE2EE.generateRequestID()
-    )
-    let plain = try JSONEncoder().encode(open)
-    let enc = try ModexE2EE.encrypt(
-      key: key, plaintext: plain,
-      aad: ModexE2EE.frameAAD(deviceID: deviceID, direction: "stream-open"))
-
-    var req = URLRequest(url: outerURL)
-    req.httpMethod = "POST"
-    req.httpBody = enc
-    req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-    req.setValue(deviceID, forHTTPHeaderField: ModexE2EE.deviceHeader)
-    req.setValue("flate", forHTTPHeaderField: ModexE2EE.acceptEncHeader)
-    return req
-  }
-
   nonisolated private static func streamRealtimeEventsViaRelay(
     device: Device, relayURL: String, key: Data, sessionID: String,
     allowClockRetry: Bool, allowFailover: Bool,
     receive: @escaping @Sendable (RealtimeStreamEvent) async -> Void
   ) async throws {
-    try Task.checkCancellation()
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 30
-    config.timeoutIntervalForResource = 1800
-    config.urlCache = nil
-    config.httpShouldSetCookies = false
-    config.urlCredentialStorage = nil
-    config.tlsMinimumSupportedProtocolVersion = .TLSv12
-    let session = URLSession(
-      configuration: config, delegate: RealtimeNoRedirectDelegate(), delegateQueue: nil)
-    defer { session.invalidateAndCancel() }
+    var currentDevice = device
+    var currentRelayURL = relayURL
+    var canClockRetry = allowClockRetry
+    var canFailover = allowFailover
+    var pendingClockOffsetMs: Int64? = nil
 
-    let req = try buildEncryptedRealtimeStreamRequest(
-      relayBaseURL: relayURL, deviceID: device.id, key: key,
-      token: device.token, sessionID: sessionID, grantVersion: device.grantVersion)
-
-    let bytes: URLSession.AsyncBytes
-    let res: URLResponse
-    do {
-      (bytes, res) = try await session.bytes(for: req)
-    } catch is URLError {
-      if allowFailover,
-        let migrated = await RelayPoolResolver.shared.resolveActiveRelayURL(
-          failedURL: relayURL, expectedGatewayID: device.host.expectedGatewayID)
-      {
-        var updated = device
-        updated.host.relayURL = migrated
-        ModexE2EE.shared.updateDevice(updated)
-        try await streamRealtimeEventsViaRelay(
-          device: updated, relayURL: migrated, key: key, sessionID: sessionID,
-          allowClockRetry: allowClockRetry, allowFailover: false, receive: receive)
-        return
-      }
-      throw LinkFailure.offline
-    }
-
-    let statusCode = (res as? HTTPURLResponse)?.statusCode ?? 0
-    if statusCode != 200 {
-      var errData = Data()
-      for try await byte in bytes {
-        errData.append(byte)
-        if errData.count >= 1024 { break }
-      }
-      if statusCode == 401 {
-        if allowClockRetry,
-          let serverTS = ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: errData),
-          let host = req.url?.host
-        {
-          ModexE2EE.shared.recordClockSkew(host: host, serverTsMs: serverTS)
-          try await streamRealtimeEventsViaRelay(
-            device: device, relayURL: relayURL, key: key, sessionID: sessionID,
-            allowClockRetry: false, allowFailover: allowFailover, receive: receive)
-          return
-        }
-        throw LinkFailure.revoked
-      }
-      throw LinkFailure.rejected
-    }
-
-    let decoder = JSONDecoder()
-    var seq: UInt64 = 0
-    for try await line in bytes.lines {
+    while true {
       try Task.checkCancellation()
-      guard line.hasPrefix("data: ") else { continue }
-      let b64 = String(line.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !b64.isEmpty else { continue }
-      let payload = try ModexE2EE.decryptStreamEventLine(
-        b64Frame: b64, deviceID: device.id, key: key, seq: seq)
-      seq += 1
-      if let event = try? decoder.decode(RealtimeStreamEvent.self, from: payload) {
-        if event.eventKind == "_http_error" {
-          switch event.status {
-          case 401: throw LinkFailure.revoked
-          case 403: throw LinkFailure.denied
-          default: throw LinkFailure.rejected
-          }
-        }
-        await receive(event)
+      let config = URLSessionConfiguration.ephemeral
+      config.timeoutIntervalForRequest = 30
+      config.timeoutIntervalForResource = 1800
+      config.urlCache = nil
+      config.httpShouldSetCookies = false
+      config.urlCredentialStorage = nil
+      config.tlsMinimumSupportedProtocolVersion = .TLSv12
+      let session = URLSession(
+        configuration: config, delegate: RealtimeNoRedirectDelegate(), delegateQueue: nil)
+
+      let overrideTs = pendingClockOffsetMs.map { ModexE2EE.currentTimestampMs() + $0 }
+      let prepared: ModexE2EE.PreparedRequest
+      do {
+        prepared = try ModexE2EE.shared.prepareEncryptedRealtimeStreamRequest(
+          relayBaseURL: currentRelayURL, deviceID: currentDevice.id, key: key,
+          token: currentDevice.token, sessionID: sessionID,
+          grantVersion: currentDevice.grantVersion, timestampOverrideMs: overrideTs,
+          gatewayID: currentDevice.host.expectedGatewayID)
+      } catch {
+        session.invalidateAndCancel()
+        throw error
       }
+      let req = prepared.urlRequest
+
+      let bytes: URLSession.AsyncBytes
+      let res: URLResponse
+      do {
+        (bytes, res) = try await session.bytes(for: req)
+      } catch is URLError {
+        session.invalidateAndCancel()
+        if canFailover,
+          let migrated = await RelayPoolResolver.shared.resolveActiveRelayURL(
+            failedURL: currentRelayURL, expectedGatewayID: currentDevice.host.expectedGatewayID)
+        {
+          currentDevice.host.relayURL = migrated
+          ModexE2EE.shared.updateDevice(currentDevice)
+          currentRelayURL = migrated
+          canFailover = false
+          pendingClockOffsetMs = nil
+          continue
+        }
+        throw LinkFailure.offline
+      } catch {
+        session.invalidateAndCancel()
+        throw error
+      }
+
+      let statusCode = (res as? HTTPURLResponse)?.statusCode ?? 0
+      if statusCode != 200 {
+        var errData = Data()
+        do {
+          for try await byte in bytes {
+            errData.append(byte)
+            if errData.count >= 1024 { break }
+          }
+        } catch {
+          session.invalidateAndCancel()
+          throw error
+        }
+        session.invalidateAndCancel()
+        if statusCode == 401 {
+          if let serverTS = ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: errData) {
+            if canClockRetry,
+              let candidateOffset = ModexE2EE.validatedClockOffsetMs(serverTsMs: serverTS)
+            {
+              canClockRetry = false
+              pendingClockOffsetMs = candidateOffset
+              continue
+            }
+            if let host = req.url?.host {
+              ModexE2EE.shared.clearClockSkew(forHost: host)
+            }
+            throw LinkFailure.rejected
+          }
+          throw LinkFailure.revoked
+        }
+        if API.isRelayGatewayOffline(statusCode: statusCode, body: errData) {
+          if canFailover,
+            let migrated = await RelayPoolResolver.shared.resolveActiveRelayURL(
+              failedURL: currentRelayURL, expectedGatewayID: currentDevice.host.expectedGatewayID)
+          {
+            currentDevice.host.relayURL = migrated
+            ModexE2EE.shared.updateDevice(currentDevice)
+            currentRelayURL = migrated
+            canFailover = false
+            pendingClockOffsetMs = nil
+            continue
+          }
+          throw LinkFailure.offline
+        }
+        throw LinkFailure.rejected
+      }
+
+      defer { session.invalidateAndCancel() }
+      let decoder = JSONDecoder()
+      var seq: UInt64 = 0
+      var pendingOffset = pendingClockOffsetMs
+      var recordedCaps = false
+      for try await line in bytes.lines {
+        try Task.checkCancellation()
+        guard line.hasPrefix("data: ") else { continue }
+        let b64 = String(line.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !b64.isEmpty else { continue }
+        let payload = try ModexE2EE.decryptStreamEventLine(
+          b64Frame: b64, deviceID: currentDevice.id, key: key, seq: seq,
+          boundReqID: prepared.boundRequestID)
+        if !recordedCaps {
+          ModexE2EE.shared.recordServerCapabilities(
+            from: res, hostOrURL: currentRelayURL, gatewayID: currentDevice.host.expectedGatewayID)
+          recordedCaps = true
+        }
+        if let offset = pendingOffset, let host = req.url?.host {
+          ModexE2EE.shared.recordValidatedClockOffset(host: host, offsetMs: offset)
+          pendingOffset = nil
+        }
+        seq += 1
+        if let event = try? decoder.decode(RealtimeStreamEvent.self, from: payload) {
+          if event.eventKind == "_http_error" {
+            switch event.status {
+            case 401: throw LinkFailure.revoked
+            case 403: throw LinkFailure.denied
+            default: throw LinkFailure.rejected
+            }
+          }
+          await receive(event)
+        }
+      }
+      return
     }
   }
 }

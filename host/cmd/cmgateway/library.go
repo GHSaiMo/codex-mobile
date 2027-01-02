@@ -168,7 +168,7 @@ func (c *rpc) hooksList(cwds []string) ([]resource, error) {
 		if errors.Is(err, errRPC) {
 			return []resource{}, nil
 		}
-		return []resource{}, nil
+		return nil, err
 	}
 	seen := map[string]bool{}
 	list := []resource{}

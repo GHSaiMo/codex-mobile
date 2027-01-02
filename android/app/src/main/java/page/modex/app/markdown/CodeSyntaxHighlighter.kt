@@ -11,7 +11,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import java.util.concurrent.atomic.AtomicBoolean
-import page.modex.app.MainActivity
 import page.modex.app.ModexCache
 
 /**
@@ -102,9 +101,9 @@ object CodeSyntaxHighlighter {
                 id = "code_syntax",
                 sizeProvider = { 0L },
                 clearMemory = { trimMemory() },
+                trimMemory = { level -> trimMemory(level) },
                 clearAll = { trimMemory() },
             )
-            MainActivity.registerTrimMemoryHook { trimMemory() }
         }
     }
 
@@ -408,6 +407,15 @@ object CodeSyntaxHighlighter {
 
     fun trimMemory() {
         synchronized(cache) { cache.evictAll() }
+    }
+
+    fun trimMemory(level: Int) {
+        when (ModexCache.classifyTrimMemoryAction(level)) {
+            ModexCache.TrimAction.FULL -> synchronized(cache) { cache.evictAll() }
+            ModexCache.TrimAction.HALF ->
+                synchronized(cache) { cache.trimToSize(cache.maxSize() / 2) }
+            ModexCache.TrimAction.NONE -> Unit
+        }
     }
 
     internal fun normalizeLanguage(raw: String): String {

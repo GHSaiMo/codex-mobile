@@ -29,7 +29,8 @@ struct GatewayRequest {
       if writing, addresses.count > 1 {
         // No credentials, invitation, path parameters or body. A pinned
         // gateway rejects this unauthenticated request before reading state.
-        var probe = URLRequest(url: URL(string: base + "state")!, timeoutInterval: 4)
+        guard let probeURL = URL(string: base + "state") else { continue }
+        var probe = URLRequest(url: probeURL, timeoutInterval: 4)
         probe.httpMethod = "HEAD"
         do {
           let (_, response) = try await exchange(probe)

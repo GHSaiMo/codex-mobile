@@ -34,8 +34,10 @@ import androidx.compose.ui.unit.*
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun Preferences.bodySize(): Int {
     val scale = fontScaleMultiplier
@@ -889,6 +891,7 @@ private fun Bubble(
         )
 
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var fork by remember(turn.id) { mutableStateOf(false) }
     var revertConfirm by remember(turn.id) { mutableStateOf(false) }
@@ -907,7 +910,7 @@ private fun Bubble(
             return
         }
         if (!room.feature("canReadDocuments") && !room.feature("canReadWorkspace")) {
-            room.s.notify(Fault.DENIED.note)
+            room.s.notify(Fault.DENIED.note.loc)
             return
         }
         val ext = path.substringAfterLast('.').lowercase()
@@ -1154,7 +1157,14 @@ private fun Bubble(
                         }
                         MenuEntry("复制全文".loc, RI.ContentCopy) {
                             menu = false
-                            ctx.copyText(if (user) text else plainText(text))
+                            if (user || text.length <= 2048) {
+                                ctx.copyText(if (user) text else plainText(text))
+                            } else {
+                                scope.launch {
+                                    val plain = withContext(Dispatchers.Default) { plainText(text) }
+                                    ctx.copyText(plain)
+                                }
+                            }
                         }
                         if (!user) {
                             MenuEntry("复制 Markdown".loc, RI.Code) {
@@ -1191,7 +1201,14 @@ private fun Bubble(
                         if (!room.archived) {
                             MenuEntry("引用".loc, RI.FormatQuote) {
                                 menu = false
-                                room.quote(if (user) text else plainText(text))
+                                if (user || text.length <= 2048) {
+                                    room.quote(if (user) text else plainText(text))
+                                } else {
+                                    scope.launch {
+                                        val plain = withContext(Dispatchers.Default) { plainText(text) }
+                                        if (!room.archived) room.quote(plain)
+                                    }
+                                }
                             }
                         }
                         if (user && !room.archived) {

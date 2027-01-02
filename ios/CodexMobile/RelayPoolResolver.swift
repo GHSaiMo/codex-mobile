@@ -26,6 +26,7 @@ final class RelayPoolResolver: Sendable {
     let status: String?
     let e2ee: Bool?
     let gateway_id: String?
+    let enc: [String]?
   }
 
   private struct CacheState {
@@ -119,15 +120,17 @@ final class RelayPoolResolver: Sendable {
   /// node whose `/healthz` matches `expectedGatewayID` (preventing cross-host mixups).
   func resolveActiveRelayURL(failedURL: String, expectedGatewayID: String?) async -> String? {
     guard Self.isOfficialRelayHost(failedURL),
-      let sid = Self.extractSID(from: failedURL)
+      let sid = Self.extractSID(from: failedURL),
+      let pinnedGatewayID = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !pinnedGatewayID.isEmpty
     else { return nil }
 
     let key = failedURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-      + "|" + (expectedGatewayID ?? "")
+      + "|" + pinnedGatewayID
     let task: Task<String?, Never> = inFlight.withLock { map in
       if let existing = map[key] { return existing }
       let created = Task<String?, Never> { [self] in
-        await self.performResolve(failedURL: failedURL, sid: sid, expectedGatewayID: expectedGatewayID)
+        await self.performResolve(failedURL: failedURL, sid: sid, expectedGatewayID: pinnedGatewayID)
       }
       map[key] = created
       return created
@@ -139,7 +142,7 @@ final class RelayPoolResolver: Sendable {
     return res
   }
 
-  private func performResolve(failedURL: String, sid: String, expectedGatewayID: String?) async -> String? {
+  private func performResolve(failedURL: String, sid: String, expectedGatewayID: String) async -> String? {
     let failedClean = failedURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
     var seen: Set<String> = [failedClean]
 
@@ -153,13 +156,25 @@ final class RelayPoolResolver: Sendable {
     return await Self.probeFastest(candidates: secondWave, expectedGatewayID: expectedGatewayID)
   }
 
-  private static func isValidHostTemplate(_ raw: String) -> Bool {
+  static func isValidHostTemplate(_ raw: String) -> Bool {
     let t = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard t.contains("{sid}"), !t.contains("/"), !t.contains("@"), !t.contains(":"),
       !t.contains("?"), !t.contains("#")
     else { return false }
     let sample = t.replacingOccurrences(of: "{sid}", with: "a1b2c3d4")
-    return isValidRelayURL("https://" + sample)
+    return isOfficialRelayHost(sample) && isValidRelayURL("https://" + sample)
+  }
+
+  static func matchesPinnedGatewayHealth(
+    status: String?, e2ee: Bool?, gatewayID: String?, expectedGatewayID: String?
+  ) -> Bool {
+    guard status == "ok", e2ee == true,
+      let expected = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !expected.isEmpty,
+      let actual = gatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      actual == expected
+    else { return false }
+    return true
   }
 
   private static func expand(nodes: [PoolNode], sid: String, seen: inout Set<String>) -> [String] {
@@ -167,47 +182,78 @@ final class RelayPoolResolver: Sendable {
     for n in nodes where isValidHostTemplate(n.host_template) {
       let host = n.host_template.replacingOccurrences(of: "{sid}", with: sid).lowercased()
       let candidate = "https://" + host
-      if isValidRelayURL(candidate), seen.insert(candidate).inserted {
+      if isOfficialRelayHost(candidate), isValidRelayURL(candidate), seen.insert(candidate).inserted {
         out.append(candidate)
       }
     }
     return out
   }
 
+  /// Races candidate probes concurrently and returns immediately on the first verified healthy match,
+  /// cancelling remaining slow/dead candidates (matching `LANProbePolicy.runPass`).
+  static func probeFirstHealthy(
+    candidates: [String],
+    expectedGatewayID: String?,
+    probe: @escaping @Sendable (String, String) async -> Bool
+  ) async -> String? {
+    guard !candidates.isEmpty,
+      let expected = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !expected.isEmpty
+    else { return nil }
+    return await withTaskGroup(of: String?.self) { group in
+      for base in candidates {
+        group.addTask {
+          guard !Task.isCancelled else { return nil }
+          return await probe(base, expected) ? base : nil
+        }
+      }
+      for await hit in group {
+        if let hit {
+          group.cancelAll()
+          return hit
+        }
+      }
+      return nil
+    }
+  }
+
+  static func verifyHealthResponse(
+    data: Data, response: URLResponse, baseURL: String, expectedGatewayID: String?
+  ) -> Bool {
+    guard (response as? HTTPURLResponse)?.statusCode == 200,
+      let health = try? JSONDecoder().decode(HealthReply.self, from: data),
+      matchesPinnedGatewayHealth(
+        status: health.status, e2ee: health.e2ee,
+        gatewayID: health.gateway_id, expectedGatewayID: expectedGatewayID)
+    else { return false }
+    ModexE2EE.shared.recordServerCapabilities(
+      from: response, hostOrURL: baseURL, gatewayID: expectedGatewayID, healthEnc: health.enc)
+    return true
+  }
+
   private static func probeFastest(candidates: [String], expectedGatewayID: String?) async -> String? {
-    guard !candidates.isEmpty else { return nil }
+    guard !candidates.isEmpty,
+      let expected = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !expected.isEmpty
+    else { return nil }
     let cfg = URLSessionConfiguration.ephemeral
     cfg.timeoutIntervalForRequest = 3.5
     cfg.timeoutIntervalForResource = 4.0
     cfg.urlCache = nil
     cfg.httpShouldSetCookies = false
     let session = URLSession(configuration: cfg)
-    defer { session.finishTasksAndInvalidate() }
+    defer { session.invalidateAndCancel() }
 
-    var winners: [(String, TimeInterval)] = []
-    await withTaskGroup(of: (String, TimeInterval)?.self) { group in
-      for base in candidates {
-        group.addTask {
-          guard let url = URL(string: base + "/healthz") else { return nil }
-          let start = Date()
-          do {
-            let (data, resp) = try await session.data(from: url)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-            let health = try JSONDecoder().decode(HealthReply.self, from: data)
-            guard health.status == "ok", health.e2ee == true else { return nil }
-            if let expected = expectedGatewayID, !expected.isEmpty, health.gateway_id != expected {
-              return nil
-            }
-            return (base, Date().timeIntervalSince(start))
-          } catch {
-            return nil
-          }
-        }
-      }
-      for await hit in group {
-        if let hit { winners.append(hit) }
+    return await probeFirstHealthy(candidates: candidates, expectedGatewayID: expected) {
+      base, pinned in
+      guard let url = URL(string: base + "/healthz") else { return false }
+      do {
+        let (data, resp) = try await session.data(from: url)
+        return verifyHealthResponse(
+          data: data, response: resp, baseURL: base, expectedGatewayID: pinned)
+      } catch {
+        return false
       }
     }
-    return winners.min(by: { $0.1 < $1.1 })?.0
   }
 }

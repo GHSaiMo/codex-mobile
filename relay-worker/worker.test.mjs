@@ -511,3 +511,82 @@ test("pool and registration return portable integer priorities for every node", 
     assert.deepEqual(pool.map((node) => byId.get(node.id)), expected);
   }
 });
+
+test("enforces JSON Content-Type, string machine_id, Retry-After, nosniff, and private pool cache", async () => {
+  resetIsolateCachesForTest();
+  const env = makePoolEnv();
+
+  // /healthz and /api/relay/pool carry nosniff; /api/relay/pool uses private cache for region-varying body.
+  const hzRes = await worker.fetch(makeReq("/healthz"), env);
+  assert.equal(hzRes.headers.get("X-Content-Type-Options"), "nosniff");
+
+  const poolRes = await worker.fetch(makeReq("/api/relay/pool", { continent: "NA" }), env);
+  assert.equal(poolRes.headers.get("Cache-Control"), "private, max-age=300");
+  assert.equal(poolRes.headers.get("X-Content-Type-Options"), "nosniff");
+
+  // Simple text/plain cross-origin POST must return 415 without consuming IP rate limit.
+  const ip = "198.51.100.77";
+  for (let i = 0; i < 12; i++) {
+    const csrfRes = await worker.fetch(
+      makeReq("/api/tunnel/register", {
+        method: "POST",
+        ip,
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ machine_id: "modex-csrf-test-0123456789abcdef" }),
+      }),
+      env
+    );
+    assert.equal(csrfRes.status, 415);
+    assert.equal(csrfRes.headers.get("X-Content-Type-Options"), "nosniff");
+  }
+  assert.equal(env.RELAY_OWNERS.store.size, 0);
+
+  // Legitimate JSON request from same IP still succeeds because 415 did not burn rate limit.
+  const okRes = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      ip,
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: { machine_id: "modex-valid-json-0123456789abcdef" },
+    }),
+    env
+  );
+  assert.equal(okRes.status, 200);
+
+  // Non-string machine_id values (array/number/object) must be rejected with 400.
+  for (const badId of [123456789012345678, ["a", "b", "c", "d", "e", "f", "g", "h", "i"], { id: "x" }]) {
+    const badRes = await worker.fetch(
+      makeReq("/api/tunnel/register", {
+        method: "POST",
+        ip: "198.51.100.78",
+        body: { machine_id: badId },
+      }),
+      env
+    );
+    assert.equal(badRes.status, 400);
+  }
+
+  // 429 rate-limit response includes Retry-After: 60.
+  for (let i = 0; i < 10; i++) {
+    const r = await worker.fetch(
+      makeReq("/api/tunnel/register", {
+        method: "POST",
+        ip: "198.51.100.79",
+        body: { machine_id: "modex-valid-json-0123456789abcdef" },
+      }),
+      env
+    );
+    assert.equal(r.status, 200);
+  }
+  const limRes = await worker.fetch(
+    makeReq("/api/tunnel/register", {
+      method: "POST",
+      ip: "198.51.100.79",
+      body: { machine_id: "modex-valid-json-0123456789abcdef" },
+    }),
+    env
+  );
+  assert.equal(limRes.status, 429);
+  assert.equal(limRes.headers.get("Retry-After"), "60");
+  assert.equal(limRes.headers.get("X-Content-Type-Options"), "nosniff");
+});

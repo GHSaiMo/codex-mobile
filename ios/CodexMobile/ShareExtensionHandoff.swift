@@ -146,6 +146,22 @@ nonisolated public enum ShareExtensionHandoff {
         return targetPath.hasPrefix(prefix)
     }
 
+    /// Removes `fileURL`'s parent directory only when that parent directory is strictly contained
+    /// inside `root` (never removing `root` itself or any path outside `root`).
+    @discardableResult
+    public static func removeContainedParentDirectory(
+        of fileURL: URL,
+        inside root: URL,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        let parentDir = fileURL.deletingLastPathComponent()
+        guard isPathContained(parentDir, inside: root, resolveSymlinks: false, fileManager: fileManager) else {
+            return false
+        }
+        try? fileManager.removeItem(at: parentDir)
+        return true
+    }
+
     public static func deepLinkURL(batchId: String) -> URL? {
         var components = URLComponents()
         components.scheme = deepLinkScheme
