@@ -442,6 +442,7 @@ private struct DraftConversationContent: View {
         if action == .photos { photos = true }
         if action == .plan { chat.changeMode() }
       }
+      .layoutPriority(1)
     }
     .modifier(ModelMenu(chat: chat))
     .modexComposerPopoverHost()

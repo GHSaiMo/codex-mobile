@@ -52,6 +52,22 @@ extension Substring {
 
 final class ModexComposerTextView: UITextView {
   var onPasteImages: (([UIImage]) -> Void)?
+  private var lastSize: CGSize = .zero
+  private var lastContentHeight: CGFloat = 0
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // Rewrapping can move the caret after a paste. Leave manual scrolling alone.
+    guard bounds.size != lastSize || contentSize.height != lastContentHeight else { return }
+    lastSize = bounds.size
+    lastContentHeight = contentSize.height
+    guard isFirstResponder, !isTracking, !isDecelerating, contentSize.height > bounds.height,
+      let range = selectedTextRange, range.isEmpty
+    else { return }
+    let caret = caretRect(for: range.end)
+    let padding = min(textContainerInset.bottom, max(0, (bounds.height - caret.height) / 2))
+    scrollRectToVisible(caret.insetBy(dx: 0, dy: -padding), animated: false)
+  }
 
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
     if action == #selector(UIResponderStandardEditActions.paste(_:)),
@@ -110,7 +126,9 @@ struct ComposerText: UIViewRepresentable {
     guard let w = proposal.width, w > 0 else { return nil }
     if expanded { return CGSize(width: w, height: max(44, proposal.height ?? 160)) }
     let h = uiView.sizeThatFits(CGSize(width: w, height: CGFloat.greatestFiniteMagnitude)).height
-    return CGSize(width: w, height: min(158, max(44, ceil(h))))
+    // Keep the scrolling text view inside its frame when the keyboard or attachments reduce space.
+    let limit = min(158, proposal.height ?? .infinity)
+    return CGSize(width: w, height: max(44, min(ceil(h), limit)))
   }
   func updateUIView(_ view: ModexComposerTextView, context: Context) {
     let delegate = context.coordinator
