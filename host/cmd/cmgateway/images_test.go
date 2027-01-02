@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
@@ -638,5 +639,83 @@ func TestReadVerifiedImageViaRPCRejectsIntermediateSymlinkDir(t *testing.T) {
 	}
 	if readFileCalled {
 		t.Fatal("fs/readFile must never be called when an ancestor directory is a symlink")
+	}
+}
+
+func TestDownsampleAreaRGBAFastPathExactParity(t *testing.T) {
+	rect := image.Rect(7, 5, 193, 131) // Non-zero origin + prime dimensions to exercise edge blocks.
+
+	rgba := image.NewRGBA(rect)
+	nrgba := image.NewNRGBA(rect)
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			a := uint8((x*7 + y*13) % 256)
+			if (x+y)%9 == 0 {
+				a = 0
+			} else if (x+y)%5 == 0 {
+				a = 255
+			}
+			r := uint8((x*11 + y*3) % 256)
+			g := uint8((x*5 + y*17) % 256)
+			b := uint8((x*19 + y*23) % 256)
+			nrgba.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: a})
+			// Premultiplied RGBA values bounded by alpha.
+			rgba.SetRGBA(x, y, color.RGBA{
+				R: uint8(uint32(r) * uint32(a) / 255),
+				G: uint8(uint32(g) * uint32(a) / 255),
+				B: uint8(uint32(b) * uint32(a) / 255),
+				A: a,
+			})
+		}
+	}
+
+	sources := []struct {
+		name string
+		img  image.Image
+	}{
+		{"RGBA", rgba},
+		{"NRGBA", nrgba},
+	}
+	for _, ratio := range []image.YCbCrSubsampleRatio{
+		image.YCbCrSubsampleRatio444,
+		image.YCbCrSubsampleRatio422,
+		image.YCbCrSubsampleRatio420,
+		image.YCbCrSubsampleRatio440,
+		image.YCbCrSubsampleRatio411,
+		image.YCbCrSubsampleRatio410,
+	} {
+		ycc := image.NewYCbCr(rect, ratio)
+		for i := range ycc.Y {
+			ycc.Y[i] = uint8((i*37 + 11) % 256)
+		}
+		for i := range ycc.Cb {
+			ycc.Cb[i] = uint8((i*29 + 53) % 256)
+			ycc.Cr[i] = uint8((i*41 + 97) % 256)
+		}
+		sources = append(sources, struct {
+			name string
+			img  image.Image
+		}{"YCbCr-" + ratio.String(), ycc})
+	}
+
+	dims := [][2]int{{1, 1}, {43, 29}, {120, 80}, {186, 126}}
+	for _, src := range sources {
+		t.Run(src.name, func(t *testing.T) {
+			for _, d := range dims {
+				fast := downsampleAreaRGBA(src.img, d[0], d[1])
+				generic := downsampleAreaRGBAGeneric(src.img, d[0], d[1])
+				if !bytes.Equal(fast.Pix, generic.Pix) {
+					t.Fatalf("%s -> %dx%d: fast path Pix diverged from generic fallback", src.name, d[0], d[1])
+				}
+			}
+			// Verify hasNonOpaqueAlpha matches generic expectation.
+			if _, isYCC := src.img.(*image.YCbCr); isYCC {
+				if hasNonOpaqueAlpha(src.img) {
+					t.Fatal("YCbCr should never report non-opaque alpha")
+				}
+			} else if !hasNonOpaqueAlpha(src.img) {
+				t.Fatalf("%s with transparent pixels should report non-opaque alpha", src.name)
+			}
+		})
 	}
 }

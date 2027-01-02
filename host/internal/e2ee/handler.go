@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"context"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -68,6 +69,9 @@ const (
 	defaultDecryptWarnThreshold      = 3
 	defaultDecryptWarnBodyCapBytes   = 1 << 20
 	defaultMaxInFlightRPCBytes       = 128 << 20
+	maxInitialRPCPreallocBytes       = 256 << 10
+	maxIdleSSELineBufCap             = 64 << 10
+	maxAEADCacheEntries              = 256
 	maxRateLimiterEntries            = 4096
 )
 
@@ -406,10 +410,16 @@ func RelayGuardMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+type cachedAEADEntry struct {
+	keyHash [sha256.Size]byte
+	aead    cipher.AEAD
+}
+
 // Handler serves /healthz, /v1/e2ee/pair, /v1/e2ee/rpc, and /v1/e2ee/stream on the relay server.
 type Handler struct {
 	Identity       *Identity
 	LookupKey      func(deviceID string) ([]byte, bool)
+	LookupAEAD     func(deviceID string) (cipher.AEAD, bool)
 	ValidateToken  func(rawBearerToken string) (deviceID string, ok bool)
 	InnerHandler   http.Handler
 	PairDispatcher func(rawPairBody []byte, clientPubB64 string, outerReq *http.Request) (respJSON []byte, deviceID string, status int, err error)
@@ -435,6 +445,9 @@ type Handler struct {
 	decryptFailDevLimiter    *windowLimiter
 	decryptFailGlobalLimiter *windowLimiter
 
+	aeadCacheMu sync.RWMutex
+	aeadCache   map[string]cachedAEADEntry
+
 	inFlightRPCBytes atomic.Int64
 }
 
@@ -457,17 +470,49 @@ func (h *Handler) initLimiters() {
 }
 
 func (h *Handler) lookupAEAD(deviceID string) (cipher.AEAD, bool) {
+	if h.LookupAEAD != nil {
+		gcm, ok := h.LookupAEAD(deviceID)
+		if !ok || gcm == nil {
+			return nil, false
+		}
+		return gcm, true
+	}
 	if h.LookupKey == nil {
 		return nil, false
 	}
 	key, ok := h.LookupKey(deviceID)
 	if !ok || len(key) != KeySize {
+		h.aeadCacheMu.RLock()
+		_, cached := h.aeadCache[deviceID]
+		h.aeadCacheMu.RUnlock()
+		if cached {
+			h.aeadCacheMu.Lock()
+			delete(h.aeadCache, deviceID)
+			h.aeadCacheMu.Unlock()
+		}
 		return nil, false
 	}
+	keyHash := sha256.Sum256(key)
+	h.aeadCacheMu.RLock()
+	if ent, exists := h.aeadCache[deviceID]; exists && ent.keyHash == keyHash && ent.aead != nil {
+		h.aeadCacheMu.RUnlock()
+		return ent.aead, true
+	}
+	h.aeadCacheMu.RUnlock()
+
 	gcm, err := NewAEAD(key)
 	if err != nil {
 		return nil, false
 	}
+	h.aeadCacheMu.Lock()
+	if h.aeadCache == nil {
+		h.aeadCache = make(map[string]cachedAEADEntry, 16)
+	}
+	if _, exists := h.aeadCache[deviceID]; !exists && len(h.aeadCache) >= maxAEADCacheEntries {
+		clear(h.aeadCache)
+	}
+	h.aeadCache[deviceID] = cachedAEADEntry{keyHash: keyHash, aead: gcm}
+	h.aeadCacheMu.Unlock()
 	return gcm, true
 }
 
@@ -1003,7 +1048,7 @@ func (s *encryptedSSEWriter) commitSSEHeaders() {
 func (s *encryptedSSEWriter) fail(err error) error {
 	s.failed = true
 	s.writeErr = err
-	s.lineBuf.Reset()
+	s.lineBuf = bytes.Buffer{}
 	return err
 }
 
@@ -1085,6 +1130,9 @@ func (s *encryptedSSEWriter) Write(p []byte) (int, error) {
 		}
 		s.lineBuf.Next(idx + 1)
 	}
+	if s.lineBuf.Len() == 0 && s.lineBuf.Cap() > maxIdleSSELineBufCap {
+		s.lineBuf = bytes.Buffer{}
+	}
 	return len(p), nil
 }
 
@@ -1106,7 +1154,11 @@ func (s *encryptedSSEWriter) finish() {
 	}
 	if rem := bytes.TrimSpace(s.lineBuf.Bytes()); len(rem) > 0 {
 		_ = s.emitEncryptedFrame(rem)
+		s.lineBuf = bytes.Buffer{}
 		return
+	}
+	if s.lineBuf.Cap() > maxIdleSSELineBufCap {
+		s.lineBuf = bytes.Buffer{}
 	}
 	if !s.committed {
 		s.commitSSEHeaders()
@@ -1511,11 +1563,28 @@ func (h *Handler) readRPCBodyBudgeted(body io.Reader, contentLength, maxBytes in
 	}
 
 	const chunkSize = 64 << 10
-	initCap := chunkSize
-	if contentLength > 0 && contentLength < int64(initCap) {
-		initCap = int(contentLength)
+	// Pre-size directly for validated small/medium Content-Length up to maxInitialRPCPreallocBytes,
+	// without trusting an arbitrary huge Content-Length to pre-allocate before bytes arrive.
+	var initCap int
+	switch {
+	case contentLength == 0:
+		initCap = 0
+	case contentLength > 0:
+		cl := contentLength
+		if cl > maxBytes {
+			cl = maxBytes
+		}
+		if cl > maxInitialRPCPreallocBytes {
+			cl = maxInitialRPCPreallocBytes
+		}
+		initCap = int(cl)
+	default:
+		initCap = 4 << 10
 	}
-	out := make([]byte, 0, initCap)
+	var out []byte
+	if initCap > 0 {
+		out = make([]byte, 0, initCap)
+	}
 	var scratch [chunkSize]byte
 	for {
 		n, err := body.Read(scratch[:])
@@ -1532,6 +1601,21 @@ func (h *Handler) readRPCBodyBudgeted(body io.Reader, contentLength, maxBytes in
 					return nil, 0, http.StatusTooManyRequests, "e2ee_busy"
 				}
 				reserved += delta
+			}
+			// For genuine multi-megabyte bodies with known Content-Length, step capacity
+			// up to 4x currently buffered size (capped at contentLength) so large uploads
+			// avoid ~17 reallocations and overshoot while never pre-allocating blindly.
+			if newLen > int64(cap(out)) && contentLength > newLen && contentLength <= maxBytes {
+				target := int64(cap(out)) * 4
+				if target < newLen {
+					target = newLen
+				}
+				if target > contentLength {
+					target = contentLength
+				}
+				grown := make([]byte, len(out), int(target))
+				copy(grown, out)
+				out = grown
 			}
 			out = append(out, scratch[:n]...)
 		}

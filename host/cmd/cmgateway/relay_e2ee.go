@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/cipher"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,86 @@ func (g *gateway) activeRelayURL() string {
 		return strings.TrimRight(strings.TrimSpace(pool.PublicURL()), "/")
 	}
 	return ""
+}
+
+type cachedPeerAEAD struct {
+	rawKey string
+	aead   cipher.AEAD
+}
+
+func (g *gateway) syncE2EECacheLocked(peers []device) {
+	next := make(map[string]cachedPeerAEAD, len(peers))
+	g.e2eeCacheMu.RLock()
+	prev := g.e2eeCache
+	g.e2eeCacheMu.RUnlock()
+	for _, p := range peers {
+		if p.ID == "" || p.E2EEKey == "" {
+			continue
+		}
+		if prev != nil {
+			if ent, ok := prev[p.ID]; ok && ent.rawKey == p.E2EEKey && ent.aead != nil {
+				next[p.ID] = ent
+				continue
+			}
+		}
+		raw, err := e2ee.DecodeBase64Flexible(p.E2EEKey)
+		if err != nil || len(raw) != e2ee.KeySize {
+			continue
+		}
+		gcm, err := e2ee.NewAEAD(raw)
+		if err != nil {
+			continue
+		}
+		next[p.ID] = cachedPeerAEAD{rawKey: p.E2EEKey, aead: gcm}
+	}
+	g.e2eeCacheMu.Lock()
+	g.e2eeCache = next
+	g.e2eeCacheMu.Unlock()
+}
+
+func (g *gateway) e2eeAEADByDevice(deviceID string) (cipher.AEAD, bool) {
+	var rawKey string
+	g.mu.Lock()
+	for _, p := range g.peers {
+		if p.ID == deviceID {
+			rawKey = p.E2EEKey
+			break
+		}
+	}
+	g.mu.Unlock()
+	if rawKey == "" {
+		g.e2eeCacheMu.RLock()
+		_, stale := g.e2eeCache[deviceID]
+		g.e2eeCacheMu.RUnlock()
+		if stale {
+			g.e2eeCacheMu.Lock()
+			delete(g.e2eeCache, deviceID)
+			g.e2eeCacheMu.Unlock()
+		}
+		return nil, false
+	}
+	g.e2eeCacheMu.RLock()
+	if ent, ok := g.e2eeCache[deviceID]; ok && ent.rawKey == rawKey && ent.aead != nil {
+		g.e2eeCacheMu.RUnlock()
+		return ent.aead, true
+	}
+	g.e2eeCacheMu.RUnlock()
+
+	raw, err := e2ee.DecodeBase64Flexible(rawKey)
+	if err != nil || len(raw) != e2ee.KeySize {
+		return nil, false
+	}
+	gcm, err := e2ee.NewAEAD(raw)
+	if err != nil {
+		return nil, false
+	}
+	g.e2eeCacheMu.Lock()
+	if g.e2eeCache == nil {
+		g.e2eeCache = make(map[string]cachedPeerAEAD, 4)
+	}
+	g.e2eeCache[deviceID] = cachedPeerAEAD{rawKey: rawKey, aead: gcm}
+	g.e2eeCacheMu.Unlock()
+	return gcm, true
 }
 
 func (g *gateway) e2eeKeyByDevice(deviceID string) ([]byte, bool) {
@@ -185,6 +266,7 @@ func (g *gateway) newE2EEHandler() *e2ee.Handler {
 	return &e2ee.Handler{
 		Identity:      g.e2eeID,
 		LookupKey:     g.e2eeKeyByDevice,
+		LookupAEAD:    g.e2eeAEADByDevice,
 		ValidateToken: g.validateBearerToken,
 		InnerHandler:  http.HandlerFunc(g.mobile),
 		CloudURL:      g.activeRelayURL,

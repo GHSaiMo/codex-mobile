@@ -94,6 +94,8 @@ type gateway struct {
 	lanPairMu                 sync.Mutex
 	lanPairBuckets            map[string]*pairRateBucket
 	lanPairGlobal             pairRateBucket
+	e2eeCacheMu               sync.RWMutex
+	e2eeCache                 map[string]cachedPeerAEAD
 }
 
 type pairRateBucket struct {
@@ -294,6 +296,7 @@ func (g *gateway) persist(peers []device) error {
 	}
 	if e = save(filepath.Join(stateDir(g.dir), "peers.json"), b); e == nil {
 		g.peers = peers
+		g.syncE2EECacheLocked(peers)
 	}
 	return e
 }
@@ -669,5 +672,6 @@ func load(dir string) (*gateway, tls.Certificate, error) {
 	if e != nil {
 		return nil, pair, fmt.Errorf("device store: %w", e)
 	}
+	g.syncE2EECacheLocked(g.peers)
 	return g, pair, nil
 }

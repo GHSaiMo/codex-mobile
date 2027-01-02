@@ -972,3 +972,166 @@ func TestHandlerDecryptRateLimitsSpoofedCFAndInFlightBudget(t *testing.T) {
 		t.Fatalf("inFlightRPCBytes leaked: %d", got)
 	}
 }
+
+func TestHandlerAEADCacheReuseRotationRevocationAndRace(t *testing.T) {
+	key1, err := RandomBytes(KeySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key2, err := RandomBytes(KeySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const devID = "dev-cache-1"
+	var mu sync.RWMutex
+	curKey := key1
+	active := true
+
+	h := &Handler{
+		LookupKey: func(id string) ([]byte, bool) {
+			if id != devID {
+				return nil, false
+			}
+			mu.RLock()
+			defer mu.RUnlock()
+			if !active {
+				return nil, false
+			}
+			return curKey, true
+		},
+	}
+
+	a1, ok := h.lookupAEAD(devID)
+	if !ok || a1 == nil {
+		t.Fatal("expected initial AEAD")
+	}
+	a2, ok := h.lookupAEAD(devID)
+	if !ok || a1 != a2 {
+		t.Fatal("expected cached AEAD reuse for unchanged key")
+	}
+
+	// Rotate key -> cached AEAD must refresh immediately; old key ciphertext must fail.
+	mu.Lock()
+	curKey = key2
+	mu.Unlock()
+	a3, ok := h.lookupAEAD(devID)
+	if !ok || a3 == a1 {
+		t.Fatal("expected new AEAD after key rotation")
+	}
+	ct1, _ := EncryptWithAEAD(a1, []byte("hello"), FrameAAD(devID, "c2s"))
+	if _, err := DecryptWithAEAD(a3, ct1, FrameAAD(devID, "c2s")); err == nil {
+		t.Fatal("rotated AEAD decrypted stale key ciphertext")
+	}
+
+	// Revoke device -> lookupAEAD returns false and evicts cache entry.
+	mu.Lock()
+	active = false
+	mu.Unlock()
+	if _, ok := h.lookupAEAD(devID); ok {
+		t.Fatal("expected revoked device lookup to fail")
+	}
+	h.aeadCacheMu.RLock()
+	_, stillCached := h.aeadCache[devID]
+	h.aeadCacheMu.RUnlock()
+	if stillCached {
+		t.Fatal("revoked device stayed in aeadCache")
+	}
+
+	// Concurrent lookup + rotation under -race.
+	mu.Lock()
+	active = true
+	mu.Unlock()
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				if idx == 0 {
+					mu.Lock()
+					if j%2 == 0 {
+						curKey = key1
+					} else {
+						curKey = key2
+					}
+					mu.Unlock()
+				} else {
+					_, _ = h.lookupAEAD(devID)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestReadRPCBodyBudgetedBoundedPrealloc(t *testing.T) {
+	h := &Handler{MaxInFlightRPCBytes: 128 << 20}
+
+	// 1. Validated medium Content-Length (128 KiB) pre-sizes cleanly.
+	payload128K := bytes.Repeat([]byte("X"), 128<<10)
+	out, res, status, code := h.readRPCBodyBudgeted(bytes.NewReader(payload128K), int64(len(payload128K)), MaxEncryptedRPCBytes)
+	if res > 0 {
+		h.releaseInFlightBytes(res)
+	}
+	if code != "" || status != 0 || !bytes.Equal(out, payload128K) || cap(out) != len(payload128K) {
+		t.Fatalf("128 KiB prealloc mismatch: status=%d code=%q len=%d cap=%d", status, code, len(out), cap(out))
+	}
+
+	// 2. Spoofed huge Content-Length (64 MiB) + immediate EOF must NOT pre-allocate 64 MiB.
+	out, res, status, code = h.readRPCBodyBudgeted(bytes.NewReader(nil), 64<<20, MaxEncryptedRPCBytes)
+	if res > 0 {
+		h.releaseInFlightBytes(res)
+	}
+	if code != "" || status != 0 || len(out) != 0 || cap(out) > maxInitialRPCPreallocBytes {
+		t.Fatalf("spoofed Content-Length over-allocated: status=%d code=%q len=%d cap=%d", status, code, len(out), cap(out))
+	}
+	if got := h.inFlightRPCBytes.Load(); got != 0 {
+		t.Fatalf("inFlightRPCBytes leaked after spoofed Content-Length: %d", got)
+	}
+
+	// 3. Genuine 1.5 MiB body with matching Content-Length steps cleanly up to exact Content-Length without overshoot.
+	payload15M := bytes.Repeat([]byte("Y"), 1536<<10)
+	out, res, status, code = h.readRPCBodyBudgeted(bytes.NewReader(payload15M), int64(len(payload15M)), MaxEncryptedRPCBytes)
+	if res > 0 {
+		h.releaseInFlightBytes(res)
+	}
+	if code != "" || status != 0 || !bytes.Equal(out, payload15M) || cap(out) > len(payload15M) {
+		t.Fatalf("1.5 MiB read mismatch: status=%d code=%q len=%d cap=%d", status, code, len(out), cap(out))
+	}
+	if got := h.inFlightRPCBytes.Load(); got != 0 {
+		t.Fatalf("inFlightRPCBytes leaked after 1.5 MiB read: %d", got)
+	}
+}
+
+func TestEncryptedSSEWriterShrinksIdleLineBuf(t *testing.T) {
+	devKey, err := RandomBytes(KeySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := NewAEAD(devKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	sw := &encryptedSSEWriter{
+		w:          rec,
+		innerHdr:   make(http.Header),
+		statusCode: http.StatusOK,
+		aead:       aead,
+		deviceID:   "dev-sse-shrink",
+	}
+	bigSnap := fmt.Sprintf(`{"kind":"snapshot","pad":%q}`+"\n", strings.Repeat("S", 256<<10))
+	if _, err := sw.Write([]byte(bigSnap)); err != nil {
+		t.Fatal(err)
+	}
+	if sw.lineBuf.Len() != 0 || sw.lineBuf.Cap() > maxIdleSSELineBufCap {
+		t.Fatalf("expected lineBuf shrunk after large snapshot: len=%d cap=%d", sw.lineBuf.Len(), sw.lineBuf.Cap())
+	}
+	if _, err := sw.Write([]byte(`{"kind":"ping"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	sw.finish()
+	if sw.seq != 2 {
+		t.Fatalf("expected 2 emitted frames, got %d", sw.seq)
+	}
+}
