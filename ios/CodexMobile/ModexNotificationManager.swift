@@ -245,6 +245,7 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
   private(set) var deliveryMode: String = "local_and_external"
   private(set) var gatewayAPNsReady: Bool = false
   private(set) var lastSettingsDeviceID: String? = nil
+  var pendingNotification: NotificationTarget?
 
   var localNotificationsEnabled: Bool {
     didSet {
@@ -285,6 +286,7 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
   @ObservationIgnored private var activated = false
   @ObservationIgnored private var activeDeviceID: String?
   @ObservationIgnored private var activeThreadID: String?
+  @ObservationIgnored private var recentStarts = NotificationTurns()
   @ObservationIgnored private var trackedStatesByDevice: [String: [String: TrackedThreadState]] = [:]
   @ObservationIgnored private var seededDevices: Set<String> = []
   @ObservationIgnored private var registeredDeviceSignatures: [String: String] = [:]
@@ -456,6 +458,27 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
 
   // MARK: - Snapshot Transition Detection & Local Notifications
 
+  func recordStart(device: Device, threadID: String, turnID: String) {
+    guard !device.isDemo, device.id == activeDeviceID,
+      shouldDeliverLocalNotification(for: .completed, deviceID: device.id)
+    else { return }
+    // A new acknowledged turn is distinct even inside the previous alert's dedup window.
+    let identifier = Self.notificationIdentifier(deviceID: device.id, threadID: threadID, event: .completed)
+    recentNotifications[identifier] = nil
+    recentStarts.record(
+      threadID: threadID, turnID: turnID, deviceID: device.id, grantVersion: device.grantVersion)
+  }
+
+  func resetActiveHost() {
+    recentStarts = NotificationTurns()
+    activeDeviceID = nil
+    activeThreadID = nil
+  }
+
+  func viewingThread(_ threadID: String?) {
+    activeThreadID = threadID
+  }
+
   func handleSnapshotUpdate(_ update: ModexSnapshotUpdate) {
     let deviceID = update.deviceID
     if deviceID == ModexDemoGateway.demoDeviceID {
@@ -463,6 +486,7 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     }
     activeDeviceID = deviceID
     activeThreadID = update.activeThreadID
+    recentStarts.reconcile(deviceID: deviceID, grantVersion: update.snapshot.grantVersion)
 
     var nextStates: [String: TrackedThreadState] = [:]
     let visibleChats = update.snapshot.chats.filter { !$0.localDraft && $0.isArchived != true }
@@ -485,7 +509,8 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     let previousStates = trackedStatesByDevice[deviceID] ?? [:]
     trackedStatesByDevice[deviceID] = nextStates
 
-    let isMultiHost = ((try? Keychain.read().devices.count) ?? 1) > 1
+    let hosts = try? Keychain.read()
+    let isMultiHost = (hosts?.devices.count ?? 1) > 1
     let isAppActive = UIApplication.shared.applicationState == .active
 
     for chat in visibleChats {
@@ -499,11 +524,27 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
         )
       }
 
-      guard let event = Self.detectTransition(from: prev, to: curr, chat: chat) else { continue }
-
+      let event = Self.detectTransition(from: prev, to: curr, chat: chat)
       let isCurrentlyViewing =
         isAppActive && update.activeThreadID == chat.id && activeDeviceID == deviceID
 
+      if let receipt = recentStarts.beginCheck(
+        threadID: chat.id, idleWithoutEvent: curr == .idle && event == nil,
+        unread: chat.unread == true,
+        eligible: update.snapshot.permits(chat) && (chat.queuedCount ?? 0) == 0
+          && !(isCurrentlyViewing && chat.unread == true))
+      {
+        guard var device = hosts?.current, device.id == deviceID,
+          shouldDeliverLocalNotification(for: .completed, deviceID: deviceID)
+        else {
+          recentStarts.endCheck(receipt)
+          continue
+        }
+        device.grantVersion = receipt.grantVersion
+        verifyShortReply(receipt, chat: chat, device: device, isMultiHost: isMultiHost)
+      }
+
+      guard let event else { continue }
       if isCurrentlyViewing {
         triggerForegroundHapticIfNeeded(deviceID: deviceID, threadID: chat.id, event: event)
         continue
@@ -517,6 +558,26 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
         deviceName: update.deviceName,
         includeHostSubtitle: isMultiHost
       )
+    }
+  }
+
+  private func verifyShortReply(
+    _ receipt: NotificationTurns.Receipt, chat: Snapshot.Chat, device: Device, isMultiHost: Bool
+  ) {
+    Task {
+      defer { recentStarts.endCheck(receipt) }
+      let path = API.path("outline", ["thread": chat.id])
+      guard let page = try? await API.fetch(OutlinePage.self, device, path),
+        let latest = page.items.first,
+        recentStarts.confirm(
+          receipt, latestTurnID: latest.id, status: latest.status, reply: latest.reply),
+        activeDeviceID == device.id,
+        UIApplication.shared.applicationState != .active || activeThreadID != chat.id,
+        shouldDeliverLocalNotification(for: .completed, deviceID: device.id)
+      else { return }
+      scheduleLocalNotification(
+        event: .completed, chat: chat, deviceID: device.id, deviceName: device.displayName,
+        includeHostSubtitle: isMultiHost)
     }
   }
 
@@ -621,12 +682,12 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     deviceName: String,
     includeHostSubtitle: Bool
   ) {
-    let dedupKey = "\(deviceID):\(chat.id):\(event.rawValue)"
+    let identifier = Self.notificationIdentifier(deviceID: deviceID, threadID: chat.id, event: event)
     let now = Date()
-    if let last = recentNotifications[dedupKey], now.timeIntervalSince(last) < Self.dedupWindow {
+    if let last = recentNotifications[identifier], now.timeIntervalSince(last) < Self.dedupWindow {
       return
     }
-    recentNotifications[dedupKey] = now
+    recentNotifications[identifier] = now
     pruneTimestampMap(&recentNotifications, now: now)
 
     let content = UNMutableNotificationContent()
@@ -646,7 +707,6 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
       "event": event.rawValue,
     ]
 
-    let identifier = Self.notificationIdentifier(deviceID: deviceID, threadID: chat.id, event: event)
     let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
     UNUserNotificationCenter.current().add(request)
   }
@@ -841,58 +901,35 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
 
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter,
-    willPresent notification: UNNotification
-  ) async -> UNNotificationPresentationOptions {
-    let userInfo = notification.request.content.userInfo
-    let threadID = Self.extractString(from: userInfo, keys: ["threadId", "thread_id", "thread"])
-    let deviceID = Self.extractString(from: userInfo, keys: ["deviceId", "device_id"])
-
-    return await MainActor.run {
-      let isAppActive = UIApplication.shared.applicationState == .active
-      let sameThread =
-        isAppActive
-        && threadID != nil
-        && threadID == self.activeThreadID
-        && (deviceID == nil || deviceID == self.activeDeviceID)
-      if sameThread {
-        return []
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    let target = NotificationTarget(notification.request.content.userInfo)
+    DispatchQueue.main.async {
+      if let target, UIApplication.shared.applicationState == .active,
+        target.threadID == self.activeThreadID,
+        target.deviceID == nil || target.deviceID == self.activeDeviceID
+      {
+        completionHandler([])
+      } else {
+        completionHandler([.banner, .list, .sound])
       }
-      return [.banner, .list, .sound]
     }
   }
 
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter,
-    didReceive response: UNNotificationResponse
-  ) async {
-    let userInfo = response.notification.request.content.userInfo
-    let threadID = Self.extractString(from: userInfo, keys: ["threadId", "thread_id", "thread"])
-    let deviceID = Self.extractString(from: userInfo, keys: ["deviceId", "device_id"])
-
-    guard let threadID, !threadID.isEmpty else { return }
-
-    await MainActor.run {
-      var info: [String: Any] = ["threadId": threadID]
-      if let deviceID, !deviceID.isEmpty {
-        info["deviceId"] = deviceID
-      }
-      NotificationCenter.default.post(
-        name: .modexOpenThread,
-        object: threadID,
-        userInfo: info
-      )
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let open = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+      || response.actionIdentifier == "MODEX_OPEN_THREAD"
+    let target = open ? NotificationTarget(response.notification.request.content.userInfo) : nil
+    // UIKit can update its restoration snapshot inside the completion handler. An async
+    // delegate may finish off-main even if the navigation itself used MainActor.run.
+    DispatchQueue.main.async {
+      if let target { self.pendingNotification = target }
+      completionHandler()
     }
-  }
-
-  private nonisolated static func extractString(
-    from userInfo: [AnyHashable: Any], keys: [String]
-  ) -> String? {
-    for key in keys {
-      if let value = userInfo[key] as? String {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-      }
-    }
-    return nil
   }
 }

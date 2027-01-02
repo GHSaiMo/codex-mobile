@@ -901,6 +901,10 @@ struct ChatComposer: View {
 
   private var composerWithDraftLifecycle: some View {
     composerWithAppearanceLifecycle
+      .onChange(of: chat.chat.id, initial: true) { _, _ in
+        guard chat.chat.localDraft else { return }
+        selection = DraftSelection(range: NSRange(location: chat.draft.utf16.count, length: 0))
+      }
       .onChange(of: expanded) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: chat.photos.count) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: chat.busy) { _, busy in
@@ -1258,6 +1262,7 @@ struct ChatComposer: View {
               }
             }
             .frame(minHeight: 44, maxHeight: isWeChatVoiceBarVisible ? 44 : nil)
+            .clipShape(RoundedRectangle(cornerRadius: 22))
             .background(
               Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22)
             )

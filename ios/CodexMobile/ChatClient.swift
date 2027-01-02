@@ -492,6 +492,7 @@ final class Conversation: ObservableObject {
   }
   @Published var draft = "" {
     didSet {
+      newChatDraft?.text = draft
       guard draft != oldValue, !chat.localDraft, !isArchived, editingQueueItem == nil else {
         return
       }
@@ -555,6 +556,7 @@ final class Conversation: ObservableObject {
   @Published var permissionDraft = PermissionDraft.inherit {
     didSet {
       if permissionDraft != oldValue {
+        newChatDraft?.needsConfirmation = permissionDraft != .inherit
         flushDraftNow()
         if !files.isEmpty { persistDraftFiles() }
       }
@@ -600,16 +602,26 @@ final class Conversation: ObservableObject {
   var current: String { transcript.currentTurnID }
   private let streamCoalescer = StreamEventCoalescer()
   private var draftPersistTask: Task<Void, Never>?
+  private let newChatDraft: NewChatDrafts.Draft?
 
-  init(_ device: Device, _ chat: Snapshot.Chat, isArchived: Bool = false) {
+  init(
+    _ device: Device, _ chat: Snapshot.Chat, isArchived: Bool = false,
+    newChatDraft: NewChatDrafts.Draft? = nil
+  ) {
     self.device = device
     self.chat = chat
     self.isArchived = isArchived
+    self.newChatDraft = newChatDraft
     self.liveTitle = chat.title
     streamCoalescer.onApplyDeltas = { [weak self] batch in
       self?.applyCoalescedDeltas(batch)
     }
-    if !chat.localDraft && !isArchived {
+    if let newChatDraft {
+      self._draft = Published(initialValue: newChatDraft.text)
+      if newChatDraft.needsConfirmation {
+        self._permissionDraft = Published(initialValue: .expired)
+      }
+    } else if !chat.localDraft && !isArchived {
       let savedDraft = ModexDraftStore.load(deviceID: device.id, threadID: chat.id)
       if !savedDraft.isEmpty {
         self._draft = Published(initialValue: savedDraft)
@@ -1649,6 +1661,7 @@ final class Conversation: ObservableObject {
     let sentFiles = kind == "interrupt" ? [] : files
     let sentFileIDs = Set(sentFiles.map(\.id))
     let attachmentIDs = sentFiles.compactMap { $0.state == .done ? $0.attachmentId : nil }
+    let msg = draft
     if chat.localDraft {
       guard kind == "start", let onCreated else { return }
       busy = true
@@ -1664,7 +1677,10 @@ final class Conversation: ObservableObject {
       do {
         let receipt = try await API.mutate(device, req)
         guard !receipt.thread.isEmpty, !receipt.turn.isEmpty else { throw LinkFailure.unknown }
+        ModexNotificationManager.shared.recordStart(
+          device: device, threadID: receipt.thread, turnID: receipt.turn)
         permissionDraft = .inherit
+        if draft == msg { draft = "" }
         files.removeAll { sentFileIDs.contains($0.id) }
         DraftFileStore.shared.clearDraft(key: draftStorageKey)
         let fallbackTitle = sentFiles.first?.name ?? String(localized: "图片")
@@ -1681,7 +1697,6 @@ final class Conversation: ObservableObject {
       return
     }
     let prev = current
-    let msg = draft
     let sentQuotes = quotes
     let composed = kind == "interrupt" ? "" : composing(text)
     guard composed.utf8.count <= 64000 else {
@@ -1736,6 +1751,9 @@ final class Conversation: ObservableObject {
       let ok = try await API.mutate(device, request)
       guard ok.thread == chat.id, kind == "start" ? !ok.turn.isEmpty : ok.turn == prev else {
         throw LinkFailure.changed
+      }
+      if kind == "start" {
+        ModexNotificationManager.shared.recordStart(device: device, threadID: ok.thread, turnID: ok.turn)
       }
       if request.permission != nil { permissionDraft = .inherit }
       if let mode {

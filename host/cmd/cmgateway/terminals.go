@@ -160,6 +160,7 @@ func (c *rpc) taskBoard(a access, current string) (taskBoard, error) {
 		return board, err
 	}
 	board.Partial = board.Partial || loaded.NextCursor != "" || visible.NextCursor != ""
+	visible.Data = uniqueThreadSummaries(visible.Data)
 	for i, t := range visible.Data {
 		if t.ID == current {
 			visible.Data[0], visible.Data[i] = visible.Data[i], visible.Data[0]

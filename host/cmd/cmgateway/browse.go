@@ -34,6 +34,27 @@ type threadSummary struct {
 	SectionEnteredAt   *int64            `json:"sectionEnteredAt"`
 }
 
+// thread/list can return multiple revisions of the same conversation. Compact
+// a display page in place, keeping the first position and the freshest status.
+func uniqueThreadSummaries(rows []threadSummary) []threadSummary {
+	byID := make(map[string]int, len(rows))
+	out := rows[:0]
+	for _, row := range rows {
+		if row.ID == "" {
+			continue
+		}
+		if i, ok := byID[row.ID]; ok {
+			if row.UpdatedAt > out[i].UpdatedAt {
+				out[i] = row
+			}
+			continue
+		}
+		byID[row.ID] = len(out)
+		out = append(out, row)
+	}
+	return out
+}
+
 func (t threadSummary) card(projects []projectRecord) Chat {
 	title := strings.TrimSpace(t.Name)
 	if title == "" {
@@ -360,7 +381,7 @@ func (c *rpc) browseSorted(term, cursor string, archived bool, sortKey string, p
 		if err := c.call("thread/list", params, &page); err != nil {
 			return result, err
 		}
-		for _, item := range page.Data {
+		for _, item := range uniqueThreadSummaries(page.Data) {
 			card := item.listCard(projects, page.ReadStates[item.ID])
 			card.IsArchived = archived
 			result.Chats = append(result.Chats, card)
