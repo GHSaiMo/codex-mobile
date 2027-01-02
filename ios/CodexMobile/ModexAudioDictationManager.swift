@@ -1043,8 +1043,11 @@ final class ModexAudioDictationManager {
   }
 
   func cancel() {
+    // Leaving the composer also calls cancel after a completed transcription or send.
+    let restore = (isDictating || isFinalizing) && !hasUserEditedTarget()
     let restoreText = transcriptAssembler.cancelSession()
-    let callback = onTranscriptUpdate
+    let callback = restore ? onTranscriptUpdate : nil
+    onTranscriptUpdate = nil
     sessionGeneration &+= 1
     permissionTask?.cancel()
     permissionTask = nil

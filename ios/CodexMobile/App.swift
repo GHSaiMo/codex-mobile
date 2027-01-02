@@ -89,6 +89,7 @@ struct MainView: View {
   @State private var snapshot: Snapshot?
   @State private var requestNumber = 0
   @State private var accessEpoch = 0
+  @State private var newChatDrafts = NewChatDrafts()
   @State private var message: String?
   @State private var failureKind: LinkFailure?
   @State private var pollDebouncer = PollOfflineDebouncer()
@@ -211,8 +212,9 @@ struct MainView: View {
     if let peer, peer.id == destination.owner, accessEpoch == destination.epoch {
       let chat = destination.chat
       if chat.localDraft {
-        DraftConversation(device: peer, target: chat, authorized: snapshot?.full == true) {
-          created in
+        DraftConversation(
+          device: peer, target: chat, drafts: newChatDrafts, authorized: snapshot?.full == true
+        ) { created in
           guard self.peer?.id == peer.id, path.last == destination, snapshot?.full == true
           else {
             return
@@ -220,6 +222,7 @@ struct MainView: View {
           path[path.count - 1] = route(created, on: peer)
           Task { await refresh(manual: false) }
         }
+        .id(chat.id)
       } else if snapshot?.permits(chat) == true {
         let archived = chat.isArchived == true
         ChatScreen(
@@ -852,6 +855,7 @@ struct MainView: View {
     recentMarkReadAt.removeAll()
     pendingRenames.removeAll()
     accessEpoch += 1
+    newChatDrafts = NewChatDrafts()
     MarkdownBlockCache.shared.clearAll()
     InlineMarkdownCache.shared.clearAll()
     CodeSyntaxHighlighter.clearCache()

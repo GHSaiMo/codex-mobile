@@ -289,14 +289,23 @@ private struct LaunchpadPromptTile: Identifiable {
   }
 }
 
+private extension NewChatDrafts.Key {
+  init(_ device: Device, project: String) {
+    self.init(deviceID: device.id, grantVersion: device.grantVersion, project: project)
+  }
+}
+
 @MainActor
 private final class DraftSessionHolder: ObservableObject {
   @Published var chat: Conversation
   let device: Device
+  private let drafts: NewChatDrafts
 
-  init(device: Device, target: Snapshot.Chat) {
+  init(device: Device, target: Snapshot.Chat, drafts: NewChatDrafts) {
     self.device = device
-    self.chat = Conversation(device, target)
+    self.drafts = drafts
+    let draft = drafts.open(.init(device, project: target.project))
+    self.chat = Conversation(device, target, newChatDraft: draft)
   }
 
   func switchWorkspace(
@@ -305,8 +314,16 @@ private final class DraftSessionHolder: ObservableObject {
     draftDefault: ModelChoice?,
     onCreated: @escaping (Snapshot.Chat) -> Void
   ) {
-    guard project.id != chat.chat.project, !chat.busy else { return }
+    guard project.id != chat.chat.project, !chat.busy, !chat.importing else { return }
     let old = chat
+    let key = NewChatDrafts.Key(device, project: project.id)
+    if drafts.hasDraft(for: key), !old.photos.isEmpty || !old.files.isEmpty || !old.quotes.isEmpty {
+      old.error = String(localized: "目标工作区已有草稿。请先发送或移除当前附件和引用，再切换工作区。")
+      return
+    }
+    if !project.id.isEmpty {
+      UserDefaults.standard.set(project.id, forKey: "home.lastProjectID")
+    }
     let nextTarget = Snapshot.Chat(
       id: UUID().uuidString,
       title: project.name,
@@ -316,18 +333,22 @@ private final class DraftSessionHolder: ObservableObject {
       model: nil,
       localDraft: true
     )
-    let replacement = Conversation(device, nextTarget)
-    replacement.draft = old.draft
-    replacement.model = old.model
-    replacement.effort = old.effort
-    replacement.photos = old.photos
-    replacement.quotes = old.quotes
-    replacement.nextSpeed = old.nextSpeed
-    if old.permissionDraft != .inherit { replacement.permissionDraft = .expired }
+    let replacement = Conversation(device, nextTarget, newChatDraft: drafts.open(key))
+    // Retarget the current message as before, unless that would overwrite another draft.
+    if replacement.draft.isEmpty {
+      replacement.draft = old.draft
+      old.draft = ""
+      replacement.photos = old.photos
+      replacement.quotes = old.quotes
+      replacement.model = old.model
+      replacement.effort = old.effort
+      replacement.nextSpeed = old.nextSpeed
+      if old.permissionDraft != .inherit { replacement.permissionDraft = .expired }
+      replacement.adoptDraftFiles(from: old)
+    }
     replacement.streaming = authorized
     replacement.draftDefault = draftDefault
     replacement.onCreated = onCreated
-    replacement.adoptDraftFiles(from: old)
     chat = replacement
   }
 }
@@ -338,10 +359,11 @@ struct DraftConversation: View {
   let onCreated: (Snapshot.Chat) -> Void
 
   init(
-    device: Device, target: Snapshot.Chat, authorized: Bool,
+    device: Device, target: Snapshot.Chat, drafts: NewChatDrafts, authorized: Bool,
     onCreated: @escaping (Snapshot.Chat) -> Void
   ) {
-    _holder = StateObject(wrappedValue: DraftSessionHolder(device: device, target: target))
+    _holder = StateObject(
+      wrappedValue: DraftSessionHolder(device: device, target: target, drafts: drafts))
     self.authorized = authorized
     self.onCreated = onCreated
   }
@@ -444,6 +466,7 @@ private struct DraftConversationContent: View {
       }
       .layoutPriority(1)
     }
+    .id(chat.chat.id)
     .modifier(ModelMenu(chat: chat))
     .modexComposerPopoverHost()
     .navigationTitle("新建会话")
@@ -543,7 +566,7 @@ private struct DraftConversationContent: View {
       .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
       .overlay(Capsule().stroke(Color.indigo.opacity(0.24), lineWidth: 0.9))
     }
-    .disabled(chat.busy)
+    .disabled(chat.busy || chat.importing)
     .accessibilityLabel("切换目标工作区")
     .accessibilityIdentifier("draft.workspaceSwitcher")
   }
@@ -618,9 +641,6 @@ private struct DraftConversationContent: View {
 
   private func selectProject(_ project: Snapshot.Project) {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    if !project.id.isEmpty {
-      UserDefaults.standard.set(project.id, forKey: "home.lastProjectID")
-    }
     holder.switchWorkspace(
       to: project,
       authorized: authorized,
