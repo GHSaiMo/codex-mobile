@@ -515,3 +515,152 @@ func TestRPCReadLimitRestoredAfterLargeCall(t *testing.T) {
 		t.Fatalf("expected websocket.ErrReadLimit after read limit restoration, got %v", err)
 	}
 }
+
+func TestEventsActiveDeltaSyncDoesNotDuplicateReplayedItem(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params map[string]any
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "collaborationMode/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{{"mode": "default"}, {"mode": "plan"}}}})
+			case "thread/resume":
+				// Emit an in-flight streaming delta BEFORE replying to thread/resume.
+				_ = ws.WriteJSON(wire{
+					"method": "item/agentMessage/delta",
+					"params": wire{"threadId": "t1", "turnId": "turn-1", "itemId": "stream-2", "delta": "hello live"},
+				})
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"thread":        wire{"id": "t1", "status": wire{"type": "active"}},
+						"itemsRevision": "REV-LIVE",
+					},
+				})
+			case "account/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"account": wire{"type": "chatgpt", "email": "u@test", "id": "acc1"}}})
+			case "thread/turns/list":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"itemsRevision": "REV-LIVE",
+						"data":          []wire{{"id": "turn-1", "status": "inProgress", "startedAt": 100}},
+					},
+				})
+			case "thread/items/read":
+				_ = ws.WriteJSON(wire{
+					"id": req.ID,
+					"result": wire{
+						"data": []wire{{"turnId": "turn-1", "item": wire{"id": "a1", "type": "agentMessage", "text": "anchor"}}},
+					},
+				})
+			case "thread/items/list":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{}, "nextCursor": ""}})
+			}
+		}
+	}))
+	defer s.Close()
+
+	accKey := (desktopAccount{Type: "chatgpt", Email: "u@test", ID: "acc1"}).key()
+	g := &gateway{
+		dir:     t.TempDir(),
+		last:    map[string]lastSync{},
+		updated: time.Now(),
+		cached:  Overview{Connected: true, desktop: true, account: accKey},
+		peers:   []device{{ID: "dev-full"}},
+	}
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &rpc{ws: ws, pid: 888}
+	req := httptest.NewRequest("GET", "https://gateway/v1/events?thread=t1&itemWindow=200&anchorTurn=turn-1&anchorItem=a1", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	rec := httptest.NewRecorder()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		ws.Close()
+	}()
+	g.events(rec, req, c, "dev-full", g.access("dev-full"), "t1")
+
+	lines := strings.Split(strings.TrimSpace(rec.Body.String()), "\n")
+	syncHasStream := false
+	dupItemEvents := 0
+	for _, line := range lines {
+		var evt map[string]any
+		if err := json.Unmarshal([]byte(line), &evt); err != nil {
+			t.Fatalf("invalid ndjson %q: %v", line, err)
+		}
+		if evt["kind"] == "sync" {
+			turnMap, _ := evt["turn"].(map[string]any)
+			items, _ := turnMap["items"].([]any)
+			for _, raw := range items {
+				if it, ok := raw.(map[string]any); ok && it["id"] == "stream-2" && it["text"] == "hello live" {
+					syncHasStream = true
+				}
+			}
+		}
+		if evt["kind"] == "item" {
+			if it, ok := evt["item"].(map[string]any); ok && it["id"] == "stream-2" {
+				dupItemEvents++
+			}
+		}
+	}
+	if !syncHasStream {
+		t.Fatalf("expected merged partial item stream-2 inside sync payload, body=%s", rec.Body.String())
+	}
+	if dupItemEvents != 0 {
+		t.Fatalf("expected 0 duplicate item events after active delta sync merge, got %d; body=%s", dupItemEvents, rec.Body.String())
+	}
+}
+
+func TestRPCNullErrorAndHooksListTransportError(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		var req struct {
+			ID     int
+			Method string
+		}
+		if ws.ReadJSON(&req) != nil {
+			return
+		}
+		// Explicitly include "error": null alongside result.
+		_ = ws.WriteJSON(wire{"id": req.ID, "error": nil, "result": wire{"ok": true}})
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &rpc{ws: ws, pid: 102}
+	var out struct{ OK bool }
+	if err := c.call("ping/test", wire{}, &out); err != nil || !out.OK {
+		t.Fatalf("expected error:null to succeed, got err=%v out=%+v", err, out)
+	}
+
+	// Transport failure on hooks/list must return an error rather than swallowing it as empty slice.
+	ws.Close()
+	if _, err := c.hooksList(nil); err == nil {
+		t.Fatal("expected transport error from hooksList on closed socket")
+	}
+}

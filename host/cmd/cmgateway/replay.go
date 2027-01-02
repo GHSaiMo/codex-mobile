@@ -18,30 +18,36 @@ func (p *pendingText) observe(turn string, item entry, delta bool) {
 	if turn == "" || item.ID == "" || (item.Role != "assistant" && item.Role != "plan" && item.Role != "reasoning") {
 		return
 	}
-	// Bound the transient replay separately from normal incremental delivery.
-	if p.size+len(item.Text) > 2<<20 {
-		return
-	}
-	p.size += len(item.Text)
+	const maxPendingBytes = 2 << 20
 	for i := len(p.ordered) - 1; i >= 0; i-- {
 		m := p.ordered[i]
 		if m.turn == turn && m.id == item.ID {
 			if m.role != item.Role {
 				return
 			}
+			// Bound the transient replay separately from normal incremental delivery.
+			nextSize := p.size + len(item.Text)
+			if !delta {
+				nextSize -= m.text.Len()
+			}
+			if nextSize > maxPendingBytes {
+				return
+			}
 			if !delta {
 				m.text.Reset()
 			}
 			m.text.WriteString(item.Text)
+			p.size = nextSize
 			return
 		}
 	}
-	if len(p.ordered) >= 128 {
+	if len(p.ordered) >= 128 || p.size+len(item.Text) > maxPendingBytes {
 		return
 	}
 	m := &partialMessage{turn: turn, id: item.ID, role: item.Role}
 	m.text.WriteString(item.Text)
 	p.ordered = append(p.ordered, m)
+	p.size += len(item.Text)
 }
 
 func (p *pendingText) merge(h history) {

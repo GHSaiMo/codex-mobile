@@ -1569,6 +1569,8 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		return
 	}
 	if r.URL.Path == "/v1/action" {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(45 * time.Second))
 		var act action
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20))
 		decoder.DisallowUnknownFields()
@@ -1577,7 +1579,6 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			return
 		}
 		if act.Kind == "switchAccount" {
-			rc := http.NewResponseController(w)
 			_ = rc.SetWriteDeadline(time.Now().Add(45 * time.Second))
 		}
 		g.actions.Lock()
@@ -1669,7 +1670,12 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 		} else if kind == "usage" {
 			value, err = c.usageHistory(a)
 		} else if kind == "cockpit" {
-			value, err = g.cockpitQuotasWithRefresh(r.Context(), c, a, r.URL.Query().Get("refresh") == "1")
+			refresh := r.URL.Query().Get("refresh") == "1"
+			if refresh {
+				rc := http.NewResponseController(w)
+				_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			}
+			value, err = g.cockpitQuotasWithRefresh(r.Context(), c, a, refresh)
 		} else if kind == "sessions" {
 			value, err = g.savedSessions(c, a)
 		} else if kind == "memory" {

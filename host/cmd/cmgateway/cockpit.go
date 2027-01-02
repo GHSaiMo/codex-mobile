@@ -307,37 +307,83 @@ func (cache *cockpitCache) cooldown() time.Duration {
 }
 
 func (cache *cockpitCache) get(ctx context.Context, key string, load func() cockpitReport) (cockpitReport, error) {
+	rep, _, err := cache.getOrRefresh(ctx, key, false, func(bool) cockpitReport {
+		return load()
+	})
+	return rep, err
+}
+
+func (cache *cockpitCache) getOrRefresh(ctx context.Context, key string, wantRefresh bool, load func(doRefresh bool) cockpitReport) (cockpitReport, int, error) {
+	cooldown := cache.cooldown()
 	for {
 		cache.mu.Lock()
-		if cache.account == key && time.Now().Before(cache.expires) {
-			value := cache.report
-			cache.mu.Unlock()
-			return value, nil
-		}
 		if ready := cache.pending; ready != nil {
 			cache.mu.Unlock()
 			select {
 			case <-ready:
 				continue
 			case <-ctx.Done():
-				return cockpitReport{}, ctx.Err()
+				return cockpitReport{}, 0, ctx.Err()
 			}
 		}
-		cache.pending = make(chan struct{})
-		cache.mu.Unlock()
-		value := load()
-		cache.mu.Lock()
-		if ctx.Err() == nil {
-			ttl := 60 * time.Second
-			if value.Status != "available" || value.Partial {
-				ttl = 10 * time.Second
+		now := time.Now()
+		waitSec := 0
+		doRefresh := false
+		if wantRefresh {
+			if cache.lastRefresh == nil {
+				cache.lastRefresh = make(map[string]time.Time)
 			}
-			cache.account, cache.report, cache.expires = key, value, time.Now().Add(ttl)
+			if last, ok := cache.lastRefresh[key]; ok && now.Sub(last) < cooldown {
+				rem := cooldown - now.Sub(last)
+				waitSec = int(math.Ceil(rem.Seconds()))
+				if waitSec < 1 {
+					waitSec = 1
+				}
+			} else {
+				cache.lastRefresh[key] = now
+				cache.expires = time.Time{}
+				doRefresh = true
+			}
 		}
-		close(cache.pending)
-		cache.pending = nil
+		if !doRefresh && cache.account == key && now.Before(cache.expires) {
+			value := cache.report
+			cache.mu.Unlock()
+			return value, waitSec, nil
+		}
+		pending := make(chan struct{})
+		cache.pending = pending
 		cache.mu.Unlock()
-		return value, ctx.Err()
+
+		var value cockpitReport
+		func() {
+			completed := false
+			defer func() {
+				if !completed {
+					cache.mu.Lock()
+					if cache.pending == pending {
+						cache.pending = nil
+					}
+					close(pending)
+					cache.mu.Unlock()
+				}
+			}()
+			value = load(doRefresh)
+			cache.mu.Lock()
+			if ctx.Err() == nil {
+				ttl := 60 * time.Second
+				if value.Status != "available" || value.Partial {
+					ttl = 10 * time.Second
+				}
+				cache.account, cache.report, cache.expires = key, value, time.Now().Add(ttl)
+			}
+			if cache.pending == pending {
+				cache.pending = nil
+			}
+			close(pending)
+			completed = true
+			cache.mu.Unlock()
+		}()
+		return value, waitSec, ctx.Err()
 	}
 }
 
@@ -364,29 +410,7 @@ func (g *gateway) cockpitQuotasWithRefresh(ctx context.Context, c *rpc, a access
 	if a.Scope != "*" || a.Account == "" || !a.CockpitQuotas {
 		return cockpitReport{}, errDenied
 	}
-	waitSec := 0
-	doRefresh := false
-	if refresh {
-		cooldown := g.cockpit.cooldown()
-		now := time.Now()
-		g.cockpit.mu.Lock()
-		if g.cockpit.lastRefresh == nil {
-			g.cockpit.lastRefresh = make(map[string]time.Time)
-		}
-		if last, ok := g.cockpit.lastRefresh[a.Account]; ok && now.Sub(last) < cooldown {
-			rem := cooldown - now.Sub(last)
-			waitSec = int(math.Ceil(rem.Seconds()))
-			if waitSec < 1 {
-				waitSec = 1
-			}
-		} else {
-			g.cockpit.lastRefresh[a.Account] = now
-			g.cockpit.expires = time.Time{}
-			doRefresh = true
-		}
-		g.cockpit.mu.Unlock()
-	}
-	rep, err := g.cockpit.get(ctx, a.Account, func() cockpitReport {
+	rep, waitSec, err := g.cockpit.getOrRefresh(ctx, a.Account, refresh, func(doRefresh bool) cockpitReport {
 		out := cockpitReport{Status: "missing", Backups: []backupAccount{}}
 		reader := g.cockpit.reader()
 		if reader == nil {

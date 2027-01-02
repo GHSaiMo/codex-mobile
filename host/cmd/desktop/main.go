@@ -96,6 +96,7 @@ func run() error {
 	}
 	path := filepath.Join(private, "rpc.sock")
 	if len(path) > 102 {
+		_ = os.RemoveAll(private)
 		return errors.New("socket path too long")
 	}
 	// Only pass the GUI streams to the local translator. The signed bundled program
@@ -106,19 +107,34 @@ func run() error {
 	child.Stderr = os.Stderr
 	child.Env = []string{"HOME=" + os.Getenv("HOME")}
 	if err := child.Start(); err != nil {
+		_ = os.RemoveAll(private)
 		return err
+	}
+	cleanupOnExecFail := func() {
+		if child.Process != nil {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}
+		_ = os.RemoveAll(private)
 	}
 	dev, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
+		cleanupOnExecFail()
 		return err
 	}
 	for _, fd := range []int{0, 1} {
 		if err = syscall.Dup2(int(dev.Fd()), fd); err != nil {
+			_ = dev.Close()
+			cleanupOnExecFail()
 			return err
 		}
 	}
 	dev.Close()
-	return syscall.Exec(real, append(append([]string{real}, args...), "--listen", "unix://"+path), os.Environ())
+	if err := syscall.Exec(real, append(append([]string{real}, args...), "--listen", "unix://"+path), os.Environ()); err != nil {
+		cleanupOnExecFail()
+		return err
+	}
+	return nil
 }
 func transport(path string) error {
 	dir := filepath.Dir(path)
@@ -130,6 +146,22 @@ func transport(path string) error {
 		return errors.New("unexpected runtime directory")
 	}
 	defer os.Remove(dir)
+	lockPath := filepath.Join(dir, "owner.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lockFile.Close()
+		return err
+	}
+	defer func() {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			_ = os.Remove(lockPath)
+		}
+	}()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	setup, cancel := context.WithTimeout(ctx, 15*time.Second)

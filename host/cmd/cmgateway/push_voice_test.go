@@ -1860,3 +1860,142 @@ func TestPushDedupCacheAndVoiceAPIKeysBounded(t *testing.T) {
 		t.Fatal("active STT origin key was unexpectedly evicted")
 	}
 }
+
+func TestMuxedWSConnEnqueueNoticeNeverBlocksOnCriticalHead(t *testing.T) {
+	m := &muxedWSConn{
+		notices: make(chan wsRPCNotice, 4),
+		closing: make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+	// Head is ALREADY a critical notice followed by 3 non-critical audio deltas.
+	m.enqueueNotice(wsRPCNotice{method: "account/updated"})
+	for range 3 {
+		m.enqueueNotice(wsRPCNotice{method: "thread/realtime/outputAudio/delta"})
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Must evict non-critical frames behind the critical head without blocking.
+		m.enqueueNotice(wsRPCNotice{method: "thread/archived"})
+		m.enqueueNotice(wsRPCNotice{method: "thread/realtime/closed"})
+		// Even when 100% critical notices fill the buffer, enqueue must remain non-blocking.
+		for range 5 {
+			m.enqueueNotice(wsRPCNotice{method: "thread/deleted"})
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("enqueueNotice deadlocked when channel head was a critical notice")
+	}
+	if len(m.notices) != 4 {
+		t.Fatalf("expected 4 critical notices buffered, got %d", len(m.notices))
+	}
+	for len(m.notices) > 0 {
+		n := <-m.notices
+		if !isCriticalLifecycleNotice(n.method) {
+			t.Fatalf("expected only critical notices after saturation, got %q", n.method)
+		}
+	}
+}
+
+func TestDeferredApprovalClearedOnAccountSwitchAndMissingThread(t *testing.T) {
+	g, _, _, _ := newTestPairedGateway(t, "*")
+	pm := g.pushMgr()
+	defer pm.closeDeferred()
+
+	pm.presence = newDesktopPresenceDetectorWithProbe(func() desktopPresenceSnapshot {
+		return desktopPresenceSnapshot{
+			Supported:           true,
+			IdleDuration:        2 * time.Second,
+			ForegroundSupported: true,
+			ForegroundIsCodex:   true,
+			CheckedAt:           time.Now(),
+		}
+	})
+	mute, muteApp, delay := true, true, 60
+	if _, err := pm.settings.Update(pushSettingsPatch{
+		DesktopActiveMute:           &mute,
+		DesktopActiveMuteApprovals:  &muteApp,
+		DesktopApprovalDelaySeconds: &delay,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var delivered atomic.Int32
+	pm.onDispatch = func(p pushPayload) {
+		delivered.Add(1)
+	}
+
+	pm.stateMu.Lock()
+	pm.seeded = true
+	pm.account = "acct-A"
+	pm.threads["t-acctA"] = watchedThreadState{State: "approval", Title: "Account A Task", Epoch: 1}
+	pm.stateMu.Unlock()
+
+	pm.dispatchEvent(context.Background(), "approval", "approval:t-acctA:ep1", pm.buildEventPayload("approval", "t-acctA", "Account A Task", "", ""))
+	if !pm.hasDeferred() {
+		t.Fatal("expected deferred approval to be queued")
+	}
+
+	// account/updated must cancel all pending deferred approval timers from the old account.
+	pm.handleWatcherNotification(context.Background(), "account/updated", nil, nil)
+	if pm.hasDeferred() {
+		t.Fatal("account/updated must clear pending deferred approvals")
+	}
+
+	// Even if a deferred timer fires after a thread vanished from pm.threads, it must NOT deliver.
+	pm.scheduleDeferredApproval("approval:t-deleted:ep1", pm.buildEventPayload("approval", "t-deleted", "Deleted", "", ""), time.Minute)
+	pm.fireDeferredApproval("approval:t-deleted:ep1")
+	if delivered.Load() != 0 {
+		t.Fatalf("expected 0 deliveries for deleted/missing thread, got %d", delivered.Load())
+	}
+}
+
+func TestPushDirectIdleToApprovalAdvancesEpoch(t *testing.T) {
+	g, _, _, _ := newTestPairedGateway(t, "*")
+	pm := g.pushMgr()
+	defer pm.closeDeferred()
+
+	var mu sync.Mutex
+	var events []pushPayload
+	pm.onDispatch = func(p pushPayload) {
+		mu.Lock()
+		events = append(events, p)
+		mu.Unlock()
+	}
+
+	makeThread := func(status string, flags []string) threadSummary {
+		var ts threadSummary
+		ts.ID = "t-direct"
+		ts.Name = "Direct Transition"
+		ts.Status.Type = status
+		ts.Status.ActiveFlags = flags
+		return ts
+	}
+
+	ctx := context.Background()
+	pm.reconcileThreads(ctx, "acct-1", []threadSummary{makeThread("idle", nil)})
+	// Turn 1 jumps idle -> approval directly without observed running.
+	pm.reconcileThreads(ctx, "acct-1", []threadSummary{makeThread("active", []string{"waitingOnApproval"})})
+	// Turn 1 settles directly to idle.
+	pm.reconcileThreads(ctx, "acct-1", []threadSummary{makeThread("idle", nil)})
+	// Turn 2 within 4h jumps idle -> approval directly without observed running.
+	pm.reconcileThreads(ctx, "acct-1", []threadSummary{makeThread("active", []string{"waitingOnApproval"})})
+	// Duplicate commandReview in the same turn must still be deduped.
+	pm.handleWatcherNotification(ctx, commandReview, json.RawMessage(`99`),
+		json.RawMessage(`{"threadId":"t-direct","turnId":"turn-2","command":"ls"}`))
+
+	mu.Lock()
+	defer mu.Unlock()
+	approvals := 0
+	for _, e := range events {
+		if e.Category == pushCategoryApproval && !e.Silent {
+			approvals++
+		}
+	}
+	if approvals != 2 {
+		t.Fatalf("expected 2 approval pushes across two idle->approval turns, got %d: %#v", approvals, events)
+	}
+}

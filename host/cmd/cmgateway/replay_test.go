@@ -64,3 +64,26 @@ func TestPendingTextMergesOnlyUnpersistedCurrentItems(t *testing.T) {
 		t.Fatal("replayed aborted response")
 	}
 }
+
+func TestPendingTextSizeAccountingAcrossResetsAndRejections(t *testing.T) {
+	var p pendingText
+	chunk := strings.Repeat("a", 512<<10) // 512 KiB
+	// Repeated non-delta resets of the same item must not inflate p.size past 2 MiB.
+	for range 10 {
+		p.observe("turn-1", entry{ID: "a1", Role: "assistant", Text: chunk}, false)
+	}
+	// Role mismatch must be rejected without charging p.size.
+	for range 10 {
+		p.observe("turn-1", entry{ID: "a1", Role: "plan", Text: chunk}, true)
+	}
+	if p.size != len(chunk) {
+		t.Fatalf("expected p.size=%d after resets/rejections, got %d", len(chunk), p.size)
+	}
+	// Subsequent distinct item must still fit cleanly within the 2 MiB budget.
+	p.observe("turn-1", entry{ID: "a2", Role: "assistant", Text: "tail"}, true)
+	live := turn{ID: "turn-1", Status: "inProgress"}
+	p.mergeTurn(&live)
+	if len(live.Items) != 2 || live.Items[1].ID != "a2" || live.Items[1].Text != "tail" {
+		t.Fatalf("expected both items merged cleanly, got %+v", live.Items)
+	}
+}

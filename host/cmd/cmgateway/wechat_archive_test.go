@@ -3,12 +3,15 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func writeTestZip(t *testing.T, dir, name string, entries map[string][]byte) string {
@@ -83,3 +86,70 @@ func TestServeWeChatZipEntrySanitizesActiveContent(t *testing.T) {
 		t.Fatalf("photo.png: expected inline disposition, got %q", got)
 	}
 }
+
+func TestOpenOrMaterializeZipCacheEntryConcurrentRace(t *testing.T) {
+	inbox := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "zip-entries")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte("modex-video-frame-"), 4096) // ~72 KiB
+	rel := writeTestZip(t, inbox, "clip.zip", map[string][]byte{
+		"clip.mp4": payload,
+	})
+	cacheFile := filepath.Join(cacheDir, "clip-cache.mp4")
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f, _, zr, err := openZipInInbox(inbox, rel)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			defer f.Close()
+			target := zr.File[0]
+			cf, status, code, msg := openOrMaterializeZipCacheEntry(cacheDir, cacheFile, target)
+			if status != 0 {
+				errCh <- &zipCacheTestErr{status: status, code: code, msg: msg}
+				return
+			}
+			defer cf.Close()
+			got, err := io.ReadAll(cf)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if !bytes.Equal(got, payload) {
+				errCh <- &zipCacheTestErr{status: 500, code: "mismatch", msg: "corrupted cached bytes"}
+				return
+			}
+			_ = CleanupZipEntryCache(cacheDir, time.Hour, 10<<20)
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent zip cache materialization failed: %v", err)
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp file in zip cache: %s", e.Name())
+		}
+	}
+}
+
+type zipCacheTestErr struct {
+	status    int
+	code, msg string
+}
+
+func (e *zipCacheTestErr) Error() string { return e.code + ": " + e.msg }

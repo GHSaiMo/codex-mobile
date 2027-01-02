@@ -233,6 +233,9 @@ func (g *gateway) updateSchedule(c *rpc, device string, grant access, req action
 	if err := c.call("mcpServer/tool/call", wire{"threadId": req.Thread, "tool": "automation_update", "server": "codex_app", "arguments": args}, &reply); err != nil {
 		return none, err
 	}
+	if reply.IsError {
+		return none, errors.New("schedule write not confirmed")
+	}
 	// A transport success, a text directive or a suggested card alone does
 	// not prove a task was changed. Never retry the write to disambiguate.
 	for i := 0; i < 7; i++ {
@@ -243,7 +246,7 @@ func (g *gateway) updateSchedule(c *rpc, device string, grant access, req action
 			return none, errDenied
 		}
 		next, _, err := localHeartbeats(home)
-		if err == nil && !reply.IsError && h.confirmed(next) {
+		if err == nil && h.confirmed(next) {
 			return response{Thread: req.Thread}, nil
 		}
 	}

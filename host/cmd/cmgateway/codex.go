@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -319,7 +320,7 @@ func (c *rpc) callWithTimeout(method string, params, result any, timeout time.Du
 		if string(env.ID) != strconv.Itoa(c.n) {
 			continue
 		}
-		if len(env.Error) > 0 {
+		if len(env.Error) > 0 && !bytes.Equal(bytes.TrimSpace(env.Error), []byte("null")) {
 			if method == "config/value/write" {
 				var detail struct {
 					Data struct {

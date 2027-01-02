@@ -19,7 +19,52 @@ import (
 
 const windowsHost = false
 
-func pruneDesktopRuns(string) {}
+const unixRunLock = "owner.lock"
+
+// pruneDesktopRuns mirrors winlaunch.PruneRuns: only prune run-* directories
+// carrying both the adapter's flock-protected owner.lock and rpc.sock when the
+// kernel confirms no live adapter holds the lock. Older adapters without
+// owner.lock, incomplete startups, and live desktops are never touched.
+func pruneDesktopRuns(dir string) {
+	runRoot := filepath.Join(dir, "run")
+	if !private(runRoot, os.ModeDir) {
+		return
+	}
+	entries, err := os.ReadDir(runRoot)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "run-") {
+			continue
+		}
+		runDir := filepath.Join(runRoot, e.Name())
+		if !private(runDir, os.ModeDir) {
+			continue
+		}
+		sock := filepath.Join(runDir, "rpc.sock")
+		marker := filepath.Join(runDir, unixRunLock)
+		if !private(sock, os.ModeSocket) || !private(marker, 0) {
+			continue
+		}
+		f, err := os.OpenFile(marker, os.O_RDWR|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			continue
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			_ = f.Close()
+			continue
+		}
+		dirEntries, readErr := os.ReadDir(runDir)
+		removed := readErr == nil && len(dirEntries) == 2 && private(sock, os.ModeSocket) && os.Remove(sock) == nil
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		if removed {
+			_ = os.Remove(marker)
+			_ = os.Remove(runDir)
+		}
+	}
+}
 
 const restartHint = "。检测到运行中的桌面，若启动完成后仍未连接，请在任务结束后用 ⌘Q 完全退出并重开。"
 const unconfirmedBackend = "已连接默认 daemon，尚未确认桌面是否使用它"

@@ -200,3 +200,94 @@ func TestQuotaValidity(t *testing.T) {
 		t.Fatal("failed read appears valid")
 	}
 }
+
+func TestCockpitCachePanicRecoveryAndConcurrentRefresh(t *testing.T) {
+	var c cockpitCache
+	c.refreshCooldown = 30 * time.Second
+
+	// 1. A panic inside load() must clear/close pending so waiters unblock and later calls succeed.
+	started := make(chan struct{})
+	releasePanic := make(chan struct{})
+	panicDone := make(chan struct{})
+	go func() {
+		defer func() {
+			_ = recover()
+			close(panicDone)
+		}()
+		_, _ = c.get(context.Background(), "acct-1", func() cockpitReport {
+			close(started)
+			<-releasePanic
+			panic("boom")
+		})
+	}()
+	<-started
+
+	waiterDone := make(chan cockpitReport, 1)
+	go func() {
+		rep, err := c.get(context.Background(), "acct-1", func() cockpitReport {
+			return cockpitReport{Status: "available", CurrentLabel: "recovered"}
+		})
+		if err != nil {
+			t.Errorf("waiter failed after panic recovery: %v", err)
+			return
+		}
+		waiterDone <- rep
+	}()
+	time.Sleep(10 * time.Millisecond)
+	close(releasePanic)
+	<-panicDone
+
+	select {
+	case rep := <-waiterDone:
+		if rep.CurrentLabel != "recovered" {
+			t.Fatalf("unexpected recovered report: %+v", rep)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("cockpitCache deadlocked waiting after loader panic")
+	}
+
+	// 2. Concurrent refresh=true arriving during an in-flight non-refresh load must wait and run an actual refresh.
+	var c2 cockpitCache
+	c2.refreshCooldown = 30 * time.Second
+	nonRefreshStarted := make(chan struct{})
+	releaseNonRefresh := make(chan struct{})
+	var sawRefresh atomic.Bool
+
+	nonRefreshDone := make(chan struct{})
+	go func() {
+		defer close(nonRefreshDone)
+		_, _, _ = c2.getOrRefresh(context.Background(), "acct-2", false, func(doRefresh bool) cockpitReport {
+			close(nonRefreshStarted)
+			<-releaseNonRefresh
+			return cockpitReport{Status: "available", CurrentLabel: "cached-stale"}
+		})
+	}()
+	<-nonRefreshStarted
+
+	refreshResult := make(chan cockpitReport, 1)
+	refreshWait := make(chan int, 1)
+	go func() {
+		rep, waitSec, err := c2.getOrRefresh(context.Background(), "acct-2", true, func(doRefresh bool) cockpitReport {
+			if doRefresh {
+				sawRefresh.Store(true)
+				return cockpitReport{Status: "available", CurrentLabel: "fresh"}
+			}
+			return cockpitReport{Status: "available", CurrentLabel: "not-refreshed"}
+		})
+		if err != nil {
+			t.Errorf("refresh failed: %v", err)
+			return
+		}
+		refreshResult <- rep
+		refreshWait <- waitSec
+	}()
+	time.Sleep(10 * time.Millisecond)
+	close(releaseNonRefresh)
+	<-nonRefreshDone
+
+	rep := <-refreshResult
+	waitSec := <-refreshWait
+	if !sawRefresh.Load() || rep.CurrentLabel != "fresh" || waitSec != 0 {
+		t.Fatalf("expected concurrent refresh to execute after in-flight load, got sawRefresh=%v rep=%+v wait=%d", sawRefresh.Load(), rep, waitSec)
+	}
+}
