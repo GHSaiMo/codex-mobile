@@ -521,7 +521,7 @@ fun ForkConfirm(room: Room, turn: String, cancel: () -> Unit) {
                             "active" to false,
                         )
             }
-        } else room.s.notify(Fault.CHANGED.note)
+        } else room.s.notify(Fault.CHANGED.note.loc)
     }
 }
 
@@ -668,7 +668,7 @@ fun GoalSheet(room: Room, close: () -> Unit) {
                     room.s.post(action("goal", "thread" to room.id, "goal" to payload)) {
                         editing = false
                     }
-                } else room.s.notify(Fault.CHANGED.note)
+                } else room.s.notify(Fault.CHANGED.note.loc)
             }
         }
     }

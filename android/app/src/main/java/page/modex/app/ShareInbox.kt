@@ -327,10 +327,15 @@ object ShareInbox {
         ioScope.launch { runCatching { root(appCtx).deleteRecursively() } }
     }
 
+    internal fun resolveDeliverableFiles(files: List<SharedFile>): List<File> =
+        files.asSequence().filter { it.isDeliverable }.map { File(it.path) }.filter { it.isFile }.toList()
+
     /** `content://` URIs of the deliverable files, using Modex's `.exports` FileProvider authority. */
     fun deliverableUris(context: Context): List<Uri> =
-        _files.value.filter { it.isDeliverable }.map {
-            FileProvider.getUriForFile(context, "${context.packageName}.exports", File(it.path))
+        resolveDeliverableFiles(_files.value).mapNotNull { file ->
+            runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.exports", file)
+            }.getOrNull()
         }
 
     private fun queryNameAndSize(context: Context, uri: Uri): Pair<String, Long> {

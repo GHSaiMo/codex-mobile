@@ -997,7 +997,7 @@ private fun HomePage(
                                         if (p.bool("haptic", true)) {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         }
-                                        if (s.access.full) s.draft("") else s.notify(Fault.DENIED.note)
+                                        if (s.access.full) s.draft("") else s.notify(Fault.DENIED.note.loc)
                                     },
                                 ),
                             contentAlignment = Alignment.Center,

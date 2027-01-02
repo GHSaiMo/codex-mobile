@@ -71,7 +71,7 @@ internal fun PermissionSheet(room: Room, close: () -> Unit) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.notice()
+            error = e.notice().loc
         }
     }
     fun choose(mode: PermissionMode?) {

@@ -303,6 +303,12 @@ class Room(val s: Session, val row: Obj) {
         attachmentNotice = null
     }
 
+    fun close() {
+        uploadJobs.values.forEach { it.cancel() }
+        uploadJobs.clear()
+        uploadScope.cancel()
+    }
+
     private fun startFileUpload(fileId: String) {
         uploadJobs.remove(fileId)?.cancel()
         val idx = files.indexOfFirst { it.id == fileId }
@@ -806,12 +812,12 @@ class Room(val s: Session, val row: Obj) {
                         editingQueueItem = null
                         clearDiskDraft()
                         if (current) {
-                            s.notify(fault.note)
+                            s.notify(fault.note.loc)
                             s.mobile.invalidate(s, fault)
                         }
                         return@coroutineScope
                     }
-                    error = if (fault == Fault.CERTIFICATE) fault.note else "连接中断，正在恢复…".loc
+                    error = if (fault == Fault.CERTIFICATE) fault.note.loc else "连接中断，正在恢复…".loc
                 }
                 reconcile?.cancel()
                 permissionDraft = permissionDraft.invalidate()
@@ -977,7 +983,7 @@ class Room(val s: Session, val row: Obj) {
         val modeChange =
             if (start && mode.isNotBlank() && !local) {
                 if (!feature("canSwitchMode")) {
-                    s.notify(Fault.CHANGED.note)
+                    s.notify(Fault.CHANGED.note.loc)
                     return
                 }
                 fields("from" to timeline.settings.str("mode"), "to" to mode)
@@ -989,7 +995,7 @@ class Room(val s: Session, val row: Obj) {
                         !s.access.allows("turnSpeed") ||
                         speed !in (speeds + "default")
                 ) {
-                    s.notify(Fault.CHANGED.note)
+                    s.notify(Fault.CHANGED.note.loc)
                     return
                 }
                 fields("tier" to speed, "model" to selected?.model)
@@ -998,7 +1004,7 @@ class Room(val s: Session, val row: Obj) {
             try {
                 permissionDraft.change?.forMessage(kind, s.access)
             } catch (e: GatewayException) {
-                s.notify(e.notice())
+                s.notify(e.notice().loc)
                 return
             }
         val msg = draft

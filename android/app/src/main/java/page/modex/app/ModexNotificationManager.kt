@@ -19,15 +19,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.viewModelScope
 import java.lang.ref.WeakReference
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -186,7 +184,6 @@ object ModexNotificationManager {
     var lastSettingsDeviceId by mutableStateOf<String?>(null)
         private set
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var appContext: Context? = null
     private var cacheLoaded = false
     private var attachedMobileRef: WeakReference<Mobile>? = null
@@ -316,13 +313,23 @@ object ModexNotificationManager {
             return
         }
         collectJob?.cancel()
-        attachedMobileRef = WeakReference(mobile)
+        val ref = WeakReference(mobile)
+        attachedMobileRef = ref
         collectJob =
-            scope.launch {
+            mobile.viewModelScope.launch {
                 mobile.snapshotUpdates.collect { update ->
-                    handleSnapshotUpdate(appCtx, mobile, update)
+                    val target = ref.get() ?: return@collect
+                    handleSnapshotUpdate(appCtx, target, update)
                 }
             }
+    }
+
+    fun detach(mobile: Mobile) {
+        if (attachedMobileRef?.get() === mobile) {
+            collectJob?.cancel()
+            collectJob = null
+            attachedMobileRef = null
+        }
     }
 
     internal fun handleSnapshotUpdate(context: Context, mobile: Mobile, update: SnapshotUpdate) {
@@ -622,7 +629,7 @@ object ModexNotificationManager {
         update: SnapshotUpdate,
     ) {
         val session = mobile.session?.takeIf { it.device.id == update.deviceId } ?: return
-        scope.launch {
+        mobile.viewModelScope.launch {
             registerPushDevice(context, session, force = false)
             if (!update.snapshot.access.full) return@launch
             if (update.deviceId !in syncedSettingsDevices) {

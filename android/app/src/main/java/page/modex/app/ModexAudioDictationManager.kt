@@ -258,7 +258,9 @@ enum class DictationState {
 // Android 16kHz Mono PCM16 Dictation Manager -> POST /v1/audio/dictate
 // ============================================================================
 
-class ModexAudioDictationManager(private val context: Context) {
+class ModexAudioDictationManager(context: Context) {
+    private val appContext: Context = context.applicationContext ?: context
+
     companion object {
         private const val SAMPLE_RATE = 16000
         private const val MAX_PCM_BYTES = 9_500_000 // ~300s @ 16kHz mono PCM16
@@ -317,7 +319,7 @@ class ModexAudioDictationManager(private val context: Context) {
         initialDraft: String,
         source: DictationTriggerSource,
     ): Boolean {
-        if (!hasRecordPermission(context)) {
+        if (!hasRecordPermission(appContext)) {
             errorMessage = "麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。".loc
             return false
         }
@@ -375,46 +377,55 @@ class ModexAudioDictationManager(private val context: Context) {
             scope.launch(Dispatchers.IO) {
                 val chunk = ByteArray(2048)
                 var lastMeterMs = 0L
-                while (isActive && recordingActive) {
-                    val read =
-                        try {
-                            record.read(chunk, 0, chunk.size)
-                        } catch (_: Exception) {
-                            break
-                        }
-                    if (read <= 0) continue
-
-                    synchronized(pcmLock) {
-                        val remaining = MAX_PCM_BYTES - pcmBuffer.size()
-                        if (remaining > 0) {
-                            pcmBuffer.write(chunk, 0, minOf(read, remaining))
-                        }
-                    }
-
-                    val nowMs = SystemClock.elapsedRealtime()
-                    if (nowMs - lastMeterMs >= 55L) { // ~18Hz metering
-                        lastMeterMs = nowMs
-                        val samples = read / 2
-                        if (samples > 0) {
-                            var sumSq = 0.0
-                            var peak = 0f
-                            for (i in 0 until samples) {
-                                val lo = chunk[i * 2].toInt() and 0xFF
-                                val hi = chunk[i * 2 + 1].toInt()
-                                val s16 = (hi shl 8) or lo
-                                val norm = s16 / 32768f
-                                val a = abs(norm)
-                                if (a > peak) peak = a
-                                sumSq += (norm * norm).toDouble()
+                try {
+                    while (isActive && recordingActive) {
+                        val read =
+                            try {
+                                record.read(chunk, 0, chunk.size)
+                            } catch (_: Exception) {
+                                break
                             }
-                            val rms = sqrt(sumSq / samples).toFloat()
-                            val level = normalizedMeterLevel(rms, peak)
-                            withContext(Dispatchers.Main.immediate) {
-                                if (recordingActive) {
-                                    soundLevels = soundLevels.drop(1) + level
+                        if (read <= 0) continue
+
+                        synchronized(pcmLock) {
+                            val remaining = MAX_PCM_BYTES - pcmBuffer.size()
+                            if (remaining > 0) {
+                                pcmBuffer.write(chunk, 0, minOf(read, remaining))
+                            }
+                        }
+
+                        val nowMs = SystemClock.elapsedRealtime()
+                        if (nowMs - lastMeterMs >= 55L) { // ~18Hz metering
+                            lastMeterMs = nowMs
+                            val samples = read / 2
+                            if (samples > 0) {
+                                var sumSq = 0.0
+                                var peak = 0f
+                                for (i in 0 until samples) {
+                                    val lo = chunk[i * 2].toInt() and 0xFF
+                                    val hi = chunk[i * 2 + 1].toInt()
+                                    val s16 = (hi shl 8) or lo
+                                    val norm = s16 / 32768f
+                                    val a = abs(norm)
+                                    if (a > peak) peak = a
+                                    sumSq += (norm * norm).toDouble()
+                                }
+                                val rms = sqrt(sumSq / samples).toFloat()
+                                val level = normalizedMeterLevel(rms, peak)
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (recordingActive) {
+                                        soundLevels = soundLevels.drop(1) + level
+                                    }
                                 }
                             }
                         }
+                    }
+                } finally {
+                    // Release strictly after record.read() has exited on Dispatchers.IO.
+                    runCatching { record.stop() }
+                    runCatching { record.release() }
+                    if (audioRecord === record) {
+                        audioRecord = null
                     }
                 }
             }
@@ -451,9 +462,18 @@ class ModexAudioDictationManager(private val context: Context) {
         recordingActive = false
         timerJob?.cancel()
         timerJob = null
-        captureJob?.cancel()
+        val job = captureJob
         captureJob = null
-        releaseAudioRecord()
+        job?.cancel()
+        val rec = audioRecord
+        audioRecord = null
+        if (rec != null) {
+            // Stop unblocks record.read(); release() happens in captureJob's finally on IO.
+            runCatching { rec.stop() }
+            if (job == null) {
+                runCatching { rec.release() }
+            }
+        }
         return synchronized(pcmLock) {
             val bytes = pcmBuffer.toByteArray()
             pcmBuffer = ByteArrayOutputStream()

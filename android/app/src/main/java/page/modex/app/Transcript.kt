@@ -907,7 +907,7 @@ private fun Bubble(
             return
         }
         if (!room.feature("canReadDocuments") && !room.feature("canReadWorkspace")) {
-            room.s.notify(Fault.DENIED.note)
+            room.s.notify(Fault.DENIED.note.loc)
             return
         }
         val ext = path.substringAfterLast('.').lowercase()

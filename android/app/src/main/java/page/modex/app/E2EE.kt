@@ -88,6 +88,10 @@ object ModexE2EE {
         persistHook.set(handler)
     }
 
+    fun clearPersistHandlerIfMatches(handler: (deviceId: String, state: RuntimeRelayState) -> Unit) {
+        persistHook.compareAndSet(handler, null)
+    }
+
     fun parseLanAddressesHeader(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         val seen = LinkedHashSet<String>()

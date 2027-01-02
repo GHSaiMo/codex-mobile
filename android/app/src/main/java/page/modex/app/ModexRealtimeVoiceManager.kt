@@ -46,6 +46,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Experimental Codex Realtime Voice full-duplex audio & SSE/NDJSON bridge manager.
@@ -57,7 +59,9 @@ import kotlinx.coroutines.flow.collect
  *   a 100ms jitter buffer and linear resampler when sample rate differs from 24kHz.
  * - Sends `POST /v1/realtime/stop` on hangup or dispose.
  */
-class ModexRealtimeVoiceManager(private val context: Context) {
+class ModexRealtimeVoiceManager(context: Context) {
+    private val appContext: Context = context.applicationContext ?: context
+
     sealed class CallState {
         data object Idle : CallState()
         data object Connecting : CallState()
@@ -72,13 +76,54 @@ class ModexRealtimeVoiceManager(private val context: Context) {
 
     companion object {
         private const val SAMPLE_RATE = 24000
+        internal const val MIN_SAMPLE_RATE = 8000
+        internal const val MAX_SAMPLE_RATE = 96000
+        internal const val MAX_RESAMPLED_BYTES = 2 * 1024 * 1024
         private const val CHUNK_SAMPLES = 6000 // 250ms @ 24kHz mono
         private const val CHUNK_BYTES = CHUNK_SAMPLES * 2 // 12,000 bytes
         private const val MIN_JITTER_BYTES = 4800 // 100ms @ 24kHz PCM16
 
+        private val stopNotifyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         fun hasRecordPermission(context: Context): Boolean =
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
+
+        internal fun normalizeSampleRate(raw: Int?): Int {
+            if (raw == null || raw <= 0) return SAMPLE_RATE
+            return raw.coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
+        }
+
+        internal fun resamplePcm16Mono(src: ByteArray, fromRate: Int, toRate: Int): ByteArray {
+            val inSamples = src.size / 2
+            if (inSamples <= 1) return src
+            val clampedFrom = fromRate.coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
+            val clampedTo = toRate.coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE)
+            if (clampedFrom == clampedTo) return src
+            val ratio = clampedFrom.toDouble() / clampedTo.toDouble()
+            val maxOutSamples = MAX_RESAMPLED_BYTES / 2
+            val outSamples =
+                (inSamples / ratio)
+                    .roundToInt()
+                    .coerceIn(1, maxOutSamples)
+            val out = ByteArray(outSamples * 2)
+            for (i in 0 until outSamples) {
+                val pos = i * ratio
+                val idx0 = pos.toInt().coerceIn(0, inSamples - 1)
+                val idx1 = (idx0 + 1).coerceAtMost(inSamples - 1)
+                val frac = (pos - idx0).toFloat()
+                val s0 =
+                    ((src[idx0 * 2 + 1].toInt() shl 8) or (src[idx0 * 2].toInt() and 0xFF))
+                        .toShort()
+                val s1 =
+                    ((src[idx1 * 2 + 1].toInt() shl 8) or (src[idx1 * 2].toInt() and 0xFF))
+                        .toShort()
+                val interpolated = (s0 + (s1 - s0) * frac).roundToInt().coerceIn(-32768, 32767)
+                out[i * 2] = (interpolated and 0xFF).toByte()
+                out[i * 2 + 1] = ((interpolated shr 8) and 0xFF).toByte()
+            }
+            return out
+        }
     }
 
     var callState by mutableStateOf<CallState>(CallState.Idle)
@@ -103,21 +148,25 @@ class ModexRealtimeVoiceManager(private val context: Context) {
         private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val audioMutex = Mutex()
     private var activeSession: Session? = null
-    private var callGeneration = 0L
+    @Volatile private var callGeneration = 0L
 
     private var lifecycleJob: Job? = null
     private var captureJob: Job? = null
     private var uploadJob: Job? = null
+    private var playbackJob: Job? = null
     private var eventsJob: Job? = null
     private var durationJob: Job? = null
     private var transcriptClearJob: Job? = null
     private var speakingDecayJob: Job? = null
     private var chunkChannel: Channel<ByteArray>? = null
+    private var playbackChannel: Channel<ByteArray>? = null
 
     @Volatile private var audioRunning = false
-    private var audioRecord: AudioRecord? = null
-    private var audioTrack: AudioTrack? = null
+    @Volatile private var audioOwnerGen = 0L
+    @Volatile private var audioRecord: AudioRecord? = null
+    @Volatile private var audioTrack: AudioTrack? = null
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var prevAudioMode: Int? = null
@@ -137,7 +186,7 @@ class ModexRealtimeVoiceManager(private val context: Context) {
             return
         }
         if (isInCall) return
-        if (!hasRecordPermission(context)) {
+        if (!hasRecordPermission(appContext)) {
             callState = CallState.Failed("麦克风权限未开启，请在系统设置中允许 Modex 访问麦克风。".loc)
             return
         }
@@ -208,7 +257,36 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                 sessionId = sid
 
                 val audioOk =
-                    withContext(Dispatchers.IO) { setupFullDuplexAudio() }
+                    try {
+                        withContext(Dispatchers.IO) {
+                            audioMutex.withLock {
+                                if (callGeneration != gen || !isInCall) {
+                                    false
+                                } else {
+                                    setupFullDuplexAudioLocked(gen)
+                                }
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        stopNotifyScope.launch {
+                            audioMutex.withLock {
+                                if (audioOwnerGen == gen || !audioRunning) {
+                                    releaseAudioResourcesLocked()
+                                }
+                            }
+                        }
+                        throw ce
+                    }
+                if (callGeneration != gen || !isInCall) {
+                    stopNotifyScope.launch {
+                        audioMutex.withLock {
+                            if (audioOwnerGen == gen || !audioRunning) {
+                                releaseAudioResourcesLocked()
+                            }
+                        }
+                    }
+                    return@launch
+                }
                 if (!audioOk) {
                     failAndEnd(gen, "麦克风或实时音频引擎初始化失败。".loc)
                     return@launch
@@ -217,7 +295,10 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                 startDurationTimer(gen)
                 val ch = Channel<ByteArray>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
                 chunkChannel = ch
+                val playCh = Channel<ByteArray>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+                playbackChannel = playCh
                 startCaptureLoop(gen, ch)
+                startPlaybackLoop(gen, playCh)
                 startUploadLoop(gen, session, sid, ch)
                 startEventStream(gen, session, sid)
             }
@@ -231,9 +312,10 @@ class ModexRealtimeVoiceManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
-    private fun setupFullDuplexAudio(): Boolean {
-        teardownAudio()
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private fun setupFullDuplexAudioLocked(gen: Long): Boolean {
+        releaseAudioResourcesLocked()
+        if (callGeneration != gen || !isInCall) return false
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null) {
             prevAudioMode = am.mode
             prevSpeakerphoneOn = am.isSpeakerphoneOn
@@ -249,7 +331,10 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
-        if (minRec <= 0) return false
+        if (minRec <= 0) {
+            releaseAudioResourcesLocked()
+            return false
+        }
         val recBuf = maxOf(minRec * 2, CHUNK_BYTES)
 
         val record =
@@ -263,7 +348,11 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                     )
                 }
                 .getOrNull()
-                ?.takeIf { it.state == AudioRecord.STATE_INITIALIZED } ?: return false
+                ?.takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+        if (record == null) {
+            releaseAudioResourcesLocked()
+            return false
+        }
 
         val sharedSessionId = record.audioSessionId
         if (AcousticEchoCanceler.isAvailable()) {
@@ -285,6 +374,7 @@ class ModexRealtimeVoiceManager(private val context: Context) {
             )
         if (minPlay <= 0) {
             runCatching { record.release() }
+            releaseAudioResourcesLocked()
             return false
         }
         val playBuf = maxOf(minPlay * 3, CHUNK_BYTES * 2)
@@ -313,12 +403,21 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                 ?.takeIf { it.state == AudioTrack.STATE_INITIALIZED }
         if (track == null) {
             runCatching { record.release() }
+            releaseAudioResourcesLocked()
+            return false
+        }
+
+        if (callGeneration != gen || !isInCall) {
+            runCatching { record.release() }
+            runCatching { track.release() }
+            releaseAudioResourcesLocked()
             return false
         }
 
         return try {
             record.startRecording()
             track.play()
+            audioOwnerGen = gen
             audioRecord = record
             audioTrack = track
             audioRunning = true
@@ -326,6 +425,7 @@ class ModexRealtimeVoiceManager(private val context: Context) {
         } catch (_: Exception) {
             runCatching { record.release() }
             runCatching { track.release() }
+            releaseAudioResourcesLocked()
             false
         }
     }
@@ -383,6 +483,20 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                         if (all.size > CHUNK_BYTES) {
                             accum.write(all, CHUNK_BYTES, all.size - CHUNK_BYTES)
                         }
+                    }
+                }
+            }
+    }
+
+    private fun startPlaybackLoop(gen: Long, channel: Channel<ByteArray>) {
+        playbackJob?.cancel()
+        playbackJob =
+            scope.launch(Dispatchers.IO) {
+                val track = audioTrack ?: return@launch
+                for (chunk in channel) {
+                    if (!isActive || !audioRunning || callGeneration != gen) break
+                    if (!isSpeakerMuted) {
+                        runCatching { track.write(chunk, 0, chunk.size) }
                     }
                 }
             }
@@ -488,9 +602,10 @@ class ModexRealtimeVoiceManager(private val context: Context) {
                 val b64 = audioObj.str("data").ifBlank { event.str("data") }
                 if (b64.isEmpty()) return
                 val rawPcm = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
-                val sr =
-                    (audioObj.int("sampleRate") ?: event.int("sampleRate"))?.toInt() ?: SAMPLE_RATE
-                val pcm24k = if (sr != SAMPLE_RATE && sr > 0) resamplePcm16Mono(rawPcm, sr, SAMPLE_RATE) else rawPcm
+                val rawSr =
+                    (audioObj.int("sampleRate") ?: event.int("sampleRate"))?.toInt()
+                val sr = normalizeSampleRate(rawSr)
+                val pcm24k = if (sr != SAMPLE_RATE) resamplePcm16Mono(rawPcm, sr, SAMPLE_RATE) else rawPcm
                 enqueuePlayback(pcm24k, gen)
             }
             "error" -> {
@@ -524,13 +639,7 @@ class ModexRealtimeVoiceManager(private val context: Context) {
         jitterBuffering = false
         val toWrite = jitterBuffer.toByteArray()
         jitterBuffer.reset()
-        val track = audioTrack ?: return
-        scope.launch(Dispatchers.IO) {
-            if (!audioRunning || callGeneration != gen) return@launch
-            if (!isSpeakerMuted) {
-                runCatching { track.write(toWrite, 0, toWrite.size) }
-            }
-        }
+        playbackChannel?.trySend(toWrite)
     }
 
     private fun scheduleTranscriptClear(gen: Long) {
@@ -571,19 +680,54 @@ class ModexRealtimeVoiceManager(private val context: Context) {
     fun endCall(preserveFailure: Boolean = false) {
         val prevSid = sessionId
         val prevSession = activeSession
-        callGeneration++
+        val stoppingGen = callGeneration
+        callGeneration = stoppingGen + 1L
+        audioRunning = false
 
         lifecycleJob?.cancel()
-        captureJob?.cancel()
+        lifecycleJob = null
+        val oldCapture = captureJob
+        captureJob = null
+        oldCapture?.cancel()
         uploadJob?.cancel()
+        uploadJob = null
+        val oldPlayback = playbackJob
+        playbackJob = null
+        oldPlayback?.cancel()
         eventsJob?.cancel()
+        eventsJob = null
         durationJob?.cancel()
+        durationJob = null
         transcriptClearJob?.cancel()
+        transcriptClearJob = null
         speakingDecayJob?.cancel()
+        speakingDecayJob = null
         chunkChannel?.close()
         chunkChannel = null
+        playbackChannel?.close()
+        playbackChannel = null
 
-        teardownAudio()
+        // Signal native blocking read/write calls to unblock immediately, then release strictly
+        // after capture/playback coroutines finish on Dispatchers.IO under audioMutex.
+        runCatching { audioRecord?.stop() }
+        runCatching {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.stop()
+        }
+        jitterBuffer.reset()
+        jitterBuffering = true
+        stopNotifyScope.launch {
+            withTimeoutOrNull(1_500L) {
+                oldCapture?.join()
+                oldPlayback?.join()
+            }
+            audioMutex.withLock {
+                if (audioOwnerGen == stoppingGen || !audioRunning) {
+                    releaseAudioResourcesLocked()
+                }
+            }
+        }
 
         isInCall = false
         isAgentSpeaking = false
@@ -595,44 +739,47 @@ class ModexRealtimeVoiceManager(private val context: Context) {
         if (!preserveFailure) callState = CallState.Idle
 
         if (prevSid.isNotEmpty() && prevSession != null) {
-            CoroutineScope(Dispatchers.IO).launch {
-                runCatching {
-                    prevSession.requestJson(
-                        path = "realtime/stop",
-                        method = "POST",
-                        body = fields("sessionId" to prevSid),
-                        timeoutSec = 8L,
-                    )
+            stopNotifyScope.launch {
+                withTimeoutOrNull(10_000L) {
+                    runCatching {
+                        prevSession.requestJson(
+                            path = "realtime/stop",
+                            method = "POST",
+                            body = fields("sessionId" to prevSid),
+                            timeoutSec = 8L,
+                        )
+                    }
                 }
             }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun teardownAudio() {
+    private fun releaseAudioResourcesLocked() {
         audioRunning = false
+        audioOwnerGen = 0L
         runCatching { aec?.release() }
         aec = null
         runCatching { ns?.release() }
         ns = null
-        runCatching {
-            audioRecord?.stop()
-            audioRecord?.release()
-        }
+        val rec = audioRecord
         audioRecord = null
-        runCatching {
-            audioTrack?.pause()
-            audioTrack?.flush()
-            audioTrack?.stop()
-            audioTrack?.release()
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
         }
+        val track = audioTrack
         audioTrack = null
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (track != null) {
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (am != null) {
             prevModeReset(am)
         }
-        jitterBuffer.reset()
-        jitterBuffering = true
     }
 
     @Suppress("DEPRECATION")
@@ -665,26 +812,6 @@ class ModexRealtimeVoiceManager(private val context: Context) {
         val combined = maxOf(rms * 1.4f, peak * 0.55f).coerceAtLeast(1e-5f)
         val db = 20f * log10(combined)
         return ((db + 54f) / 44f).coerceIn(0.10f, 1.0f)
-    }
-
-    private fun resamplePcm16Mono(src: ByteArray, fromRate: Int, toRate: Int): ByteArray {
-        val inSamples = src.size / 2
-        if (inSamples <= 1) return src
-        val ratio = fromRate.toDouble() / toRate.toDouble()
-        val outSamples = (inSamples / ratio).roundToInt().coerceAtLeast(1)
-        val out = ByteArray(outSamples * 2)
-        for (i in 0 until outSamples) {
-            val pos = i * ratio
-            val idx0 = pos.toInt().coerceIn(0, inSamples - 1)
-            val idx1 = (idx0 + 1).coerceAtMost(inSamples - 1)
-            val frac = (pos - idx0).toFloat()
-            val s0 = ((src[idx0 * 2 + 1].toInt() shl 8) or (src[idx0 * 2].toInt() and 0xFF)).toShort()
-            val s1 = ((src[idx1 * 2 + 1].toInt() shl 8) or (src[idx1 * 2].toInt() and 0xFF)).toShort()
-            val interpolated = (s0 + (s1 - s0) * frac).roundToInt().coerceIn(-32768, 32767)
-            out[i * 2] = (interpolated and 0xFF).toByte()
-            out[i * 2 + 1] = ((interpolated shr 8) and 0xFF).toByte()
-        }
-        return out
     }
 }
 

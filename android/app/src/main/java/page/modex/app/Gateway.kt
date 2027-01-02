@@ -202,6 +202,9 @@ internal fun readBoundedUtf8(
     failOnOverflow: Boolean = true,
 ): String = readBoundedBytes(body, maxBytes, failOnOverflow).decodeToString()
 
+internal fun classifyMidStreamError(e: IOException): Fault =
+    if (e is SSLException) Fault.CERTIFICATE else Fault.OFFLINE
+
 internal fun extractServerError(bytes: ByteArray): String? {
     if (bytes.isEmpty()) return null
     val snippet = bytes.copyOf(minOf(bytes.size, 4096)).decodeToString().trim()
@@ -579,46 +582,57 @@ private constructor(
         val id = deviceId ?: return
         val tok = token ?: return
         if (!ModexE2EE.shouldAttemptSilentUpgrade(id)) return
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val (kp, clientPub) = ModexE2EE.generateEphemeralKeyPair()
-                val reqBody = fields("client_pub" to clientPub).toString().encodeToByteArray()
-                val req = request(ip, "e2ee/upgrade", emptyMap(), "", "POST", reqBody)
-                http.newCall(req).execute().use { r ->
-                    if (r.code != 200) return@use
-                    val obj =
-                        Json.parseToJsonElement(
-                                readBoundedUtf8(r.body, MAX_META_BODY_BYTES)
+        backgroundUpgradeScope.launch {
+            withTimeoutOrNull(12_000L) {
+                try {
+                    val (kp, clientPub) = ModexE2EE.generateEphemeralKeyPair()
+                    val reqBody = fields("client_pub" to clientPub).toString().encodeToByteArray()
+                    val req = request(ip, "e2ee/upgrade", emptyMap(), "", "POST", reqBody)
+                    val call = http.newCall(req)
+                    call.timeout().timeout(10L, TimeUnit.SECONDS)
+                    val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
+                    try {
+                        call.execute().use { r ->
+                            if (r.code != 200) return@use
+                            val obj =
+                                Json.parseToJsonElement(
+                                        readBoundedUtf8(r.body, MAX_META_BODY_BYTES)
+                                    )
+                                    .jsonObject
+                            if (obj.str("device_id") != id) return@use
+                            val gwPub = obj.str("gateway_pub")
+                            val saltB64 = obj.str("e2ee_salt")
+                            val salt = ModexE2EE.decodeBase64Flexible(saltB64) ?: return@use
+                            if (gwPub.isBlank() || salt.isEmpty()) return@use
+                            val shared = ModexE2EE.sharedSecret(kp.private, gwPub)
+                            val devKey = ModexE2EE.deriveDeviceKey(shared, salt, id)
+                            val relayUrl =
+                                obj.str("relay_url").trim().trimEnd('/').takeIf {
+                                    it.isNotEmpty() && RelayPoolResolver.isValidRelayUrl(it)
+                                } ?: mergedHost.relayUrl
+                            ModexE2EE.updateState(
+                                id,
+                                ModexE2EE.RuntimeRelayState(
+                                    pin = mergedHost.pin,
+                                    relayUrl = relayUrl,
+                                    e2eePub = gwPub,
+                                    gatewayId =
+                                        obj.str("gateway_id").ifBlank { ModexE2EE.deriveGatewayId(gwPub) },
+                                    e2eeKey = ModexE2EE.base64UrlEncode(devKey),
+                                    addresses = currentRelayState().first.addresses,
+                                    port = currentRelayState().first.port,
+                                ),
                             )
-                            .jsonObject
-                    if (obj.str("device_id") != id) return@use
-                    val gwPub = obj.str("gateway_pub")
-                    val saltB64 = obj.str("e2ee_salt")
-                    val salt = ModexE2EE.decodeBase64Flexible(saltB64) ?: return@use
-                    if (gwPub.isBlank() || salt.isEmpty()) return@use
-                    val shared = ModexE2EE.sharedSecret(kp.private, gwPub)
-                    val devKey = ModexE2EE.deriveDeviceKey(shared, salt, id)
-                    val relayUrl =
-                        obj.str("relay_url").trim().trimEnd('/').takeIf {
-                            it.isNotEmpty() && RelayPoolResolver.isValidRelayUrl(it)
-                        } ?: mergedHost.relayUrl
-                    ModexE2EE.updateState(
-                        id,
-                        ModexE2EE.RuntimeRelayState(
-                            pin = mergedHost.pin,
-                            relayUrl = relayUrl,
-                            e2eePub = gwPub,
-                            gatewayId =
-                                obj.str("gateway_id").ifBlank { ModexE2EE.deriveGatewayId(gwPub) },
-                            e2eeKey = ModexE2EE.base64UrlEncode(devKey),
-                            addresses = currentRelayState().first.addresses,
-                            port = currentRelayState().first.port,
-                        ),
-                    )
+                        }
+                    } finally {
+                        cancelHandle.dispose()
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Silent upgrade is best-effort; retries on next LAN session.
+                    tok.length
                 }
-            } catch (_: Exception) {
-                // Silent upgrade is best-effort; retries on next LAN session.
-                tok.length
             }
         }
     }
@@ -1661,9 +1675,9 @@ private constructor(
             } catch (e: GatewayException) {
                 throw e
             } catch (e: IOException) {
-                if (usedCachedLanHit) ModexRouteCache.invalidateLan(mergedHost)
+                if (usedCachedLanHit || received) ModexRouteCache.invalidateLan(mergedHost)
                 if (e is SSLException) problem = Fault.CERTIFICATE
-                if (received) return@flow
+                if (received) fail(classifyMidStreamError(e))
             }
         }
 
@@ -1693,7 +1707,7 @@ private constructor(
                 } catch (e: GatewayException) {
                     throw e
                 } catch (e: RelayStreamRetry) {
-                    if (received) return@flow
+                    if (received) fail(Fault.OFFLINE)
                     val candidateTs = e.clockSkewCandidateTs
                     if (candidateTs != null) {
                         if (allowClock) {
@@ -1728,8 +1742,8 @@ private constructor(
                         }
                     }
                     fail(Fault.OFFLINE)
-                } catch (_: IOException) {
-                    if (received) return@flow
+                } catch (e: IOException) {
+                    if (received) fail(classifyMidStreamError(e))
                     if (allowFailover) {
                         allowFailover = false
                         val migrated =
@@ -1792,6 +1806,8 @@ private constructor(
     }
 
     companion object {
+        private val backgroundUpgradeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         data class LanVerifyResult(
             val verifiedIp: String,
             val syncedAddresses: List<String>,

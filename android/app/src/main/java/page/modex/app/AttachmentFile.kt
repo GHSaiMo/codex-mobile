@@ -5,7 +5,6 @@ package page.modex.app
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -291,6 +290,14 @@ object AttachmentRules {
         return runCatching {
             if (candidate.canonicalFile.parentFile == previewDir.canonicalFile) candidate else null
         }.getOrNull()
+    }
+
+    internal fun decodePreviewTextIfSafe(bytes: ByteArray, maxBytes: Int = 512 * 1024): String? {
+        if (bytes.size > maxBytes) return null
+        for (b in bytes) {
+            if (b == 0.toByte()) return null
+        }
+        return bytes.decodeToString()
     }
 
     @Volatile var configuredMaxUploadMB: Int = DEFAULT_MAX_UPLOAD_MB
@@ -818,12 +825,12 @@ fun AttachmentPreviewSheet(
                 val saved = withContext(Dispatchers.IO) { writePreviewFile(bytes, fileName) }
                 downloadedFile = saved
                 if (AttachmentRules.isImageName(fileName)) {
-                    previewBitmap =
-                        withContext(Dispatchers.IO) {
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    previewBitmap = ModexImageCache.decodeBounded(bytes, 2880)
+                } else {
+                    previewText =
+                        withContext(Dispatchers.Default) {
+                            AttachmentRules.decodePreviewTextIfSafe(bytes)
                         }
-                } else if (bytes.size <= 512 * 1024 && bytes.none { it == 0.toByte() }) {
-                    previewText = bytes.decodeToString()
                 }
             }
         } catch (e: CancellationException) {

@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -40,9 +42,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -95,10 +99,65 @@ object AppUpdateInstaller {
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
     @Volatile private var checkJob: Job? = null
-    private val checkGenCounter = AtomicLong(0L)
-    private val checkCallbacksLock = Any()
-    private var checkInFlight: Boolean = false
-    private val pendingCheckCallbacks = mutableListOf<(AppUpdateState) -> Unit>()
+    private val checkJobLock = Any()
+    private val checkCallbackQueue = CheckCallbackQueue<AppUpdateState>()
+
+    internal class CheckCallbackQueue<T> {
+        private var generation = 0L
+        private var inFlight = false
+        private val pending = mutableListOf<(T) -> Unit>()
+
+        @Synchronized
+        fun isInFlight(): Boolean = inFlight
+
+        @Synchronized
+        fun isCurrent(gen: Long): Boolean = gen == generation
+
+        /**
+         * Enqueues [callback] and returns the active generation if a new check job should be
+         * launched, or `null` if joining an existing in-flight check. When [forceRestart] is true,
+         * existing queued callbacks are preserved so earlier callers still receive the restarted
+         * check's completion state.
+         */
+        @Synchronized
+        fun enqueue(forceRestart: Boolean, callback: ((T) -> Unit)?): Long? {
+            if (forceRestart && inFlight) {
+                generation++
+                inFlight = false
+            }
+            if (callback != null) {
+                pending.add(callback)
+            }
+            if (inFlight) return null
+            inFlight = true
+            generation++
+            return generation
+        }
+
+        @Synchronized
+        fun complete(gen: Long): List<(T) -> Unit> {
+            if (gen != generation) return emptyList()
+            inFlight = false
+            val copy = pending.toList()
+            pending.clear()
+            return copy
+        }
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (!cont.isCancelled) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isCancelled) response.close() else cont.resume(response)
+                }
+            }
+        )
+    }
 
     @Volatile private var downloadJob: Job? = null
     private val downloadGenCounter = AtomicLong(0L)
@@ -501,25 +560,19 @@ object AppUpdateInstaller {
             onComplete?.invoke(currentState)
             return
         }
-        synchronized(checkCallbacksLock) {
-            if (forceRestart && checkInFlight) {
-                checkGenCounter.incrementAndGet()
+        synchronized(checkJobLock) {
+            if (forceRestart && checkCallbackQueue.isInFlight()) {
                 checkJob?.cancel()
                 checkJob = null
-                checkInFlight = false
-                pendingCheckCallbacks.clear()
             }
-            if (onComplete != null) {
-                pendingCheckCallbacks.add(onComplete)
-            }
-            if (checkInFlight) {
+            val checkGen =
+                checkCallbackQueue.enqueue(forceRestart = forceRestart, callback = onComplete)
+            if (checkGen == null) {
                 if (!silent && _state.value !is AppUpdateState.Checking) {
                     _state.value = AppUpdateState.Checking
                 }
                 return
             }
-            checkInFlight = true
-            val checkGen = checkGenCounter.incrementAndGet()
             if (!silent) {
                 _state.value = AppUpdateState.Checking
             }
@@ -529,7 +582,7 @@ object AppUpdateInstaller {
                     try {
                         val installedVersion = getInstalledVersionName(appContext)
                         val result = fetchLatestRelease()
-                        if (checkGenCounter.get() != checkGen) return@launch
+                        if (!checkCallbackQueue.isCurrent(checkGen)) return@launch
                         val now = System.currentTimeMillis()
                         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
                             putLong(KEY_LAST_CHECK_MS, now)
@@ -551,14 +604,30 @@ object AppUpdateInstaller {
                                             val expectedSha =
                                                 normalizeValidSha256Hex(release.expectedSha256)
                                             val pkgCheck = verifyApkPackage(appContext, cachedApk)
+                                            val verCheck =
+                                                if (pkgCheck.isAllowed) {
+                                                    verifyApkVersion(
+                                                        appContext,
+                                                        cachedApk,
+                                                        release = release,
+                                                        sideBySideInstall =
+                                                            pkgCheck.sideBySideInstall,
+                                                    )
+                                                } else {
+                                                    ArchiveVersionVerification(
+                                                        isAllowed = false,
+                                                        reason = pkgCheck.reason,
+                                                    )
+                                                }
                                             if (
                                                 expectedSha == null ||
                                                     !pkgCheck.isAllowed ||
+                                                    !verCheck.isAllowed ||
                                                     !verifyApkSha256(cachedApk, expectedSha)
                                             ) {
                                                 Log.e(
                                                     TAG,
-                                                    "Cached APK failed SHA-256/package verification; deleting ${cachedApk.name}",
+                                                    "Cached APK failed SHA-256/package/version verification (pkg=${pkgCheck.reason}, ver=${verCheck.reason}); deleting ${cachedApk.name}",
                                                 )
                                                 cachedApk.delete()
                                                 AppUpdateState.Error(
@@ -613,21 +682,11 @@ object AppUpdateInstaller {
                                 },
                             )
 
-                        if (checkGenCounter.get() != checkGen) return@launch
+                        if (!checkCallbackQueue.isCurrent(checkGen)) return@launch
                         _state.value = nextState
                         completedState = nextState
                     } finally {
-                        val callbacks =
-                            synchronized(checkCallbacksLock) {
-                                if (checkGenCounter.get() != checkGen) {
-                                    emptyList()
-                                } else {
-                                    checkInFlight = false
-                                    val copy = pendingCheckCallbacks.toList()
-                                    pendingCheckCallbacks.clear()
-                                    copy
-                                }
-                            }
+                        val callbacks = checkCallbackQueue.complete(checkGen)
                         if (callbacks.isNotEmpty()) {
                             val dispatchState = completedState ?: _state.value
                             withContext(NonCancellable + Dispatchers.Main) {
@@ -1090,7 +1149,7 @@ object AppUpdateInstaller {
                     .header("Accept", "application/vnd.github+json")
                     .header("User-Agent", USER_AGENT)
                     .build()
-            probeClient.newCall(req).execute().use { resp ->
+            probeClient.newCall(req).awaitResponse().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val body = readBoundedResponseText(resp.body).orEmpty()
                 val (release, checksumsUrl) =
@@ -1118,10 +1177,11 @@ object AppUpdateInstaller {
                 resolved
             }
         }
+        directResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
         if (directResult.isSuccess) return directResult
 
         // 2. Fallback: Race China mirrors for `checksums.txt` (+ `docs/releases/vX.Y.Z.md`).
-        return runCatching {
+        val mirrorResult = runCatching {
             val checksumsText =
                 fetchFirstText(AppUpdateParser.buildLatestChecksumsMirrorUrls()) { text ->
                     AppUpdateParser.buildReleaseFromChecksums(text) != null
@@ -1142,17 +1202,22 @@ object AppUpdateInstaller {
                     .orEmpty()
             parsedBase.copy(releaseNotes = notesText.trim())
         }
+        mirrorResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        return mirrorResult
     }
 
-    private fun fetchTextOrNull(url: String): String? {
-        return runCatching {
-                val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
-                probeClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    readBoundedResponseText(resp.body)
-                }
+    private suspend fun fetchTextOrNull(url: String): String? {
+        return try {
+            val req = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
+            probeClient.newCall(req).awaitResponse().use { resp ->
+                if (!resp.isSuccessful) return null
+                readBoundedResponseText(resp.body)
             }
-            .getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private suspend fun fetchFirstText(
@@ -1177,7 +1242,7 @@ object AppUpdateInstaller {
                             createdCall.cancel()
                             return@launch
                         }
-                        createdCall.execute().use { resp ->
+                        createdCall.awaitResponse().use { resp ->
                             if (!resp.isSuccessful) return@launch
                             val text = readBoundedResponseText(resp.body) ?: return@launch
                             if (validator(text)) {

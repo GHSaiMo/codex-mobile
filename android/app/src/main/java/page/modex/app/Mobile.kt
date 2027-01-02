@@ -205,6 +205,27 @@ internal fun shouldAllowExternalDemoIntent(
     hasPairedHosts: Boolean,
 ): Boolean = isDebugBuild || !hasPairedHosts
 
+internal suspend fun <T> commitLockedHostChange(
+    lock: Mutex,
+    readCurrent: () -> Hosts,
+    writeCurrent: (Hosts) -> Unit,
+    replaceInVault: suspend (before: Hosts, after: Hosts) -> Unit,
+    prepare: suspend (Hosts) -> T,
+    commit: (latest: Hosts, prepared: T) -> Hosts,
+): Pair<T, Boolean> {
+    val snapshot = lock.withLock { readCurrent() }
+    val prepared = prepare(snapshot)
+    val activeChanged =
+        lock.withLock {
+            val latest = readCurrent()
+            val after = commit(latest, prepared)
+            replaceInVault(latest, after)
+            writeCurrent(after)
+            latest.active != after.active
+        }
+    return prepared to activeChanged
+}
+
 class Mobile(app: Application) : AndroidViewModel(app) {
     private val vault = Vault(app)
     val prefs = Preferences(app.getSharedPreferences("interface", 0))
@@ -306,6 +327,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         pendingExternalDemoAllowWhenPaired = false
         polling?.cancel()
         pollDebouncer.reset()
+        session?.close()
         session = null
         api = null
         issue = null
@@ -391,16 +413,29 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val relayPersistHandler: (String, ModexE2EE.RuntimeRelayState) -> Unit =
+        { deviceId, state ->
+            viewModelScope.launch { persistRelayState(deviceId, state) }
+        }
+
     init {
         L10n.setLanguagePreference(prefs.appLanguage)
         ModexCache.updatePolicy(
             retentionDays = prefs.cacheRetentionDays,
             mediaLimitMB = prefs.cacheMediaLimitMB,
         )
-        ModexE2EE.setPersistHandler { deviceId, state ->
-            viewModelScope.launch { persistRelayState(deviceId, state) }
-        }
+        ModexE2EE.setPersistHandler(relayPersistHandler)
         unlock()
+    }
+
+    override fun onCleared() {
+        ModexE2EE.clearPersistHandlerIfMatches(relayPersistHandler)
+        ModexNotificationManager.detach(this)
+        polling?.cancel()
+        bannerJob?.cancel()
+        session?.close()
+        session = null
+        super.onCleared()
     }
 
     private suspend fun persistRelayState(deviceId: String, state: ModexE2EE.RuntimeRelayState) {
@@ -473,6 +508,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     private fun reset() {
         polling?.cancel()
         pollDebouncer.reset()
+        session?.close()
         session = null
         issue = null
         issueFault = null
@@ -550,6 +586,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                         previous.adoptSnapshotInPlace(reconciled)
                         previous
                     } else {
+                        previous?.close()
                         Session(this@Mobile, viewModelScope, link, rawNext).also { session = it }
                     }
                 val fresh = !canReuseInPlace
@@ -585,6 +622,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                     val fault = (e as? GatewayException)?.fault
                     if (fault in setOf(Fault.DENIED, Fault.REVOKED)) {
                         pollDebouncer.reset()
+                        session?.close()
                         session = null
                         revoked = fault == Fault.REVOKED
                         if (fault == Fault.REVOKED) {
@@ -614,6 +652,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     fun invalidate(s: Session, fault: Fault) {
         if (s !== session) return
         pollDebouncer.reset()
+        session?.close()
         session = null
         issueFault = fault
         issue = fault.note.loc
@@ -625,15 +664,29 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun change(operation: suspend (Hosts) -> Hosts, done: () -> Unit) {
+    private fun change(operation: (Hosts) -> Hosts, done: () -> Unit) =
+        change(prepare = { Unit }, commit = { latest, _ -> operation(latest) }, done = { done() })
+
+    private fun <T> change(
+        prepare: suspend (Hosts) -> T,
+        commit: (latest: Hosts, prepared: T) -> Hosts,
+        done: (T) -> Unit,
+    ) {
         if (!ready || pairing || session?.busy == true) return
-        val before = hosts
         pairing = true
         viewModelScope.launch {
             try {
-                val after = operation(before)
-                withContext(Dispatchers.IO) { vault.replace(before, after) }
-                hosts = after
+                val (prepared, activeChanged) =
+                    commitLockedHostChange(
+                        lock = lock,
+                        readCurrent = { hosts },
+                        writeCurrent = { hosts = it },
+                        replaceInVault = { before, after ->
+                            withContext(Dispatchers.IO) { vault.replace(before, after) }
+                        },
+                        prepare = prepare,
+                        commit = commit,
+                    )
                 val exitedDemo = isDemoMode
                 if (exitedDemo) {
                     isDemoMode = false
@@ -642,8 +695,8 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                     ModexCache.clearDevice(DemoGateway.DEMO_DEVICE_ID)
                     ModexDraftStore.clearDevice(getApplication(), DemoGateway.DEMO_DEVICE_ID)
                 }
-                if (exitedDemo || before.active != after.active) reset()
-                done()
+                if (exitedDemo || activeChanged) reset()
+                done(prepared)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -654,13 +707,23 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private sealed class PairOutcome {
+        data class Added(val device: Device) : PairOutcome()
+        data class Refreshed(
+            val deviceId: String,
+            val invite: Invitation,
+            val verified: Gateway.Companion.LanVerifyResult,
+            val newLan: List<String>,
+            val previousHost: Host,
+        ) : PairOutcome()
+    }
+
     fun pair(text: String, done: () -> Unit) {
-        var refreshedDevice: Device? = null
-        var previousHost: Host? = null
+        var committedRefreshed: Device? = null
         change(
-            { before ->
+            prepare = { snapshot ->
                 val invite = Invitation.parse(text)
-                val existing = before.devices.firstOrNull { it.host.pin == invite.host.pin }
+                val existing = snapshot.devices.firstOrNull { it.host.pin == invite.host.pin }
                 if (existing != null) {
                     val latestExisting = latestDeviceFor(existing)
                     val newLan = invite.host.addresses.filter(Host::lan).distinct().take(6)
@@ -670,49 +733,70 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                             Host(newLan, invite.host.port, existing.host.pin),
                             existing.token,
                         )
-                    val refreshedAddrs =
-                        (listOf(verified.verifiedIp) + verified.syncedAddresses + newLan)
-                            .filter(Host::lan)
-                            .distinct()
-                            .take(6)
-                    val nextRelay =
-                        verified.relayUrl
-                            ?: invite.host.relayUrl?.takeIf {
-                                it.isNotBlank() && RelayPoolResolver.isValidRelayUrl(it)
-                            }
-                            ?: latestExisting.host.relayUrl
-                    val refreshedHost =
-                        latestExisting.host.copy(
-                            addresses = refreshedAddrs,
-                            port = invite.host.port,
-                            relayUrl = nextRelay,
-                            e2eePub = latestExisting.host.e2eePub ?: invite.host.e2eePub,
-                            gatewayId = latestExisting.host.gatewayId ?: invite.host.gatewayId,
-                        )
-                    val refreshed =
-                        Device(
-                            id = latestExisting.id,
-                            host = refreshedHost,
-                            token = latestExisting.token,
-                            name = latestExisting.name,
-                            alias = latestExisting.alias,
-                            e2eeKey = latestExisting.e2eeKey,
-                        )
-                    previousHost = latestExisting.host
-                    refreshedDevice = refreshed
-                    before.copy(
-                        devices = before.devices.map { if (it.id == refreshed.id) refreshed else it }
+                    PairOutcome.Refreshed(
+                        deviceId = latestExisting.id,
+                        invite = invite,
+                        verified = verified,
+                        newLan = newLan,
+                        previousHost = latestExisting.host,
                     )
                 } else {
                     val name =
                         ("Android · " + Build.MODEL).replace(Regex("[\\p{Cntrl}]"), " ").take(45)
-                    before.add(Gateway.pair(invite, name))
+                    PairOutcome.Added(Gateway.pair(invite, name))
                 }
             },
-            {
-                val updated = refreshedDevice
-                if (updated != null) {
-                    previousHost?.let { ModexRouteCache.invalidateLan(it) }
+            commit = { latest, prepared ->
+                when (prepared) {
+                    is PairOutcome.Added -> latest.add(prepared.device)
+                    is PairOutcome.Refreshed -> {
+                        val current =
+                            latest.devices.firstOrNull { it.id == prepared.deviceId }
+                                ?: fail(Fault.REVOKED)
+                        val latestExisting = latestDeviceFor(current)
+                        val refreshedAddrs =
+                            (listOf(prepared.verified.verifiedIp) +
+                                    prepared.verified.syncedAddresses +
+                                    prepared.newLan)
+                                .filter(Host::lan)
+                                .distinct()
+                                .take(6)
+                        val nextRelay =
+                            prepared.verified.relayUrl
+                                ?: prepared.invite.host.relayUrl?.takeIf {
+                                    it.isNotBlank() && RelayPoolResolver.isValidRelayUrl(it)
+                                }
+                                ?: latestExisting.host.relayUrl
+                        val refreshedHost =
+                            latestExisting.host.copy(
+                                addresses = refreshedAddrs,
+                                port = prepared.invite.host.port,
+                                relayUrl = nextRelay,
+                                e2eePub = latestExisting.host.e2eePub ?: prepared.invite.host.e2eePub,
+                                gatewayId =
+                                    latestExisting.host.gatewayId ?: prepared.invite.host.gatewayId,
+                            )
+                        val refreshed =
+                            Device(
+                                id = latestExisting.id,
+                                host = refreshedHost,
+                                token = latestExisting.token,
+                                name = latestExisting.name,
+                                alias = latestExisting.alias,
+                                e2eeKey = latestExisting.e2eeKey,
+                            )
+                        committedRefreshed = refreshed
+                        latest.copy(
+                            devices =
+                                latest.devices.map { if (it.id == refreshed.id) refreshed else it }
+                        )
+                    }
+                }
+            },
+            done = { prepared ->
+                val updated = committedRefreshed
+                if (prepared is PairOutcome.Refreshed && updated != null) {
+                    ModexRouteCache.invalidateLan(prepared.previousHost)
                     ModexRouteCache.invalidateLan(updated.host)
                     ModexE2EE.updateState(
                         updated.id,
@@ -748,7 +832,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
 
     fun remove(device: Device, remote: Boolean) =
         change(
-            { h ->
+            prepare = {
                 if (remote) {
                     try {
                         Gateway(device).revoke()
@@ -756,13 +840,15 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                         if (e.fault != Fault.REVOKED) throw e
                     }
                 }
+            },
+            commit = { latest, _ ->
                 ModexE2EE.forgetDevice(device.id)
                 Gateway.invalidatePin(device.host.pin)
                 ModexCache.clearDevice(device.id)
                 ModexDraftStore.clearDevice(getApplication(), device.id)
-                h.remove(device.id)
+                latest.remove(device.id)
             },
-            { prefs.clearHost(device.id) },
+            done = { prefs.clearHost(device.id) },
         )
 }
 
@@ -829,9 +915,23 @@ class Session(
                     value.isArchived == room?.row?.isArchived
             )
                 return
-            room?.let { drafts.save(it.row, it.unsent()) }
+            room?.let {
+                drafts.save(it.row, it.unsent())
+                it.close()
+            }
             room = value?.let { next -> Room(this, next).apply { restore(drafts.take(next)) } }
         }
+
+    fun close() {
+        recentlyReturnedJob?.cancel()
+        recentlyReturnedJob = null
+        quotaJob?.cancel()
+        quotaJob = null
+        modelJob?.cancel()
+        modelJob = null
+        room?.close()
+        room = null
+    }
 
     var revision by mutableIntStateOf(0)
     var modal by mutableStateOf("")
