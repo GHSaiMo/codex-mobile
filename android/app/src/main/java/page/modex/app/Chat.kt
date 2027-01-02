@@ -109,7 +109,11 @@ fun ChatPage(s: Session, row: Obj) {
     var showGlassPopover by remember { mutableStateOf(false) }
     var plusAnchorOffset by remember { mutableStateOf<Offset?>(null) }
     var rootContainerSize by remember { mutableStateOf(IntSize.Zero) }
-    var glassCallbacks by remember { mutableStateOf<GlassPopoverCallbacks?>(null) }
+    val glassCallbacksHolder = remember { GlassPopoverCallbackHolder() }
+    val registerGlassCallbacks =
+        remember(glassCallbacksHolder) {
+            { cbs: GlassPopoverCallbacks -> glassCallbacksHolder.callbacks = cbs }
+        }
     var hubDocTarget by remember { mutableStateOf<Pair<String, Obj>?>(null) }
     var hubShareTarget by remember { mutableStateOf<Pair<String, Obj>?>(null) }
 
@@ -380,31 +384,28 @@ fun ChatPage(s: Session, row: Obj) {
                     showGlassPopover = showGlassPopover,
                     onToggleGlassPopover = { showGlassPopover = it },
                     onPlusAnchorPositioned = { plusAnchorOffset = it },
-                    onRegisterPopoverHandlers = { glassCallbacks = it },
+                    onRegisterPopoverHandlers = registerGlassCallbacks,
                 )
             }
         }
 
         // Anchored Liquid Glass Attachment Popover (when prefs.glassAttachmentPopover == true)
-        val cbs = glassCallbacks
-        if (cbs != null) {
-            ChatAttachmentGlassPopover(
-                visible = showGlassPopover,
-                allowsImages = room.allowsImages,
-                remainingImages = (Photo.MAX_PHOTOS - room.photos.size).coerceAtLeast(0),
-                canSearchFiles = room.feature("canSearchFiles"),
-                plusOffsetInRoot = plusAnchorOffset,
-                rootSize = rootContainerSize,
-                onDismiss = { showGlassPopover = false },
-                onOpenCamera = cbs.onOpenCamera,
-                onPickPhotos = cbs.onPickPhotos,
-                onImportFile = cbs.onImportFile,
-                onPasteClipboard = cbs.onPasteClipboard,
-                onMentionFiles = cbs.onMentionFiles,
-                onOpenTemplates = cbs.onOpenTemplates,
-                onExpandEditor = cbs.onExpandEditor,
-            )
-        }
+        ChatAttachmentGlassPopover(
+            visible = showGlassPopover,
+            allowsImages = room.allowsImages,
+            remainingImages = (Photo.MAX_PHOTOS - room.photos.size).coerceAtLeast(0),
+            canSearchFiles = room.feature("canSearchFiles"),
+            plusOffsetInRoot = plusAnchorOffset,
+            rootSize = rootContainerSize,
+            onDismiss = { showGlassPopover = false },
+            onOpenCamera = { glassCallbacksHolder.callbacks?.onOpenCamera?.invoke() },
+            onPickPhotos = { glassCallbacksHolder.callbacks?.onPickPhotos?.invoke() },
+            onImportFile = { glassCallbacksHolder.callbacks?.onImportFile?.invoke() },
+            onPasteClipboard = { glassCallbacksHolder.callbacks?.onPasteClipboard?.invoke() },
+            onMentionFiles = { glassCallbacksHolder.callbacks?.onMentionFiles?.invoke() },
+            onOpenTemplates = { glassCallbacksHolder.callbacks?.onOpenTemplates?.invoke() },
+            onExpandEditor = { glassCallbacksHolder.callbacks?.onExpandEditor?.invoke() },
+        )
 
         // Top-right Conversation Hub Popover
         ConversationHub(

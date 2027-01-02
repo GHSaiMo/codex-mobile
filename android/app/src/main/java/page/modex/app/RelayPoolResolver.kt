@@ -3,11 +3,16 @@ package page.modex.app
 import java.io.IOException
 import java.net.URI
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
@@ -15,8 +20,6 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Stateless auto-discovery for Modex's multi-VPS relay pool (`dispatcher.modex.page`).
@@ -40,7 +43,8 @@ object RelayPoolResolver {
     @Volatile private var cachedAtMs: Long = 0L
 
     private val probeHttp: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        sharedOkHttpBase
+            .newBuilder()
             .connectTimeout(3500, TimeUnit.MILLISECONDS)
             .readTimeout(3500, TimeUnit.MILLISECONDS)
             .writeTimeout(3500, TimeUnit.MILLISECONDS)
@@ -125,14 +129,16 @@ object RelayPoolResolver {
             val req = Request.Builder().url(POOL_URL).get().build()
             probeHttp.newCall(req).await().use { resp ->
                 if (!resp.isSuccessful) return cachedNodes
-                val bodyText = readBoundedUtf8(resp.body, MAX_POOL_BODY_BYTES)
-                val root = Json.parseToJsonElement(bodyText).jsonObject
                 val parsed =
-                    root["nodes"].rows().mapNotNull { o ->
-                        val id = o.str("id")
-                        val tmpl = o.str("host_template").lowercase()
-                        if (id.isBlank() || !isValidTemplate(tmpl)) null
-                        else PoolNode(id, o.str("region"), o.int("priority")?.toInt() ?: 100, tmpl)
+                    withContext(Dispatchers.IO) {
+                        val bodyText = readBoundedUtf8(resp.body, MAX_POOL_BODY_BYTES)
+                        val root = Json.parseToJsonElement(bodyText).jsonObject
+                        root["nodes"].rows().mapNotNull { o ->
+                            val id = o.str("id")
+                            val tmpl = o.str("host_template").lowercase()
+                            if (id.isBlank() || !isValidTemplate(tmpl)) null
+                            else PoolNode(id, o.str("region"), o.int("priority")?.toInt() ?: 100, tmpl)
+                        }
                     }
                 if (parsed.isNotEmpty()) {
                     cachedNodes = parsed
@@ -166,37 +172,56 @@ object RelayPoolResolver {
             if (isValidRelayUrl(cand) && seen.add(cand)) cand else null
         }
 
-    private suspend fun probeFastest(candidates: List<String>, expectedGatewayId: String?): String? {
-        val pinnedGatewayId = expectedGatewayId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (candidates.isEmpty()) return null
-        return coroutineScope {
-            candidates
-                .map { base ->
-                    async {
-                        val start = System.nanoTime()
-                        try {
-                            val req = Request.Builder().url("$base/healthz").get().build()
-                            probeHttp.newCall(req).await().use { r ->
-                                if (r.code != 200) return@async null
-                                val bodyText = readBoundedUtf8(r.body, MAX_HEALTHZ_BODY_BYTES)
-                                val obj = Json.parseToJsonElement(bodyText).jsonObject
-                                if (obj.str("status") != "ok" || !obj.flag("e2ee")) return@async null
-                                if (obj.str("gateway_id") != pinnedGatewayId) {
-                                    return@async null
-                                }
-                                base to (System.nanoTime() - start)
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Exception) {
-                            null
+    internal suspend fun <T> raceFirstNonNull(tasks: List<suspend () -> T?>): T? = coroutineScope {
+        if (tasks.isEmpty()) return@coroutineScope null
+        val winner = CompletableDeferred<T?>()
+        val remaining = AtomicInteger(tasks.size)
+        val jobs =
+            tasks.map { task ->
+                launch {
+                    try {
+                        val res = task()
+                        if (res != null) {
+                            winner.complete(res)
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                    } finally {
+                        if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                            winner.complete(null)
                         }
                     }
                 }
-                .awaitAll()
-                .filterNotNull()
-                .minByOrNull { it.second }
-                ?.first
+            }
+        try {
+            winner.await()
+        } finally {
+            jobs.forEach { it.cancel() }
         }
+    }
+
+    private suspend fun probeFastest(candidates: List<String>, expectedGatewayId: String?): String? {
+        val pinnedGatewayId = expectedGatewayId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (candidates.isEmpty()) return null
+        return raceFirstNonNull(
+            candidates.map { base ->
+                suspend {
+                    val req = Request.Builder().url("$base/healthz").get().build()
+                    probeHttp.newCall(req).await().use { r ->
+                        if (r.code != 200) return@use null
+                        val matched =
+                            withContext(Dispatchers.IO) {
+                                val bodyText = readBoundedUtf8(r.body, MAX_HEALTHZ_BODY_BYTES)
+                                val obj = Json.parseToJsonElement(bodyText).jsonObject
+                                obj.str("status") == "ok" &&
+                                    obj.flag("e2ee") &&
+                                    obj.str("gateway_id") == pinnedGatewayId
+                            }
+                        if (matched) base else null
+                    }
+                }
+            }
+        )
     }
 }

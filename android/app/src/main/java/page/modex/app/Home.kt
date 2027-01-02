@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.*
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -51,12 +52,17 @@ fun compactTime(timestamp: Long?): String {
     }
 }
 
+private val clockFormatters = ConcurrentHashMap<String, DateTimeFormatter>()
+
+internal fun cachedDateTimeFormatter(pattern: String): DateTimeFormatter =
+    clockFormatters.computeIfAbsent(pattern) { DateTimeFormatter.ofPattern(it) }
+
 fun clock(time: Long?, pattern: String = "HH:mm"): String {
     if (time == null || time <= 0) return ""
     return runCatching {
             Instant.ofEpochSecond(time)
                 .atZone(ZoneId.systemDefault())
-                .format(DateTimeFormatter.ofPattern(pattern))
+                .format(cachedDateTimeFormatter(pattern))
         }
         .getOrDefault("")
 }
@@ -626,6 +632,15 @@ internal fun ListEdgeJumpFloatingButton(
     }
 }
 
+private data class HomeDerivedLists(
+    val all: List<Obj>,
+    val sectionMatches: List<Obj>,
+    val ordered: List<Obj>,
+    val projects: List<Obj>,
+    val buckets: Map<String, List<Obj>>,
+    val groups: List<String>,
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun HomePage(
@@ -700,45 +715,63 @@ private fun HomePage(
     }
 
     val filters = p.bool("statusBar")
-    val all = browser.chats()
     val branchesSet = remember(s.device.id, s.revision, snap.chats.size) {
         BranchHints.list(p, s.device.id)
     }
 
-    val projectMatches = all.filter { project == null || it.str("project") == project }
-    val sectionMatches =
-        projectMatches.filter { row ->
-            val targetSec = sectionFilter
-            targetSec == null || optimistic.effectiveSectionId(row) == targetSec
-        }
-    val statusMatches =
-        if (filters && status != "全部") sectionMatches.filter { it.matches(status) }
-        else sectionMatches
-
-    val ordered =
-        sortConversationsForHome(
-            chats = statusMatches,
-            sortOrder = sortOrder,
-            hasServerSections = snap.hasSections && s.access.full,
-            isPinned = { optimistic.isPinned(it, s) },
-        )
-
-    val projects = projectRows(s)
-    val buckets =
-        ordered.groupBy {
-            when (grouping) {
-                "项目" -> it.str("project")
-                "状态" -> it.category()
-                else -> ""
+    val derivedLists by
+        remember(browser, project, sectionFilter, filters, status, sortOrder, grouping, s, optimistic) {
+            derivedStateOf {
+                val allChats = browser.chats()
+                val projectMatches =
+                    allChats.filter { project == null || it.str("project") == project }
+                val sectionMatches =
+                    projectMatches.filter { row ->
+                        val targetSec = sectionFilter
+                        targetSec == null || optimistic.effectiveSectionId(row) == targetSec
+                    }
+                val statusMatches =
+                    if (filters && status != "全部") sectionMatches.filter { it.matches(status) }
+                    else sectionMatches
+                val orderedChats =
+                    sortConversationsForHome(
+                        chats = statusMatches,
+                        sortOrder = sortOrder,
+                        hasServerSections = s.snapshot.hasSections && s.access.full,
+                        isPinned = { optimistic.isPinned(it, s) },
+                    )
+                val projectList = projectRows(s)
+                val groupedBuckets =
+                    orderedChats.groupBy {
+                        when (grouping) {
+                            "项目" -> it.str("project")
+                            "状态" -> it.category()
+                            else -> ""
+                        }
+                    }
+                val groupKeys =
+                    if (grouping == "项目") {
+                        val order = projectList.map { it.id } + groupedBuckets.keys
+                        order.distinct().filter { it in groupedBuckets }
+                    } else {
+                        groupedBuckets.keys.toList()
+                    }
+                HomeDerivedLists(
+                    all = allChats,
+                    sectionMatches = sectionMatches,
+                    ordered = orderedChats,
+                    projects = projectList,
+                    buckets = groupedBuckets,
+                    groups = groupKeys,
+                )
             }
         }
-    val groups =
-        if (grouping == "项目") {
-            val order = projects.map { it.id } + buckets.keys
-            order.distinct().filter { it in buckets }
-        } else {
-            buckets.keys.toList()
-        }
+    val all = derivedLists.all
+    val sectionMatches = derivedLists.sectionMatches
+    val ordered = derivedLists.ordered
+    val projects = derivedLists.projects
+    val buckets = derivedLists.buckets
+    val groups = derivedLists.groups
 
     LaunchedEffect(q, status, project, sectionFilter, grouping, sortOrder) {
         val nextFilter = listOf(q, status, project, sectionFilter, grouping, sortOrder)

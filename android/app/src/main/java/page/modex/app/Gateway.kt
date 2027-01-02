@@ -75,30 +75,61 @@ internal class PinnedLanHostnameVerifier(private val pin: String) : HostnameVeri
     }
 }
 
+internal val sharedOkHttpBase: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+}
+
+private const val MAX_PINNED_CLIENT_CACHE = 32
+private val pinnedClientsByPin = ConcurrentHashMap<String, OkHttpClient>()
+
 internal fun pinned(host: Host): OkHttpClient {
     if (!host.valid()) fail(Fault.LINK)
+    pinnedClientsByPin[host.pin]?.let { return it }
     val trust = LeafTrust(host.pin)
     val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
     val spec =
         ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS).tlsVersions(TlsVersion.TLS_1_3).build()
-    return OkHttpClient.Builder()
-        .sslSocketFactory(tls.socketFactory, trust)
-        .hostnameVerifier(PinnedLanHostnameVerifier(host.pin))
-        .connectionSpecs(listOf(spec))
-        .proxy(Proxy.NO_PROXY)
-        // Expire idle sockets before the gateway's 28 s idle timeout.
-        .connectionPool(ConnectionPool(5, 18, TimeUnit.SECONDS))
-        .retryOnConnectionFailure(false)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
-        .build()
+    val created =
+        sharedOkHttpBase
+            .newBuilder()
+            .sslSocketFactory(tls.socketFactory, trust)
+            .hostnameVerifier(PinnedLanHostnameVerifier(host.pin))
+            .connectionSpecs(listOf(spec))
+            .proxy(Proxy.NO_PROXY)
+            // Dedicated per-pin connection pool (never shared across different host pins),
+            // expiring idle sockets before the gateway's 28 s idle timeout.
+            .connectionPool(ConnectionPool(5, 18, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(false)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(28, TimeUnit.SECONDS)
+            .build()
+    if (pinnedClientsByPin.size >= MAX_PINNED_CLIENT_CACHE) {
+        val it = pinnedClientsByPin.entries.iterator()
+        while (it.hasNext() && pinnedClientsByPin.size >= MAX_PINNED_CLIENT_CACHE) {
+            val evicted = it.next()
+            it.remove()
+            evicted.value.connectionPool.evictAll()
+        }
+    }
+    return pinnedClientsByPin.putIfAbsent(host.pin, created)?.also {
+        created.connectionPool.evictAll()
+    } ?: created
+}
+
+internal fun evictPinnedClient(pin: String) {
+    pinnedClientsByPin.remove(pin)?.connectionPool?.evictAll()
 }
 
 private val relayHttpBase: OkHttpClient by lazy {
-    OkHttpClient.Builder()
+    sharedOkHttpBase
+        .newBuilder()
         .connectionPool(ConnectionPool(5, 30, TimeUnit.SECONDS))
         .retryOnConnectionFailure(false)
         .followRedirects(false)
@@ -1820,6 +1851,7 @@ private constructor(
 
         fun invalidatePin(pin: String) {
             ModexRouteCache.invalidatePin(pin)
+            evictPinnedClient(pin)
         }
 
         /**

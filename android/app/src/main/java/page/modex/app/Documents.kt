@@ -59,9 +59,13 @@ import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -1120,51 +1124,107 @@ private fun Zoom(bitmap: Bitmap, name: String) {
     )
 }
 
+private val pdfCloseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+private class PdfSession(
+    val fd: ParcelFileDescriptor,
+    val renderer: PdfRenderer,
+    val mutex: Mutex = Mutex(),
+) {
+    @Volatile var closed: Boolean = false
+
+    fun closeQuietly() {
+        closed = true
+        runCatching { renderer.close() }
+        runCatching { fd.close() }
+    }
+}
+
 @Composable
 private fun PdfPage(file: Payload) {
     val cache = LocalContext.current.cacheDir
     var index by remember(file) { mutableIntStateOf(0) }
     var count by remember(file) { mutableIntStateOf(0) }
+    var session by remember(file) { mutableStateOf<PdfSession?>(null) }
     var failed by remember(file, index) { mutableStateOf(false) }
     var bitmap by remember(file, index) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(file, index) {
+
+    LaunchedEffect(file) {
+        var opened: PdfSession? = null
         try {
-            val page = index
-            val (n, image) =
+            opened =
                 withContext(Dispatchers.IO) {
                     val temp = File.createTempFile("view-", ".pdf", cache)
                     try {
                         temp.writeBytes(file.bytes)
-                        ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                            temp.delete()
-                            PdfRenderer(fd).use { pdf ->
-                                pdf.pageCount to
-                                    pdf.openPage(page).use { p ->
-                                        val scale =
-                                            2048f / maxOf(p.width, p.height).coerceAtLeast(1)
-                                        val bmp =
-                                            createBitmap(
-                                                (p.width * scale).toInt().coerceAtLeast(1),
-                                                (p.height * scale).toInt().coerceAtLeast(1),
-                                                Bitmap.Config.ARGB_8888,
-                                            )
-                                        bmp.eraseColor(android.graphics.Color.WHITE)
-                                        p.render(
-                                            bmp,
-                                            null,
-                                            null,
-                                            PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
-                                        )
-                                        bmp
-                                    }
-                            }
+                        val fd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+                        temp.delete()
+                        try {
+                            PdfSession(fd, PdfRenderer(fd))
+                        } catch (t: Throwable) {
+                            runCatching { fd.close() }
+                            throw t
                         }
                     } finally {
                         temp.delete()
                     }
                 }
-            count = n
-            bitmap = image
+            count = opened.renderer.pageCount
+            session = opened
+            opened = null
+        } catch (e: CancellationException) {
+            opened?.let { s ->
+                pdfCloseScope.launch { s.mutex.withLock { s.closeQuietly() } }
+            }
+            throw e
+        } catch (_: Exception) {
+            opened?.let { s ->
+                pdfCloseScope.launch { s.mutex.withLock { s.closeQuietly() } }
+            }
+            failed = true
+        }
+    }
+
+    DisposableEffect(session) {
+        val currentSession = session
+        onDispose {
+            if (currentSession != null) {
+                currentSession.closed = true
+                pdfCloseScope.launch {
+                    currentSession.mutex.withLock { currentSession.closeQuietly() }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(session, index) {
+        val active = session ?: return@LaunchedEffect
+        try {
+            val page = index
+            val image =
+                withContext(Dispatchers.IO) {
+                    active.mutex.withLock {
+                        if (active.closed || page !in 0 until active.renderer.pageCount) return@withLock null
+                        active.renderer.openPage(page).use { p ->
+                            val scale = 2048f / maxOf(p.width, p.height).coerceAtLeast(1)
+                            val bmp =
+                                createBitmap(
+                                    (p.width * scale).toInt().coerceAtLeast(1),
+                                    (p.height * scale).toInt().coerceAtLeast(1),
+                                    Bitmap.Config.ARGB_8888,
+                                )
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            p.render(
+                                bmp,
+                                null,
+                                null,
+                                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY,
+                            )
+                            bmp
+                        }
+                    }
+                }
+            if (image != null) bitmap = image
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

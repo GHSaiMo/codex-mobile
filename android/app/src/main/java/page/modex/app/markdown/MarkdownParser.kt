@@ -1,12 +1,69 @@
 // Adapted from Multigravity for Android, MIT. See assets/Multigravity-LICENSE.txt.
 package page.modex.app.markdown
 
+import java.util.concurrent.atomic.AtomicBoolean
+import page.modex.app.ModexCache
 
 internal val ORDERED_LIST_REGEX = Regex("""^(\d{1,9})[.)]\s+(.*)$""")
 internal val ALERT_REGEX = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*(.*))?$""", RegexOption.IGNORE_CASE)
 
-/** Parsed messages live only as long as their owning screen. */
+/** Parsed messages live only as long as their owning screen, plus a bounded non-streaming LRU. */
 object MarkdownParser {
+    internal const val MAX_PARSED_CACHE_ENTRIES = 128
+    internal const val MAX_PARSED_CACHE_TEXT_LEN = 32_768
+
+    private val cacheLock = Any()
+    private val cacheHookRegistered = AtomicBoolean(false)
+    private val parsedLru =
+        object : LinkedHashMap<String, List<MarkdownBlock>>(MAX_PARSED_CACHE_ENTRIES + 4, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?
+            ): Boolean = size > MAX_PARSED_CACHE_ENTRIES
+        }
+
+    private fun ensureCacheRegistered() {
+        if (cacheHookRegistered.compareAndSet(false, true)) {
+            ModexCache.registerExtraCache(
+                id = "markdown_ast",
+                sizeProvider = { 0L },
+                clearMemory = { clearParsedCache() },
+                trimMemory = { level -> trimParsedCache(level) },
+                clearAll = { clearParsedCache() },
+            )
+        }
+    }
+
+    fun peekParsedCache(rawText: String): List<MarkdownBlock>? {
+        if (rawText.isEmpty() || rawText.length > MAX_PARSED_CACHE_TEXT_LEN) return null
+        return synchronized(cacheLock) { parsedLru[rawText] }
+    }
+
+    fun clearParsedCache() {
+        synchronized(cacheLock) { parsedLru.clear() }
+    }
+
+    fun trimParsedCache(level: Int) {
+        when (ModexCache.classifyTrimMemoryAction(level)) {
+            ModexCache.TrimAction.FULL -> clearParsedCache()
+            ModexCache.TrimAction.HALF ->
+                synchronized(cacheLock) {
+                    val toEvict = parsedLru.size / 2
+                    if (toEvict > 0) {
+                        val it = parsedLru.entries.iterator()
+                        var removed = 0
+                        while (it.hasNext() && removed < toEvict) {
+                            it.next()
+                            it.remove()
+                            removed++
+                        }
+                    }
+                }
+            ModexCache.TrimAction.NONE -> Unit
+        }
+    }
+
+    internal fun parsedCacheSizeForTest(): Int = synchronized(cacheLock) { parsedLru.size }
+
     /** Keep a single stable prefix per streaming reply, never a process-wide transcript cache. */
     class Stream {
         @Volatile internal var prefix: Pair<String, List<MarkdownBlock>>? = null
@@ -15,6 +72,9 @@ object MarkdownParser {
     fun parse(rawText: String, stream: Stream? = null): List<MarkdownBlock> {
         val isStreaming = stream != null
         if (rawText.isEmpty()) return emptyList()
+        if (!isStreaming && rawText.length <= MAX_PARSED_CACHE_TEXT_LEN) {
+            synchronized(cacheLock) { parsedLru[rawText] }?.let { return it }
+        }
         val normalized = if (rawText.indexOf('\r') >= 0) {
             rawText.replace("\r\n", "\n").replace('\r', '\n')
         } else {
@@ -33,7 +93,12 @@ object MarkdownParser {
             }
         }
         val text = if (isStreaming) stripTrailingIncompleteDetailsStub(normalized) else normalized
-        return parseNormalized(text, startBlockIdx = 0, isStreaming = isStreaming)
+        val parsed = parseNormalized(text, startBlockIdx = 0, isStreaming = isStreaming)
+        if (!isStreaming && rawText.length <= MAX_PARSED_CACHE_TEXT_LEN) {
+            ensureCacheRegistered()
+            synchronized(cacheLock) { parsedLru[rawText] = parsed }
+        }
+        return parsed
     }
 
     /**

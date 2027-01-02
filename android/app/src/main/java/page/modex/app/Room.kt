@@ -96,6 +96,100 @@ data class GalleryState(
     val initialIndex: Int = 0,
 )
 
+internal const val STREAMING_DELTA_COALESCE_MS = 40L
+
+/**
+ * Coalesces rapid SSE `"delta"` events per `(turnId, itemId)` using [StringBuilder] accumulation
+ * (eliminating O(N^2) per-token string concatenation & recomposition storms) while preserving
+ * strict arrival order across distinct items and flushing immediately on any boundary event.
+ */
+internal class StreamingDeltaCoalescer {
+    private class PendingDelta(
+        val turnId: String,
+        val itemId: String,
+        val role: String,
+        val baseItem: LinkedHashMap<String, Value>,
+        val textBuf: StringBuilder,
+        val toolOutputBuf: StringBuilder,
+    )
+
+    private val pending = LinkedHashMap<String, PendingDelta>()
+    private var seq = 0
+
+    val hasPending: Boolean
+        get() = pending.isNotEmpty()
+
+    fun enqueue(event: Obj) {
+        val tid = event.str("turnId")
+        val incoming = event["item"].obj()
+        val itemId = incoming.id
+        val role = incoming.str("role")
+        if (tid.isBlank() || itemId.isBlank() || role.isBlank()) {
+            val fallbackKey = "__raw_${seq++}"
+            pending[fallbackKey] =
+                PendingDelta(
+                    turnId = tid,
+                    itemId = itemId,
+                    role = role,
+                    baseItem = LinkedHashMap(incoming),
+                    textBuf = StringBuilder(),
+                    toolOutputBuf = StringBuilder(),
+                )
+            return
+        }
+        val key = "$tid\u0000$itemId\u0000$role"
+        val existing = pending[key]
+        if (existing == null) {
+            val base = LinkedHashMap<String, Value>(incoming)
+            val textBuf = StringBuilder(incoming.str("text"))
+            val outBuf = StringBuilder(incoming.str("toolOutput"))
+            pending[key] = PendingDelta(tid, itemId, role, base, textBuf, outBuf)
+            return
+        }
+        if (role == "activity") {
+            val chunkOut = incoming.str("toolOutput")
+            if (chunkOut.isNotEmpty()) existing.toolOutputBuf.append(chunkOut)
+            val incomingText = incoming.str("text")
+            if (existing.textBuf.isEmpty() && incomingText.isNotEmpty()) {
+                existing.textBuf.append(incomingText)
+            }
+            for (field in listOf("toolKind", "toolDetail", "toolQuery", "status")) {
+                val v = incoming.str(field)
+                if (v.isNotEmpty()) existing.baseItem[field] = valueOf(v)
+            }
+            incoming.int("toolExitCode")?.let { existing.baseItem["toolExitCode"] = valueOf(it) }
+            incoming.int("toolDurationMs")?.let { existing.baseItem["toolDurationMs"] = valueOf(it) }
+            if ("changes" in incoming) existing.baseItem["changes"] = incoming.getValue("changes")
+        } else {
+            val chunkText = incoming.str("text")
+            if (chunkText.isNotEmpty()) existing.textBuf.append(chunkText)
+        }
+    }
+
+    fun drain(): List<Obj> {
+        if (pending.isEmpty()) return emptyList()
+        val out = ArrayList<Obj>(pending.size)
+        for (entry in pending.values) {
+            val itemMap = LinkedHashMap<String, Value>(entry.baseItem)
+            if (entry.textBuf.isNotEmpty()) {
+                itemMap["text"] = valueOf(entry.textBuf.toString())
+            }
+            if (entry.toolOutputBuf.isNotEmpty()) {
+                itemMap["toolOutput"] = valueOf(entry.toolOutputBuf.toString())
+            }
+            out.add(
+                fields(
+                    "kind" to "delta",
+                    "turnId" to entry.turnId,
+                    "item" to Obj(itemMap),
+                )
+            )
+        }
+        pending.clear()
+        return out
+    }
+}
+
 class Room(val s: Session, val row: Obj) {
     val id = row.id
     val local = row.flag("local")
@@ -721,6 +815,25 @@ class Room(val s: Session, val row: Obj) {
         var rapidCleanEOF = 0
         var hasMarkedInitialRead = false
         var reconcile: Job? = null
+        val coalescer = StreamingDeltaCoalescer()
+        var deltaFlushJob: Job? = null
+        var lastDeltaFlushMs = 0L
+
+        fun flushPendingDeltas() {
+            deltaFlushJob?.cancel()
+            deltaFlushJob = null
+            if (!coalescer.hasPending) return
+            lastDeltaFlushMs = SystemClock.elapsedRealtime()
+            val drained = coalescer.drain()
+            for (merged in drained) {
+                update(merged)
+            }
+            if (timeline.online) {
+                retry = 0
+                error = null
+            }
+        }
+
         try {
             while (isActive && current) {
                 var cleanEOF = false
@@ -732,6 +845,24 @@ class Room(val s: Session, val row: Obj) {
                         ensureActive()
                         if (!current) throw CancellationException()
                         val kind = event.str("kind")
+                        if (kind == "delta") {
+                            coalescer.enqueue(event)
+                            val nowMs = SystemClock.elapsedRealtime()
+                            val elapsed = nowMs - lastDeltaFlushMs
+                            if (elapsed >= STREAMING_DELTA_COALESCE_MS) {
+                                flushPendingDeltas()
+                            } else if (deltaFlushJob == null) {
+                                val waitMs = (STREAMING_DELTA_COALESCE_MS - elapsed).coerceAtLeast(1L)
+                                deltaFlushJob = launch {
+                                    delay(waitMs)
+                                    if (current) flushPendingDeltas()
+                                }
+                            }
+                            return@collect
+                        }
+                        // Flush every pending delta BEFORE any non-delta event (turn/item/textStart/review/sync)
+                        // so zero trailing tokens are lost or applied out of order.
+                        flushPendingDeltas()
                         update(event)
                         if (timeline.online) {
                             retry = 0
@@ -795,10 +926,13 @@ class Room(val s: Session, val row: Obj) {
                             }
                         }
                     }
+                    flushPendingDeltas()
                     cleanEOF = receivedAuthFrame
                 } catch (e: CancellationException) {
+                    flushPendingDeltas()
                     throw e
                 } catch (e: Exception) {
+                    flushPendingDeltas()
                     val fault = (e as? GatewayException)?.fault
                     if (fault == Fault.DENIED || fault == Fault.REVOKED) {
                         timeline = Timeline()
@@ -819,6 +953,7 @@ class Room(val s: Session, val row: Obj) {
                     }
                     error = if (fault == Fault.CERTIFICATE) fault.note.loc else "连接中断，正在恢复…".loc
                 }
+                flushPendingDeltas()
                 reconcile?.cancel()
                 permissionDraft = permissionDraft.invalidate()
                 if (cleanEOF) {
@@ -836,6 +971,7 @@ class Room(val s: Session, val row: Obj) {
                 }
             }
         } finally {
+            flushPendingDeltas()
             permissionDraft = permissionDraft.invalidate()
             reconcile?.cancel()
             timeline = timeline.disconnected()

@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -17,10 +18,15 @@ import kotlinx.coroutines.sync.withLock
 typealias Prefs = Preferences
 
 class Preferences(private val disk: SharedPreferences) {
-    private var revision by mutableIntStateOf(0)
+    private val keyRevisions = ConcurrentHashMap<String, MutableIntState>()
+
+    private fun revisionState(key: String): MutableIntState =
+        keyRevisions.computeIfAbsent(key) { mutableIntStateOf(0) }
+
+    internal fun keyRevision(key: String): Int = revisionState(key).intValue
 
     fun text(key: String, default: String = ""): String {
-        revision
+        revisionState(key).intValue
         return disk.getString(key, default) ?: default
     }
 
@@ -29,8 +35,11 @@ class Preferences(private val disk: SharedPreferences) {
     fun int(key: String, default: Int): Int = text(key, default.toString()).toIntOrNull() ?: default
 
     fun set(key: String, value: Any) {
-        disk.edit { putString(key, value.toString()) }
-        revision++
+        val next = value.toString()
+        if (disk.getString(key, null) == next) return
+        disk.edit { putString(key, next) }
+        val state = revisionState(key)
+        state.intValue = state.intValue + 1
     }
 
     fun list(key: String): List<String> = text(key).split('\u001e').filter { it.isNotBlank() }
@@ -43,8 +52,13 @@ class Preferences(private val disk: SharedPreferences) {
     }
 
     fun clearHost(id: String) {
-        disk.edit { disk.all.keys.filter { it.startsWith("$id/") }.forEach { remove(it) } }
-        revision++
+        val prefix = "$id/"
+        val matching = disk.all.keys.filter { it.startsWith(prefix) }
+        if (matching.isEmpty()) return
+        disk.edit { matching.forEach { remove(it) } }
+        matching.forEach { key ->
+            keyRevisions[key]?.let { it.intValue = it.intValue + 1 }
+        }
     }
 
     // --- Typed persisted preference holders aligned with Modex iOS `b5fd4bb` ---

@@ -542,9 +542,9 @@ object KaTeXRenderEngine {
             id = "katex",
             sizeProvider = { KaTeXDiskCache.diskUsageBytes() },
             clearMemory = { clearMemoryCache() },
+            trimMemory = { level -> trimMemory(level) },
             clearAll = { clearAllCaches() },
         )
-        MainActivity.registerTrimMemoryHook { level -> trimMemory(level) }
         MainActivity.registerDestroyHook { releaseForDestroy() }
     }
 

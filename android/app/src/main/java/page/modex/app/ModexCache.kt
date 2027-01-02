@@ -1,5 +1,6 @@
 package page.modex.app
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import java.io.File
 import java.security.MessageDigest
@@ -37,10 +38,31 @@ object ModexCache {
     private const val MEDIA_PRUNE_MIN_INTERVAL_MS = 300_000L
     private const val MEDIA_TOUCH_MIN_INTERVAL_MS = 600_000L
 
+    internal enum class TrimAction {
+        NONE,
+        HALF,
+        FULL,
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun classifyTrimMemoryAction(level: Int): TrimAction =
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> TrimAction.FULL
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> TrimAction.HALF
+            else -> TrimAction.NONE
+        }
+
     interface ExtraCacheHook {
         val id: String
         fun diskUsageBytes(): Long = 0L
         fun clearMemory() {}
+        fun trimMemory(level: Int) {
+            if (classifyTrimMemoryAction(level) == TrimAction.FULL) {
+                clearMemory()
+            }
+        }
         suspend fun clearAll() {}
     }
 
@@ -116,6 +138,7 @@ object ModexCache {
         id: String,
         sizeProvider: () -> Long = { 0L },
         clearMemory: () -> Unit = {},
+        trimMemory: ((Int) -> Unit)? = null,
         clearAll: suspend () -> Unit = {},
     ) {
         registerExtraCache(
@@ -123,6 +146,13 @@ object ModexCache {
                 override val id: String = id
                 override fun diskUsageBytes(): Long = sizeProvider()
                 override fun clearMemory() = clearMemory()
+                override fun trimMemory(level: Int) {
+                    if (trimMemory != null) {
+                        trimMemory(level)
+                    } else if (classifyTrimMemoryAction(level) == TrimAction.FULL) {
+                        clearMemory()
+                    }
+                }
                 override suspend fun clearAll() = clearAll()
             }
         )
@@ -383,14 +413,32 @@ object ModexCache {
 
     // --- Memory & Disk Lifecycle ---
 
+    internal fun memSessionCountForTest(): Int = synchronized(lock) { memSessions.size }
+
     fun clearMemoryOnly() {
         synchronized(lock) { memSessions.clear() }
         extraHooks.values.forEach { hook -> runCatching { hook.clearMemory() } }
     }
 
-    @Suppress("UNUSED_PARAMETER")
     fun onTrimMemory(level: Int) {
-        clearMemoryOnly()
+        when (classifyTrimMemoryAction(level)) {
+            TrimAction.FULL -> synchronized(lock) { memSessions.clear() }
+            TrimAction.HALF ->
+                synchronized(lock) {
+                    val toEvict = memSessions.size / 2
+                    if (toEvict > 0) {
+                        val it = memSessions.entries.iterator()
+                        var removed = 0
+                        while (it.hasNext() && removed < toEvict) {
+                            it.next()
+                            it.remove()
+                            removed++
+                        }
+                    }
+                }
+            TrimAction.NONE -> Unit
+        }
+        extraHooks.values.forEach { hook -> runCatching { hook.trimMemory(level) } }
     }
 
     suspend fun pruneAllDevices() {

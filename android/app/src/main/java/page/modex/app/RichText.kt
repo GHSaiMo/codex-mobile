@@ -860,12 +860,25 @@ fun RichText(
         return
     }
     val stream = remember(streaming) { if (streaming) MarkdownParser.Stream() else null }
-    val parsed by
-        produceState<List<Block>?>(null, text, streaming) {
-            value =
+    val cachedInitial =
+        remember(text, streaming) {
+            if (!streaming) MarkdownParser.peekParsedCache(text) else null
+        }
+    val parsedEntry by
+        produceState<Pair<String, List<Block>?>?>(
+            initialValue = cachedInitial?.let { text to it },
+            key1 = text,
+            key2 = streaming,
+        ) {
+            if (cachedInitial != null) {
+                value = text to cachedInitial
+                return@produceState
+            }
+            val parsed =
                 withContext(Dispatchers.Default) {
                     runCatching { MarkdownParser.parse(text, stream) }.getOrNull()
                 }
+            value = text to parsed
         }
 
     val densityPx = LocalDensity.current.density
@@ -880,7 +893,8 @@ fun RichText(
         align: TextAlign = TextAlign.Start,
     ) = RichLine(v, size, color, bold, link, maxInlineWidthDp = maxWidthDp, textAlign = align)
 
-    val blocks = parsed
+    val blocks =
+        cachedInitial ?: parsedEntry?.takeIf { streaming || it.first == text }?.second
     Column(
         modifier =
             Modifier.fillMaxWidth().onSizeChanged { sz ->

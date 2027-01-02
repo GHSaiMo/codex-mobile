@@ -367,12 +367,12 @@ object MermaidRenderEngine {
             id = "mermaid",
             sizeProvider = { 0L },
             clearMemory = { clearMemoryCache() },
+            trimMemory = { level -> trimMemory(level) },
             clearAll = {
                 clearMemoryCache()
                 releaseIdleWebViewAsync()
             },
         )
-        MainActivity.registerTrimMemoryHook { level -> trimMemory(level) }
         MainActivity.registerDestroyHook { releaseForDestroy() }
     }
 
