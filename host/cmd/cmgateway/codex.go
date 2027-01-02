@@ -109,10 +109,11 @@ type Chat struct {
 	PendingQuestionIDs []string `json:"pendingQuestionIDs,omitempty"`
 }
 type rpc struct {
-	observe func(notification)
-	ws      *websocket.Conn
-	n       int
-	pid     int
+	observe          func(notification)
+	ws               *websocket.Conn
+	n                int
+	pid              int
+	defaultReadLimit int64
 	// A notice during a final thread/turns/list or other prerequisite
 	// invalidates the request even if the same mailbox signs back in.
 	watchingAccount bool
@@ -251,21 +252,30 @@ func (c *rpc) callWithTimeout(method string, params, result any, timeout time.Du
 		return errDesktopUnavailable
 	}
 	c.n++
+	baseReadLimit := c.defaultReadLimit
+	if baseReadLimit <= 0 {
+		baseReadLimit = 32 << 20
+	}
+	readLimit := baseReadLimit
 	deadline := time.Now().Add(8 * time.Second)
 	if method == "account/usage/read" || method == "accountSession/list" || method == "accountSession/switch" || method == "account/rateLimitResetCredit/consume" {
 		deadline = time.Now().Add(15 * time.Second)
 	}
 	if method == "plugin/installed" || method == "plugin/list" {
-		c.ws.SetReadLimit(100 << 20)
+		readLimit = 100 << 20
 		deadline = time.Now().Add(18 * time.Second)
 	}
 	if method == "thread/turns/list" || method == "thread/items/list" || method == "thread/items/read" {
-		c.ws.SetReadLimit(128 << 20)
+		readLimit = 128 << 20
 		deadline = time.Now().Add(15 * time.Second)
 	}
 	if method == "fs/readFile" {
-		c.ws.SetReadLimit(128 << 20)
+		readLimit = 128 << 20
 		deadline = time.Now().Add(25 * time.Second)
+	}
+	c.ws.SetReadLimit(readLimit)
+	if readLimit != baseReadLimit {
+		defer c.ws.SetReadLimit(baseReadLimit)
 	}
 	if timeout > 0 {
 		deadline = time.Now().Add(timeout)

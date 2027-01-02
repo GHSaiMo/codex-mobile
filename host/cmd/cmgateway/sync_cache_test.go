@@ -3,6 +3,7 @@ package main
 import (
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -469,5 +470,48 @@ func TestCachedAppliedChangesHitsByRevision(t *testing.T) {
 	}
 	if fullListCalls.Load() != 1 {
 		t.Fatalf("expected second appliedChanges to hit revision cache (1 full call), got %d", fullListCalls.Load())
+	}
+}
+
+func TestRPCReadLimitRestoredAfterLargeCall(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer ws.Close()
+		for {
+			var req struct {
+				ID     int
+				Method string
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			payload := strings.Repeat("x", 2048)
+			_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"blob": payload}})
+		}
+	}))
+	defer s.Close()
+
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	c := &rpc{ws: ws, pid: 101, defaultReadLimit: 512}
+	// Large RPC method temporarily lifts the limit (128 MiB) and must succeed.
+	var largeOut map[string]string
+	if err := c.call("thread/turns/list", wire{}, &largeOut); err != nil {
+		t.Fatalf("large RPC failed: %v", err)
+	}
+	// Subsequent ordinary RPC must enforce defaultReadLimit again (512 bytes < 2048-byte response).
+	var smallOut map[string]string
+	err = c.call("account/read", wire{}, &smallOut)
+	if !errors.Is(err, websocket.ErrReadLimit) {
+		t.Fatalf("expected websocket.ErrReadLimit after read limit restoration, got %v", err)
 	}
 }

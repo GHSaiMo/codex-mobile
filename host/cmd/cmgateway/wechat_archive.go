@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -558,6 +559,43 @@ func CleanupZipEntryCache(dir string, ttl time.Duration, maxTotalBytes int64) in
 	return removed
 }
 
+func isUnsafeInlineZipMedia(baseName, mimeType string) bool {
+	ext := strings.ToLower(path.Ext(baseName))
+	switch ext {
+	case ".html", ".htm", ".xhtml", ".xht", ".shtml", ".mhtml", ".mht",
+		".svg", ".svgz", ".xml", ".xsl", ".xslt", ".js", ".mjs", ".cjs", ".swf":
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(mimeType, ";", 2)[0]))
+	} else {
+		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	switch mediaType {
+	case "text/html", "application/xhtml+xml", "image/svg+xml",
+		"text/xml", "application/xml", "text/xsl",
+		"text/javascript", "application/javascript", "application/x-javascript",
+		"text/ecmascript", "application/ecmascript",
+		"application/x-shockwave-flash", "multipart/related":
+		return true
+	}
+	return strings.HasSuffix(mediaType, "+xml")
+}
+
+func setZipEntryContentHeaders(w http.ResponseWriter, baseName string) {
+	mimeType := attachmentMimeForName(baseName)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	if isUnsafeInlineZipMedia(baseName, mimeType) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(baseName)))
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", url.PathEscape(baseName)))
+}
+
 func (g *gateway) serveWeChatZipEntry(w http.ResponseWriter, r *http.Request, inbox, relPath, entryPath string) {
 	f, fi, zr, err := openZipInInbox(inbox, relPath)
 	if err != nil {
@@ -578,11 +616,6 @@ func (g *gateway) serveWeChatZipEntry(w http.ResponseWriter, r *http.Request, in
 	}
 
 	baseName := path.Base(norm)
-	mimeType := attachmentMimeForName(baseName)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", url.PathEscape(baseName)))
-
 	if target.UncompressedSize64 <= maxWeChatZipEntryMemBytes {
 		src, err := target.Open()
 		if err != nil {
@@ -599,6 +632,7 @@ func (g *gateway) serveWeChatZipEntry(w http.ResponseWriter, r *http.Request, in
 			writeAttachmentError(w, http.StatusRequestEntityTooLarge, "entry_too_large", "压缩包内文件超过预览体积上限")
 			return
 		}
+		setZipEntryContentHeaders(w, baseName)
 		http.ServeContent(w, r, baseName, fi.ModTime(), bytes.NewReader(raw))
 		return
 	}
@@ -649,5 +683,6 @@ func (g *gateway) serveWeChatZipEntry(w http.ResponseWriter, r *http.Request, in
 		return
 	}
 	defer cf.Close()
+	setZipEntryContentHeaders(w, baseName)
 	http.ServeContent(w, r, baseName, fi.ModTime(), cf)
 }

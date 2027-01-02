@@ -82,7 +82,8 @@ func defaultUpdateConfig() updateConfig {
 		repo:           repo,
 		apiBase:        apiBase,
 		httpClient: &http.Client{
-			Timeout: 5 * time.Minute,
+			Timeout:       5 * time.Minute,
+			CheckRedirect: updateCheckRedirect(apiBase),
 			Transport: &http.Transport{
 				Proxy:                 http.ProxyFromEnvironment,
 				TLSHandshakeTimeout:   15 * time.Second,
@@ -112,7 +113,7 @@ func validGitHubRepo(repo string) bool {
 
 func allowedUpdateURL(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
 		return false
 	}
 	if u.Scheme == "https" {
@@ -123,6 +124,61 @@ func allowedUpdateURL(raw string) bool {
 		return h == "127.0.0.1" || h == "localhost" || h == "::1"
 	}
 	return false
+}
+
+func shouldAttachGitHubAuth(targetURL, apiBase string) bool {
+	u, err := url.Parse(targetURL)
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "api.github.com" || host == "github.com" {
+		return true
+	}
+	if base, err := url.Parse(apiBase); err == nil && base.Scheme == "https" && base.Host != "" && strings.EqualFold(u.Host, base.Host) {
+		return true
+	}
+	return false
+}
+
+func updateCheckRedirect(apiBase string) func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req == nil || req.URL == nil || !allowedUpdateURL(req.URL.String()) {
+			return errors.New("重定向目标协议不受信任，已中止更新")
+		}
+		for _, prev := range via {
+			if prev != nil && prev.URL != nil && strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("拒绝从 HTTPS 降级重定向到明文 HTTP")
+			}
+		}
+		if len(via) > 0 && via[0] != nil && via[0].URL != nil {
+			if !strings.EqualFold(req.URL.Host, via[0].URL.Host) || !shouldAttachGitHubAuth(req.URL.String(), apiBase) {
+				req.Header.Del("Authorization")
+			}
+		}
+		return nil
+	}
+}
+
+func updateHTTPClient(cfg updateConfig) *http.Client {
+	if cfg.httpClient == nil {
+		return &http.Client{
+			Timeout:       5 * time.Minute,
+			CheckRedirect: updateCheckRedirect(cfg.apiBase),
+		}
+	}
+	if cfg.httpClient.CheckRedirect != nil {
+		return cfg.httpClient
+	}
+	cp := *cfg.httpClient
+	cp.CheckRedirect = updateCheckRedirect(cfg.apiBase)
+	return &cp
 }
 
 func platformGatewayAsset(goos, goarch string) (string, error) {
@@ -387,16 +443,21 @@ func executeModexUpdate(ctx context.Context, dir string, args []string, cfg upda
 	return nil
 }
 
-func newUpdateRequest(ctx context.Context, method, targetURL string) (*http.Request, error) {
+func newUpdateRequest(ctx context.Context, method, targetURL, apiBase string) (*http.Request, error) {
+	if !allowedUpdateURL(targetURL) {
+		return nil, errors.New("下载地址协议不受信任，已中止更新")
+	}
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Modex/"+strings.TrimPrefix(gatewayVersion, "v"))
-	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	} else if tok := strings.TrimSpace(os.Getenv("GH_TOKEN")); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
+	if shouldAttachGitHubAuth(targetURL, apiBase) {
+		if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		} else if tok := strings.TrimSpace(os.Getenv("GH_TOKEN")); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
 	return req, nil
 }
@@ -408,12 +469,12 @@ func fetchRelease(ctx context.Context, cfg updateConfig, targetTag string) (gith
 	} else {
 		endpoint = fmt.Sprintf("%s/repos/%s/releases/latest", cfg.apiBase, cfg.repo)
 	}
-	req, err := newUpdateRequest(ctx, http.MethodGet, endpoint)
+	req, err := newUpdateRequest(ctx, http.MethodGet, endpoint, cfg.apiBase)
 	if err != nil {
 		return githubRelease{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := cfg.httpClient.Do(req)
+	resp, err := updateHTTPClient(cfg).Do(req)
 	if err != nil {
 		return githubRelease{}, fmt.Errorf("请求 GitHub Releases 失败: %w", err)
 	}
@@ -460,11 +521,11 @@ func parseChecksumForAsset(body, assetName string) (string, error) {
 }
 
 func fetchExpectedChecksum(ctx context.Context, cfg updateConfig, rawURL, assetName string) (string, error) {
-	req, err := newUpdateRequest(ctx, http.MethodGet, rawURL)
+	req, err := newUpdateRequest(ctx, http.MethodGet, rawURL, cfg.apiBase)
 	if err != nil {
 		return "", err
 	}
-	resp, err := cfg.httpClient.Do(req)
+	resp, err := updateHTTPClient(cfg).Do(req)
 	if err != nil {
 		return "", fmt.Errorf("下载 checksums.txt 失败: %w", err)
 	}
@@ -480,11 +541,11 @@ func fetchExpectedChecksum(ctx context.Context, cfg updateConfig, rawURL, assetN
 }
 
 func downloadFileWithSHA256(ctx context.Context, cfg updateConfig, rawURL, dest string, maxBytes int64) (string, error) {
-	req, err := newUpdateRequest(ctx, http.MethodGet, rawURL)
+	req, err := newUpdateRequest(ctx, http.MethodGet, rawURL, cfg.apiBase)
 	if err != nil {
 		return "", err
 	}
-	resp, err := cfg.httpClient.Do(req)
+	resp, err := updateHTTPClient(cfg).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -512,13 +573,16 @@ func downloadFileWithSHA256(ctx context.Context, cfg updateConfig, rawURL, dest 
 }
 
 func safeExtractTarget(root, entry string) (string, error) {
-	clean := filepath.Clean(strings.ReplaceAll(entry, "\\", "/"))
-	if clean == "." || clean == "" || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") || strings.Contains(clean, string(filepath.Separator)+".."+string(filepath.Separator)) {
+	norm := strings.ReplaceAll(entry, "\\", "/")
+	clean := filepath.Clean(norm)
+	if clean == "." || clean == "" || filepath.IsAbs(clean) || !filepath.IsLocal(clean) ||
+		strings.Contains(norm, ":") || strings.HasPrefix(clean, "..") ||
+		strings.Contains(clean, string(filepath.Separator)+".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("非法归档路径: %q", entry)
 	}
 	dest := filepath.Join(root, clean)
 	rel, err := filepath.Rel(root, dest)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("路径越界: %q", entry)
 	}
 	return dest, nil

@@ -902,11 +902,16 @@ func (g *gateway) handleRealtimeText(w http.ResponseWriter, r *http.Request, dev
 		writePushJSONError(w, http.StatusBadRequest, "text is required")
 		return
 	}
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if role != "" && role != "user" {
+		writePushJSONError(w, http.StatusBadRequest, "invalid role")
+		return
+	}
 	params := wire{
 		"threadId": sess.threadID,
 		"text":     text,
 	}
-	if role := strings.ToLower(strings.TrimSpace(req.Role)); role == "user" || role == "developer" || role == "assistant" {
+	if role == "user" {
 		params["role"] = role
 	}
 
