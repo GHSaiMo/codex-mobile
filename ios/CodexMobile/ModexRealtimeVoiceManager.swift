@@ -1119,7 +1119,7 @@ final class ModexRealtimeVoiceManager {
 
   nonisolated private static func buildEncryptedRealtimeStreamRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
-    sessionID: String, grantVersion: String?
+    sessionID: String, grantVersion: String?, timestampOverrideMs: Int64? = nil
   ) throws -> URLRequest {
     let cleanBase =
       relayBaseURL
@@ -1143,7 +1143,7 @@ final class ModexRealtimeVoiceManager {
       path: "/v1/realtime/events",
       grant: grantVersion,
       auth: "Bearer " + token,
-      ts: ModexE2EE.shared.adjustedTimestampMs(forHost: host),
+      ts: timestampOverrideMs ?? ModexE2EE.shared.adjustedTimestampMs(forHost: host),
       id: ModexE2EE.generateRequestID()
     )
     let plain = try JSONEncoder().encode(open)
@@ -1162,7 +1162,7 @@ final class ModexRealtimeVoiceManager {
 
   nonisolated private static func streamRealtimeEventsViaRelay(
     device: Device, relayURL: String, key: Data, sessionID: String,
-    allowClockRetry: Bool, allowFailover: Bool,
+    allowClockRetry: Bool, allowFailover: Bool, pendingClockOffsetMs: Int64? = nil,
     receive: @escaping @Sendable (RealtimeStreamEvent) async -> Void
   ) async throws {
     try Task.checkCancellation()
@@ -1177,9 +1177,11 @@ final class ModexRealtimeVoiceManager {
       configuration: config, delegate: RealtimeNoRedirectDelegate(), delegateQueue: nil)
     defer { session.invalidateAndCancel() }
 
+    let overrideTs = pendingClockOffsetMs.map { ModexE2EE.currentTimestampMs() + $0 }
     let req = try buildEncryptedRealtimeStreamRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key,
-      token: device.token, sessionID: sessionID, grantVersion: device.grantVersion)
+      token: device.token, sessionID: sessionID, grantVersion: device.grantVersion,
+      timestampOverrideMs: overrideTs)
 
     let bytes: URLSession.AsyncBytes
     let res: URLResponse
@@ -1209,15 +1211,17 @@ final class ModexRealtimeVoiceManager {
         if errData.count >= 1024 { break }
       }
       if statusCode == 401 {
-        if allowClockRetry,
-          let serverTS = ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: errData),
-          let host = req.url?.host
-        {
-          ModexE2EE.shared.recordClockSkew(host: host, serverTsMs: serverTS)
-          try await streamRealtimeEventsViaRelay(
-            device: device, relayURL: relayURL, key: key, sessionID: sessionID,
-            allowClockRetry: false, allowFailover: allowFailover, receive: receive)
-          return
+        if let serverTS = ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: errData) {
+          if allowClockRetry,
+            let candidateOffset = ModexE2EE.validatedClockOffsetMs(serverTsMs: serverTS)
+          {
+            try await streamRealtimeEventsViaRelay(
+              device: device, relayURL: relayURL, key: key, sessionID: sessionID,
+              allowClockRetry: false, allowFailover: allowFailover,
+              pendingClockOffsetMs: candidateOffset, receive: receive)
+            return
+          }
+          throw LinkFailure.rejected
         }
         throw LinkFailure.revoked
       }
@@ -1226,6 +1230,7 @@ final class ModexRealtimeVoiceManager {
 
     let decoder = JSONDecoder()
     var seq: UInt64 = 0
+    var pendingOffset = pendingClockOffsetMs
     for try await line in bytes.lines {
       try Task.checkCancellation()
       guard line.hasPrefix("data: ") else { continue }
@@ -1233,6 +1238,10 @@ final class ModexRealtimeVoiceManager {
       guard !b64.isEmpty else { continue }
       let payload = try ModexE2EE.decryptStreamEventLine(
         b64Frame: b64, deviceID: device.id, key: key, seq: seq)
+      if let offset = pendingOffset, let host = req.url?.host {
+        ModexE2EE.shared.recordValidatedClockOffset(host: host, offsetMs: offset)
+        pendingOffset = nil
+      }
       seq += 1
       if let event = try? decoder.decode(RealtimeStreamEvent.self, from: payload) {
         if event.eventKind == "_http_error" {

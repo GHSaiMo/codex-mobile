@@ -27,7 +27,16 @@ final class ModexE2EE: Sendable {
   static let domainPrefix = "modex-e2ee-v1"
   static let deviceInfoPrefix = "modex-e2ee-device-v1:"
 
-  private let clockOffsets = OSAllocatedUnfairLock(initialState: [String: Int64]())
+  static let maxClockSkewMs: Int64 = 60 * 60 * 1000
+  static let minPlausibleServerTimestampMs: Int64 = 1_700_000_000_000
+  static let maxClockOffsetEntries = 32
+
+  private struct ClockOffsetEntry {
+    let offsetMs: Int64
+    var updatedAt: Date
+  }
+
+  private let clockOffsets = OSAllocatedUnfairLock(initialState: [String: ClockOffsetEntry]())
   private let upgradeAttemptAt = OSAllocatedUnfairLock(initialState: [String: Date]())
   private let runtimeDevices = OSAllocatedUnfairLock(initialState: [String: Device]())
   private let persistHook = OSAllocatedUnfairLock<(@Sendable (Device) -> Void)?>(initialState: nil)
@@ -94,18 +103,61 @@ final class ModexE2EE: Sendable {
 
   // MARK: - Clock Skew & Replay Helpers
 
-  func adjustedTimestampMs(forHost host: String) -> Int64 {
-    let nowMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+  static func currentTimestampMs(now: Date = Date()) -> Int64 {
+    Int64((now.timeIntervalSince1970 * 1000.0).rounded())
+  }
+
+  static func validatedClockOffsetMs(
+    serverTsMs: Int64, localMs: Int64 = currentTimestampMs()
+  ) -> Int64? {
+    guard serverTsMs >= minPlausibleServerTimestampMs else { return nil }
+    let (delta, overflow) = serverTsMs.subtractingReportingOverflow(localMs)
+    guard !overflow, delta >= -maxClockSkewMs, delta <= maxClockSkewMs else { return nil }
+    return delta
+  }
+
+  func adjustedTimestampMs(forHost host: String, now: Date = Date()) -> Int64 {
+    let nowMs = Self.currentTimestampMs(now: now)
     let clean = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let offset = clockOffsets.withLock { $0[clean] ?? 0 }
+    let offset = clockOffsets.withLock { $0[clean]?.offsetMs ?? 0 }
     return nowMs + offset
   }
 
-  func recordClockSkew(host: String, serverTsMs: Int64) {
+  @discardableResult
+  func recordClockSkew(host: String, serverTsMs: Int64, now: Date = Date()) -> Bool {
+    guard let delta = Self.validatedClockOffsetMs(
+      serverTsMs: serverTsMs, localMs: Self.currentTimestampMs(now: now))
+    else { return false }
+    return recordValidatedClockOffset(host: host, offsetMs: delta, now: now)
+  }
+
+  @discardableResult
+  func recordValidatedClockOffset(host: String, offsetMs: Int64, now: Date = Date()) -> Bool {
     let clean = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard !clean.isEmpty, serverTsMs > 0 else { return }
-    let localMs = Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
-    clockOffsets.withLock { $0[clean] = serverTsMs - localMs }
+    guard !clean.isEmpty, offsetMs >= -Self.maxClockSkewMs, offsetMs <= Self.maxClockSkewMs else {
+      return false
+    }
+    clockOffsets.withLock { map in
+      map[clean] = ClockOffsetEntry(offsetMs: offsetMs, updatedAt: now)
+      while map.count > Self.maxClockOffsetEntries {
+        if let oldestKey = map.min(by: { $0.value.updatedAt < $1.value.updatedAt })?.key {
+          map.removeValue(forKey: oldestKey)
+        } else {
+          break
+        }
+      }
+    }
+    return true
+  }
+
+  func clearClockSkew(forHost host: String) {
+    let clean = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !clean.isEmpty else { return }
+    clockOffsets.withLock { _ = $0.removeValue(forKey: clean) }
+  }
+
+  func clockOffsetEntryCount() -> Int {
+    clockOffsets.withLock { $0.count }
   }
 
   static func generateRequestID() -> String {
@@ -117,15 +169,17 @@ final class ModexE2EE: Sendable {
   }
 
   static func parseClockSkewServerTimestamp(statusCode: Int, data: Data) -> Int64? {
-    guard statusCode == 401,
-      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let errCode = obj["error"] as? String,
-      errCode == "e2ee_replay_clock_skew"
+    guard statusCode == 401 else { return nil }
+    struct ClockSkewReply: Decodable {
+      let error: String?
+      let server_ts_ms: Int64?
+    }
+    guard let reply = try? JSONDecoder().decode(ClockSkewReply.self, from: data),
+      reply.error == "e2ee_replay_clock_skew",
+      let ts = reply.server_ts_ms,
+      ts > 0
     else { return nil }
-    if let ts = obj["server_ts_ms"] as? Int64 { return ts }
-    if let ts = obj["server_ts_ms"] as? Int { return Int64(ts) }
-    if let ts = obj["server_ts_ms"] as? Double { return Int64(ts) }
-    return nil
+    return ts
   }
 
   // MARK: - Cryptographic Primitives (Byte-for-Byte Identical to Go host/internal/e2ee)
@@ -330,7 +384,7 @@ final class ModexE2EE: Sendable {
   func buildEncryptedRPCRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
     path: String, method: String, body: Data?, grantVersion: String?,
-    extraHeaders: [String: String] = [:]
+    extraHeaders: [String: String] = [:], timestampOverrideMs: Int64? = nil
   ) throws -> URLRequest {
     let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
@@ -345,7 +399,7 @@ final class ModexE2EE: Sendable {
     let innerPath = path.hasPrefix("/") ? path : "/v1/" + path
     let meta = InnerReqMeta(
       m: method.uppercased(), p: innerPath, h: headers,
-      ts: adjustedTimestampMs(forHost: host), id: Self.generateRequestID())
+      ts: timestampOverrideMs ?? adjustedTimestampMs(forHost: host), id: Self.generateRequestID())
     let metaData = try JSONEncoder().encode(meta)
     let rawBody = body ?? Data()
     var frame = Data(capacity: 1 + 4 + metaData.count + rawBody.count)
@@ -373,7 +427,7 @@ final class ModexE2EE: Sendable {
       guard unpacked.count >= 4 else { throw ModexE2EEError.invalidEnvelope }
       let b = [UInt8](unpacked.prefix(4))
       let metaLen = (Int(b[0]) << 24) | (Int(b[1]) << 16) | (Int(b[2]) << 8) | Int(b[3])
-      guard metaLen >= 2, 4 + metaLen <= unpacked.count else { throw ModexE2EEError.invalidEnvelope }
+      guard metaLen >= 2, metaLen <= unpacked.count - 4 else { throw ModexE2EEError.invalidEnvelope }
       let meta = try JSONDecoder().decode(InnerRespMeta.self, from: unpacked.subdata(in: 4..<(4 + metaLen)))
       let body = unpacked.subdata(in: (4 + metaLen)..<unpacked.count)
       return DecryptedHTTPResponse(statusCode: meta.s, headers: meta.h ?? [:], body: body)
@@ -391,7 +445,8 @@ final class ModexE2EE: Sendable {
 
   func buildEncryptedStreamRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
-    thread: String, grantVersion: String?, sync: StreamSyncParams? = nil
+    thread: String, grantVersion: String?, sync: StreamSyncParams? = nil,
+    timestampOverrideMs: Int64? = nil
   ) throws -> URLRequest {
     let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
@@ -417,7 +472,7 @@ final class ModexE2EE: Sendable {
       anchorTurn: sync?.anchorTurn,
       anchorItem: sync?.anchorItem,
       auth: "Bearer " + token,
-      ts: adjustedTimestampMs(forHost: host),
+      ts: timestampOverrideMs ?? adjustedTimestampMs(forHost: host),
       id: Self.generateRequestID())
     let plain = try JSONEncoder().encode(open)
     let enc = try Self.encrypt(key: key, plaintext: plain, aad: Self.frameAAD(deviceID: deviceID, direction: "stream-open"))

@@ -133,10 +133,18 @@ extension API {
     return try JSONDecoder().decode(UploadedAttachment.self, from: respData)
   }
 
+  private static func validatedAttachmentID(_ raw: String) throws -> String {
+    guard let safe = AttachmentRules.validatedAttachmentPathSegment(raw) else {
+      throw LinkFailure.rejected
+    }
+    return safe
+  }
+
   static func fetchAttachmentData(_ device: Device, attachmentId: String) async throws -> Data {
+    let safeID = try validatedAttachmentID(attachmentId)
     let (data, _) = try await call(
       device,
-      path: "attachments/\(attachmentId)",
+      path: "attachments/\(safeID)",
       method: "GET",
       timeout: 120,
       grantVersion: device.grantVersion
@@ -147,9 +155,10 @@ extension API {
   static func fetchWeChatArchive(
     _ device: Device, attachmentId: String
   ) async throws -> WeChatChatArchive {
+    let safeID = try validatedAttachmentID(attachmentId)
     let (data, _) = try await call(
       device,
-      path: "attachments/\(attachmentId)/wechat-archive",
+      path: "attachments/\(safeID)/wechat-archive",
       method: "GET",
       timeout: 60,
       grantVersion: device.grantVersion
@@ -160,9 +169,10 @@ extension API {
   static func fetchWeChatArchiveEntry(
     _ device: Device, attachmentId: String, entryPath: String
   ) async throws -> Data {
+    let safeID = try validatedAttachmentID(attachmentId)
     let (data, _) = try await call(
       device,
-      path: path("attachments/\(attachmentId)/wechat-archive/entry", ["entry": entryPath]),
+      path: path("attachments/\(safeID)/wechat-archive/entry", ["entry": entryPath]),
       method: "GET",
       timeout: 90,
       grantVersion: device.grantVersion

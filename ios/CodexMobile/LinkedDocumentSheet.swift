@@ -318,7 +318,7 @@ private struct HTMLDocumentWebView: UIViewRepresentable {
 
   private static let previewScheme = "modex-preview"
   private static let strictCSP =
-    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob: https:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';"
+    "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';"
 
   private final class OneShotCompletion<Value> {
     private var handler: ((Value) -> Void)?

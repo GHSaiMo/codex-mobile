@@ -346,6 +346,115 @@ public enum AttachmentRules {
     if bytes >= 1 << 10 { return "\(Int((Double(bytes) / 1024.0).rounded())) KB" }
     return "\(bytes) B"
   }
+
+  /// Validates an attachment identifier before interpolating it into a single URL path segment.
+  /// Rejects empty values, traversal/separators (`/`, `\`, `..`), query/fragment delimiters,
+  /// percent-escapes, and whitespace/control characters.
+  public static func validatedAttachmentPathSegment(_ rawID: String) -> String? {
+    guard !rawID.isEmpty, rawID.utf8.count <= 128 else { return nil }
+    guard rawID.unicodeScalars.allSatisfy({ scalar in
+      (scalar.value >= 0x30 && scalar.value <= 0x39)
+        || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+        || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+        || scalar.value == 0x2D
+        || scalar.value == 0x5F
+    }) else { return nil }
+    return rawID
+  }
+
+  /// Sanitizes an untrusted filename for local temporary preview/share storage while preserving
+  /// its file extension for QuickLook and eliminating path separators, control chars, and dot-only names.
+  public static func sanitizedPreviewFilename(
+    _ rawName: String, fallback: String = "attachment"
+  ) -> String {
+    let normalized = rawName.replacingOccurrences(of: "\\", with: "/")
+    let leaf = normalized.split(separator: "/").last.map(String.init) ?? ""
+    var cleaned = ""
+    cleaned.reserveCapacity(leaf.count)
+    for scalar in leaf.unicodeScalars {
+      if scalar.value < 0x20 || scalar.value == 0x7F || scalar == ":" {
+        cleaned.append("_")
+      } else {
+        cleaned.unicodeScalars.append(scalar)
+      }
+    }
+    cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    while cleaned.hasPrefix(".") {
+      cleaned.removeFirst()
+    }
+    if cleaned.isEmpty || cleaned.allSatisfy({ $0 == "." || $0 == " " }) {
+      return fallback
+    }
+    if cleaned.utf8.count > 160 {
+      let ext = (cleaned as NSString).pathExtension
+      let stem = (cleaned as NSString).deletingPathExtension
+      let suffix = (!ext.isEmpty && ext.utf8.count <= 16) ? ".\(ext)" : ""
+      let budget = max(16, 160 - suffix.utf8.count)
+      var truncated = ""
+      var bytes = 0
+      for ch in stem {
+        let len = String(ch).utf8.count
+        if bytes + len > budget { break }
+        truncated.append(ch)
+        bytes += len
+      }
+      cleaned = (truncated.isEmpty ? fallback : truncated) + suffix
+    }
+    return cleaned
+  }
+}
+
+/// Manages short-lived, file-protected temporary preview files under `tmp/modex_preview/<uuid>/`.
+enum AttachmentPreviewTempStore {
+  static let previewRootName = "modex_preview"
+
+  static func previewRootURL(baseTempDir: URL = FileManager.default.temporaryDirectory) -> URL {
+    baseTempDir.appendingPathComponent(previewRootName, isDirectory: true)
+  }
+
+  static func writeProtectedPreviewFile(
+    data: Data,
+    name: String,
+    baseTempDir: URL = FileManager.default.temporaryDirectory
+  ) throws -> URL {
+    let fm = FileManager.default
+    let root = previewRootURL(baseTempDir: baseTempDir)
+    let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    let safeName = AttachmentRules.sanitizedPreviewFilename(name)
+    let fileURL = dir.appendingPathComponent(safeName, isDirectory: false)
+    guard ShareExtensionHandoff.isPathContained(fileURL, inside: dir, resolveSymlinks: false),
+      ShareExtensionHandoff.isPathContained(dir, inside: root, resolveSymlinks: false)
+    else {
+      try? fm.removeItem(at: dir)
+      throw CocoaError(.fileWriteInvalidFileName)
+    }
+    do {
+      try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+      return fileURL
+    } catch {
+      try? fm.removeItem(at: dir)
+      throw error
+    }
+  }
+
+  static func removePreviewFile(
+    _ fileURL: URL?,
+    baseTempDir: URL = FileManager.default.temporaryDirectory
+  ) {
+    guard let fileURL else { return }
+    let root = previewRootURL(baseTempDir: baseTempDir)
+    let parentDir = fileURL.deletingLastPathComponent()
+    if ShareExtensionHandoff.isPathContained(parentDir, inside: root, resolveSymlinks: false) {
+      try? FileManager.default.removeItem(at: parentDir)
+    } else if ShareExtensionHandoff.isPathContained(fileURL, inside: root, resolveSymlinks: false) {
+      try? FileManager.default.removeItem(at: fileURL)
+    }
+  }
+
+  static func clearAllPreviewFiles(baseTempDir: URL = FileManager.default.temporaryDirectory) {
+    try? FileManager.default.removeItem(at: previewRootURL(baseTempDir: baseTempDir))
+  }
 }
 
 /// Manages local staging copies and lightweight metadata of draft attachments under `Caches/modex_draft_files/`.

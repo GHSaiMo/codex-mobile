@@ -733,7 +733,8 @@ enum API {
   private static func buildEncryptedRPCRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
     path: String, method: String, body: Data?, contentType: String,
-    extraHeaders: [String: String] = [:], grantVersion: String?
+    extraHeaders: [String: String] = [:], grantVersion: String?,
+    timestampOverrideMs: Int64? = nil
   ) throws -> URLRequest {
     var mergedExtra = extraHeaders
     if body != nil && contentType != "application/json" {
@@ -742,7 +743,7 @@ enum API {
     return try ModexE2EE.shared.buildEncryptedRPCRequest(
       relayBaseURL: relayBaseURL, deviceID: deviceID, key: key, token: token,
       path: path, method: method, body: body, grantVersion: grantVersion,
-      extraHeaders: mergedExtra)
+      extraHeaders: mergedExtra, timestampOverrideMs: timestampOverrideMs)
   }
 
   static func call(
@@ -879,7 +880,8 @@ enum API {
     device: Device, relayURL: String, key: Data, path: String, method: String,
     body: Data?, contentType: String, extraHeaders: [String: String] = [:],
     timeout: TimeInterval?, grantVersion: String?,
-    writing: Bool, allowClockRetry: Bool = true, allowPoolFailover: Bool = true
+    writing: Bool, allowClockRetry: Bool = true, allowPoolFailover: Bool = true,
+    pendingClockOffsetMs: Int64? = nil
   ) async throws -> (Data, String) {
     let customSession: URLSession? =
       (timeout ?? 0) > 25
@@ -888,10 +890,12 @@ enum API {
     defer { customSession?.finishTasksAndInvalidate() }
     let session = customSession ?? ModexConnectionPool.shared.relaySession()
 
+    let overrideTs = pendingClockOffsetMs.map { ModexE2EE.currentTimestampMs() + $0 }
     var outerReq = try buildEncryptedRPCRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key, token: device.token,
       path: path, method: method, body: body, contentType: contentType,
-      extraHeaders: extraHeaders, grantVersion: grantVersion)
+      extraHeaders: extraHeaders, grantVersion: grantVersion,
+      timestampOverrideMs: overrideTs)
     if let timeout {
       outerReq.timeoutInterval = timeout
     }
@@ -926,16 +930,23 @@ enum API {
 
     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
     if code == 401 {
-      if allowClockRetry,
-        let serverTS = ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: data),
-        let host = outerReq.url?.host
-      {
-        ModexE2EE.shared.recordClockSkew(host: host, serverTsMs: serverTS)
-        return try await callViaRelay(
-          device: device, relayURL: relayURL, key: key,
-          path: path, method: method, body: body, contentType: contentType,
-          extraHeaders: extraHeaders, timeout: timeout, grantVersion: grantVersion,
-          writing: writing, allowClockRetry: false, allowPoolFailover: allowPoolFailover)
+      if let serverTS = ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: data) {
+        // Never auto-retry mutating (`writing == true`) RPCs on an unauthenticated relay 401,
+        // and only persist a bounded offset after an authenticated AEAD response succeeds.
+        if !writing, allowClockRetry,
+          let candidateOffset = ModexE2EE.validatedClockOffsetMs(serverTsMs: serverTS)
+        {
+          return try await callViaRelay(
+            device: device, relayURL: relayURL, key: key,
+            path: path, method: method, body: body, contentType: contentType,
+            extraHeaders: extraHeaders, timeout: timeout, grantVersion: grantVersion,
+            writing: writing, allowClockRetry: false, allowPoolFailover: allowPoolFailover,
+            pendingClockOffsetMs: candidateOffset)
+        }
+        if let host = outerReq.url?.host {
+          ModexE2EE.shared.clearClockSkew(forHost: host)
+        }
+        throw writing ? LinkFailure.unknown : LinkFailure.rejected
       }
       throw LinkFailure.revoked
     }
@@ -965,6 +976,9 @@ enum API {
       inner = try ModexE2EE.shared.unwrapRPCResponse(encData: data, deviceID: device.id, key: key)
     } catch {
       throw writing ? LinkFailure.unknown : LinkFailure.rejected
+    }
+    if let offset = pendingClockOffsetMs, let host = outerReq.url?.host {
+      ModexE2EE.shared.recordValidatedClockOffset(host: host, offsetMs: offset)
     }
     applyHotResponseHeaders(inner.headers, to: device)
     try mapInnerStatus(inner.statusCode, writing: writing, body: inner.body)
@@ -1197,15 +1211,17 @@ extension API {
 
   nonisolated private static func relayEvents(
     device: Device, relayURL: String, key: Data, threadID: String, sync: StreamSyncParams?,
-    allowClockRetry: Bool, allowFailover: Bool,
+    allowClockRetry: Bool, allowFailover: Bool, pendingClockOffsetMs: Int64? = nil,
     receive: @escaping @Sendable (ChatEvent) async -> Void
   ) async throws {
     try Task.checkCancellation()
     let session = makeRelaySession(requestTimeout: 30, resourceTimeout: 900)
     defer { session.invalidateAndCancel() }
+    let overrideTs = pendingClockOffsetMs.map { ModexE2EE.currentTimestampMs() + $0 }
     let req = try ModexE2EE.shared.buildEncryptedStreamRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key,
-      token: device.token, thread: threadID, grantVersion: device.grantVersion, sync: sync)
+      token: device.token, thread: threadID, grantVersion: device.grantVersion, sync: sync,
+      timestampOverrideMs: overrideTs)
 
     let bytes: URLSession.AsyncBytes
     let res: URLResponse
@@ -1235,15 +1251,17 @@ extension API {
         if errData.count >= 1024 { break }
       }
       if statusCode == 401 {
-        if allowClockRetry,
-          let serverTS = ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: errData),
-          let host = req.url?.host
-        {
-          ModexE2EE.shared.recordClockSkew(host: host, serverTsMs: serverTS)
-          try await relayEvents(
-            device: device, relayURL: relayURL, key: key, threadID: threadID, sync: sync,
-            allowClockRetry: false, allowFailover: allowFailover, receive: receive)
-          return
+        if let serverTS = ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: errData) {
+          if allowClockRetry,
+            let candidateOffset = ModexE2EE.validatedClockOffsetMs(serverTsMs: serverTS)
+          {
+            try await relayEvents(
+              device: device, relayURL: relayURL, key: key, threadID: threadID, sync: sync,
+              allowClockRetry: false, allowFailover: allowFailover,
+              pendingClockOffsetMs: candidateOffset, receive: receive)
+            return
+          }
+          throw LinkFailure.rejected
         }
         throw LinkFailure.revoked
       }
@@ -1272,6 +1290,7 @@ extension API {
 
     let decoder = JSONDecoder()
     var seq: UInt64 = 0
+    var pendingOffset = pendingClockOffsetMs
     for try await line in bytes.lines {
       try Task.checkCancellation()
       guard line.hasPrefix("data: ") else { continue }
@@ -1279,6 +1298,10 @@ extension API {
       guard !b64.isEmpty else { continue }
       let payload = try ModexE2EE.decryptStreamEventLine(
         b64Frame: b64, deviceID: device.id, key: key, seq: seq)
+      if let offset = pendingOffset, let host = req.url?.host {
+        ModexE2EE.shared.recordValidatedClockOffset(host: host, offsetMs: offset)
+        pendingOffset = nil
+      }
       seq += 1
       if let errFrame = try? decoder.decode(InnerStreamError.self, from: payload),
         errFrame.kind == "_http_error"

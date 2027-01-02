@@ -268,16 +268,22 @@ struct AttachmentPreviewTarget: Identifiable, Hashable {
   let isZip: Bool
 }
 
+private struct PreviewTempFile: Identifiable {
+  let id = UUID()
+  let url: URL
+  func remove() { AttachmentPreviewTempStore.removePreviewFile(url) }
+}
+
 struct AttachmentPreviewSheet: View {
   let device: Device
   let target: AttachmentPreviewTarget
 
   @Environment(\.dismiss) private var dismiss
   @State private var archive: WeChatChatArchive?
-  @State private var downloadedURL: URL?
+  @State private var downloadedFile: PreviewTempFile?
   @State private var loading = true
   @State private var errorMessage: String?
-  @State private var previewingEntryURL: URL?
+  @State private var previewingEntry: PreviewTempFile?
   @State private var loadingEntryPath: String?
 
   private static let avatarPalette: [Color] = [
@@ -312,8 +318,8 @@ struct AttachmentPreviewSheet: View {
           } else {
             genericZipEntriesList(archive)
           }
-        } else if let downloadedURL {
-          ModexQuickLookView(url: downloadedURL)
+        } else if let downloadedFile {
+          ModexQuickLookView(url: downloadedFile.url)
             .ignoresSafeArea(edges: .bottom)
         }
       }
@@ -323,9 +329,9 @@ struct AttachmentPreviewSheet: View {
         ToolbarItem(placement: .topBarLeading) {
           Button("关闭") { dismiss() }
         }
-        if let url = downloadedURL {
+        if let file = downloadedFile {
           ToolbarItem(placement: .topBarTrailing) {
-            ShareLink(item: url) {
+            ShareLink(item: file.url) {
               Image(systemName: "square.and.arrow.up")
             }
           }
@@ -334,30 +340,30 @@ struct AttachmentPreviewSheet: View {
     }
     .presentationDetents([.large])
     .task { await loadContent() }
-    .sheet(
-      isPresented: Binding(
-        get: { previewingEntryURL != nil },
-        set: { if !$0 { previewingEntryURL = nil } }
-      )
-    ) {
-      if let entryURL = previewingEntryURL {
-        NavigationStack {
-          ModexQuickLookView(url: entryURL)
-            .ignoresSafeArea(edges: .bottom)
-            .navigationTitle(entryURL.lastPathComponent)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-              ToolbarItem(placement: .topBarLeading) {
-                Button("关闭") { previewingEntryURL = nil }
-              }
-              ToolbarItem(placement: .topBarTrailing) {
-                ShareLink(item: entryURL) {
-                  Image(systemName: "square.and.arrow.up")
-                }
+    .onDisappear {
+      downloadedFile?.remove()
+      downloadedFile = nil
+      previewingEntry?.remove()
+      previewingEntry = nil
+    }
+    .sheet(item: $previewingEntry) { entry in
+      NavigationStack {
+        ModexQuickLookView(url: entry.url)
+          .ignoresSafeArea(edges: .bottom)
+          .navigationTitle(entry.url.lastPathComponent)
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+              Button("关闭") { previewingEntry = nil }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+              ShareLink(item: entry.url) {
+                Image(systemName: "square.and.arrow.up")
               }
             }
-        }
+          }
       }
+      .onDisappear { entry.remove() }
     }
   }
 
@@ -370,7 +376,10 @@ struct AttachmentPreviewSheet: View {
         archive = try await API.fetchWeChatArchive(device, attachmentId: target.attachmentId)
       } else {
         let data = try await API.fetchAttachmentData(device, attachmentId: target.attachmentId)
-        downloadedURL = try writePreviewTempFile(data: data, name: target.name)
+        guard !Task.isCancelled else { return }
+        let url = try writePreviewTempFile(data: data, name: target.name)
+        downloadedFile?.remove()
+        downloadedFile = PreviewTempFile(url: url)
       }
     } catch {
       errorMessage = error.localizedDescription
@@ -385,7 +394,9 @@ struct AttachmentPreviewSheet: View {
       do {
         let data = try await API.fetchWeChatArchiveEntry(
           device, attachmentId: target.attachmentId, entryPath: entryPath)
-        previewingEntryURL = try writePreviewTempFile(data: data, name: fileName)
+        let url = try writePreviewTempFile(data: data, name: fileName)
+        previewingEntry?.remove()
+        previewingEntry = PreviewTempFile(url: url)
       } catch {
         errorMessage = error.localizedDescription
       }
@@ -393,15 +404,7 @@ struct AttachmentPreviewSheet: View {
   }
 
   private func writePreviewTempFile(data: Data, name: String) throws -> URL {
-    let dir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("modex_preview", isDirectory: true)
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let cleanName = name
-      .replacingOccurrences(of: "/", with: "_")
-      .replacingOccurrences(of: "\\", with: "_")
-    let fileURL = dir.appendingPathComponent("\(target.attachmentId)-\(cleanName)")
-    try data.write(to: fileURL, options: [.atomic])
-    return fileURL
+    try AttachmentPreviewTempStore.writeProtectedPreviewFile(data: data, name: name)
   }
 
   private func weChatArchiveList(_ archive: WeChatChatArchive) -> some View {
@@ -535,6 +538,7 @@ private struct ModexQuickLookView: UIViewControllerRepresentable {
   func makeUIViewController(context: Context) -> QLPreviewController {
     let controller = QLPreviewController()
     controller.dataSource = context.coordinator
+    controller.delegate = context.coordinator
     return controller
   }
 
@@ -545,7 +549,7 @@ private struct ModexQuickLookView: UIViewControllerRepresentable {
     }
   }
 
-  final class Coordinator: NSObject, QLPreviewControllerDataSource {
+  final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
     var url: URL
     init(url: URL) { self.url = url }
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
@@ -553,6 +557,11 @@ private struct ModexQuickLookView: UIViewControllerRepresentable {
       -> QLPreviewItem
     {
       url as NSURL
+    }
+    func previewController(
+      _ controller: QLPreviewController, shouldOpen url: URL, for item: QLPreviewItem
+    ) -> Bool {
+      false
     }
   }
 }

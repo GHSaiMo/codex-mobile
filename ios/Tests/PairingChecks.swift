@@ -31,13 +31,13 @@ struct PairingChecks {
     }
     try profiles(host)
     try await addresses(host)
-    try e2eeAndV2Checks()
+    try await e2eeAndV2Checks()
     try pinnedTrustAndLANHeaderChecks()
     pictures()
     print("Pairing checks passed")
   }
 
-  static func e2eeAndV2Checks() throws {
+  static func e2eeAndV2Checks() async throws {
     let (gwPriv, gwPub) = ModexE2EE.generateEphemeralKeyPair()
     let relayURL = "https://r-a1b2c3d4.hk1.modex.page"
     let encodedRelay = "https%3A%2F%2Fr-a1b2c3d4.hk1.modex.page"
@@ -75,6 +75,128 @@ struct PairingChecks {
       b64Frame: ModexE2EE.base64URLEncode(enc), deviceID: "dev1", key: devKey, seq: 0)
     precondition(dec == plain)
     precondition(RelayPoolResolver.extractSID(from: relayURL) == "a1b2c3d4")
+
+    // S1: Clock-skew parser safety (no Double->Int64 overflow trap, strict JSON integer) & bounds
+    let now = Date(timeIntervalSince1970: 1_767_312_000)
+    let nowMs = ModexE2EE.currentTimestampMs(now: now)
+    let validSkewBody = Data("{\"error\":\"e2ee_replay_clock_skew\",\"server_ts_ms\":\(nowMs + 600_000)}".utf8)
+    precondition(
+      ModexE2EE.parseClockSkewServerTimestamp(statusCode: 401, data: validSkewBody) == nowMs + 600_000)
+    precondition(
+      ModexE2EE.parseClockSkewServerTimestamp(statusCode: 200, data: validSkewBody) == nil)
+    precondition(
+      ModexE2EE.parseClockSkewServerTimestamp(
+        statusCode: 401,
+        data: Data("{\"error\":\"e2ee_unknown_device\",\"server_ts_ms\":\(nowMs)}".utf8)) == nil)
+    precondition(
+      ModexE2EE.parseClockSkewServerTimestamp(
+        statusCode: 401,
+        data: Data("{\"error\":\"e2ee_replay_clock_skew\",\"server_ts_ms\":1e30}".utf8)) == nil)
+    precondition(
+      ModexE2EE.parseClockSkewServerTimestamp(
+        statusCode: 401,
+        data: Data("{\"error\":\"e2ee_replay_clock_skew\",\"server_ts_ms\":true}".utf8)) == nil)
+    precondition(
+      ModexE2EE.parseClockSkewServerTimestamp(
+        statusCode: 401,
+        data: Data("{\"error\":\"e2ee_replay_clock_skew\",\"server_ts_ms\":0}".utf8)) == nil)
+
+    precondition(
+      ModexE2EE.validatedClockOffsetMs(serverTsMs: nowMs + 600_000, localMs: nowMs) == 600_000)
+    precondition(
+      ModexE2EE.validatedClockOffsetMs(serverTsMs: nowMs - 600_000, localMs: nowMs) == -600_000)
+    precondition(ModexE2EE.validatedClockOffsetMs(serverTsMs: 1, localMs: nowMs) == nil)
+    precondition(
+      ModexE2EE.validatedClockOffsetMs(
+        serverTsMs: nowMs + ModexE2EE.maxClockSkewMs + 1, localMs: nowMs) == nil)
+    precondition(
+      ModexE2EE.validatedClockOffsetMs(
+        serverTsMs: nowMs - ModexE2EE.maxClockSkewMs - 1, localMs: nowMs) == nil)
+
+    let skewHost = "r-a1b2c3d4.hk1.modex.page"
+    ModexE2EE.shared.clearClockSkew(forHost: skewHost)
+    precondition(!ModexE2EE.shared.recordClockSkew(host: skewHost, serverTsMs: 1, now: now))
+    precondition(
+      !ModexE2EE.shared.recordClockSkew(
+        host: skewHost, serverTsMs: nowMs + 2 * 3_600_000, now: now))
+    precondition(ModexE2EE.shared.adjustedTimestampMs(forHost: skewHost, now: now) == nowMs)
+    precondition(
+      ModexE2EE.shared.recordClockSkew(host: skewHost, serverTsMs: nowMs + 420_000, now: now))
+    precondition(
+      ModexE2EE.shared.adjustedTimestampMs(forHost: skewHost, now: now) == nowMs + 420_000)
+    ModexE2EE.shared.clearClockSkew(forHost: skewHost)
+
+    // Bounded clockOffsets map (<= maxClockOffsetEntries)
+    for i in 0..<(ModexE2EE.maxClockOffsetEntries + 16) {
+      let h = "r-000000\(String(format: "%02x", i)).hk1.modex.page"
+      let t = now.addingTimeInterval(TimeInterval(i))
+      precondition(ModexE2EE.shared.recordValidatedClockOffset(host: h, offsetMs: 1000, now: t))
+    }
+    precondition(ModexE2EE.shared.clockOffsetEntryCount() <= ModexE2EE.maxClockOffsetEntries)
+    for i in 0..<(ModexE2EE.maxClockOffsetEntries + 16) {
+      ModexE2EE.shared.clearClockSkew(forHost: "r-000000\(String(format: "%02x", i)).hk1.modex.page")
+    }
+
+    // timestampOverrideMs encrypts the probe timestamp without mutating clockOffsets
+    let overrideTs = nowMs + 360_000
+    let probeReq = try ModexE2EE.shared.buildEncryptedRPCRequest(
+      relayBaseURL: relayURL, deviceID: "dev1", key: devKey, token: key,
+      path: "state", method: "GET", body: nil, grantVersion: nil,
+      timestampOverrideMs: overrideTs)
+    let rawOuter = probeReq.httpBody!
+    let decReq = try ModexE2EE.decrypt(
+      key: devKey, frame: rawOuter, aad: ModexE2EE.frameAAD(deviceID: "dev1", direction: "c2s"))
+    precondition(decReq.first == 0x01 && decReq.count >= 5)
+    let reqMetaLen = (Int(decReq[1]) << 24) | (Int(decReq[2]) << 16) | (Int(decReq[3]) << 8) | Int(decReq[4])
+    struct ReqMetaCheck: Decodable { let ts: Int64 }
+    let reqMeta = try JSONDecoder().decode(
+      ReqMetaCheck.self, from: decReq.subdata(in: 5..<(5 + reqMetaLen)))
+    precondition(reqMeta.ts == overrideTs)
+    precondition(ModexE2EE.shared.adjustedTimestampMs(forHost: skewHost, now: now) == nowMs)
+
+    // unwrapRPCResponse rejects oversized metaLen cleanly
+    let badBinResp = Data([0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x7B, 0x7D])
+    let badEncResp = try ModexE2EE.encrypt(
+      key: devKey, plaintext: badBinResp, aad: ModexE2EE.frameAAD(deviceID: "dev1", direction: "s2c"))
+    do {
+      _ = try ModexE2EE.shared.unwrapRPCResponse(encData: badEncResp, deviceID: "dev1", key: devKey)
+      preconditionFailure("Malformed metaLen must throw invalidEnvelope")
+    } catch ModexE2EEError.invalidEnvelope {}
+
+    // S4: RelayPoolResolver official-host template validation & fail-closed gateway_id pinning
+    precondition(RelayPoolResolver.isValidHostTemplate("r-{sid}.hk1.modex.page"))
+    precondition(RelayPoolResolver.isValidHostTemplate("r-{sid}.us1.modex.page"))
+    for badTemplate in [
+      "r-{sid}.evil.com",
+      "r-{sid}.modex.page.evil.com",
+      "r-{sid}.hk1.modex.page/path",
+      "user@r-{sid}.hk1.modex.page",
+      "r-{sid}.hk1.modex.page:443",
+      "hk1.modex.page",
+    ] {
+      precondition(!RelayPoolResolver.isValidHostTemplate(badTemplate))
+    }
+    precondition(
+      RelayPoolResolver.matchesPinnedGatewayHealth(
+        status: "ok", e2ee: true, gatewayID: "gw_abc123", expectedGatewayID: "gw_abc123"))
+    precondition(
+      !RelayPoolResolver.matchesPinnedGatewayHealth(
+        status: "ok", e2ee: true, gatewayID: "gw_abc123", expectedGatewayID: nil))
+    precondition(
+      !RelayPoolResolver.matchesPinnedGatewayHealth(
+        status: "ok", e2ee: true, gatewayID: "gw_abc123", expectedGatewayID: ""))
+    precondition(
+      !RelayPoolResolver.matchesPinnedGatewayHealth(
+        status: "ok", e2ee: true, gatewayID: "gw_other", expectedGatewayID: "gw_abc123"))
+    precondition(
+      !RelayPoolResolver.matchesPinnedGatewayHealth(
+        status: "ok", e2ee: false, gatewayID: "gw_abc123", expectedGatewayID: "gw_abc123"))
+    let unpinnedNil = await RelayPoolResolver.shared.resolveActiveRelayURL(
+      failedURL: relayURL, expectedGatewayID: nil)
+    precondition(unpinnedNil == nil)
+    let unpinnedEmpty = await RelayPoolResolver.shared.resolveActiveRelayURL(
+      failedURL: relayURL, expectedGatewayID: "   ")
+    precondition(unpinnedEmpty == nil)
   }
 
   static func pinnedTrustAndLANHeaderChecks() throws {
@@ -280,6 +402,16 @@ struct PairingChecks {
       _ = try await write.send { r in reply(r, r.httpMethod == "HEAD" ? 401 : 503) }
       preconditionFailure("503 write must stay uncertain (unknown)")
     } catch LinkFailure.unknown {}
+
+    // S6: Malformed persisted port on multi-address write must not crash on URL(string:)!
+    let badPortHost = Host(addresses: ["10.0.0.1", "10.0.0.2"], port: -1, pin: fingerprint)
+    let badPortWrite = GatewayRequest(
+      host: badPortHost, path: "action", method: "POST", body: Data("{}".utf8),
+      token: "test", grantVersion: "v1")
+    do {
+      _ = try await badPortWrite.send { r in reply(r, 200) }
+      preconditionFailure("Malformed port must fail as offline without crashing")
+    } catch LinkFailure.offline {}
   }
 
   static func pictures() {

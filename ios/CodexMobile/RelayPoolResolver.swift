@@ -119,15 +119,17 @@ final class RelayPoolResolver: Sendable {
   /// node whose `/healthz` matches `expectedGatewayID` (preventing cross-host mixups).
   func resolveActiveRelayURL(failedURL: String, expectedGatewayID: String?) async -> String? {
     guard Self.isOfficialRelayHost(failedURL),
-      let sid = Self.extractSID(from: failedURL)
+      let sid = Self.extractSID(from: failedURL),
+      let pinnedGatewayID = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !pinnedGatewayID.isEmpty
     else { return nil }
 
     let key = failedURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
-      + "|" + (expectedGatewayID ?? "")
+      + "|" + pinnedGatewayID
     let task: Task<String?, Never> = inFlight.withLock { map in
       if let existing = map[key] { return existing }
       let created = Task<String?, Never> { [self] in
-        await self.performResolve(failedURL: failedURL, sid: sid, expectedGatewayID: expectedGatewayID)
+        await self.performResolve(failedURL: failedURL, sid: sid, expectedGatewayID: pinnedGatewayID)
       }
       map[key] = created
       return created
@@ -139,7 +141,7 @@ final class RelayPoolResolver: Sendable {
     return res
   }
 
-  private func performResolve(failedURL: String, sid: String, expectedGatewayID: String?) async -> String? {
+  private func performResolve(failedURL: String, sid: String, expectedGatewayID: String) async -> String? {
     let failedClean = failedURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
     var seen: Set<String> = [failedClean]
 
@@ -153,13 +155,25 @@ final class RelayPoolResolver: Sendable {
     return await Self.probeFastest(candidates: secondWave, expectedGatewayID: expectedGatewayID)
   }
 
-  private static func isValidHostTemplate(_ raw: String) -> Bool {
+  static func isValidHostTemplate(_ raw: String) -> Bool {
     let t = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard t.contains("{sid}"), !t.contains("/"), !t.contains("@"), !t.contains(":"),
       !t.contains("?"), !t.contains("#")
     else { return false }
     let sample = t.replacingOccurrences(of: "{sid}", with: "a1b2c3d4")
-    return isValidRelayURL("https://" + sample)
+    return isOfficialRelayHost(sample) && isValidRelayURL("https://" + sample)
+  }
+
+  static func matchesPinnedGatewayHealth(
+    status: String?, e2ee: Bool?, gatewayID: String?, expectedGatewayID: String?
+  ) -> Bool {
+    guard status == "ok", e2ee == true,
+      let expected = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !expected.isEmpty,
+      let actual = gatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      actual == expected
+    else { return false }
+    return true
   }
 
   private static func expand(nodes: [PoolNode], sid: String, seen: inout Set<String>) -> [String] {
@@ -167,7 +181,7 @@ final class RelayPoolResolver: Sendable {
     for n in nodes where isValidHostTemplate(n.host_template) {
       let host = n.host_template.replacingOccurrences(of: "{sid}", with: sid).lowercased()
       let candidate = "https://" + host
-      if isValidRelayURL(candidate), seen.insert(candidate).inserted {
+      if isOfficialRelayHost(candidate), isValidRelayURL(candidate), seen.insert(candidate).inserted {
         out.append(candidate)
       }
     }
@@ -175,7 +189,10 @@ final class RelayPoolResolver: Sendable {
   }
 
   private static func probeFastest(candidates: [String], expectedGatewayID: String?) async -> String? {
-    guard !candidates.isEmpty else { return nil }
+    guard !candidates.isEmpty,
+      let expected = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !expected.isEmpty
+    else { return nil }
     let cfg = URLSessionConfiguration.ephemeral
     cfg.timeoutIntervalForRequest = 3.5
     cfg.timeoutIntervalForResource = 4.0
@@ -194,8 +211,10 @@ final class RelayPoolResolver: Sendable {
             let (data, resp) = try await session.data(from: url)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
             let health = try JSONDecoder().decode(HealthReply.self, from: data)
-            guard health.status == "ok", health.e2ee == true else { return nil }
-            if let expected = expectedGatewayID, !expected.isEmpty, health.gateway_id != expected {
+            guard matchesPinnedGatewayHealth(
+              status: health.status, e2ee: health.e2ee,
+              gatewayID: health.gateway_id, expectedGatewayID: expected)
+            else {
               return nil
             }
             return (base, Date().timeIntervalSince(start))
