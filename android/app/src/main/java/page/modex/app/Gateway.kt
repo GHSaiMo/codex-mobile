@@ -164,6 +164,44 @@ internal fun normalizeGatewayPath(path: String): String {
     }
 }
 
+internal const val MAX_ERROR_BODY_BYTES = 64L * 1024L
+internal const val MAX_META_BODY_BYTES = 256L * 1024L
+internal const val MAX_PAIR_BODY_BYTES = 1024L * 1024L
+
+internal fun readBoundedBytes(
+    body: ResponseBody?,
+    maxBytes: Long,
+    failOnOverflow: Boolean = true,
+): ByteArray {
+    if (body == null) return ByteArray(0)
+    val limit = maxBytes.coerceAtLeast(1L)
+    if (failOnOverflow) {
+        val declared = body.contentLength()
+        if (declared > limit) {
+            throw IOException("response body exceeds $limit bytes")
+        }
+    }
+    val source = body.source()
+    return if (failOnOverflow) {
+        if (source.request(limit + 1L)) {
+            throw IOException("response body exceeds $limit bytes")
+        }
+        source.readByteArray()
+    } else {
+        if (source.request(limit)) {
+            source.readByteArray(limit)
+        } else {
+            source.readByteArray()
+        }
+    }
+}
+
+internal fun readBoundedUtf8(
+    body: ResponseBody?,
+    maxBytes: Long,
+    failOnOverflow: Boolean = true,
+): String = readBoundedBytes(body, maxBytes, failOnOverflow).decodeToString()
+
 internal fun extractServerError(bytes: ByteArray): String? {
     if (bytes.isEmpty()) return null
     val snippet = bytes.copyOf(minOf(bytes.size, 4096)).decodeToString().trim()
@@ -548,7 +586,11 @@ private constructor(
                 val req = request(ip, "e2ee/upgrade", emptyMap(), "", "POST", reqBody)
                 http.newCall(req).execute().use { r ->
                     if (r.code != 200) return@use
-                    val obj = Json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                    val obj =
+                        Json.parseToJsonElement(
+                                readBoundedUtf8(r.body, MAX_META_BODY_BYTES)
+                            )
+                            .jsonObject
                     if (obj.str("device_id") != id) return@use
                     val gwPub = obj.str("gateway_pub")
                     val saltB64 = obj.str("e2ee_salt")
@@ -698,6 +740,55 @@ private constructor(
     private fun isPreDispatchConnectFailure(e: IOException): Boolean =
         e is ConnectException || e is NoRouteToHostException || e is UnknownHostException
 
+    private suspend fun calibrateClockViaAuthenticatedPing(
+        relayBaseUrl: String,
+        devId: String,
+        devKey: ByteArray,
+        tok: String,
+        candidateServerTsMs: Long,
+    ): Boolean {
+        if (!ModexE2EE.isValidClockSkewCandidate(candidateServerTsMs)) return false
+        val cleanBase = relayBaseUrl.trim().trimEnd('/')
+        val encBody =
+            ModexE2EE.encryptRpcRequest(
+                relayBaseUrl = cleanBase,
+                deviceId = devId,
+                key = devKey,
+                token = tok,
+                innerPath = "/v1/ping",
+                method = "GET",
+                grant = "",
+                body = null,
+                timestampOverrideMs = candidateServerTsMs,
+            )
+        val pingReq =
+            Request.Builder()
+                .url("$cleanBase/v1/e2ee/rpc")
+                .header(ModexE2EE.HEADER_DEVICE_ID, devId)
+                .header(ModexE2EE.HEADER_ACCEPT_ENC, ModexE2EE.SUPPORTED_ENC)
+                .post(Once(encBody, "application/octet-stream"))
+                .build()
+        val (outerCode, outerBytes) =
+            try {
+                executeRaw(relayHttpReads, pingReq, timeoutSec = 8L)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                return false
+            }
+        if (outerCode != 200) return false
+        val decrypted =
+            try {
+                ModexE2EE.decryptRpcResponse(outerBytes, devId, devKey)
+            } catch (_: Exception) {
+                return false
+            }
+        val authServerTs =
+            ModexE2EE.validateAuthenticatedPingTimestamp(decrypted, candidateServerTsMs)
+                ?: return false
+        return ModexE2EE.recordClockSkew(pingReq.url.host, authServerTs)
+    }
+
     private suspend fun sendViaRelayRaw(
         mergedHost: Host,
         relayUrl: String,
@@ -782,28 +873,39 @@ private constructor(
             }
 
         if (outerCode == 401) {
-            if (allowClockRetry) {
-                val serverTs = ModexE2EE.parseClockSkewServerTs(401, outerBytes.decodeToString())
-                if (serverTs != null) {
-                    ModexE2EE.recordClockSkew(req.url.host, serverTs)
-                    return sendViaRelayRaw(
-                        mergedHost,
-                        cleanBase,
-                        devId,
-                        devKey,
-                        tok,
-                        path,
-                        params,
-                        grant,
-                        upper,
-                        bodyBytes,
-                        contentType,
-                        extraHeaders,
-                        timeoutSec,
-                        allowClockRetry = false,
-                        allowFailover = allowFailover,
-                    )
+            val snippet = outerBytes.copyOf(minOf(outerBytes.size, 4096)).decodeToString()
+            val serverTs = ModexE2EE.parseClockSkewServerTs(401, snippet)
+            if (serverTs != null) {
+                if (allowClockRetry) {
+                    val calibrated =
+                        calibrateClockViaAuthenticatedPing(
+                            cleanBase,
+                            devId,
+                            devKey,
+                            tok,
+                            serverTs,
+                        )
+                    if (calibrated && ModexE2EE.shouldAutoRetryClockSkew(writing)) {
+                        return sendViaRelayRaw(
+                            mergedHost,
+                            cleanBase,
+                            devId,
+                            devKey,
+                            tok,
+                            path,
+                            params,
+                            grant,
+                            upper,
+                            bodyBytes,
+                            contentType,
+                            extraHeaders,
+                            timeoutSec,
+                            allowClockRetry = false,
+                            allowFailover = allowFailover,
+                        )
+                    }
                 }
+                fail(if (writing) Fault.UNKNOWN else Fault.REJECTED, httpCode = 401)
             }
             fail(Fault.REVOKED, httpCode = 401)
         }
@@ -1233,30 +1335,36 @@ private constructor(
         return UploadedAttachment.fromObj(parseJsonValue(respBytes, writing = true).obj())
     }
 
-    suspend fun downloadAttachment(grant: String, attachmentId: String): ByteArray =
-        requestRaw(grant, "attachments/$attachmentId", method = "GET", timeoutSec = 120L)
+    suspend fun downloadAttachment(grant: String, attachmentId: String): ByteArray {
+        val safeId = AttachmentRules.requireValidAttachmentId(attachmentId)
+        return requestRaw(grant, "attachments/$safeId", method = "GET", timeoutSec = 120L)
+    }
 
-    suspend fun fetchWeChatArchive(grant: String, attachmentId: String): Obj =
-        requestJson(
+    suspend fun fetchWeChatArchive(grant: String, attachmentId: String): Obj {
+        val safeId = AttachmentRules.requireValidAttachmentId(attachmentId)
+        return requestJson(
                 grant,
-                "attachments/$attachmentId/wechat-archive",
+                "attachments/$safeId/wechat-archive",
                 method = "GET",
                 timeoutSec = 60L,
             )
             .obj()
+    }
 
     suspend fun fetchWeChatArchiveEntry(
         grant: String,
         attachmentId: String,
         entryPath: String,
-    ): ByteArray =
-        requestRaw(
+    ): ByteArray {
+        val safeId = AttachmentRules.requireValidAttachmentId(attachmentId)
+        return requestRaw(
             grant,
-            "attachments/$attachmentId/wechat-archive/entry",
+            "attachments/$safeId/wechat-archive/entry",
             method = "GET",
             params = mapOf("entry" to entryPath),
             timeoutSec = 90L,
         )
+    }
 
     /**
      * Lightweight gateway link probe (`GET /v1/ping`) that bypasses Codex App Server state queries.
@@ -1352,7 +1460,15 @@ private constructor(
                     try {
                         response.use { r ->
                             if (r.code != 200) {
-                                val errBytes = runCatching { r.body?.bytes() }.getOrNull() ?: ByteArray(0)
+                                val errBytes =
+                                    runCatching {
+                                            readBoundedBytes(
+                                                r.body,
+                                                MAX_ERROR_BODY_BYTES,
+                                                failOnOverflow = false,
+                                            )
+                                        }
+                                        .getOrNull() ?: ByteArray(0)
                                 fail(
                                     statusError(r.code, false),
                                     detail = extractServerError(errBytes),
@@ -1387,7 +1503,7 @@ private constructor(
 
     private class RelayStreamRetry(
         val migratedUrl: String? = null,
-        val clockCalibrated: Boolean = false,
+        val clockSkewCandidateTs: Long? = null,
     ) : IOException()
 
     private fun relayEventStream(
@@ -1432,7 +1548,15 @@ private constructor(
                     try {
                         response.use { r ->
                             if (r.code != 200) {
-                                val errBytes = r.body?.bytes() ?: ByteArray(0)
+                                val errBytes =
+                                    runCatching {
+                                            readBoundedBytes(
+                                                r.body,
+                                                MAX_ERROR_BODY_BYTES,
+                                                failOnOverflow = false,
+                                            )
+                                        }
+                                        .getOrNull() ?: ByteArray(0)
                                 if (r.code == 401) {
                                     val ts =
                                         ModexE2EE.parseClockSkewServerTs(
@@ -1440,8 +1564,7 @@ private constructor(
                                             errBytes.decodeToString(),
                                         )
                                     if (ts != null) {
-                                        ModexE2EE.recordClockSkew(req.url.host, ts)
-                                        throw RelayStreamRetry(clockCalibrated = true)
+                                        throw RelayStreamRetry(clockSkewCandidateTs = ts)
                                     }
                                     fail(Fault.REVOKED, httpCode = 401)
                                 }
@@ -1571,9 +1694,21 @@ private constructor(
                     throw e
                 } catch (e: RelayStreamRetry) {
                     if (received) return@flow
-                    if (e.clockCalibrated && allowClock) {
-                        allowClock = false
-                        continue
+                    val candidateTs = e.clockSkewCandidateTs
+                    if (candidateTs != null) {
+                        if (allowClock) {
+                            allowClock = false
+                            val calibrated =
+                                calibrateClockViaAuthenticatedPing(
+                                    activeRelay,
+                                    deviceId!!,
+                                    devKey!!,
+                                    token!!,
+                                    candidateTs,
+                                )
+                            if (calibrated) continue
+                        }
+                        fail(Fault.REJECTED, httpCode = 401)
                     }
                     if (allowFailover) {
                         allowFailover = false
@@ -1771,7 +1906,10 @@ private constructor(
 
                                 override fun onResponse(call: Call, response: Response) {
                                     val r = runCatching {
-                                        response.use { it.code to (it.body?.bytes() ?: ByteArray(0)) }
+                                        response.use {
+                                            it.code to
+                                                readBoundedBytes(it.body, MAX_PAIR_BODY_BYTES)
+                                        }
                                     }
                                     cont.resumeWith(r)
                                 }

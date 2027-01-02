@@ -25,6 +25,7 @@ import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.math.abs
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
@@ -56,6 +57,9 @@ object ModexE2EE {
     private const val DOMAIN_PREFIX = "modex-e2ee-v1"
     private const val DEVICE_INFO_PREFIX = "modex-e2ee-device-v1:"
     private const val MAX_INFLATE_BYTES = 65 * 1024 * 1024
+    internal const val MAX_CLOCK_SKEW_MS = 24L * 60L * 60L * 1000L
+    internal const val MAX_CLOCK_OFFSET_ENTRIES = 64
+    internal const val CLOCK_PROBE_TOLERANCE_MS = 120_000L
 
     private val secureRandom = SecureRandom()
     private val clockOffsetsMs = ConcurrentHashMap<String, Long>()
@@ -138,16 +142,58 @@ object ModexE2EE {
 
     // --- Clock Skew & Replay ---
 
-    fun adjustedTimestampMs(host: String): Long {
-        val clean = host.trim().lowercase()
-        return System.currentTimeMillis() + (clockOffsetsMs[clean] ?: 0L)
+    internal fun shouldAutoRetryClockSkew(writing: Boolean): Boolean = !writing
+
+    internal fun isValidClockSkewCandidate(
+        serverTsMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean = serverTsMs > 0L && abs(serverTsMs - nowMs) <= MAX_CLOCK_SKEW_MS
+
+    internal fun clockOffsetMs(host: String): Long =
+        clockOffsetsMs[host.trim().lowercase()] ?: 0L
+
+    internal fun clearClockSkew(host: String? = null) {
+        if (host == null) {
+            clockOffsetsMs.clear()
+        } else {
+            clockOffsetsMs.remove(host.trim().lowercase())
+        }
     }
 
-    fun recordClockSkew(host: String, serverTsMs: Long) {
+    fun adjustedTimestampMs(host: String, nowMs: Long = System.currentTimeMillis()): Long {
         val clean = host.trim().lowercase()
-        if (clean.isNotEmpty() && serverTsMs > 0L) {
-            clockOffsetsMs[clean] = serverTsMs - System.currentTimeMillis()
+        return nowMs + (clockOffsetsMs[clean] ?: 0L)
+    }
+
+    fun recordClockSkew(
+        host: String,
+        serverTsMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val clean = host.trim().lowercase()
+        if (clean.isEmpty() || !isValidClockSkewCandidate(serverTsMs, nowMs)) return false
+        if (!clockOffsetsMs.containsKey(clean) && clockOffsetsMs.size >= MAX_CLOCK_OFFSET_ENTRIES) {
+            clockOffsetsMs.clear()
         }
+        clockOffsetsMs[clean] = serverTsMs - nowMs
+        return true
+    }
+
+    internal fun validateAuthenticatedPingTimestamp(
+        decrypted: DecryptedRpcResponse,
+        candidateServerTsMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long? {
+        if (decrypted.status != 200) return null
+        if (!isValidClockSkewCandidate(candidateServerTsMs, nowMs)) return null
+        val obj =
+            runCatching { Json.parseToJsonElement(decrypted.body.decodeToString()).jsonObject }
+                .getOrNull() ?: return null
+        if (!obj.flag("ok")) return null
+        val authTs = obj.int("ts") ?: return null
+        if (!isValidClockSkewCandidate(authTs, nowMs)) return null
+        if (abs(authTs - candidateServerTsMs) > CLOCK_PROBE_TOLERANCE_MS) return null
+        return authTs
     }
 
     fun generateRequestId(): String {
@@ -368,6 +414,7 @@ object ModexE2EE {
         body: ByteArray?,
         contentType: String = "application/json",
         extraHeaders: Map<String, String> = emptyMap(),
+        timestampOverrideMs: Long? = null,
     ): ByteArray {
         val host = runCatching { URI(relayBaseUrl).host.orEmpty() }.getOrDefault("")
         val resolvedContentType = contentType.trim().ifBlank { "application/json" }
@@ -382,7 +429,7 @@ object ModexE2EE {
                     "m" to method.uppercase(),
                     "p" to innerPath,
                     "h" to headersObj,
-                    "ts" to adjustedTimestampMs(host),
+                    "ts" to (timestampOverrideMs ?: adjustedTimestampMs(host)),
                     "id" to generateRequestId(),
                 )
                 .toString()
@@ -414,7 +461,7 @@ object ModexE2EE {
                     ((unpacked[1].toInt() and 0xFF) shl 16) or
                     ((unpacked[2].toInt() and 0xFF) shl 8) or
                     (unpacked[3].toInt() and 0xFF)
-            if (metaLen < 2 || 4 + metaLen > unpacked.size) throw IOException("invalid binary metaLen")
+            if (metaLen < 2 || metaLen > unpacked.size - 4) throw IOException("invalid binary metaLen")
             val metaObj =
                 Json.parseToJsonElement(unpacked.copyOfRange(4, 4 + metaLen).decodeToString()).jsonObject
             val status = metaObj.int("s")?.toInt() ?: 200

@@ -3,6 +3,7 @@ package page.modex.app
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.zip.Deflater
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -351,5 +352,180 @@ class E2eeRelayTest {
         } finally {
             ModexE2EE.forgetDevice(devId)
         }
+    }
+
+    @Test
+    fun e2eeClockSkewRejectsUnboundedValuesForbidsWriteAutoRetryAndValidatesAuthenticatedPing() {
+        val host = "r-clocktest.hk1.modex.page"
+        val nowMs = 1_750_000_000_000L
+        try {
+            ModexE2EE.clearClockSkew(host)
+
+            // Writes must NEVER auto-retry on unauthenticated 401 clock skew; reads may after auth probe.
+            assertFalse(ModexE2EE.shouldAutoRetryClockSkew(writing = true))
+            assertTrue(ModexE2EE.shouldAutoRetryClockSkew(writing = false))
+
+            // Out-of-bounds or invalid timestamps must be rejected without mutating stored offset.
+            assertFalse(ModexE2EE.recordClockSkew(host, 0L, nowMs))
+            assertFalse(ModexE2EE.recordClockSkew(host, -5_000L, nowMs))
+            assertFalse(ModexE2EE.recordClockSkew(host, 1L, nowMs))
+            assertFalse(
+                ModexE2EE.recordClockSkew(host, nowMs + ModexE2EE.MAX_CLOCK_SKEW_MS + 1L, nowMs)
+            )
+            assertFalse(
+                ModexE2EE.recordClockSkew(host, nowMs - ModexE2EE.MAX_CLOCK_SKEW_MS - 1L, nowMs)
+            )
+            assertEquals(0L, ModexE2EE.clockOffsetMs(host))
+
+            // Authenticated GET /v1/ping validation accepts matching encrypted server timestamp.
+            val candidateTs = nowMs + 15 * 60_000L
+            val validPing =
+                ModexE2EE.DecryptedRpcResponse(
+                    status = 200,
+                    headers = emptyMap(),
+                    body = """{"ok":true,"host":"Mac","ts":${candidateTs + 250L}}""".encodeToByteArray(),
+                )
+            assertEquals(
+                candidateTs + 250L,
+                ModexE2EE.validateAuthenticatedPingTimestamp(validPing, candidateTs, nowMs),
+            )
+
+            // Replayed old ping response cannot authenticate a future candidate timestamp.
+            val replayedOldPing =
+                ModexE2EE.DecryptedRpcResponse(
+                    status = 200,
+                    headers = emptyMap(),
+                    body = """{"ok":true,"ts":${nowMs - 5_000L}}""".encodeToByteArray(),
+                )
+            assertNull(
+                ModexE2EE.validateAuthenticatedPingTimestamp(replayedOldPing, candidateTs, nowMs)
+            )
+
+            // Non-200 or ok=false or missing ts fails closed.
+            val notFoundPing =
+                ModexE2EE.DecryptedRpcResponse(
+                    status = 404,
+                    headers = emptyMap(),
+                    body = """{"ok":true,"ts":$candidateTs}""".encodeToByteArray(),
+                )
+            assertNull(ModexE2EE.validateAuthenticatedPingTimestamp(notFoundPing, candidateTs, nowMs))
+
+            val failedOkPing =
+                ModexE2EE.DecryptedRpcResponse(
+                    status = 200,
+                    headers = emptyMap(),
+                    body = """{"ok":false,"ts":$candidateTs}""".encodeToByteArray(),
+                )
+            assertNull(ModexE2EE.validateAuthenticatedPingTimestamp(failedOkPing, candidateTs, nowMs))
+
+            // Valid bounded clock skew records cleanly and timestampOverrideMs does not mutate cache.
+            assertTrue(ModexE2EE.recordClockSkew(host, candidateTs, nowMs))
+            assertEquals(15 * 60_000L, ModexE2EE.clockOffsetMs(host))
+
+            val devKey = ByteArray(32) { (it + 3).toByte() }
+            val probeTs = nowMs + 30 * 60_000L
+            val encProbe =
+                ModexE2EE.encryptRpcRequest(
+                    relayBaseUrl = "https://$host",
+                    deviceId = "dev-clock",
+                    key = devKey,
+                    token = code,
+                    innerPath = "/v1/ping",
+                    method = "GET",
+                    grant = "",
+                    body = null,
+                    timestampOverrideMs = probeTs,
+                )
+            val plainProbe = ModexE2EE.decrypt(devKey, encProbe, ModexE2EE.frameAad("dev-clock", "c2s"))
+            val metaLen =
+                ((plainProbe[1].toInt() and 0xFF) shl 24) or
+                    ((plainProbe[2].toInt() and 0xFF) shl 16) or
+                    ((plainProbe[3].toInt() and 0xFF) shl 8) or
+                    (plainProbe[4].toInt() and 0xFF)
+            val metaObj =
+                kotlinx.serialization.json.Json.parseToJsonElement(
+                        plainProbe.copyOfRange(5, 5 + metaLen).decodeToString()
+                    )
+                    .obj()
+            assertEquals(probeTs, metaObj.int("ts"))
+            assertEquals(15 * 60_000L, ModexE2EE.clockOffsetMs(host))
+        } finally {
+            ModexE2EE.clearClockSkew(host)
+        }
+    }
+
+    @Test
+    fun decryptRpcResponseRejectsSignedIntOverflowMetaLenAndPreservesV1Aad() {
+        val devKey = ByteArray(32) { (it + 11).toByte() }
+        val devId = "dev-overflow"
+
+        // metaLen = 0x7FFFFFFD (Int.MAX_VALUE - 2): previously overflowed `4 + metaLen` to negative!
+        val maliciousPlain =
+            byteArrayOf(
+                ModexE2EE.FRAME_BIN_RAW,
+                0x7F,
+                0xFF.toByte(),
+                0xFF.toByte(),
+                0xFD.toByte(),
+                '{'.code.toByte(),
+                '}'.code.toByte(),
+            )
+        val encMalicious =
+            ModexE2EE.encrypt(devKey, maliciousPlain, ModexE2EE.frameAad(devId, "s2c"))
+        val err =
+            assertThrows(java.io.IOException::class.java) {
+                ModexE2EE.decryptRpcResponse(encMalicious, devId, devKey)
+            }
+        assertTrue(err.message.orEmpty().contains("metaLen"))
+
+        // Valid v1 s2c binary response round-trips with unchanged `modex-e2ee-v1:<dev>:s2c` AAD.
+        val meta = """{"s":200,"h":{"Content-Type":"application/json"}}""".encodeToByteArray()
+        val body = """{"ok":true}""".encodeToByteArray()
+        val validPlain =
+            ByteArray(1 + 4 + meta.size + body.size).also { out ->
+                out[0] = ModexE2EE.FRAME_BIN_RAW
+                out[1] = ((meta.size ushr 24) and 0xFF).toByte()
+                out[2] = ((meta.size ushr 16) and 0xFF).toByte()
+                out[3] = ((meta.size ushr 8) and 0xFF).toByte()
+                out[4] = (meta.size and 0xFF).toByte()
+                System.arraycopy(meta, 0, out, 5, meta.size)
+                System.arraycopy(body, 0, out, 5 + meta.size, body.size)
+            }
+        val encValid = ModexE2EE.encrypt(devKey, validPlain, ModexE2EE.frameAad(devId, "s2c"))
+        val dec = ModexE2EE.decryptRpcResponse(encValid, devId, devKey)
+        assertEquals(200, dec.status)
+        assertEquals("""{"ok":true}""", dec.body.decodeToString())
+    }
+
+    @Test
+    fun boundedResponseReadsAndRelayPoolTemplatePinningEnforceHardLimits() {
+        val exact = ByteArray(64) { 'a'.code.toByte() }.toResponseBody(null)
+        assertEquals(64, readBoundedBytes(exact, 64L, failOnOverflow = true).size)
+
+        val oversized = ByteArray(65) { 'b'.code.toByte() }.toResponseBody(null)
+        assertThrows(java.io.IOException::class.java) {
+            readBoundedBytes(oversized, 64L, failOnOverflow = true)
+        }
+
+        // Prefix mode caps oversized error bodies without throwing or exhausting memory.
+        val oversizedErr = ByteArray(200) { 'e'.code.toByte() }.toResponseBody(null)
+        val truncated = readBoundedBytes(oversizedErr, 64L, failOnOverflow = false)
+        assertEquals(64, truncated.size)
+
+        // RelayPoolResolver strictly enforces *.modex.page host templates and non-empty gateway_id.
+        assertTrue(RelayPoolResolver.isValidTemplate("r-{sid}.hk1.modex.page"))
+        assertFalse(RelayPoolResolver.isValidTemplate("r-{sid}.evil.example"))
+        assertFalse(RelayPoolResolver.isValidTemplate("r-{sid}.modex.page.evil.example"))
+        assertFalse(RelayPoolResolver.isValidTemplate("r-{sid}.hk1.modex.page/path"))
+        assertNull(
+            kotlinx.coroutines.runBlocking {
+                RelayPoolResolver.resolveActiveRelayUrl("https://r-a1b2c3d4.hk1.modex.page", null)
+            }
+        )
+        assertNull(
+            kotlinx.coroutines.runBlocking {
+                RelayPoolResolver.resolveActiveRelayUrl("https://r-a1b2c3d4.hk1.modex.page", "  ")
+            }
+        )
     }
 }

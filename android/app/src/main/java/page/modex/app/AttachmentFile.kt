@@ -2,6 +2,7 @@
 // See assets/Multigravity-LICENSE.txt.
 package page.modex.app
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -229,6 +231,67 @@ object AttachmentRules {
             "mp3", "m4a", "wav", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "wma", "amr",
             "mp4", "mov", "m4v", "webm", "mkv", "avi", "flv", "wmv", "3gp",
         )
+
+    private val SAFE_ATTACHMENT_ID_REGEX = Regex("^[A-Za-z0-9._-]{1,128}$")
+
+    private val BLOCKED_INSTALLER_EXTENSIONS =
+        setOf("apk", "apks", "apkm", "xapk", "aab", "apex")
+
+    private val BLOCKED_INSTALLER_MIME_TYPES =
+        setOf(
+            "application/vnd.android.package-archive",
+            "application/vnd.android.apks",
+            "application/x-android-package-archive",
+        )
+
+    internal fun isValidAttachmentId(raw: String?): Boolean {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty() || ".." in clean) return false
+        return SAFE_ATTACHMENT_ID_REGEX.matches(clean)
+    }
+
+    internal fun requireValidAttachmentId(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (!isValidAttachmentId(clean)) fail(Fault.REJECTED)
+        return clean
+    }
+
+    internal fun isBlockedExternalViewFile(fileName: String, resolvedMime: String?): Boolean {
+        val ext = fileName.trim().substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext in BLOCKED_INSTALLER_EXTENSIONS) return true
+        val normalizedMime =
+            resolvedMime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return normalizedMime in BLOCKED_INSTALLER_MIME_TYPES
+    }
+
+    internal fun safeExternalMimeType(fileName: String, resolvedMime: String?): String {
+        if (isBlockedExternalViewFile(fileName, resolvedMime)) {
+            return "application/octet-stream"
+        }
+        return resolvedMime?.trim()?.takeIf { it.isNotEmpty() } ?: "application/octet-stream"
+    }
+
+    internal fun resolveSafePreviewFile(
+        previewDir: File,
+        attachmentId: String,
+        rawFileName: String,
+    ): File? {
+        val prefix =
+            attachmentId
+                .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+                .take(8)
+                .ifEmpty { "att" }
+        val baseName = rawFileName.substringAfterLast('/').substringAfterLast('\\')
+        val clean =
+            ShareInbox.sanitizeSharedFileName(baseName)
+                .replace("..", "_")
+                .trim('.', ' ')
+                .ifEmpty { "file" }
+        val candidate = File(previewDir, "$prefix-$clean")
+        return runCatching {
+            if (candidate.canonicalFile.parentFile == previewDir.canonicalFile) candidate else null
+        }.getOrNull()
+    }
 
     @Volatile var configuredMaxUploadMB: Int = DEFAULT_MAX_UPLOAD_MB
         private set
@@ -704,22 +767,28 @@ fun AttachmentPreviewSheet(
 
     fun writePreviewFile(bytes: ByteArray, name: String): File {
         val dir = File(ctx.cacheDir, "attachment_preview").apply { mkdirs() }
-        val clean = ShareInbox.sanitizeSharedFileName(name)
-        val f = File(dir, "${attachmentId.take(8)}-$clean")
+        val f =
+            AttachmentRules.resolveSafePreviewFile(dir, attachmentId, name)
+                ?: throw IOException("Unsafe preview file path")
         f.writeBytes(bytes)
         return f
     }
 
     fun openExternalFile(file: File, shareChooser: Boolean) {
         runCatching {
-            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.exports", file)
             val ext = file.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            val mime =
-                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            val resolvedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            if (!shareChooser && AttachmentRules.isBlockedExternalViewFile(file.name, resolvedMime)) {
+                Toast.makeText(ctx, "无法打开此文件".loc, Toast.LENGTH_SHORT).show()
+                return
+            }
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.exports", file)
+            val mime = AttachmentRules.safeExternalMimeType(file.name, resolvedMime)
             val intent =
                 if (shareChooser) {
                     Intent(Intent.ACTION_SEND).apply {
                         type = mime
+                        clipData = ClipData.newRawUri(file.name, uri)
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }

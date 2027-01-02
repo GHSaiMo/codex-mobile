@@ -200,6 +200,11 @@ data class SnapshotUpdate(
     val activeThreadId: String?,
 )
 
+internal fun shouldAllowExternalDemoIntent(
+    isDebugBuild: Boolean,
+    hasPairedHosts: Boolean,
+): Boolean = isDebugBuild || !hasPairedHosts
+
 class Mobile(app: Application) : AndroidViewModel(app) {
     private val vault = Vault(app)
     val prefs = Preferences(app.getSharedPreferences("interface", 0))
@@ -232,6 +237,8 @@ class Mobile(app: Application) : AndroidViewModel(app) {
 
     private var demoDevice: Device? = null
     private var pendingDemoLaunch: Boolean = false
+    private var pendingExternalDemoLaunch: Boolean = false
+    private var pendingExternalDemoAllowWhenPaired: Boolean = false
 
     private val _snapshotUpdates = MutableSharedFlow<SnapshotUpdate>(extraBufferCapacity = 16)
     val snapshotUpdates: SharedFlow<SnapshotUpdate> = _snapshotUpdates.asSharedFlow()
@@ -256,6 +263,8 @@ class Mobile(app: Application) : AndroidViewModel(app) {
             return
         }
         pendingDemoLaunch = false
+        pendingExternalDemoLaunch = false
+        pendingExternalDemoAllowWhenPaired = false
         DemoGateway.reset()
         demoDevice = DemoGateway.createDemoDevice()
         isDemoMode = true
@@ -265,12 +274,36 @@ class Mobile(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Handles external `EXTRA_DEMO_MODE` launch intents: permitted in debug builds or when no
+     * real paired host profiles exist; ignored when paired in release builds.
+     */
+    fun enterDemoModeFromIntent(allowWhenPaired: Boolean = BuildConfig.DEBUG) {
+        if (pairing) return
+        if (!ready) {
+            pendingExternalDemoLaunch = true
+            pendingExternalDemoAllowWhenPaired = allowWhenPaired
+            return
+        }
+        if (
+            !shouldAllowExternalDemoIntent(
+                isDebugBuild = allowWhenPaired,
+                hasPairedHosts = hosts.devices.isNotEmpty(),
+            )
+        ) {
+            return
+        }
+        enterDemoMode()
+    }
+
+    /**
      * Exits Offline Demo Mode, clears ephemeral demo caches/state, and restores real paired hosts
      * (or returns cleanly to Onboarding if no real host is paired).
      */
     fun exitDemoMode() {
         if (!isDemoMode) return
         pendingDemoLaunch = false
+        pendingExternalDemoLaunch = false
+        pendingExternalDemoAllowWhenPaired = false
         polling?.cancel()
         pollDebouncer.reset()
         session = null
@@ -282,6 +315,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         demoDevice = null
         DemoGateway.reset()
         ModexCache.clearDevice(DemoGateway.DEMO_DEVICE_ID)
+        ModexDraftStore.clearDevice(getApplication(), DemoGateway.DEMO_DEVICE_ID)
         HostSummaryCache.clear()
         if (hosts.current != null) {
             reset()
@@ -410,8 +444,17 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 }
                 hosts = loaded
                 ready = true
-                if (pendingDemoLaunch) {
-                    pendingDemoLaunch = false
+                val allowExternalDemo =
+                    pendingExternalDemoLaunch &&
+                        shouldAllowExternalDemoIntent(
+                            isDebugBuild = pendingExternalDemoAllowWhenPaired,
+                            hasPairedHosts = loaded.devices.isNotEmpty(),
+                        )
+                val launchDemo = pendingDemoLaunch || allowExternalDemo
+                pendingDemoLaunch = false
+                pendingExternalDemoLaunch = false
+                pendingExternalDemoAllowWhenPaired = false
+                if (launchDemo) {
                     DemoGateway.reset()
                     demoDevice = DemoGateway.createDemoDevice()
                     isDemoMode = true
@@ -544,6 +587,9 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                         pollDebouncer.reset()
                         session = null
                         revoked = fault == Fault.REVOKED
+                        if (fault == Fault.REVOKED) {
+                            ModexDraftStore.clearDevice(getApplication(), activeDevice.id)
+                        }
                         issueFault = fault
                         issue = e.notice().loc
                     } else {
@@ -571,7 +617,12 @@ class Mobile(app: Application) : AndroidViewModel(app) {
         session = null
         issueFault = fault
         issue = fault.note.loc
-        if (fault == Fault.REVOKED) revoked = true else refreshNow()
+        if (fault == Fault.REVOKED) {
+            revoked = true
+            ModexDraftStore.clearDevice(getApplication(), s.device.id)
+        } else {
+            refreshNow()
+        }
     }
 
     private fun change(operation: suspend (Hosts) -> Hosts, done: () -> Unit) {
@@ -589,6 +640,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                     demoDevice = null
                     DemoGateway.reset()
                     ModexCache.clearDevice(DemoGateway.DEMO_DEVICE_ID)
+                    ModexDraftStore.clearDevice(getApplication(), DemoGateway.DEMO_DEVICE_ID)
                 }
                 if (exitedDemo || before.active != after.active) reset()
                 done()
@@ -707,6 +759,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 ModexE2EE.forgetDevice(device.id)
                 Gateway.invalidatePin(device.host.pin)
                 ModexCache.clearDevice(device.id)
+                ModexDraftStore.clearDevice(getApplication(), device.id)
                 h.remove(device.id)
             },
             { prefs.clearHost(device.id) },

@@ -40,6 +40,14 @@ class MainActivity : ComponentActivity() {
             .listFiles()
             ?.filter { it.lastModified() < expiration }
             ?.forEach { it.delete() }
+        File(cacheDir, HTML_PREVIEW_SUBDIR)
+            .listFiles()
+            ?.filter { it.lastModified() < expiration }
+            ?.forEach { it.delete() }
+        cacheDir
+            .listFiles { f -> f.isFile && f.name.startsWith("html-preview-") && f.name.endsWith(".html") }
+            ?.filter { it.lastModified() < expiration }
+            ?.forEach { it.delete() }
         ShareInbox.cleanupStale(applicationContext)
         handleLaunchIntent(intent, allowShareIntake = savedInstanceState == null)
         ModexNotificationManager.attach(applicationContext, mobile)
@@ -77,7 +85,7 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         if (intent.getBooleanExtra(EXTRA_DEMO_MODE, false)) {
             intent.removeExtra(EXTRA_DEMO_MODE)
-            mobile.enterDemoMode()
+            mobile.enterDemoModeFromIntent(allowWhenPaired = BuildConfig.DEBUG)
             return
         }
         val threadId = intent.getStringExtra(EXTRA_THREAD_ID)?.trim().orEmpty()

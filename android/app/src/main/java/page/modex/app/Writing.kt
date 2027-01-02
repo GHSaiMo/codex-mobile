@@ -1,6 +1,8 @@
 package page.modex.app
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -27,9 +29,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.*
 import androidx.core.content.edit
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.KeyStore
 import java.text.BreakIterator
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.roundToInt
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Leading Markdown quote block extraction for user messages, matching Modex iOS `ComposerQuote.swift`.
@@ -81,66 +101,301 @@ object QuotedText {
     }
 }
 
+internal interface DraftCipher {
+    fun encrypt(plaintext: ByteArray): ByteArray
+    fun decrypt(ciphertext: ByteArray): ByteArray
+}
+
+private class AndroidKeyStoreDraftCipher(private val alias: String) : DraftCipher {
+    private fun key(create: Boolean): SecretKey? {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        if (!create) return null
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                    alias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                .setKeySize(256)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    override fun encrypt(plaintext: ByteArray): ByteArray {
+        val k = key(create = true) ?: error("Unable to create draft keystore key")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, k)
+        return cipher.iv + cipher.doFinal(plaintext)
+    }
+
+    override fun decrypt(ciphertext: ByteArray): ByteArray {
+        if (ciphertext.size < 28) error("Draft payload truncated")
+        val k = key(create = false) ?: error("Missing draft keystore key")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, ciphertext, 0, 12))
+        return cipher.doFinal(ciphertext, 12, ciphertext.size - 12)
+    }
+}
+
+internal class EncryptedDraftFileStore(
+    private val file: File,
+    private val cipher: DraftCipher,
+    private val maxStored: Int = 60,
+) {
+    private data class Entry(
+        val deviceId: String,
+        val threadId: String,
+        val text: String,
+        val confirm: Boolean,
+    )
+
+    private var loaded = false
+    private val entries = mutableListOf<Entry>()
+
+    private fun ensureLoadedLocked() {
+        if (loaded) return
+        loaded = true
+        entries.clear()
+        if (!file.isFile) return
+        val parsed =
+            runCatching {
+                    val raw = file.readBytes()
+                    val plain = cipher.decrypt(raw).decodeToString()
+                    val root = Json.parseToJsonElement(plain).jsonObject
+                    val arr = root["entries"] as? JsonArray ?: return@runCatching emptyList()
+                    arr.mapNotNull { elem ->
+                        val obj = elem as? JsonObject ?: return@mapNotNull null
+                        val d = obj["d"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val t = obj["t"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val confirm = obj["confirm"]?.jsonPrimitive?.booleanOrNull ?: false
+                        if (d.isEmpty() || t.isEmpty() || text.trim().isEmpty()) null
+                        else Entry(d, t, text, confirm)
+                    }
+                }
+                .getOrNull()
+        if (parsed == null) {
+            // Corrupted file or invalidated Keystore key: fail gracefully without crashing.
+            runCatching { file.delete() }
+            return
+        }
+        entries.addAll(parsed.takeLast(maxStored))
+    }
+
+    private fun persistLocked() {
+        if (entries.isEmpty()) {
+            runCatching { file.delete() }
+            return
+        }
+        val payload =
+            JsonObject(
+                    mapOf(
+                        "v" to JsonPrimitive(2),
+                        "entries" to
+                            JsonArray(
+                                entries.map { e ->
+                                    JsonObject(
+                                        mapOf(
+                                            "d" to JsonPrimitive(e.deviceId),
+                                            "t" to JsonPrimitive(e.threadId),
+                                            "text" to JsonPrimitive(e.text),
+                                            "confirm" to JsonPrimitive(e.confirm),
+                                        )
+                                    )
+                                }
+                            ),
+                    )
+                )
+                .toString()
+                .encodeToByteArray()
+        runCatching {
+            val encrypted = cipher.encrypt(payload)
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            FileOutputStream(tmp).use { out ->
+                out.write(encrypted)
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: Exception) {
+                try {
+                    Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                } catch (_: Exception) {
+                    if (!tmp.renameTo(file)) {
+                        tmp.copyTo(file, overwrite = true)
+                        runCatching { tmp.delete() }
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun load(deviceId: String, threadId: String): String {
+        if (deviceId.isBlank() || threadId.isBlank()) return ""
+        ensureLoadedLocked()
+        return entries.lastOrNull { it.deviceId == deviceId && it.threadId == threadId }?.text.orEmpty()
+    }
+
+    @Synchronized
+    fun needsConfirmation(deviceId: String, threadId: String): Boolean {
+        if (deviceId.isBlank() || threadId.isBlank()) return false
+        ensureLoadedLocked()
+        return entries.lastOrNull { it.deviceId == deviceId && it.threadId == threadId }?.confirm == true
+    }
+
+    @Synchronized
+    fun save(deviceId: String, threadId: String, text: String, confirm: Boolean = false) {
+        if (deviceId.isBlank() || threadId.isBlank()) return
+        ensureLoadedLocked()
+        val removed = entries.removeAll { it.deviceId == deviceId && it.threadId == threadId }
+        if (text.trim().isEmpty()) {
+            if (removed) persistLocked()
+            return
+        }
+        entries.add(Entry(deviceId, threadId, text, confirm))
+        while (entries.size > maxStored) {
+            entries.removeAt(0)
+        }
+        persistLocked()
+    }
+
+    @Synchronized
+    fun clear(deviceId: String, threadId: String) {
+        save(deviceId, threadId, "")
+    }
+
+    @Synchronized
+    fun clearDevice(deviceId: String) {
+        if (deviceId.isBlank()) return
+        ensureLoadedLocked()
+        if (entries.removeAll { it.deviceId == deviceId }) {
+            persistLocked()
+        }
+    }
+
+    @Synchronized
+    fun clearAll() {
+        loaded = true
+        entries.clear()
+        runCatching { file.delete() }
+    }
+}
+
 /**
- * Disk-backed unsent draft persistence keyed by `SHA-256(deviceId|threadId)` (24-char hex),
- * bounded to 60 LRU entries so unsent drafts survive app restarts.
+ * Encrypted disk-backed unsent draft persistence under `noBackupFilesDir/drafts.v1` using
+ * Android Keystore AES-256-GCM, bounded to 60 LRU entries and purgeable per device on unpair/revoke.
  */
 object ModexDraftStore {
-    private const val PREF_NAME = "modex_drafts_v1"
-    private const val INDEX_KEY = "draft_lru_keys"
+    private const val LEGACY_PREF_NAME = "modex_drafts_v1"
+    private const val STORE_FILE_NAME = "drafts.v1"
     private const val KEY_PREFIX = "d_"
     private const val MAX_STORED = 60
+
+    private val lock = Any()
+    @Volatile private var storeRef: EncryptedDraftFileStore? = null
+    @Volatile private var storePath: String? = null
+    private val legacyPurged = AtomicBoolean(false)
 
     internal fun storageKey(deviceId: String, threadId: String): String =
         KEY_PREFIX + ModexCache.stableHash("$deviceId|$threadId")
 
-    fun load(context: Context, deviceId: String, threadId: String): String {
-        if (deviceId.isBlank() || threadId.isBlank()) return ""
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.getString(storageKey(deviceId, threadId), "").orEmpty()
+    private fun storeFor(context: Context): EncryptedDraftFileStore {
+        val appCtx = context.applicationContext ?: context
+        val targetFile = File(appCtx.noBackupFilesDir, STORE_FILE_NAME)
+        val path = targetFile.absolutePath
+        storeRef?.let { existing ->
+            if (storePath == path) return existing
+        }
+        return synchronized(lock) {
+            val current = storeRef
+            if (current != null && storePath == path) {
+                current
+            } else {
+                val created =
+                    EncryptedDraftFileStore(
+                        file = targetFile,
+                        cipher = AndroidKeyStoreDraftCipher("${appCtx.packageName}.drafts.v1"),
+                        maxStored = MAX_STORED,
+                    )
+                storeRef = created
+                storePath = path
+                created
+            }
+        }
     }
 
-    fun needsConfirmation(context: Context, deviceId: String, threadId: String): Boolean =
-        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getBoolean(storageKey(deviceId, threadId) + ".confirm", false)
+    private fun migrateAndPurgeLegacyPrefsOnce(
+        context: Context,
+        targetDeviceId: String? = null,
+        targetThreadId: String? = null,
+    ) {
+        if (!legacyPurged.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext ?: context
+        runCatching {
+            val prefs = appCtx.getSharedPreferences(LEGACY_PREF_NAME, Context.MODE_PRIVATE)
+            if (
+                !targetDeviceId.isNullOrBlank() &&
+                    !targetThreadId.isNullOrBlank()
+            ) {
+                val legacyKey = storageKey(targetDeviceId, targetThreadId)
+                val legacyText = prefs.getString(legacyKey, "").orEmpty()
+                val legacyConfirm = prefs.getBoolean("$legacyKey.confirm", false)
+                if (legacyText.trim().isNotEmpty()) {
+                    storeFor(appCtx).save(targetDeviceId, targetThreadId, legacyText, legacyConfirm)
+                }
+            }
+            if (prefs.all.isNotEmpty()) {
+                prefs.edit(commit = true) { clear() }
+            }
+            runCatching { appCtx.deleteSharedPreferences(LEGACY_PREF_NAME) }
+        }
+    }
+
+    fun load(context: Context, deviceId: String, threadId: String): String {
+        if (deviceId.isBlank() || threadId.isBlank()) return ""
+        migrateAndPurgeLegacyPrefsOnce(context, deviceId, threadId)
+        return storeFor(context).load(deviceId, threadId)
+    }
+
+    fun needsConfirmation(context: Context, deviceId: String, threadId: String): Boolean {
+        if (deviceId.isBlank() || threadId.isBlank()) return false
+        migrateAndPurgeLegacyPrefsOnce(context, deviceId, threadId)
+        return storeFor(context).needsConfirmation(deviceId, threadId)
+    }
 
     fun save(context: Context, deviceId: String, threadId: String, text: String, confirm: Boolean = false) {
         if (deviceId.isBlank() || threadId.isBlank()) return
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val key = storageKey(deviceId, threadId)
-        val existingKeys =
-            prefs.getString(INDEX_KEY, "")
-                .orEmpty()
-                .split('\u001e')
-                .filter { it.isNotBlank() }
-                .toMutableList()
-        existingKeys.remove(key)
-        if (text.trim().isEmpty()) {
-            prefs.edit {
-                remove(key)
-                remove("$key.confirm")
-                putString(INDEX_KEY, existingKeys.joinToString("\u001e"))
-            }
-            return
-        }
-        existingKeys.add(key)
-        val evicted = mutableListOf<String>()
-        while (existingKeys.size > MAX_STORED) {
-            evicted.add(existingKeys.removeAt(0))
-        }
-        prefs.edit {
-            evicted.forEach {
-                remove(it)
-                remove("$it.confirm")
-            }
-            if (confirm) putBoolean("$key.confirm", true) else remove("$key.confirm")
-            putString(key, text)
-            putString(INDEX_KEY, existingKeys.joinToString("\u001e"))
-        }
+        migrateAndPurgeLegacyPrefsOnce(context)
+        storeFor(context).save(deviceId, threadId, text, confirm)
     }
 
     fun clear(context: Context, deviceId: String, threadId: String) {
-        save(context, deviceId, threadId, "")
+        if (deviceId.isBlank() || threadId.isBlank()) return
+        migrateAndPurgeLegacyPrefsOnce(context)
+        storeFor(context).clear(deviceId, threadId)
+    }
+
+    fun clearDevice(context: Context, deviceId: String) {
+        if (deviceId.isBlank()) return
+        migrateAndPurgeLegacyPrefsOnce(context)
+        storeFor(context).clearDevice(deviceId)
+    }
+
+    fun clearAll(context: Context) {
+        migrateAndPurgeLegacyPrefsOnce(context)
+        storeFor(context).clearAll()
     }
 }
 

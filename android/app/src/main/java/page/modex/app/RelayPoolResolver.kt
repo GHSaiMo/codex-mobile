@@ -27,6 +27,8 @@ object RelayPoolResolver {
     private const val POOL_URL = "https://dispatcher.modex.page/api/relay/pool"
     private const val CACHE_TTL_MS = 15 * 60_000L
     private const val FORCE_COOLDOWN_MS = 5 * 60_000L
+    private const val MAX_POOL_BODY_BYTES = 256L * 1024L
+    private const val MAX_HEALTHZ_BODY_BYTES = 64L * 1024L
 
     private val DNS_LABEL = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
     private val PUBLIC_TLD = Regex("^[a-z]{2,24}$")
@@ -93,10 +95,11 @@ object RelayPoolResolver {
         return cand
     }
 
-    private fun isValidTemplate(raw: String): Boolean {
+    internal fun isValidTemplate(raw: String): Boolean {
         val t = raw.trim().lowercase()
         if ("{sid}" !in t || t.any { it in setOf('/', '\\', ':', '@', '?', '#', '*') }) return false
-        return isValidRelayUrl("https://" + t.replace("{sid}", "a1b2c3d4"))
+        val sample = "https://" + t.replace("{sid}", "a1b2c3d4")
+        return isValidRelayUrl(sample) && isOfficialRelayHost(sample)
     }
 
     private suspend fun Call.await(): Response = suspendCancellableCoroutine { cont ->
@@ -122,7 +125,8 @@ object RelayPoolResolver {
             val req = Request.Builder().url(POOL_URL).get().build()
             probeHttp.newCall(req).await().use { resp ->
                 if (!resp.isSuccessful) return cachedNodes
-                val root = Json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val bodyText = readBoundedUtf8(resp.body, MAX_POOL_BODY_BYTES)
+                val root = Json.parseToJsonElement(bodyText).jsonObject
                 val parsed =
                     root["nodes"].rows().mapNotNull { o ->
                         val id = o.str("id")
@@ -144,6 +148,7 @@ object RelayPoolResolver {
 
     suspend fun resolveActiveRelayUrl(failedUrl: String, expectedGatewayId: String?): String? {
         if (!isOfficialRelayHost(failedUrl)) return null
+        if (expectedGatewayId.isNullOrBlank()) return null
         val sid = extractSid(failedUrl) ?: return null
         val failedClean = failedUrl.trim().trimEnd('/').lowercase()
         val seen = linkedSetOf(failedClean)
@@ -162,6 +167,7 @@ object RelayPoolResolver {
         }
 
     private suspend fun probeFastest(candidates: List<String>, expectedGatewayId: String?): String? {
+        val pinnedGatewayId = expectedGatewayId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (candidates.isEmpty()) return null
         return coroutineScope {
             candidates
@@ -172,9 +178,10 @@ object RelayPoolResolver {
                             val req = Request.Builder().url("$base/healthz").get().build()
                             probeHttp.newCall(req).await().use { r ->
                                 if (r.code != 200) return@async null
-                                val obj = Json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                                val bodyText = readBoundedUtf8(r.body, MAX_HEALTHZ_BODY_BYTES)
+                                val obj = Json.parseToJsonElement(bodyText).jsonObject
                                 if (obj.str("status") != "ok" || !obj.flag("e2ee")) return@async null
-                                if (!expectedGatewayId.isNullOrBlank() && obj.str("gateway_id") != expectedGatewayId) {
+                                if (obj.str("gateway_id") != pinnedGatewayId) {
                                     return@async null
                                 }
                                 base to (System.nanoTime() - start)
