@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -177,6 +178,7 @@ func TestPushReplyRequiresFinalAnswerAndNoFurtherWork(t *testing.T) {
 		{"null phase", strings.Replace(success, `"final_answer"`, "null", 1), empty, noGoal, true},
 		{"unknown phase", strings.Replace(success, "final_answer", "unrecognized", 1), empty, noGoal, false},
 		{"async message", strings.Replace(success, `"phase":"final_answer"`, `"delivery":"async"`, 1), empty, noGoal, false},
+		{"empty delivery", strings.Replace(success, `"phase":"final_answer"`, `"delivery":"","phase":"final_answer"`, 1), empty, noGoal, true},
 		{"trailing activity", strings.Replace(success, `"done"}`, `"done"},{"type":"subAgentActivity"}`, 1), empty, noGoal, true},
 		{"skip completion", strings.Replace(success, "done", "::SKIP_COMPLETION::", 1), empty, noGoal, false},
 		{"skip notification", strings.Replace(success, "done", `{\"type\":\"skip_notification\"}`, 1), empty, noGoal, false},
@@ -236,4 +238,121 @@ func TestPushReplyChecksAllSubagentPages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPushReplyPreservesTrackedTurnAcrossActiveRaceAndDuplicates(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(200, 0)
+	var events []pushPayload
+	pm := &pushManager{
+		settings:   newPushSettingsStore(""),
+		channels:   &pushChannelStore{channels: []pushChannel{{Type: pushChannelTypeBark, Enabled: true}}},
+		dedup:      newPushDedupCache(func() time.Time { return now }),
+		nowFunc:    func() time.Time { return now },
+		onDispatch: func(p pushPayload) { events = append(events, p) },
+	}
+	turnStatus := "inProgress"
+	failHeader := false
+	read := func(_ context.Context, method string, params, out any) error {
+		switch method {
+		case "thread/turns/list":
+			args := params.(wire)
+			if args["itemsView"] == "notLoaded" {
+				if failHeader {
+					return context.DeadlineExceeded
+				}
+				return json.Unmarshal([]byte(`{"data":[{"id":"turn-1","status":"`+turnStatus+`"}]}`), out)
+			}
+			return json.Unmarshal([]byte(`{"data":[{"id":"turn-1","status":"completed","items":[{"type":"agentMessage","phase":"final_answer","text":"done"}]}]}`), out)
+		case "thread/queue/list", "thread/list":
+			return json.Unmarshal([]byte(`{"data":[]}`), out)
+		case "thread/goal/get":
+			return errRPCMethodNotFound
+		default:
+			t.Fatalf("unexpected method %s", method)
+			return nil
+		}
+	}
+
+	activeOld := threadSummary{ID: "t1", Name: "Demo", UpdatedAt: 10}
+	activeOld.Status.Type = "active"
+	pending := pm.reconcileReplies(ctx, read, nil, []threadSummary{activeOld})
+	if pending["t1"].turnID != "turn-1" {
+		t.Fatalf("expected tracked turn, got %+v", pending)
+	}
+
+	// Transient timeout while UpdatedAt advances must not drop tracked state.
+	activeMid := activeOld
+	activeMid.UpdatedAt = 11
+	failHeader = true
+	pending = pm.reconcileReplies(ctx, read, pending, []threadSummary{activeMid})
+	failHeader = false
+	if pending["t1"].turnID != "turn-1" {
+		t.Fatalf("timeout dropped tracked turn: %+v", pending)
+	}
+
+	// Turn completing between thread/list(active) and latestPushTurn must not drop tracked state.
+	activeLate := activeOld
+	activeLate.UpdatedAt = 12
+	turnStatus = "completed"
+	pending = pm.reconcileReplies(ctx, read, pending, []threadSummary{activeLate})
+	if pending["t1"].turnID != "turn-1" {
+		t.Fatalf("completed race dropped tracked turn: %+v", pending)
+	}
+
+	// Duplicate thread/list rows (fresh idle + stale active) must settle and fire once.
+	idleNew := threadSummary{ID: "t1", Name: "Demo", UpdatedAt: 13}
+	idleNew.Status.Type = "idle"
+	pending = pm.reconcileReplies(ctx, read, pending, []threadSummary{idleNew, activeOld})
+	now = now.Add(watcherActivePollInterval)
+	pending = pm.reconcileReplies(ctx, read, pending, []threadSummary{idleNew, activeOld})
+	if len(events) != 1 || events[0].ThreadID != "t1" {
+		t.Fatalf("expected 1 confirmed reply with -32601 goal fallback, got %+v", events)
+	}
+}
+
+func TestPushReplyGoalMethodNotFoundVsGenericRPCError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"method not found", errRPCMethodNotFound, true},
+		{"generic rpc error", errRPC, false},
+		{"changed visibility", errChanged, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(_ context.Context, method string, _, out any) error {
+				switch method {
+				case "thread/turns/list":
+					return json.Unmarshal([]byte(`{"data":[{"id":"turn","status":"completed","items":[{"type":"agentMessage","phase":"final_answer","text":"ok"}]}]}`), out)
+				case "thread/queue/list", "thread/list":
+					return json.Unmarshal([]byte(`{"data":[]}`), out)
+				case "thread/goal/get":
+					return tc.err
+				}
+				return nil
+			}
+			if got := confirmedPushReply(context.Background(), read, "t1", "turn"); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// Verify muxedWSConn decodes JSON-RPC -32601 into errRPCMethodNotFound (wrapping errRPC).
+	withOwnerProbe(t, func(ws *websocket.Conn) {
+		var req struct{ ID int }
+		if err := ws.ReadJSON(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		_ = ws.WriteJSON(wire{"id": req.ID, "error": wire{"code": -32601, "message": "Method not found"}})
+	}, func(c *rpc) {
+		conn := newMuxedWSConn(c, 2)
+		defer conn.Close()
+		err := conn.call(context.Background(), "thread/goal/get", wire{"threadId": "one"}, nil)
+		if !errors.Is(err, errRPCMethodNotFound) || !errors.Is(err, errRPC) {
+			t.Fatalf("expected errRPCMethodNotFound wrapping errRPC, got %v", err)
+		}
+	})
 }

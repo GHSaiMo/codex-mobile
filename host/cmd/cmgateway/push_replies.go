@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -66,7 +67,7 @@ func (pm *pushManager) reconcileReplies(ctx context.Context, read pushRead, prev
 	defer cancel()
 	now := pm.now()
 	next := make(map[string]watchedReply)
-	for _, t := range threads {
+	for _, t := range uniqueThreadSummaries(slices.Clone(threads)) {
 		if !validEntityID(t.ID) || t.ID == "." || t.ID == ".." ||
 			t.Ephemeral || t.ParentThreadID != "" || t.AttachedToThreadID != "" {
 			continue
@@ -77,10 +78,17 @@ func (pm *pushManager) reconcileReplies(ctx context.Context, read pushRead, prev
 			// Queued turns can start without an observable idle interval.
 			if w.turnID == "" || !w.idleSince.IsZero() || w.updatedAt != t.UpdatedAt {
 				turn := latestPushTurn(check, read, t.ID, "notLoaded")
-				if turn.Status != "inProgress" || turn.ID == "" {
+				switch {
+				case turn.Status == "inProgress" && turn.ID != "":
+					w = watchedReply{turnID: turn.ID, updatedAt: t.UpdatedAt}
+				case w.turnID != "" && (turn.ID == "" || (turn.ID == w.turnID && turn.Status == "completed")):
+					// Preserve tracked state across transient read timeouts or when the
+					// same turn finished between thread/list and thread/turns/list.
+					w.updatedAt = t.UpdatedAt
+					w.idleSince = time.Time{}
+				default:
 					continue
 				}
-				w = watchedReply{turnID: turn.ID, updatedAt: t.UpdatedAt}
 			}
 			next[t.ID] = w
 		case "idle":
@@ -121,7 +129,7 @@ var skipPushCompletion = regexp.MustCompile(`^::\s*SKIP_COMPLETION\s*::$`)
 func (turn pushTurn) hasVisibleReply() bool {
 	for i := len(turn.Items) - 1; i >= 0; i-- {
 		item := turn.Items[i]
-		if item.Type != "agentMessage" || item.Delivery != nil || (item.Phase != nil && *item.Phase != "final_answer") {
+		if item.Type != "agentMessage" || (item.Delivery != nil && *item.Delivery != "") || (item.Phase != nil && *item.Phase != "final_answer") {
 			continue
 		}
 		text := strings.TrimSpace(item.Text)
@@ -165,11 +173,15 @@ func confirmedPushReply(ctx context.Context, read pushRead, threadID, turnID str
 		queue.Data == nil || len(queue.Data) != 0 || queue.NextCursor != "" {
 		return false
 	}
-	// Only an explicit null means no goal. A missing field proves nothing.
+	// Only an explicit null (or -32601 on older desktop builds without goals)
+	// means no goal. A missing field or other error proves nothing.
 	type goal struct{ Status string }
 	result := struct{ Goal *goal }{Goal: &goal{}}
-	if read(ctx, "thread/goal/get", wire{"threadId": threadID}, &result) != nil {
-		return false
+	if err := read(ctx, "thread/goal/get", wire{"threadId": threadID}, &result); err != nil {
+		if !errors.Is(err, errRPCMethodNotFound) {
+			return false
+		}
+		result.Goal = nil
 	}
 	// Only active goals continue automatically.
 	if result.Goal != nil {

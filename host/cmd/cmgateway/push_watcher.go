@@ -25,6 +25,8 @@ const (
 	watcherNewThreadDelay     = 350 * time.Millisecond
 )
 
+var errRPCMethodNotFound = fmt.Errorf("%w: method not found", errRPC)
+
 type watchedThreadState struct {
 	State string // "running" | "approval" | "question" | "idle" | "error"
 	Title string
@@ -1039,7 +1041,12 @@ func (m *muxedWSConn) readLoop() {
 		}
 		var rep wsRPCReply
 		if len(env.Error) > 0 && string(env.Error) != "null" {
-			rep.err = errRPC
+			var rpcErr struct{ Code int }
+			if json.Unmarshal(env.Error, &rpcErr) == nil && rpcErr.Code == -32601 {
+				rep.err = errRPCMethodNotFound
+			} else {
+				rep.err = errRPC
+			}
 		} else {
 			rep.result = env.Result
 		}
@@ -1214,6 +1221,7 @@ func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc
 		}, &page); err != nil {
 			return false, err
 		}
+		page.Data = uniqueThreadSummaries(page.Data)
 		anyActive := pm.reconcileThreads(ctx, acctKey, page.Data)
 		pm.checkDeferredApprovals()
 		replies = pm.reconcileReplies(ctx, readReply, replies, page.Data)
