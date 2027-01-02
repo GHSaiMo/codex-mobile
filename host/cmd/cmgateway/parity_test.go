@@ -217,6 +217,83 @@ func TestBrowseSortArchivedAndEnrichOverview(t *testing.T) {
 	}
 }
 
+func TestUniqueThreadSummariesKeepsNewestStatusInFirstPosition(t *testing.T) {
+	old := threadSummary{ID: "a", UpdatedAt: 10}
+	old.Status.Type = "active"
+	latest := threadSummary{ID: "a", UpdatedAt: 20}
+	latest.Status.Type = "idle"
+	other := threadSummary{ID: "b"}
+	got := uniqueThreadSummaries([]threadSummary{old, other, latest, old})
+	if !reflect.DeepEqual(got, []threadSummary{latest, other}) {
+		t.Fatalf("unexpected thread order or status: %+v", got)
+	}
+}
+
+func TestRunningChatsCountEachThreadOnce(t *testing.T) {
+	t.Run("unique board rows", func(t *testing.T) { checkRunningChats(t, false) })
+	t.Run("duplicate board rows", func(t *testing.T) { checkRunningChats(t, true) })
+}
+
+func checkRunningChats(t *testing.T, duplicateBoardRows bool) {
+	t.Helper()
+	c, cleanup := dialTestWS(t, func(ws *websocket.Conn) {
+		// Two different conversations can share a title. Only the ID identifies a repeat.
+		rows := []wire{
+			{"id": "a", "name": "Same", "updatedAt": 30, "status": wire{"type": "active"}},
+			{"id": "b", "name": "Same", "updatedAt": 20, "status": wire{"type": "active"}},
+			{"id": "a", "name": "Old", "updatedAt": 10, "status": wire{"type": "active"}},
+		}
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params wire
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			var result wire
+			switch req.Method {
+			case "thread/list":
+				result = wire{"data": rows}
+				if req.Params["includedThreadIds"] == nil {
+					result["nextCursor"] = "next"
+				} else if !duplicateBoardRows {
+					// The loaded-thread query can return only A and B while home sees A, B, A.
+					result["data"] = rows[:2]
+				}
+			case "thread/loaded/list":
+				result = wire{"data": []string{"a", "b", "c"}}
+			case "thread/backgroundTerminals/list":
+				result = wire{"data": []wire{}}
+			default:
+				t.Errorf("unexpected method %q", req.Method)
+				return
+			}
+			if ws.WriteJSON(wire{"id": req.ID, "result": result}) != nil {
+				return
+			}
+		}
+	})
+	defer cleanup()
+
+	page, err := c.browse("", "", false, nil)
+	if err != nil || page.Cursor != "next" || len(page.Chats) != 2 ||
+		page.Chats[0].ID != "a" || page.Chats[0].Updated != 30 || !page.Chats[0].Active ||
+		page.Chats[1].ID != "b" || !page.Chats[1].Active {
+		t.Errorf("unexpected overview: %+v, err=%v", page, err)
+	}
+	board, err := c.taskBoard(access{Scope: "*"}, "b")
+	if err != nil || board.Partial || len(board.Sections) != 2 ||
+		board.Sections[0].Chat.ID != "b" || board.Sections[1].Chat.ID != "a" {
+		t.Errorf("unexpected task board: %+v, err=%v", board, err)
+	}
+	legacy, err := c.library("tasks")
+	if tasks, ok := legacy.([]resource); err != nil || !ok || len(tasks) != 2 || tasks[0].ID != "a" || tasks[1].ID != "b" {
+		t.Errorf("unexpected legacy tasks: %+v, err=%v", legacy, err)
+	}
+}
+
 func TestArchivedHistoryPreviewAndWriteBlocks(t *testing.T) {
 	acct := desktopAccount{Type: "chatgpt", Email: "owner@example.test"}
 	fullGrant := access{Scope: "*", Account: acct.key()}

@@ -39,7 +39,7 @@ func (c *rpc) library(kind string) (any, error) {
 		if err := c.call("thread/list", wire{"limit": 100, "currentAccountOnly": true, "archived": false, "sortKey": "updated_at"}, &out); err != nil {
 			return nil, err
 		}
-		for _, t := range out.Data {
+		for _, t := range uniqueThreadSummaries(out.Data) {
 			if t.Status.Type != "active" {
 				continue
 			}
