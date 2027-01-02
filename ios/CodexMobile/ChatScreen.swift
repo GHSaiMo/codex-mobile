@@ -227,11 +227,14 @@ enum TranscriptRowBuilder {
             let isAssistantLike = item.role == "assistant" || item.role == "plan"
             let canForkHere = canForkBase && turn.status == "completed" && isAssistantLike
             let canRevertHere = canRevertBase && turn.status == "completed"
+            // An item update can arrive before the turn's terminal event.
+            var message = item
+            if turn.status == "inProgress" { message.unansweredQuestion = nil }
             rows.append(
               TranscriptRow(
                 id: "msg|\(turn.id)|\(item.id)", turnId: turn.id, isTurnJumpTarget: false,
                 kind: .message(
-                  item: item, streaming: isStreaming, canFork: canForkHere, canRevert: canRevertHere
+                  item: message, streaming: isStreaming, canFork: canForkHere, canRevert: canRevertHere
                 )))
           }
           if isLeadingUser && pendingOlderItemsBanner {
@@ -696,6 +699,7 @@ struct ChatScreen: View {
         }
         .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
+        .layoutPriority(1)
       }
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
@@ -1286,17 +1290,13 @@ private struct ChatTranscriptScrollView: View, Equatable {
   }
 
   @ViewBuilder
-  private func rowList(
-    _ rows: [TranscriptRow],
-    scroll: ScrollViewProxy
-  ) -> some View {
+  private func historyHeader(firstRowID: String?, scroll: ScrollViewProxy) -> some View {
     if !cursor.isEmpty {
       Button {
-        let anchorRowID = rows.first?.id
         scrollHUD.enterUserBrowsing()
         Task {
           await chat.loadOlder()
-          if let anchorRowID { scroll.scrollTo(anchorRowID, anchor: .top) }
+          if let firstRowID { scroll.scrollTo(firstRowID, anchor: .top) }
         }
       } label: {
         if paging {
@@ -1328,7 +1328,9 @@ private struct ChatTranscriptScrollView: View, Equatable {
         ProgressView().padding()
       }
     }
+  }
 
+  private func transcriptRows(_ rows: ArraySlice<TranscriptRow>) -> some View {
     ForEach(rows) { row in
       EquatableTranscriptRow(
         row: row,
@@ -1362,8 +1364,6 @@ private struct ChatTranscriptScrollView: View, Equatable {
       .background(ModexRowProbe(rowId: row.id, turnId: row.turnId, hud: scrollHUD))
       .id(row.id)
     }
-
-    Color.clear.frame(height: 2).id("bottom")
   }
 
   var body: some View {
@@ -1383,18 +1383,20 @@ private struct ChatTranscriptScrollView: View, Equatable {
       loadingTurnItems: loadingTurnItems
     )
     let orderedTurnIDs = turns.map(\.id)
+    let eagerStart = ModexTranscriptLayout.eagerStart(in: rows, turnID: \.turnId)
 
     GeometryReader { geo in
       let bubbleWidth = max(min(geo.size.width, 820) - 88, 200)
       ScrollViewReader { scroll in
         ScrollView {
           // Center readable 820pt column on iPad / wide screens
-          Group {
-            if rows.count <= 6 && cursor.isEmpty {
-              VStack(spacing: 12) { rowList(rows, scroll: scroll) }
-            } else {
-              LazyVStack(spacing: 12) { rowList(rows, scroll: scroll) }
+          VStack(spacing: 12) {
+            historyHeader(firstRowID: rows.first?.id, scroll: scroll)
+            if eagerStart > 0 {
+              LazyVStack(spacing: 12) { transcriptRows(rows[..<eagerStart]) }
             }
+            transcriptRows(rows[eagerStart...])
+            Color.clear.frame(height: 2).id("bottom")
           }
           .padding(.horizontal, 16)
           .padding(.bottom, 12)
@@ -1414,7 +1416,7 @@ private struct ChatTranscriptScrollView: View, Equatable {
             )
           )
         }
-        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(eagerStart == 0 ? .bottom : nil)
         .scrollDismissesKeyboard(.interactively)
         .overlay(alignment: .top) {
           if let jumpHUDLabel {
@@ -2216,6 +2218,16 @@ struct MessageBubble: View, Equatable {
               .padding(.vertical, 3.5)
               .background(Color.indigo.opacity(0.12), in: Capsule())
               .accessibilityIdentifier("plan.badge")
+            } else if item.role == "assistant", item.unansweredQuestion == true {
+              HStack(spacing: 6) {
+                Image(systemName: "questionmark.square").accessibilityHidden(true)
+                Text("未回答 · 已结束")
+              }
+              .font(.system(size: 12, weight: .medium))
+              .foregroundStyle(.secondary)
+              .accessibilityElement(children: .combine)
+              .accessibilityIdentifier("question.unanswered")
+              Divider()
             }
 
             ChatMarkdown(

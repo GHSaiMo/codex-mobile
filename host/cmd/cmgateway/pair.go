@@ -518,6 +518,7 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 			ov.GatewayVersion = gatewayVersion
 		}
 		ov.Chats = visibleCards(ov.Chats, a)
+		g.pushMgr().addPendingQuestions(ov.Chats, a)
 		ov.PendingAttention = countPendingAttention(ov.Chats)
 		jsonOutReq(w, r, ov)
 		g.stamp(id, r)

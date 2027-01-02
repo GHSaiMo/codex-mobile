@@ -6,6 +6,21 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
+enum ModexTranscriptLayout {
+  /// Keep the latest turn mounted even when LazyVStack's estimated bottom contains no rows.
+  /// Limit eager rendering to the short-chat budget, and keep the boundary stable as a reply starts.
+  static func eagerStart<Row>(in rows: [Row], turnID: (Row) -> String) -> Int {
+    let limit = 6
+    guard rows.count > limit, let last = rows.last else { return rows.startIndex }
+    let latestID = turnID(last)
+    let tail = rows.suffix(limit)
+    if let previous = tail.lastIndex(where: { turnID($0) != latestID }) {
+      return rows.index(after: previous)
+    }
+    return tail.startIndex
+  }
+}
+
 // MARK: - Gesture Freeze Coordinator (Non-Observed, Zero Body Invalidations)
 
 @MainActor
@@ -327,7 +342,7 @@ struct ModexScrollPinner: UIViewRepresentable {
     private var sizeObs: NSKeyValueObservation?
     private var boundsObs: NSKeyValueObservation?
     private var idleWorkItem: DispatchWorkItem?
-    private var boundsPinWorkItem: DispatchWorkItem?
+    private var bottomPinWorkItem: DispatchWorkItem?
     private var pendingHUDCommit = false
     private var pendingNearBottom: Bool?
     private var pendingTurnCheck = false
@@ -387,7 +402,7 @@ struct ModexScrollPinner: UIViewRepresentable {
           abs(newBounds.height - oldBounds.height) > 0.5
         else { return }
         MainActor.assumeIsolated {
-          self?.handleBoundsHeightChange(scrollView)
+          self?.scheduleBottomPin(on: scrollView, onlyIfOverscrolled: false)
         }
       }
 
@@ -400,8 +415,8 @@ struct ModexScrollPinner: UIViewRepresentable {
       stopChaseAnimation()
       idleWorkItem?.cancel()
       idleWorkItem = nil
-      boundsPinWorkItem?.cancel()
-      boundsPinWorkItem = nil
+      bottomPinWorkItem?.cancel()
+      bottomPinWorkItem = nil
       offsetObs?.invalidate()
       offsetObs = nil
       sizeObs?.invalidate()
@@ -451,6 +466,12 @@ struct ModexScrollPinner: UIViewRepresentable {
       return max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
     }
 
+    private func canPinBottom(on sv: UIScrollView) -> Bool {
+      sv.window != nil && sv.bounds.height > 1 && sv.contentSize.height > 0
+        && hud.isAutoFollowing && !isPaging && !isExpanded
+        && !hud.isUserDragging && !sv.isTracking && !sv.isDragging && !sv.isDecelerating
+    }
+
     private func handleContentOffsetChange(_ sv: UIScrollView) {
       guard sv.window != nil, sv.bounds.height > 1 else { return }
       let curY = sv.contentOffset.y
@@ -459,6 +480,11 @@ struct ModexScrollPinner: UIViewRepresentable {
 
       let minY = -sv.adjustedContentInset.top
       let maxY = bottomOffsetY(for: sv)
+      // SwiftUI can restore an old offset after the last LazyVStack size change.
+      // A viewport past the last message would otherwise look like a settled bottom.
+      if !isApplyingOffset && curY > maxY + 0.5 {
+        scheduleBottomPin(on: sv, onlyIfOverscrolled: true)
+      }
       let distFromBottom = max(0, maxY - curY)
       let isFitting = maxY <= minY + 1
 
@@ -482,9 +508,7 @@ struct ModexScrollPinner: UIViewRepresentable {
       }
 
       let nearBottom = isFitting || distFromBottom <= 64
-      if nearBottom != hud.isNearBottom {
-        pendingNearBottom = nearBottom
-      }
+      pendingNearBottom = nearBottom == hud.isNearBottom ? nil : nearBottom
       if abs(curY - hud.lastTurnCheckOffsetY) >= 32 {
         hud.lastTurnCheckOffsetY = curY
         pendingTurnCheck = true
@@ -493,10 +517,7 @@ struct ModexScrollPinner: UIViewRepresentable {
     }
 
     private func handleContentSizeChange(_ sv: UIScrollView, oldHeight: CGFloat, newHeight: CGFloat) {
-      guard sv.window != nil, sv.bounds.height > 1, newHeight > 0 else { return }
-      guard hud.isAutoFollowing, !isPaging, !isExpanded,
-        !hud.isUserDragging, !sv.isTracking, !sv.isDragging, !sv.isDecelerating
-      else { return }
+      guard canPinBottom(on: sv) else { return }
 
       let maxY = bottomOffsetY(for: sv)
       let curY = sv.contentOffset.y
@@ -511,23 +532,19 @@ struct ModexScrollPinner: UIViewRepresentable {
       }
     }
 
-    private func handleBoundsHeightChange(_ sv: UIScrollView) {
-      guard sv.window != nil, sv.bounds.height > 1, sv.contentSize.height > 0 else { return }
-      guard hud.isAutoFollowing, !isPaging, !isExpanded,
-        !hud.isUserDragging, !sv.isTracking, !sv.isDragging, !sv.isDecelerating
-      else { return }
-      boundsPinWorkItem?.cancel()
-      let work = DispatchWorkItem { [weak self] in
-        guard let self, let sv = self.scrollView, sv.window != nil else { return }
-        guard self.hud.isAutoFollowing, !self.isPaging, !self.isExpanded,
-          !self.hud.isUserDragging, !sv.isTracking, !sv.isDragging, !sv.isDecelerating
-        else { return }
-        let maxY = self.bottomOffsetY(for: sv)
-        if abs(sv.contentOffset.y - maxY) >= 0.5 {
-          self.applyOffsetY(maxY, on: sv)
-        }
+    private func scheduleBottomPin(on sv: UIScrollView, onlyIfOverscrolled: Bool) {
+      guard canPinBottom(on: sv) else { return }
+      // A pending resize already covers overscroll. Recheck live geometry outside layout.
+      if onlyIfOverscrolled && bottomPinWorkItem != nil { return }
+      bottomPinWorkItem?.cancel()
+      let work = DispatchWorkItem { [weak self, weak sv] in
+        guard let self, let sv, self.scrollView === sv else { return }
+        self.bottomPinWorkItem = nil
+        guard self.canPinBottom(on: sv) else { return }
+        if onlyIfOverscrolled && sv.contentOffset.y <= self.bottomOffsetY(for: sv) + 0.5 { return }
+        self.snapToBottom(animated: false)
       }
-      boundsPinWorkItem = work
+      bottomPinWorkItem = work
       DispatchQueue.main.async(execute: work)
     }
 

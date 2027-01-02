@@ -425,6 +425,8 @@ type entry struct {
 	ToolDurationMs *int64     `json:"toolDurationMs,omitempty"`
 	ToolQuery      string     `json:"toolQuery,omitempty"`
 	OutputDeferred bool       `json:"outputDeferred,omitempty"`
+
+	UnansweredQuestion bool `json:"unansweredQuestion,omitempty"`
 }
 type turn struct {
 	ID           string  `json:"id"`
@@ -897,7 +899,9 @@ func (c *rpc) historyFor(id, cursor string, a access) (history, error) {
 	}
 	h := history{Turns: []turn{}, Cursor: page.NextCursor}
 	for i := len(page.Data) - 1; i >= 0; i-- {
-		h.Turns = append(h.Turns, page.Data[i].viewFor(a))
+		t := page.Data[i].viewFor(a)
+		t.markUnanswered(id)
+		h.Turns = append(h.Turns, t)
 	}
 	return h, nil
 }
@@ -1707,6 +1711,9 @@ func (g *gateway) conversations(w http.ResponseWriter, r *http.Request, device s
 			c.enrichOverview(page.Chats)
 		}
 		page.Chats = visibleCards(page.Chats, a)
+		if !archived && err == nil {
+			g.pushMgr().addPendingQuestions(page.Chats, a)
+		}
 		value = page
 	} else if r.URL.Path == "/v1/changes" {
 		if query.Get("scope") == "conversation" {

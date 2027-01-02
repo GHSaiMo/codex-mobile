@@ -8,10 +8,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -21,7 +23,10 @@ const (
 	watcherActivePollInterval = 2500 * time.Millisecond
 	watcherIdlePollInterval   = 5 * time.Second
 	watcherReconnectBackoff   = 2 * time.Second
+	watcherNewThreadDelay     = 350 * time.Millisecond
 )
+
+var errRPCMethodNotFound = fmt.Errorf("%w: method not found", errRPC)
 
 type watchedThreadState struct {
 	State string // "running" | "approval" | "question" | "idle" | "error"
@@ -75,10 +80,11 @@ type pushManager struct {
 	dedup      *pushDedupCache
 	nowFunc    func() time.Time
 
-	stateMu sync.Mutex
-	seeded  bool
-	account string
-	threads map[string]watchedThreadState
+	stateMu     sync.Mutex
+	seeded      bool
+	account     string
+	threads     map[string]watchedThreadState
+	questionIDs map[string][]string
 
 	deferredMu sync.Mutex
 	deferred   map[string]*deferredPushApproval
@@ -197,6 +203,14 @@ func cleanPushThreadTitle(raw string) string {
 	return truncateRunes(t, 64)
 }
 
+func pushThreadTitle(t threadSummary) string {
+	title := strings.TrimSpace(t.Name)
+	if title == "" {
+		title = strings.SplitN(strings.TrimSpace(t.Preview), "\n", 2)[0]
+	}
+	return cleanPushThreadTitle(title)
+}
+
 func (pm *pushManager) buildEventPayload(eventType, threadID, threadTitle, detail, riskLevel string) pushPayload {
 	redacted := pm.dispatcher != nil && pm.dispatcher.Redact()
 	titleSafe := cleanPushThreadTitle(threadTitle)
@@ -252,13 +266,13 @@ func (pm *pushManager) buildEventPayload(eventType, threadID, threadTitle, detai
 		case "completed":
 			switch bucket {
 			case "zh-Hant":
-				return "任務已完成", "Codex 已完成目前回合"
+				return "Codex 已回覆", "開啟對話查看回覆"
 			case "ja":
-				return "タスク完了", "Codex のターンが完了しました"
+				return "Codex からの返信", "会話を開いて返信を確認できます"
 			case "en":
-				return "Task Completed", "Codex finished the current turn"
+				return "Codex replied", "Open the conversation to read the reply."
 			default:
-				return "任务已完成", "Codex 已完成当前回合"
+				return "Codex 已回复", "打开对话查看回复"
 			}
 		case "error":
 			var t, b string
@@ -439,9 +453,13 @@ func (pm *pushManager) scheduleDeferredApproval(dedupKey string, payload pushPay
 		suppressedAt: now,
 		dueAt:        now.Add(delay),
 	}
-	entry.timer = time.AfterFunc(delay, func() {
-		pm.fireDeferredApproval(dedupKey)
-	})
+	// Async questions do not pause the turn. Recheck them on a fresh poll
+	// before releasing the delayed alert, never from a stale timer.
+	if !strings.HasPrefix(dedupKey, asyncPushPrefix) {
+		entry.timer = time.AfterFunc(delay, func() {
+			pm.fireDeferredApproval(dedupKey)
+		})
+	}
 	pm.deferred[dedupKey] = entry
 	pm.deferredMu.Unlock()
 }
@@ -453,17 +471,29 @@ func (pm *pushManager) fireDeferredApproval(dedupKey string) {
 		pm.deferredMu.Unlock()
 		return
 	}
+	// The watcher holds no state lock while scheduling or firing alerts.
+	pm.stateMu.Lock()
+	cur, exists := pm.threads[entry.threadID]
+	ids, tracked := pm.questionIDs[entry.threadID]
+	unknown := pm.questionIDs == nil || (tracked && ids == nil)
+	pm.stateMu.Unlock()
+	id, async := strings.CutPrefix(dedupKey, asyncPushPrefix)
+	if async && unknown {
+		// An interrupted read gives no evidence for sending or expiring it.
+		pm.deferredMu.Unlock()
+		return
+	}
 	delete(pm.deferred, dedupKey)
 	if entry.timer != nil {
 		entry.timer.Stop()
 	}
 	pm.deferredMu.Unlock()
 
-	// Verify thread is still awaiting approval/question before escalating.
-	pm.stateMu.Lock()
-	cur, exists := pm.threads[entry.threadID]
-	pm.stateMu.Unlock()
-	if exists && cur.State != "approval" && cur.State != "question" {
+	if async {
+		if !isWatchedActiveState(cur.State) || !slices.Contains(ids, id) {
+			return
+		}
+	} else if exists && cur.State != "approval" && cur.State != "question" {
 		return
 	}
 	settings := pm.settings.Get()
@@ -514,7 +544,7 @@ func (pm *pushManager) cancelDeferredApproval(threadID string) bool {
 	cancelled := 0
 	allUnpushed := true
 	for k, e := range pm.deferred {
-		if e.threadID != threadID {
+		if e.threadID != threadID || strings.HasPrefix(k, asyncPushPrefix) {
 			continue
 		}
 		if e.timer != nil {
@@ -566,16 +596,13 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 	if !pm.seeded || accountChanged {
 		pm.threads = make(map[string]watchedThreadState, len(summaries))
 		pm.account = account
+		pm.questionIDs = nil
 		for _, t := range summaries {
 			if t.ID == "" {
 				continue
 			}
 			st := classifyWatchedState(t.Status.Type, t.Status.ActiveFlags)
-			title := t.Name
-			if strings.TrimSpace(title) == "" {
-				title = strings.SplitN(strings.TrimSpace(t.Preview), "\n", 2)[0]
-			}
-			pm.threads[t.ID] = watchedThreadState{State: st, Title: cleanPushThreadTitle(title), Epoch: 1}
+			pm.threads[t.ID] = watchedThreadState{State: st, Title: pushThreadTitle(t), Epoch: 1}
 			if st == "approval" || st == "question" || st == "error" {
 				pm.dedup.Mark(canonicalPushDedupKey(st, t.ID, 1))
 			}
@@ -598,11 +625,7 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 		}
 		seen[t.ID] = struct{}{}
 		nextState := classifyWatchedState(t.Status.Type, t.Status.ActiveFlags)
-		title := strings.TrimSpace(t.Name)
-		if title == "" {
-			title = strings.SplitN(strings.TrimSpace(t.Preview), "\n", 2)[0]
-		}
-		cleanTitle := cleanPushThreadTitle(title)
+		cleanTitle := pushThreadTitle(t)
 		prev, existed := pm.threads[t.ID]
 		if cleanTitle == pushUntitledThreadMsg && prev.Title != "" {
 			cleanTitle = prev.Title
@@ -652,15 +675,6 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 				dedupKey:  dk,
 				payload:   pm.buildEventPayload("question", t.ID, cleanTitle, "", ""),
 			})
-		case "idle":
-			if isWatchedActiveState(prevState) {
-				dk := canonicalPushDedupKey("completed", t.ID, epoch)
-				toDispatch = append(toDispatch, transition{
-					eventType: "completed",
-					dedupKey:  dk,
-					payload:   pm.buildEventPayload("completed", t.ID, cleanTitle, "", ""),
-				})
-			}
 		case "error":
 			if isWatchedActiveState(prevState) {
 				dk := canonicalPushDedupKey("error", t.ID, epoch)
@@ -696,6 +710,7 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 		pm.stateMu.Lock()
 		pm.seeded = false
 		pm.account = ""
+		pm.questionIDs = nil
 		pm.threads = make(map[string]watchedThreadState)
 		pm.stateMu.Unlock()
 		return true
@@ -754,11 +769,6 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 				case "question":
 					dk := canonicalPushDedupKey("question", p.ThreadID, epoch)
 					pm.dispatchEvent(ctx, "question", dk, pm.buildEventPayload("question", p.ThreadID, prev.Title, "", ""))
-				case "idle":
-					if isWatchedActiveState(prev.State) {
-						dk := canonicalPushDedupKey("completed", p.ThreadID, epoch)
-						pm.dispatchEvent(ctx, "completed", dk, pm.buildEventPayload("completed", p.ThreadID, prev.Title, "", ""))
-					}
 				case "error":
 					if isWatchedActiveState(prev.State) {
 						dk := canonicalPushDedupKey("error", p.ThreadID, epoch)
@@ -864,30 +874,18 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 		wasActive := isWatchedActiveState(prev.State)
 		switch p.Turn.Status {
 		case "completed":
+			// Keep approval recall immediate. Only a visible thread can trigger a reply check.
 			pm.threads[p.ThreadID] = watchedThreadState{State: "idle", Title: prev.Title, Epoch: epoch}
-			pm.stateMu.Unlock()
-			if wasApproval {
-				pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
-			}
-			if wasActive {
-				dk := canonicalPushDedupKey("completed", p.ThreadID, epoch)
-				pm.dispatchEvent(ctx, "completed", dk, pm.buildEventPayload("completed", p.ThreadID, prev.Title, "", ""))
-			}
 		case "failed":
 			pm.threads[p.ThreadID] = watchedThreadState{State: "error", Title: prev.Title, Epoch: epoch}
-			pm.stateMu.Unlock()
-			if wasApproval {
-				pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
-			}
-			if wasActive {
-				dk := canonicalPushDedupKey("error", p.ThreadID, epoch)
-				pm.dispatchEvent(ctx, "error", dk, pm.buildEventPayload("error", p.ThreadID, prev.Title, p.Message, ""))
-			}
-		default:
-			pm.stateMu.Unlock()
-			if wasApproval {
-				pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
-			}
+		}
+		pm.stateMu.Unlock()
+		if wasApproval {
+			pm.dispatchEvent(ctx, "dismiss_approval", "", pm.buildDismissApprovalPayload(p.ThreadID))
+		}
+		if wasActive && p.Turn.Status == "failed" {
+			dk := canonicalPushDedupKey("error", p.ThreadID, epoch)
+			pm.dispatchEvent(ctx, "error", dk, pm.buildEventPayload("error", p.ThreadID, prev.Title, p.Message, ""))
 		}
 		return true
 
@@ -946,6 +944,8 @@ type muxedWSConn struct {
 	closing  chan struct{}
 	done     chan struct{}
 	closeOne sync.Once
+
+	visibilityRevision atomic.Uint64
 }
 
 func isCriticalLifecycleNotice(method string) bool {
@@ -977,6 +977,11 @@ func newMuxedWSConn(c *rpc, noticeBuf int) *muxedWSConn {
 }
 
 func (m *muxedWSConn) enqueueNotice(notice wsRPCNotice) bool {
+	// The watcher may still be reading a turn when access to it changes.
+	switch notice.method {
+	case "account/updated", "thread/archived", "thread/deleted":
+		m.visibilityRevision.Add(1)
+	}
 	if !isCriticalLifecycleNotice(notice.method) {
 		select {
 		case m.notices <- notice:
@@ -1056,7 +1061,12 @@ func (m *muxedWSConn) readLoop() {
 		}
 		var rep wsRPCReply
 		if len(env.Error) > 0 && string(env.Error) != "null" {
-			rep.err = errRPC
+			var rpcErr struct{ Code int }
+			if json.Unmarshal(env.Error, &rpcErr) == nil && rpcErr.Code == -32601 {
+				rep.err = errRPCMethodNotFound
+			} else {
+				rep.err = errRPC
+			}
 		} else {
 			rep.result = env.Result
 		}
@@ -1169,6 +1179,7 @@ func (g *gateway) discoverDesktopSocket() string {
 func (g *gateway) watchNotifications(ctx context.Context) {
 	pm := g.pushMgr()
 	defer pm.closeDeferred()
+	var questions questionWatch
 
 	for {
 		if ctx.Err() != nil {
@@ -1188,7 +1199,7 @@ func (g *gateway) watchNotifications(ctx context.Context) {
 			}
 			continue
 		}
-		if err := g.runWatcherSession(ctx, pm, c, sockPath); err != nil && ctx.Err() == nil {
+		if err := g.runWatcherSession(ctx, pm, c, sockPath, &questions); err != nil && ctx.Err() == nil {
 			log.Printf("push watcher: reconnecting after session end: %v", err)
 		}
 		if !sleepCtx(ctx, watcherReconnectBackoff) {
@@ -1197,19 +1208,33 @@ func (g *gateway) watchNotifications(ctx context.Context) {
 	}
 }
 
-func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc, sockPath string) error {
+func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc, sockPath string, questions *questionWatch) error {
+	// Match the regular RPC limit for paged thread/items/list responses.
+	c.ws.SetReadLimit(128 << 20)
 	conn := newMuxedWSConn(c, 64)
 	defer conn.Close()
 
+	defer questions.disconnect()
+	defer pm.clearPendingQuestions()
+	var replies map[string]watchedReply
+	var replyAccount string
 	reconcile := func() (bool, error) {
+		revision := conn.visibilityRevision.Load()
 		rCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		defer cancel()
+		readReply := conn.replyReader()
 		var acctReply accountReadReply
 		if err := conn.call(rCtx, "account/read", map[string]bool{"refreshToken": false}, &acctReply); err != nil {
 			return false, err
 		}
 		acctKey := acctReply.identity().key()
+		if acctKey != replyAccount {
+			replies = nil
+			replyAccount = acctKey
+		}
 		if acctKey == "" {
+			*questions = questionWatch{}
+			pm.clearPendingQuestions()
 			return false, nil
 		}
 		var page struct {
@@ -1224,9 +1249,18 @@ func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc
 		}, &page); err != nil {
 			return false, err
 		}
+		page.Data = uniqueThreadSummaries(page.Data)
 		anyActive := pm.reconcileThreads(ctx, acctKey, page.Data)
+		valid := func() bool { return conn.visibilityRevision.Load() == revision }
+		questions.poll(ctx, pm, acctKey, page.Data, func(ctx context.Context, method string, params, out any) error {
+			if !valid() || ctx.Err() != nil {
+				return errChanged
+			}
+			return conn.call(ctx, method, params, out)
+		}, valid)
 		pm.checkDeferredApprovals()
-		return anyActive, nil
+		replies = pm.reconcileReplies(ctx, readReply, replies, page.Data)
+		return anyActive || len(replies) > 0, nil
 	}
 
 	anyActive, err := reconcile()
@@ -1254,12 +1288,20 @@ func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc
 			if !ok {
 				return errors.New("app server notices closed")
 			}
-			if pm.handleWatcherNotification(ctx, notice.method, notice.id, notice.params) {
+			if notice.method == "account/updated" {
+				questions.disconnect()
+				replies = nil
+			}
+			if pm.handleWatcherNotification(ctx, notice.method, notice.id, notice.params) || questionUpdate(notice) {
 				active, err := reconcile()
 				if err != nil {
 					return err
 				}
-				resetTimer(pollTimer, nextInterval(active))
+				delay := nextInterval(active)
+				if needsReplyPoll(notice, replies) {
+					delay = watcherNewThreadDelay
+				}
+				resetTimer(pollTimer, delay)
 			}
 		case <-pollTimer.C:
 			if curSock := g.discoverDesktopSocket(); curSock != "" && curSock != sockPath {

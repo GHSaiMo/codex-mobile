@@ -39,6 +39,7 @@ Archiving an independent chat leaves its files in `~/Library/Application Support
 Open a chat and tap the arrow to send. While Codex is working, the curved arrow adds an instruction and the red square stops the displayed turn. Both actions refer to that exact turn. On Android, **设置 → 对话界面 → 运行中发送消息** lets you choose the default delivery action. Hold the send button to choose between steering and queuing when both are available. If it ends first, check the latest messages. If a receipt is missing, verify the result on the computer before trying again.
 
 - Questions asked while Codex keeps working appear above the composer. Pick an option or enter an answer for each question, then tap **提交** to send that group to the original turn. **下一组** switches groups. **稍后回答** collapses the panel without sending. Check history if someone already answered on the desktop or the turn ended. Earlier clients can tap **回答问题** to open the form.
+- On iOS, enable **等待回答** to receive an alert for each new group of questions, even within one turn. While you are viewing the conversation, the app gives haptic feedback. Reconnect to answer questions from the current turn. **Unanswered · Turn ended** means the turn ended without a matching form submission.
 - These asynchronous replies use the existing conversation grant. Blocking tool questions still require the review switch on the computer. Handle secret inputs on the desktop.
 - **加入队列** submits a separate message for a later turn. The desktop can automatically run it when the current turn ends. Edit a plain-text entry with the pencil or remove it with the trash icon. Tap the text to preview and move an entry when the full queue is visible. When idle, the arrow on another entry can start it first. Remaining entries may run automatically in order. Rich entries keep their original attachments and references.
 - Tap the turn counter below the title to search the outline and jump between turns. Older results use excerpts until you open the corresponding history. Swipe down from the top handle to dismiss a sheet.
@@ -52,6 +53,14 @@ Opening or reconnecting loads the latest 12 turns. Scroll to the top to load ear
 - In **设置 → 可用模型**, expand a model to see advertised inputs, effort levels and speeds. Each host supplies its own catalog and policies.
 - If a model offers speed options, use the speed button for the next direct send. Fast tiers may use more allowance or credits and require confirmation. Submitting clears the choice. Steering, queued messages and stopping never carry a speed override.
 - On compatible builds the chip beside the model switches between the default and plan modes. The selection is local until your next message starts a turn. The selected mode then applies to the shared desktop conversation. When Codex reports a step list, tap its progress indicator to expand or collapse it.
+
+### New chat drafts on iPhone
+
+Go back to the list, then tap **+** in the same project to pick up where you left off. Each project has one draft. Independent chats have a separate draft. Clearing the text or successfully sending the message removes that draft. If delivery is uncertain, check the desktop before sending again.
+
+When you switch workspaces from the new chat screen, your message moves with you if the destination has no draft. If it already has a draft, you’ll see that draft and your text will stay in the original workspace.
+
+The iPhone keeps up to eight recent new chat drafts in memory. Only text is restored. Add photos and files again and reconfirm any permissions you selected. These drafts are cleared when you switch hosts or accounts, when access changes or when the app process ends.
 
 ### Android drafts
 

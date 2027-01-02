@@ -28,6 +28,7 @@ struct Snapshot: Codable, Equatable {
     let model: String?
     var localDraft = false
     var state, branch: String?
+    var pendingQuestionIDs: [String]?
     var unread, fork: Bool?
     var queuedCount: Int?
     var runningCommand: Bool?
@@ -46,6 +47,7 @@ struct Snapshot: Codable, Equatable {
       model: String? = nil,
       localDraft: Bool = false,
       state: String? = nil,
+      pendingQuestionIDs: [String]? = nil,
       branch: String? = nil,
       unread: Bool? = nil,
       fork: Bool? = nil,
@@ -65,6 +67,7 @@ struct Snapshot: Codable, Equatable {
       self.model = model
       self.localDraft = localDraft
       self.state = state
+      self.pendingQuestionIDs = pendingQuestionIDs
       self.branch = branch
       self.unread = unread
       self.fork = fork
@@ -78,7 +81,7 @@ struct Snapshot: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
       case id, title, project, active, updated, created, model, state, branch, unread, fork,
-        queuedCount, runningCommand, isArchived, pinned, sectionId, sectionPosition
+        pendingQuestionIDs, queuedCount, runningCommand, isArchived, pinned, sectionId, sectionPosition
     }
   }
   let host: String

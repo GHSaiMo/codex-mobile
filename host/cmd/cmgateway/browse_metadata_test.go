@@ -21,14 +21,15 @@ func TestChatStatusProjection(t *testing.T) {
 	if row.State != "question" || !row.Active || !row.Unread || !row.Fork || row.Branch != "topic/architecture" {
 		t.Fatal(row)
 	}
+	row.PendingQuestionIDs = []string{"pending"}
 	original := []Chat{row}
 	for _, a := range []access{{}, {Scope: "*", Workspace: true, Files: true}, {Account: "test", Scope: "other", Workspace: true, Files: true}} {
 		v := visibleCards(original, a)
-		if len(v) != 1 || v[0].Unread || v[0].Branch != "" || v[0].Fork || v[0].State != "" || !v[0].Active {
+		if len(v) != 1 || v[0].Unread || v[0].Branch != "" || v[0].Fork || v[0].State != "" || v[0].PendingQuestionIDs != nil || !v[0].Active {
 			t.Fatal("unrelated chat leaked metadata", v)
 		}
 	}
-	if original[0] != row {
+	if !reflect.DeepEqual(original[0], row) {
 		t.Fatal("peer mutated cached overview")
 	}
 	a := access{Account: "test", Scope: "one"}

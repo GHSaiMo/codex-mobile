@@ -105,6 +105,8 @@ type Chat struct {
 	Pinned          bool   `json:"pinned,omitempty"`
 	SectionID       string `json:"sectionId,omitempty"`
 	SectionPosition *int   `json:"sectionPosition,omitempty"`
+
+	PendingQuestionIDs []string `json:"pendingQuestionIDs,omitempty"`
 }
 type rpc struct {
 	observe func(notification)
