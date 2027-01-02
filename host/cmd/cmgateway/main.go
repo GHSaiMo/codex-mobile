@@ -30,7 +30,7 @@ var panel = template.Must(template.New("gateway").Parse(page))
 
 var port = "47357"
 
-var gatewayVersion = "0.3.5"
+var gatewayVersion = "0.3.6"
 
 func (g *gateway) control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
