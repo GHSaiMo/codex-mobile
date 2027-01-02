@@ -212,7 +212,10 @@ struct HomeListSettings: View {
           PreferenceToggle(
             title: "分支标签", subtitle: "显示 Codex 在创建对话时记录的 Git 分支。", value: $branchLabels)
         }
-        PreferenceToggle(title: "项目聚合", subtitle: "轻点卡片上的项目名称，只查看这个项目的会话。", value: $projectTap)
+        PreferenceToggle(
+          title: "项目聚合",
+          subtitle: "轻点卡片上的项目图标筛选会话，再点一次取消筛选。轻点项目名打开会话。",
+          value: $projectTap)
       } header: {
         Text("列表展示")
       } footer: {

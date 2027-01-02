@@ -153,6 +153,7 @@ These instructions describe the current source tree. If you use a release, check
 
 - **Multiple hosts** · Pair another computer in **设置 → 已配对主机**. Tap or swipe the Home title to switch. Each host has its own pins, project order and model favorites.
 - **Organize chats** · Group by project or status. Swipe right to pin locally or left to archive an idle chat. Archiving and restoring sync with the desktop.
+- **Filter by project** · With **项目聚合** enabled, tap the folder icon on a chat card to filter by project. Tap it again to clear the filter. Tap the project name to open the chat.
 - **Share token usage** · In **账户与配额 → Token 历史**, preview a poster at the upper left or a report at the upper right. Images are generated on the phone.
 - **Account and quotas** · Tap the quota strip to check the plan, remaining allowances and reset times. [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) supplies read-only local backup quotas and optional account switching. See the [user guide](docs/GUIDE.md#switch-hosts-and-check-allowances).
 - **New chat** · Tap **+** on the home screen to choose a project. A project filter takes you directly to its draft. Hold **+** for an independent conversation. The host creates the conversation on first send.
