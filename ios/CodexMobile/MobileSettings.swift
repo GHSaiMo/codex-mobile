@@ -610,7 +610,7 @@ struct MobileSettings: View {
     } header: {
       Text("通知与提醒")
     } footer: {
-      Text("在任务完成、等待审批、等待回答或异常时及时提醒，支持电脑活跃静音、勿扰时段，以及 Bark、飞书、钉钉、Telegram、Discord、Slack 与 Webhook 外部推送。")
+      Text("Modex 在前台检查对话状态，检测到变化时发出本机提醒。锁屏或切到后台时，建议使用 Bark 等外部推送。")
     }
   }
 

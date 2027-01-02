@@ -160,7 +160,7 @@ struct ModexNotificationSettingsView: View {
             VStack(alignment: .leading, spacing: 3) {
               Text("网关版本暂不支持推送规则同步")
                 .font(.subheadline.weight(.semibold))
-              Text("以下规则当前仅作用于本机通知；升级电脑端 Modex 网关后将自动同步并启用后台外部推送。")
+              Text("以下规则目前仅适用于本机通知。请升级电脑端 Modex 网关后再配置外部推送。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -226,22 +226,16 @@ struct ModexNotificationSettingsView: View {
       .accessibilityIdentifier("push.masterToggle")
 
       HStack(alignment: .top, spacing: 10) {
-        Image(systemName: manager.apnsEntitlementAvailable ? "bell.badge.fill" : "antenna.radiowaves.left.and.right")
+        Image(systemName: "antenna.radiowaves.left.and.right")
           .font(.system(size: 14, weight: .semibold))
-          .foregroundStyle(manager.apnsEntitlementAvailable ? Color.green : Color.teal)
+          .foregroundStyle(Color.teal)
           .padding(.top, 2)
         VStack(alignment: .leading, spacing: 4) {
-          HStack(spacing: 6) {
-            Text(
-              manager.apnsEntitlementAvailable
-                ? "APNs 远程推送与外部渠道已就绪"
-                : "本机通知 + 外部推送渠道立即可用"
-            )
+          Text("本机通知与外部推送")
             .font(.caption.weight(.semibold))
             .foregroundStyle(.primary)
-          }
           Text(
-            "App Store 正式版开启 APS 权限后将自动激活 APNs 离线远程推送；当前版本已支持 iOS 本机通知与 Bark、飞书、钉钉、Telegram、Discord、Slack、Webhook 7 大外部推送渠道，配对网关后即刻生效。"
+            "开启系统通知后，Modex 仍需在前台检测到对话状态变化才能发出本机提醒。正在查看的对话不弹横幅。锁屏或切到后台时，电脑端网关可通过已配置的 Bark 等渠道发送提醒。"
           )
           .font(.caption)
           .foregroundStyle(.secondary)
@@ -614,7 +608,7 @@ struct ModexNotificationSettingsView: View {
     } header: {
       Text("外部推送")
     } footer: {
-      Text("外部渠道凭据以 0600 权限保存在电脑端网关，支持后台全天候实时推送。")
+      Text("电脑端网关以 0600 权限保存外部渠道凭据。接收外部推送时，请保持网关运行并联网。")
     }
   }
 }

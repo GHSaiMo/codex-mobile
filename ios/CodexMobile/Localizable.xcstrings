@@ -2689,34 +2689,6 @@
         }
       }
     },
-    "APNs 远程推送与外部渠道已就绪": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "APNs remote push and external channels ready"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "APNs リモートプッシュと外部チャネルが利用可能"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "APNs 远程推送与外部渠道已就绪"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "APNs 遠端推播與外部管道已就緒"
-          }
-        }
-      }
-    },
     "Agent 提供的原因": {
       "localizations": {
         "en": {
@@ -2769,34 +2741,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Agent 記憶"
-          }
-        }
-      }
-    },
-    "App Store 正式版开启 APS 权限后将自动激活 APNs 离线远程推送；当前版本已支持 iOS 本机通知与 Bark、飞书、钉钉、Telegram、Discord、Slack、Webhook 7 大外部推送渠道，配对网关后即刻生效。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "APNs offline remote push activates automatically once APS entitlement is enabled in the App Store release. This version already supports iOS local notifications and 7 external push channels—Bark, Feishu, DingTalk, Telegram, Discord, Slack, and Webhook—active immediately after pairing a gateway."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "App Store 正式版で APS 権限が有効になると、APNs オフラインリモートプッシュが自動で有効化されます。現行バージョンでは iOS ローカル通知と 7 つの外部プッシュチャネル（Bark、Feishu、DingTalk、Telegram、Discord、Slack、Webhook）に対応しており、ゲートウェイのペアリング後すぐに利用できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "App Store 正式版开启 APS 权限后将自动激活 APNs 离线远程推送；当前版本已支持 iOS 本机通知与 Bark、飞书、钉钉、Telegram、Discord、Slack、Webhook 7 大外部推送渠道，配对网关后即刻生效。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "App Store 正式版開啟 APS 權限後將自動啟用 APNs 離線遠端推播；目前版本已支援 iOS 本機通知與 Bark、飛書、釘釘、Telegram、Discord、Slack、Webhook 7 大外部推播管道，配對閘道後即刻生效。"
           }
         }
       }
@@ -4141,6 +4085,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "Modex 為開源專案，不包含廣告或第三方行為遙測，所有對話資料僅在您配對的裝置與電腦閘道之間加密傳輸。"
+          }
+        }
+      }
+    },
+    "Modex 在前台检查对话状态，检测到变化时发出本机提醒。锁屏或切到后台时，建议使用 Bark 等外部推送。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modex checks for changes while it’s in the foreground and sends local alerts. For alerts on the Lock Screen or while Modex is in the background, use an external service such as Bark."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modex はフォアグラウンドで会話の状態を確認し、変化があるとローカル通知を送ります。画面ロック中やバックグラウンドでは、Bark などの外部通知サービスをご利用ください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modex 在前台检查对话状态，检测到变化时发出本机提醒。锁屏或切到后台时，建议使用 Bark 等外部推送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modex 在前景檢查對話狀態，偵測到變化時發出本機提醒。鎖定螢幕或切到背景時，建議使用 Bark 等外部推播。"
           }
         }
       }
@@ -7506,30 +7478,30 @@
         }
       }
     },
-    "以下规则当前仅作用于本机通知；升级电脑端 Modex 网关后将自动同步并启用后台外部推送。": {
+    "以下规则目前仅适用于本机通知。请升级电脑端 Modex 网关后再配置外部推送。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "These rules currently apply to local notifications only. Update your desktop Modex gateway to sync automatically and enable background external push."
+            "value": "These rules currently apply only to local notifications. Update the Modex gateway on your computer before setting up external alerts."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下のルールは現在ローカル通知のみに適用されます。デスクトップの Modex ゲートウェイをアップデートすると自動で同期され、バックグラウンドの外部プッシュが有効になります。"
+            "value": "現在、以下のルールはローカル通知にのみ適用されます。パソコンの Modex ゲートウェイを更新してから、外部通知を設定してください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下规则当前仅作用于本机通知；升级电脑端 Modex 网关后将自动同步并启用后台外部推送。"
+            "value": "以下规则目前仅适用于本机通知。请升级电脑端 Modex 网关后再配置外部推送。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "以下規則目前僅套用於本機通知；升級電腦端 Modex 閘道後將自動同步並啟用背景外部推播。"
+            "value": "以下規則目前僅適用於本機通知。請先更新電腦端的 Modex 閘道，再設定外部推播。"
           }
         }
       }
@@ -15207,34 +15179,6 @@
         }
       }
     },
-    "在任务完成、等待审批、等待回答或异常时及时提醒，支持电脑活跃静音、勿扰时段，以及 Bark、飞书、钉钉、Telegram、Discord、Slack 与 Webhook 外部推送。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Get timely alerts on task completion, pending approvals, pending replies, or errors. Supports active-desktop muting, quiet hours, and external push via Bark, Feishu, DingTalk, Telegram, Discord, Slack, and Webhook."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "タスク完了、承認待ち、回答待ち、エラー発生時にタイムリーに通知します。PCアクティブ時ミュート、おやすみ時間、および Bark、Feishu、DingTalk、Telegram、Discord、Slack、Webhook への外部プッシュに対応しています。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在任务完成、等待审批、等待回答或异常时及时提醒，支持电脑活跃静音、勿扰时段，以及 Bark、飞书、钉钉、Telegram、Discord、Slack 与 Webhook 外部推送。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在任務完成、等待核准、等待回答或發生異常時即時提醒，支援電腦活躍靜音、勿擾時段，以及 Bark、飛書、釘釘、Telegram、Discord、Slack 與 Webhook 外部推播。"
-          }
-        }
-      }
-    },
     "在分区「%@」中搜索…": {
       "localizations": {
         "en": {
@@ -16631,34 +16575,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "外部推播管道"
-          }
-        }
-      }
-    },
-    "外部渠道凭据以 0600 权限保存在电脑端网关，支持后台全天候实时推送。": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "External channel credentials are stored on the desktop gateway with 0600 permissions for 24/7 real-time background push."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "外部チャネルの認証情報はパソコン側ゲートウェイに 0600 権限で保存され、24時間リアルタイムのバックグラウンドプッシュに対応します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "外部渠道凭据以 0600 权限保存在电脑端网关，支持后台全天候实时推送。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "外部管道憑證以 0600 權限儲存在電腦端閘道，支援背景全天候即時推播。"
           }
         }
       }
@@ -23323,6 +23239,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "相簿權限"
+          }
+        }
+      }
+    },
+    "开启系统通知后，Modex 仍需在前台检测到对话状态变化才能发出本机提醒。正在查看的对话不弹横幅。锁屏或切到后台时，电脑端网关可通过已配置的 Bark 等渠道发送提醒。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With notifications enabled, Modex sends local alerts for changes it detects in the foreground. You won’t see banners for the conversation you’re viewing. On the Lock Screen or in the background, alerts can come from your computer’s gateway through a configured service such as Bark."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知を許可すると、Modex はフォアグラウンドで会話の状態が変わったときに通知します。表示中の会話にはバナーは出ません。画面ロック中やバックグラウンドでは、パソコンのゲートウェイに設定した Bark などで通知を受け取れます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启系统通知后，Modex 仍需在前台检测到对话状态变化才能发出本机提醒。正在查看的对话不弹横幅。锁屏或切到后台时，电脑端网关可通过已配置的 Bark 等渠道发送提醒。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允許系統通知後，Modex 仍需在前景偵測到對話狀態變化才能發出本機提醒。正在查看的對話不會顯示橫幅。鎖定螢幕或切到背景時，電腦端閘道可透過已設定的 Bark 等管道傳送提醒。"
           }
         }
       }
@@ -35004,30 +34948,30 @@
         }
       }
     },
-    "本机通知 + 外部推送渠道立即可用": {
+    "本机通知与外部推送": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Local notifications + external push channels ready now"
+            "value": "Local and external notifications"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ローカル通知＋外部プッシュチャンネルが今すぐ利用可能"
+            "value": "ローカル通知と外部通知"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本机通知 + 外部推送渠道立即可用"
+            "value": "本机通知与外部推送"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "本機通知與外部推播通道立即可用"
+            "value": "本機通知與外部推播"
           }
         }
       }
@@ -41020,6 +40964,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "電腦端閘道"
+          }
+        }
+      }
+    },
+    "电脑端网关以 0600 权限保存外部渠道凭据。接收外部推送时，请保持网关运行并联网。": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The gateway stores external service credentials on your computer with 0600 permissions. Keep the gateway running and online to receive external alerts."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部サービスの認証情報は、パソコンのゲートウェイに権限 0600 で保存されます。外部通知を受け取るには、ゲートウェイを起動したままネットワークに接続してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑端网关以 0600 权限保存外部渠道凭据。接收外部推送时，请保持网关运行并联网。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電腦端閘道以 0600 權限儲存外部管道的憑證。若要接收外部推播，請讓閘道保持執行並連上網路。"
           }
         }
       }

@@ -5,7 +5,6 @@ extension Notification.Name {
   static let modexThreadMarkedRead = Notification.Name("modexThreadMarkedRead")
   static let modexRequestReconnect = Notification.Name("modexRequestReconnect")
   static let modexUpdateGrantVersion = Notification.Name("modexUpdateGrantVersion")
-  static let modexOpenThread = Notification.Name("modexOpenThread")
   static let modexClearExtraCaches = Notification.Name("modexClearExtraCaches")
   static let modexSnapshotUpdated = Notification.Name("modexSnapshotUpdated")
 }
@@ -453,13 +452,15 @@ struct MainView: View {
         }
         Task { await refresh(manual: false) }
       }
-      .onReceive(NotificationCenter.default.publisher(for: .modexOpenThread)) { note in
-        let threadID =
-          (note.userInfo?["threadId"] as? String)
-          ?? (note.object as? String)
-          ?? ""
-        let deviceID = note.userInfo?["deviceId"] as? String
-        handleOpenThread(threadID: threadID, deviceID: deviceID)
+      // A notification can arrive before the window exists or the Keychain unlocks.
+      .onChange(
+        of: phase == .active && hasPairedHost && !pairing
+          ? ModexNotificationManager.shared.pendingNotification : nil,
+        initial: true
+      ) { _, target in
+        guard let target else { return }
+        ModexNotificationManager.shared.pendingNotification = nil
+        handleOpenThread(threadID: target.threadID, deviceID: target.deviceID)
       }
       .onChange(of: phase) { _, value in
         if value != .active {
@@ -469,6 +470,7 @@ struct MainView: View {
         }
       }
       .onChange(of: path.last?.chat.id) { previous, current in
+        ModexNotificationManager.shared.viewingThread(current)
         if pendingOpenThread?.sourceID != current { pendingOpenThread = nil }
         if previous != nil && current == nil {
           Task { await refresh(manual: false) }
@@ -849,6 +851,7 @@ struct MainView: View {
     path = [route(chat, on: device)]
   }
   @MainActor private func clearPrivateViews() {
+    ModexNotificationManager.shared.resetActiveHost()
     path = []
     settings = false
     pendingMarkRead.removeAll()
