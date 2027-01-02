@@ -93,11 +93,33 @@ struct ShareExtensionChecks {
   }
 
   static func checkPathContainment() {
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent("modex-check-\(UUID().uuidString)", isDirectory: true)
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory.appendingPathComponent("modex-check-\(UUID().uuidString)", isDirectory: true)
     let inside = base.appendingPathComponent("files/a.zip")
     let escaped = base.appendingPathComponent("../outside.zip")
     precondition(ShareExtensionHandoff.isPathContained(inside, inside: base, resolveSymlinks: false))
     precondition(!ShareExtensionHandoff.isPathContained(escaped, inside: base, resolveSymlinks: false))
+
+    // B7: removeContainedParentDirectory removes staged subdir inside root, never root itself or outside dirs
+    let root = base.appendingPathComponent("pending_share", isDirectory: true)
+    let stagedSubdir = root.appendingPathComponent("batch-1", isDirectory: true)
+    let stagedFile = stagedSubdir.appendingPathComponent("doc.pdf")
+    let rootDirectFile = root.appendingPathComponent("direct.pdf")
+    let outsideSubdir = base.appendingPathComponent("keep_dir", isDirectory: true)
+    let outsideFile = outsideSubdir.appendingPathComponent("keep.txt")
+    try! fm.createDirectory(at: stagedSubdir, withIntermediateDirectories: true)
+    try! fm.createDirectory(at: outsideSubdir, withIntermediateDirectories: true)
+    try! Data("staged".utf8).write(to: stagedFile)
+    try! Data("direct".utf8).write(to: rootDirectFile)
+    try! Data("keep".utf8).write(to: outsideFile)
+    defer { try? fm.removeItem(at: base) }
+
+    precondition(ShareExtensionHandoff.removeContainedParentDirectory(of: stagedFile, inside: root))
+    precondition(!fm.fileExists(atPath: stagedSubdir.path))
+    precondition(!ShareExtensionHandoff.removeContainedParentDirectory(of: rootDirectFile, inside: root))
+    precondition(fm.fileExists(atPath: rootDirectFile.path))
+    precondition(!ShareExtensionHandoff.removeContainedParentDirectory(of: outsideFile, inside: root))
+    precondition(fm.fileExists(atPath: outsideFile.path))
   }
 
   static func checkAttachmentPathSegmentValidation() {

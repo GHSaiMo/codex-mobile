@@ -671,7 +671,7 @@ private struct DraftConversationContent: View {
           let loaded: [UIImage] = await Task.detached(priority: .userInitiated) {
             asPhotos.compactMap { file -> UIImage? in
               defer {
-                try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+                ShareInbox.removeStagedFileDirectory(for: file.url)
               }
               guard let data = try? Data(contentsOf: file.url) else { return nil }
               return UIImage(data: data)
@@ -684,14 +684,10 @@ private struct DraftConversationContent: View {
       }
     }
     if !otherFiles.isEmpty {
-      let dirsToClean = otherFiles.map { $0.url.deletingLastPathComponent() }
-      chat.addFiles(from: otherFiles.map(\.url)) { _ in
-        Task.detached(priority: .utility) {
-          for dir in dirsToClean {
-            try? FileManager.default.removeItem(at: dir)
-          }
-        }
-      }
+      let stagedURLs = otherFiles.map(\.url)
+      chat.addFiles(from: stagedURLs, onFinished: {
+        ShareInbox.removeStagedFileDirectories(for: stagedURLs)
+      })
     }
   }
 

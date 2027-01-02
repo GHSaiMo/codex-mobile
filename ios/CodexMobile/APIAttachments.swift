@@ -63,12 +63,12 @@ extension API {
         case .unreachable:
           targetIP = nil
         case .miss:
-          let probed = await probeLANAddressForAttachment(current.host)
+          let probed = await probeLANAddress(current.host)
           ModexConnectionPool.shared.recordLANRoute(for: current.host, ip: probed)
           targetIP = probed
         }
       } else {
-        targetIP = await probeLANAddressForAttachment(current.host) ?? lanAddrs.first
+        targetIP = await probeLANAddress(current.host) ?? lanAddrs.first
       }
 
       if let ip = targetIP,
@@ -181,25 +181,7 @@ extension API {
   }
 
   private static func isPreDispatchConnectError(_ err: URLError) -> Bool {
-    [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .networkConnectionLost]
-      .contains(err.code)
-  }
-
-  private static func probeLANAddressForAttachment(_ mac: Host) async -> String? {
-    let addrs = mac.addresses.filter(Host.lan)
-    guard !addrs.isEmpty else { return nil }
-    let session = ModexConnectionPool.shared.probeSession(pin: mac.pin)
-    for ip in addrs {
-      guard let url = URL(string: "https://\(ip):\(mac.port)/v1/state") else { continue }
-      var req = URLRequest(url: url, timeoutInterval: 1.8)
-      req.httpMethod = "HEAD"
-      if let (_, resp) = try? await session.data(for: req),
-        (resp as? HTTPURLResponse)?.statusCode == 401
-      {
-        return ip
-      }
-    }
-    return nil
+    [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet].contains(err.code)
   }
 
   private static func decodeAttachmentResponse(

@@ -1,4 +1,5 @@
 // Adapted from Multigravity's AttachmentPickerSheet. See ../Multigravity-LICENSE.txt.
+import os
 import Photos
 import SwiftUI
 import UIKit
@@ -34,6 +35,7 @@ final class RecentPhotosModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
   @Published var selectedAlbumId: String = PhotoAlbumItem.recentsFallbackId
   @Published var currentFetchResult: PHFetchResult<PHAsset>? = nil
   @Published var reloadToken: UUID = UUID()
+  let imageManager = PHCachingImageManager()
 
   private var albumLoadGeneration: Int = 0
 
@@ -44,6 +46,7 @@ final class RecentPhotosModel: NSObject, ObservableObject, PHPhotoLibraryChangeO
 
   deinit {
     PHPhotoLibrary.shared().unregisterChangeObserver(self)
+    imageManager.stopCachingImagesForAllAssets()
   }
 
   var hasAccess: Bool { authorization == .authorized || authorization == .limited }
@@ -377,7 +380,8 @@ struct AttachmentPickerSheet: View {
   @State private var lastSlideEndTime: CFTimeInterval = 0
   @State private var editingImage: ModexEditablePickerImage? = nil
   @State private var isLoadingImageForEdit = false
-  private let imageManager = PHCachingImageManager()
+
+  private var imageManager: PHCachingImageManager { photos.imageManager }
 
   private struct PhotoSlideSelectionSession {
     let anchorIndex: Int
@@ -1570,7 +1574,7 @@ enum PhotoAssetLoader {
 
   static func loadImage(_ asset: PHAsset, maxDimension: CGFloat) async -> UIImage? {
     await withCheckedContinuation { cont in
-      var hasResumed = false
+      let resumed = OSAllocatedUnfairLock(initialState: false)
       let options = PHImageRequestOptions()
       options.deliveryMode = .highQualityFormat
       options.resizeMode = .exact
@@ -1583,9 +1587,17 @@ enum PhotoAssetLoader {
       )
       PHImageManager.default().requestImage(
         for: asset, targetSize: target, contentMode: .aspectFit, options: options
-      ) { img, _ in
-        if !hasResumed {
-          hasResumed = true
+      ) { img, info in
+        let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+        let isCancelled = (info?[PHImageCancelledKey] as? Bool) == true
+        let hasError = info?[PHImageErrorKey] != nil
+        if isDegraded && img != nil && !isCancelled && !hasError { return }
+        let shouldResume = resumed.withLock { already -> Bool in
+          if already { return false }
+          already = true
+          return true
+        }
+        if shouldResume {
           cont.resume(returning: img)
         }
       }

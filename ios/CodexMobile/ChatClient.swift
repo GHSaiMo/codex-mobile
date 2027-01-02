@@ -659,13 +659,29 @@ final class Conversation: ObservableObject {
     }
   }
 
+  deinit {
+    for task in fileUploadTasks.values {
+      task.cancel()
+    }
+    draftPersistTask?.cancel()
+    reconciliation?.cancel()
+    readSyncTask?.cancel()
+  }
+
   func persistDraftFiles() {
     guard !chat.localDraft, !isArchived, !denied else { return }
     DraftFileStore.shared.saveMetadata(files, key: draftStorageKey, confirm: permissionDraft != .inherit)
   }
 
-  func addFiles(from urls: [URL], onCopied: (([URL]) -> Void)? = nil) {
-    guard !urls.isEmpty, !denied, !isArchived else { return }
+  func addFiles(
+    from urls: [URL],
+    onCopied: (([URL]) -> Void)? = nil,
+    onFinished: (() -> Void)? = nil
+  ) {
+    guard !urls.isEmpty, !denied, !isArchived else {
+      onFinished?()
+      return
+    }
     let key = draftStorageKey
     let isRelay = API.isRelayUploadActive(for: device)
     let prepared: [(url: URL, name: String, scoped: Bool)] = urls.map { url in
@@ -674,6 +690,7 @@ final class Conversation: ObservableObject {
     }
 
     Task { @MainActor [weak self] in
+      defer { onFinished?() }
       let copied: [(source: URL, name: String, stored: String, size: Int64)?] = await Task.detached(
         priority: .userInitiated
       ) {
@@ -1196,6 +1213,8 @@ final class Conversation: ObservableObject {
       if let itemIdx = updated[turnIdx].items.firstIndex(where: { $0.id == item.id }) {
         updated[turnIdx].items[itemIdx].text += item.text
         if let s = item.status { updated[turnIdx].items[itemIdx].status = s }
+        if let c = item.changes { updated[turnIdx].items[itemIdx].changes = c }
+        if let imgs = item.images { updated[turnIdx].items[itemIdx].images = imgs }
         if let tk = item.toolKind { updated[turnIdx].items[itemIdx].toolKind = tk }
         if let td = item.toolDetail { updated[turnIdx].items[itemIdx].toolDetail = td }
         if let to = item.toolOutput {
@@ -1246,6 +1265,15 @@ final class Conversation: ObservableObject {
     updateSettings(event.settings)
   }
 
+  private static func mergingDeferredToolOutput(incoming: ChatItem, existing: ChatItem) -> ChatItem {
+    var merged = incoming
+    if merged.outputDeferred == true, let existingOut = existing.toolOutput, !existingOut.isEmpty {
+      merged.toolOutput = existingOut
+      merged.outputDeferred = false
+    }
+    return merged
+  }
+
   func receive(_ event: ChatEvent) {
     if event.kind == "delta" {
       guard let tid = event.turnId, let item = event.item else { return }
@@ -1269,12 +1297,8 @@ final class Conversation: ObservableObject {
           if let ek = delta.errorKind { copy.errorKind = ek }
           for item in delta.items {
             if let pos = copy.items.firstIndex(where: { $0.id == item.id }) {
-              var mergedItem = item
-              if mergedItem.outputDeferred == true, let existingOut = copy.items[pos].toolOutput, !existingOut.isEmpty {
-                mergedItem.toolOutput = existingOut
-                mergedItem.outputDeferred = false
-              }
-              copy.items[pos] = mergedItem
+              copy.items[pos] = Self.mergingDeferredToolOutput(
+                incoming: item, existing: copy.items[pos])
             } else {
               copy.items.append(item)
             }
@@ -1371,7 +1395,8 @@ final class Conversation: ObservableObject {
         if let ek = t.errorKind { copy.errorKind = ek }
         for item in t.items {
           if let position = copy.items.firstIndex(where: { $0.id == item.id }) {
-            copy.items[position] = item
+            copy.items[position] = Self.mergingDeferredToolOutput(
+              incoming: item, existing: copy.items[position])
           } else if !(copy.hasMoreItems == true && item.unansweredQuestion == true) {
             copy.items.append(item)
           }
@@ -1415,8 +1440,10 @@ final class Conversation: ObservableObject {
       }
       guard let turn = turns.lastIndex(where: { $0.id == tid }) else { return }
       if let index = turns[turn].items.firstIndex(where: { $0.id == item.id }) {
-        if turns[turn].items[index] != item {
-          turns[turn].items[index] = item
+        let merged = Self.mergingDeferredToolOutput(
+          incoming: item, existing: turns[turn].items[index])
+        if turns[turn].items[index] != merged {
+          turns[turn].items[index] = merged
           revision += 1
         }
       } else {

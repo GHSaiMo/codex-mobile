@@ -465,8 +465,6 @@ struct MainView: View {
       .onChange(of: phase) { _, value in
         if value != .active {
           picker.dismiss()
-        } else if hasPairedHost {
-          shareInbox.receiveFromAppGroup()
         }
       }
       .onChange(of: path.last?.chat.id) { previous, current in
