@@ -89,7 +89,7 @@ func TestLoadDotEnvCustomOverrideAndSymlinkRejection(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		symDir := t.TempDir()
 		target := filepath.Join(dir, "real.env")
-		if err := os.WriteFile(target, []byte("MODEX_RELAY_DISABLE=true\n"), 0600); err != nil {
+		if err := os.WriteFile(target, []byte("MODEX_RELAY_DISABLE=true\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(target, filepath.Join(symDir, ".env")); err != nil {
@@ -101,5 +101,49 @@ func TestLoadDotEnvCustomOverrideAndSymlinkRejection(t *testing.T) {
 		if got := os.Getenv("MODEX_RELAY_DISABLE"); got != "" {
 			t.Fatalf("symlink .env must be ignored, got %q", got)
 		}
+		fi, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0644 {
+			t.Fatalf("symlink target permissions must not be modified via symlink, got %o", fi.Mode().Perm())
+		}
+	}
+}
+
+func TestLoadDotEnvBlocksExpandedDangerousKeys(t *testing.T) {
+	dir := t.TempDir()
+	blocked := []string{
+		"BASH_ENV", "ENV", "ZDOTDIR", "IFS", "PROMPT_COMMAND",
+		"NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "PYTHONSTARTUP", "PYTHONPATH",
+		"PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "GOFLAGS", "GOPATH",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSH_COMMAND", "GIT_SSH",
+		"GIT_EXEC_PATH", "GIT_EXTERNAL_DIFF", "GIT_TEMPLATE_DIR", "GIT_ASKPASS",
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+		"USERPROFILE", "APPDATA", "LOCALAPPDATA", "MODEX_ENV",
+	}
+	var content string
+	for _, k := range blocked {
+		t.Setenv(k, "")
+		content += k + "=evil-value\n"
+	}
+	content += "HTTP_PROXY=http://127.0.0.1:7890\n"
+	t.Setenv("HTTP_PROXY", "")
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MODEX_ENV", "")
+
+	loaded := loadDotEnv(dir)
+	if len(loaded) != 1 || loaded[0] != "HTTP_PROXY" {
+		t.Fatalf("expected only HTTP_PROXY loaded, got %v", loaded)
+	}
+	for _, k := range blocked {
+		if got := os.Getenv(k); got != "" {
+			t.Fatalf("blocked key %s was loaded: %q", k, got)
+		}
+	}
+	if got := os.Getenv("HTTP_PROXY"); got != "http://127.0.0.1:7890" {
+		t.Fatalf("allowed proxy key not loaded: %q", got)
 	}
 }

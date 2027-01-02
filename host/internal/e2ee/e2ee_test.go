@@ -11,7 +11,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -651,4 +655,320 @@ func TestHandleStream_PropagatesFlushErrorAndPreventsFinishCorruptReemit(t *test
 			t.Fatalf("unexpected inner query params: %+v", gotQuery)
 		}
 	})
+}
+
+func TestLoadOrCreateIdentityRejectsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix symlink test")
+	}
+	dir := t.TempDir()
+	otherDir := t.TempDir()
+	if _, err := LoadOrCreateIdentity(otherDir); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(otherDir, "e2ee_identity.json")
+	if err := os.Chmod(target, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "e2ee_identity.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateIdentity(dir); err == nil {
+		t.Fatal("expected symlink e2ee_identity.json to be rejected")
+	}
+	fi, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0644 {
+		t.Fatalf("symlink target permissions modified to %o", fi.Mode().Perm())
+	}
+}
+
+func TestHandlerBind1ResponseAndStreamAADBinding(t *testing.T) {
+	gwID, err := GenerateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	devKey, err := RandomBytes(KeySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		devID = "dev-bind1-test"
+		tok   = "tok_123456789012345678901234567890123456789"
+	)
+	h := &Handler{
+		Identity:      gwID,
+		StrictReplay:  false,
+		LookupKey:     func(id string) ([]byte, bool) { return devKey, id == devID },
+		ValidateToken: func(raw string) (string, bool) { return devID, raw == tok },
+		InnerHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/ping":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			case "/v1/events":
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = io.WriteString(w, `{"kind":"ping"}`+"\n")
+				_, _ = io.WriteString(w, `{"kind":"pong"}`+"\n")
+			default:
+				http.NotFound(w, r)
+			}
+		}),
+	}
+
+	// 1. /healthz advertises bind1 in enc and bind-v1 in X-Modex-E2EE-Caps.
+	hzReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	hzRec := httptest.NewRecorder()
+	h.ServeHTTP(hzRec, hzReq)
+	if !strings.Contains(hzRec.Header().Get(HeaderCaps), "bind-v1") || !strings.Contains(hzRec.Body.String(), `"bind1"`) {
+		t.Fatalf("missing bind1 capability advertisement: hdr=%q body=%s", hzRec.Header().Get(HeaderCaps), hzRec.Body.String())
+	}
+
+	// 2. RPC with bind1 binds s2c AAD to reqID; legacy AAD and wrong reqID fail decryption.
+	const rpcReqID = "bind1-rpc-req-0001"
+	meta := InnerHTTPReqMeta{
+		Method:  "GET",
+		Path:    "/v1/ping",
+		Headers: map[string]string{"Authorization": "Bearer " + tok},
+		TSMs:    time.Now().UnixMilli(),
+		ReqID:   rpcReqID,
+	}
+	plainReq, _ := EncodeBinaryHTTPRequest(meta, nil, false)
+	encReq, _ := Encrypt(devKey, plainReq, FrameAAD(devID, "c2s"))
+	req := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", bytes.NewReader(encReq))
+	req = req.WithContext(WithRelayTransport(req.Context()))
+	req.Header.Set(HeaderDeviceID, devID)
+	req.Header.Set(HeaderAcceptEnc, "bin2,flate,bind1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bind1 RPC status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := Decrypt(devKey, rec.Body.Bytes(), FrameAAD(devID, "s2c")); err == nil {
+		t.Fatal("bind1 response must not decrypt under unbound legacy s2c AAD")
+	}
+	if _, err := Decrypt(devKey, rec.Body.Bytes(), FrameBoundAAD(devID, "s2c", "other-req-id-9999")); err == nil {
+		t.Fatal("bind1 response must not decrypt under different reqID")
+	}
+	decPlain, err := Decrypt(devKey, rec.Body.Bytes(), FrameBoundAAD(devID, "s2c", rpcReqID))
+	if err != nil {
+		t.Fatalf("decrypt bound s2c failed: %v", err)
+	}
+	status, _, body, err := DecodeBinaryHTTPResponse(decPlain)
+	if err != nil || status != 200 || string(body) != `{"ok":true}` {
+		t.Fatalf("unexpected bound RPC payload: status=%d body=%q err=%v", status, string(body), err)
+	}
+
+	// 3. bind1 rejects empty reqID (even with StrictReplay=false) and colon in reqID.
+	for _, tc := range []struct {
+		reqID, wantCode string
+	}{
+		{"", ErrReplayRequired},
+		{"bad:req:id-1234", ErrReplayInvalidID},
+	} {
+		badMeta := InnerHTTPReqMeta{
+			Method:  "GET",
+			Path:    "/v1/ping",
+			Headers: map[string]string{"Authorization": "Bearer " + tok},
+			TSMs:    time.Now().UnixMilli(),
+			ReqID:   tc.reqID,
+		}
+		bp, _ := EncodeBinaryHTTPRequest(badMeta, nil, false)
+		be, _ := Encrypt(devKey, bp, FrameAAD(devID, "c2s"))
+		br := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", bytes.NewReader(be))
+		br.Header.Set(HeaderDeviceID, devID)
+		br.Header.Set(HeaderAcceptEnc, "bin2,bind1")
+		bw := httptest.NewRecorder()
+		h.ServeHTTP(bw, br)
+		if bw.Code != http.StatusBadRequest || bw.Header().Get(HeaderError) != tc.wantCode {
+			t.Fatalf("reqID=%q got %d/%q, want 400/%q", tc.reqID, bw.Code, bw.Header().Get(HeaderError), tc.wantCode)
+		}
+	}
+
+	// 4. Stream with bind1 binds every SSE frame to openReq.ReqID + seq.
+	const streamReqID = "bind1-stream-0001"
+	openBody, _ := json.Marshal(StreamOpenRequest{
+		Thread: "thread-1",
+		Auth:   "Bearer " + tok,
+		TSMs:   time.Now().UnixMilli(),
+		ReqID:  streamReqID,
+	})
+	openEnc, _ := Encrypt(devKey, openBody, FrameAAD(devID, "stream-open"))
+	stReq := httptest.NewRequest(http.MethodPost, "/v1/e2ee/stream", bytes.NewReader(openEnc))
+	stReq = stReq.WithContext(WithRelayTransport(stReq.Context()))
+	stReq.Header.Set(HeaderDeviceID, devID)
+	stReq.Header.Set(HeaderAcceptEnc, "flate,bind1")
+	stRec := httptest.NewRecorder()
+	h.ServeHTTP(stRec, stReq)
+	if stRec.Code != http.StatusOK {
+		t.Fatalf("bind1 stream status=%d body=%s", stRec.Code, stRec.Body.String())
+	}
+	scanner := bufio.NewScanner(stRec.Body)
+	var seq uint64
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		rawFrame, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(line, "data: "))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Decrypt(devKey, rawFrame, FrameSeqAAD(devID, "stream-s2c", seq)); err == nil {
+			t.Fatalf("bind1 stream frame seq=%d must not decrypt under legacy unbound AAD", seq)
+		}
+		if _, err := Decrypt(devKey, rawFrame, FrameBoundSeqAAD(devID, "stream-s2c", "other-stream-999", seq)); err == nil {
+			t.Fatalf("bind1 stream frame seq=%d must not decrypt under another stream reqID", seq)
+		}
+		if _, err := Decrypt(devKey, rawFrame, FrameBoundSeqAAD(devID, "stream-s2c", streamReqID, seq)); err != nil {
+			t.Fatalf("bind1 stream frame seq=%d decrypt failed: %v", seq, err)
+		}
+		seq++
+	}
+	if seq != 2 {
+		t.Fatalf("expected 2 bound stream frames, got %d", seq)
+	}
+}
+
+type blockingBodyReader struct {
+	chunk    []byte
+	sent     bool
+	entered  chan struct{}
+	release  chan struct{}
+	enterHit sync.Once
+}
+
+func (b *blockingBodyReader) Read(p []byte) (int, error) {
+	b.enterHit.Do(func() { close(b.entered) })
+	if !b.sent {
+		b.sent = true
+		n := copy(p, b.chunk)
+		return n, nil
+	}
+	<-b.release
+	return 0, io.EOF
+}
+
+func TestHandlerDecryptRateLimitsSpoofedCFAndInFlightBudget(t *testing.T) {
+	devKey, err := RandomBytes(KeySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const devID = "dev-dos-test"
+
+	// 1. Direct relay X-Forwarded-For takes priority over spoofable CF-Connecting-IP + CF-Ray.
+	spoofReq := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", nil)
+	spoofReq = spoofReq.WithContext(WithRelayTransport(spoofReq.Context()))
+	spoofReq.Header.Set("X-Forwarded-For", "198.51.100.77")
+	spoofReq.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	spoofReq.Header.Set("CF-Ray", "0123456789abcdef-HKG")
+	if got := extractClientIP(spoofReq); got != "198.51.100.77" {
+		t.Fatalf("extractClientIP prioritized spoofable CF-Connecting-IP over XFF: got %q", got)
+	}
+	// Invalid CF-Ray format is ignored even without XFF.
+	badCFReq := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", nil)
+	badCFReq = badCFReq.WithContext(WithRelayTransport(badCFReq.Context()))
+	badCFReq.RemoteAddr = "10.0.0.5:1234"
+	badCFReq.Header.Set("CF-Connecting-IP", "203.0.113.9")
+	badCFReq.Header.Set("CF-Ray", "fake")
+	if got := extractClientIP(badCFReq); got != "10.0.0.5" {
+		t.Fatalf("extractClientIP accepted invalid CF-Ray: got %q", got)
+	}
+
+	// 2. Rotating X-Forwarded-For still trips per-device decrypt failure cap & warn body cap.
+	h := &Handler{
+		StrictReplay:              true,
+		DecryptFailLimitPerMin:    20,
+		DecryptFailLimitPerDevice: 5,
+		DecryptFailLimitGlobal:    100,
+		LookupKey:                 func(id string) ([]byte, bool) { return devKey, id == devID },
+		InnerHandler:              http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }),
+	}
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", bytes.NewReader([]byte("bad-ciphertext-0123456789abcdef")))
+		req = req.WithContext(WithRelayTransport(req.Context()))
+		req.Header.Set(HeaderDeviceID, devID)
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i+1))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d got %d, want 401", i, rec.Code)
+		}
+	}
+	// After 3 failures on devID, bodies > 1 MiB must fail fast with 413.
+	bigReq := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", bytes.NewReader(make([]byte, defaultDecryptWarnBodyCapBytes+1)))
+	bigReq = bigReq.WithContext(WithRelayTransport(bigReq.Context()))
+	bigReq.Header.Set(HeaderDeviceID, devID)
+	bigReq.Header.Set("X-Forwarded-For", "198.51.100.99")
+	bigRec := httptest.NewRecorder()
+	h.ServeHTTP(bigRec, bigReq)
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("warn-capped oversized body got %d, want 413", bigRec.Code)
+	}
+	// 2 more failures hit per-device cap of 5 despite distinct IPs.
+	for i := 3; i < 5; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", bytes.NewReader([]byte("bad-ciphertext-0123456789abcdef")))
+		req = req.WithContext(WithRelayTransport(req.Context()))
+		req.Header.Set(HeaderDeviceID, devID)
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", i+1))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d got %d, want 401", i, rec.Code)
+		}
+	}
+	blockedReq := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", bytes.NewReader([]byte("bad-ciphertext-0123456789abcdef")))
+	blockedReq = blockedReq.WithContext(WithRelayTransport(blockedReq.Context()))
+	blockedReq.Header.Set(HeaderDeviceID, devID)
+	blockedReq.Header.Set("X-Forwarded-For", "203.0.113.200")
+	blockedRec := httptest.NewRecorder()
+	h.ServeHTTP(blockedRec, blockedReq)
+	if blockedRec.Code != http.StatusTooManyRequests || blockedRec.Header().Get(HeaderError) != "e2ee_decrypt_rate_limited" {
+		t.Fatalf("expected 429 per-device decrypt limit, got %d/%q", blockedRec.Code, blockedRec.Header().Get(HeaderError))
+	}
+
+	// 3. Aggregate in-flight body budget rejects concurrent excess under -race and releases cleanly.
+	bh := &Handler{
+		StrictReplay:           true,
+		DecryptFailLimitPerMin: -1,
+		MaxInFlightRPCBytes:    128 << 10,
+		LookupKey:              func(id string) ([]byte, bool) { return devKey, id == devID },
+		InnerHandler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }),
+	}
+	slow := &blockingBodyReader{
+		chunk:   bytes.Repeat([]byte("A"), 96<<10),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r1 := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", slow)
+		r1.ContentLength = -1 // chunked/unknown length
+		r1.Header.Set(HeaderDeviceID, devID)
+		w1 := httptest.NewRecorder()
+		bh.ServeHTTP(w1, r1)
+	}()
+	<-slow.entered
+	// Give the first goroutine time to reserve its 96 KiB chunk and block on second Read.
+	deadline := time.Now().Add(2 * time.Second)
+	for bh.inFlightRPCBytes.Load() < 64<<10 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Concurrent request needing 96 KiB exceeds the 128 KiB aggregate budget -> 429 e2ee_busy.
+	r2 := httptest.NewRequest(http.MethodPost, "/v1/e2ee/rpc", bytes.NewReader(bytes.Repeat([]byte("B"), 96<<10)))
+	r2.Header.Set(HeaderDeviceID, devID)
+	w2 := httptest.NewRecorder()
+	bh.ServeHTTP(w2, r2)
+	if w2.Code != http.StatusTooManyRequests || w2.Header().Get(HeaderError) != "e2ee_busy" {
+		t.Fatalf("expected 429 e2ee_busy when budget saturated, got %d/%q", w2.Code, w2.Header().Get(HeaderError))
+	}
+	close(slow.release)
+	wg.Wait()
+	if got := bh.inFlightRPCBytes.Load(); got != 0 {
+		t.Fatalf("inFlightRPCBytes leaked: %d", got)
+	}
 }

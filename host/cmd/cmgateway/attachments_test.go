@@ -405,3 +405,59 @@ func TestAttachmentUploadViaE2EERelay(t *testing.T) {
 		t.Fatalf("unexpected relay attachment: %+v", att)
 	}
 }
+
+func TestAttachmentDownloadSanitizesActiveWebContent(t *testing.T) {
+	g, devID, tok, _ := makeAttachmentTestGateway(t)
+	grantVer := g.access(devID).version()
+
+	cases := []struct {
+		name            string
+		body            []byte
+		wantType        string
+		wantDisposition string
+	}{
+		{"poc.html", []byte("<html><script>alert(1)</script></html>"), "application/octet-stream", "attachment;"},
+		{"icon.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`), "application/octet-stream", "attachment;"},
+		{"data.xml", []byte(`<?xml version="1.0"?><x/>`), "application/octet-stream", "attachment;"},
+		{"app.js", []byte("alert(1)"), "application/octet-stream", "attachment;"},
+		{"safe.pdf", []byte("%PDF-1.7\n%%EOF\n"), "application/pdf", "inline;"},
+		{"photo.png", []byte("\x89PNG\r\n\x1a\n12345678"), "image/png", "inline;"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			upReq := newLANMobileReq(http.MethodPost, "/v1/attachments", tc.body, tok, grantVer)
+			upReq.Header.Set("X-File-Name", url.PathEscape(tc.name))
+			upRec := httptest.NewRecorder()
+			g.mobile(upRec, upReq)
+			if upRec.Code != http.StatusOK {
+				t.Fatalf("upload %s status=%d body=%s", tc.name, upRec.Code, upRec.Body.String())
+			}
+			var att Attachment
+			if err := json.Unmarshal(upRec.Body.Bytes(), &att); err != nil {
+				t.Fatal(err)
+			}
+			dlReq := newLANMobileReq(http.MethodGet, "/v1/attachments/"+att.ID, nil, tok, grantVer)
+			dlRec := httptest.NewRecorder()
+			g.mobile(dlRec, dlReq)
+			if dlRec.Code != http.StatusOK {
+				t.Fatalf("download %s status=%d", tc.name, dlRec.Code)
+			}
+			if got := dlRec.Header().Get("Content-Security-Policy"); got != "sandbox; default-src 'none'" {
+				t.Fatalf("%s CSP=%q", tc.name, got)
+			}
+			if got := dlRec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("%s nosniff=%q", tc.name, got)
+			}
+			if got := dlRec.Header().Get("Content-Type"); got != tc.wantType {
+				t.Fatalf("%s Content-Type=%q want %q", tc.name, got, tc.wantType)
+			}
+			if got := dlRec.Header().Get("Content-Disposition"); !strings.HasPrefix(got, tc.wantDisposition) {
+				t.Fatalf("%s Content-Disposition=%q want prefix %q", tc.name, got, tc.wantDisposition)
+			}
+			if !bytes.Equal(dlRec.Body.Bytes(), tc.body) {
+				t.Fatalf("%s body mismatch", tc.name)
+			}
+		})
+	}
+}

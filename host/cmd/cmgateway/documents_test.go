@@ -403,3 +403,68 @@ func TestRawDocumentOutReq(t *testing.T) {
 		t.Fatalf("plain raw output mismatch: enc=%q len=%d", recPlain.Header().Get("Content-Encoding"), recPlain.Body.Len())
 	}
 }
+
+func TestReadDocumentViaRPCRejectsIntermediateSymlinkDir(t *testing.T) {
+	workDir := canonicalIfPresent(t.TempDir())
+	secretDir := canonicalIfPresent(t.TempDir())
+	if err := os.WriteFile(filepath.Join(secretDir, "notes.txt"), []byte("top secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, "report.pdf"), []byte("%PDF-1.7\n%%EOF\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretDir, filepath.Join(workDir, "docs")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	txtPath := filepath.ToSlash(filepath.Join(workDir, "docs", "notes.txt"))
+	pdfPath := filepath.ToSlash(filepath.Join(workDir, "docs", "report.pdf"))
+	replyText := "[notes](" + txtPath + ")\n[report](" + pdfPath + ")\n[rel](docs/notes.txt)"
+
+	readFileCalled := false
+	c, closeRPC := dialTestWS(t, func(ws *websocket.Conn) {
+		for {
+			var req struct {
+				ID     int
+				Method string
+				Params struct{ Path string }
+			}
+			if ws.ReadJSON(&req) != nil {
+				return
+			}
+			switch req.Method {
+			case "thread/items/read":
+				item := wire{"turnId": "turn", "item": wire{"type": "agentMessage", "id": "item", "text": replyText}}
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{item}}})
+			case "thread/read":
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"thread": wire{"id": "thread", "cwd": workDir}}})
+			case "fs/getMetadata":
+				st, err := os.Lstat(req.Params.Path)
+				if err != nil {
+					_ = ws.WriteJSON(wire{"id": req.ID, "error": wire{"code": -32000, "message": "not found"}})
+					continue
+				}
+				isSym := st.Mode()&os.ModeSymlink != 0
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{
+					"isFile":      !isSym && st.Mode().IsRegular(),
+					"isDirectory": !isSym && st.IsDir(),
+					"isSymlink":   isSym,
+					"sizeBytes":   st.Size(),
+				}})
+			case "fs/readFile":
+				readFileCalled = true
+				raw, _ := os.ReadFile(req.Params.Path)
+				_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"dataBase64": base64.StdEncoding.EncodeToString(raw)}})
+			}
+		}
+	})
+	defer closeRPC()
+
+	for _, ref := range []string{txtPath, pdfPath, "docs/notes.txt"} {
+		if _, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {ref}}); err != errDenied {
+			t.Fatalf("ref %q: expected errDenied for intermediate symlink dir, got %v", ref, err)
+		}
+	}
+	if readFileCalled {
+		t.Fatal("fs/readFile must never be called when an ancestor directory is a symlink")
+	}
+}

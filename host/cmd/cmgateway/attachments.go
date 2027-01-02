@@ -153,6 +153,27 @@ func attachmentMimeForName(name string) string {
 	return "application/octet-stream"
 }
 
+func isActiveWebAttachment(name, mimeType string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".html", ".htm", ".xhtml", ".svg", ".svgz", ".xml", ".xsl", ".xslt",
+		".js", ".mjs", ".cjs", ".mhtml", ".mht", ".swf":
+		return true
+	}
+	media := strings.ToLower(strings.TrimSpace(mimeType))
+	if semi := strings.IndexByte(media, ';'); semi >= 0 {
+		media = strings.TrimSpace(media[:semi])
+	}
+	switch media {
+	case "text/html", "application/xhtml+xml", "image/svg+xml",
+		"text/xml", "application/xml", "text/xsl", "application/xslt+xml",
+		"text/javascript", "application/javascript", "application/x-javascript",
+		"text/ecmascript", "application/ecmascript",
+		"application/x-shockwave-flash", "multipart/related":
+		return true
+	}
+	return false
+}
+
 func isLargeMediaKind(kind string) bool {
 	return kind == "audio" || kind == "video"
 }
@@ -1112,10 +1133,16 @@ func (g *gateway) handleAttachmentRoute(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		defer f.Close()
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Type", att.Mime)
 		encoded := url.PathEscape(att.Name)
-		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", encoded))
+		if isActiveWebAttachment(att.Name, att.Mime) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", encoded))
+		} else {
+			w.Header().Set("Content-Type", att.Mime)
+			w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename*=UTF-8''%s", encoded))
+		}
 		http.ServeContent(w, r, att.Name, fi.ModTime(), f)
 
 	case len(parts) == 2 && parts[1] == "wechat-archive":

@@ -67,8 +67,8 @@ func webpDimensions(data []byte) (int, int, bool) {
 		w = int(bits&0x3fff) + 1
 		h = int((bits>>14)&0x3fff) + 1
 	case "VP8X":
-		w = 1 + int(data[24]) | (int(data[25]) << 8) | (int(data[26]) << 16)
-		h = 1 + int(data[27]) | (int(data[28]) << 8) | (int(data[29]) << 16)
+		w = 1 + (int(data[24]) | (int(data[25]) << 8) | (int(data[26]) << 16))
+		h = 1 + (int(data[27]) | (int(data[28]) << 8) | (int(data[29]) << 16))
 	default:
 		return 0, 0, false
 	}
@@ -500,6 +500,52 @@ func loadVerifiedLocalImage(rawPath, cwd, sizeMode string) (string, []byte, erro
 	return filepath.Base(bestRel), resizeImageBytes(data, sizeMode), nil
 }
 
+// verifyNoSymlinkPath verifies via App Server fs/getMetadata that no ancestor
+// directory between the allowed root and clean is a symlink, closing intermediate
+// directory symlink escapes without triggering local LaunchAgent TCC prompts.
+func (c *rpc) verifyNoSymlinkPath(clean, bestRoot, bestRel string) error {
+	walkRoot := bestRoot
+	walkRel := bestRel
+	foundStd := false
+	for _, stdRoot := range allowedImageRoots("") {
+		rel, err := filepath.Rel(stdRoot, clean)
+		if err == nil && filepath.IsLocal(rel) && rel != "." {
+			if !foundStd || len(stdRoot) < len(walkRoot) {
+				walkRoot = stdRoot
+				walkRel = filepath.ToSlash(rel)
+				foundStd = true
+			}
+		}
+	}
+	checkDir := func(dirPath string) error {
+		var meta struct {
+			IsDirectory bool `json:"isDirectory"`
+			IsSymlink   bool `json:"isSymlink"`
+		}
+		if err := c.call("fs/getMetadata", wire{"path": dirPath}, &meta); err != nil {
+			return err
+		}
+		if !meta.IsDirectory || meta.IsSymlink {
+			return errDenied
+		}
+		return nil
+	}
+	if !foundStd {
+		if err := checkDir(walkRoot); err != nil {
+			return err
+		}
+	}
+	parts := strings.Split(walkRel, "/")
+	cur := walkRoot
+	for i := 0; i < len(parts)-1; i++ {
+		cur = filepath.Join(cur, parts[i])
+		if err := checkDir(cur); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // readVerifiedImageViaRPC reads an already-verified image through the shared Codex
 // App Server (`fs/getMetadata` + `fs/readFile`), matching how Codex Desktop renders
 // local images without triggering LaunchAgent TCC prompts on macOS.
@@ -507,9 +553,12 @@ func (c *rpc) readVerifiedImageViaRPC(rawPath, cwd, sizeMode string) (string, []
 	if !validImageSize(sizeMode) {
 		return "", nil, errInput
 	}
-	clean, _, bestRel, err := validateVerifiedImagePath(rawPath, cwd)
+	clean, bestRoot, bestRel, err := validateVerifiedImagePath(rawPath, cwd)
 	if err != nil {
 		return "", nil, err
+	}
+	if err := c.verifyNoSymlinkPath(clean, bestRoot, bestRel); err != nil {
+		return "", nil, errDenied
 	}
 	var meta struct {
 		IsDirectory bool   `json:"isDirectory"`

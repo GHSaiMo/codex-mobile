@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,7 +38,7 @@ const (
 	// HeaderError carries a machine-readable E2EE error code on non-200 responses.
 	HeaderError = "X-Modex-Error"
 
-	SupportedCaps = "req-bin2,replay-v1,stream-sse1"
+	SupportedCaps = "req-bin2,replay-v1,stream-sse1,bind-v1"
 
 	// Inner binary v2 framing markers (never collide with JSON '{' = 0x7b).
 	FrameTypeBinRaw   byte = 0x01 // [0x01][u32 BE metaLen][metaJSON][rawBody]
@@ -59,10 +60,15 @@ const (
 	// MaxResponseBytes caps buffered inner RPC responses (covers 64 MiB attachment/archive downloads).
 	MaxResponseBytes = 64 << 20
 
-	defaultPairRateLimitPerIP     = 12
-	defaultPairRateLimitGlobal    = 60
-	defaultDecryptFailLimitPerMin = 20
-	maxRateLimiterEntries         = 4096
+	defaultPairRateLimitPerIP        = 12
+	defaultPairRateLimitGlobal       = 60
+	defaultDecryptFailLimitPerMin    = 20
+	defaultDecryptFailLimitPerDevice = 40
+	defaultDecryptFailLimitGlobal    = 120
+	defaultDecryptWarnThreshold      = 3
+	defaultDecryptWarnBodyCapBytes   = 1 << 20
+	defaultMaxInFlightRPCBytes       = 128 << 20
+	maxRateLimiterEntries            = 4096
 )
 
 var flateWriterPool = sync.Pool{
@@ -412,17 +418,24 @@ type Handler struct {
 	ReplayGuard    *ReplayGuard
 	StrictReplay   bool
 
-	PairRateLimitPerIP     int
-	PairRateLimitGlobal    int
-	DecryptFailLimitPerMin int
+	PairRateLimitPerIP        int
+	PairRateLimitGlobal       int
+	DecryptFailLimitPerMin    int
+	DecryptFailLimitPerDevice int
+	DecryptFailLimitGlobal    int
+	MaxInFlightRPCBytes       int64
 
 	replayOnce    sync.Once
 	defaultReplay *ReplayGuard
 
-	budgetOnce         sync.Once
-	pairIPLimiter      *windowLimiter
-	pairGlobalLimiter  *windowLimiter
-	decryptFailLimiter *windowLimiter
+	budgetOnce               sync.Once
+	pairIPLimiter            *windowLimiter
+	pairGlobalLimiter        *windowLimiter
+	decryptFailLimiter       *windowLimiter
+	decryptFailDevLimiter    *windowLimiter
+	decryptFailGlobalLimiter *windowLimiter
+
+	inFlightRPCBytes atomic.Int64
 }
 
 func (h *Handler) replayGuard() *ReplayGuard {
@@ -438,6 +451,8 @@ func (h *Handler) initLimiters() {
 		h.pairIPLimiter = newWindowLimiter(time.Minute, maxRateLimiterEntries)
 		h.pairGlobalLimiter = newWindowLimiter(time.Minute, 16)
 		h.decryptFailLimiter = newWindowLimiter(time.Minute, maxRateLimiterEntries)
+		h.decryptFailDevLimiter = newWindowLimiter(time.Minute, maxRateLimiterEntries)
+		h.decryptFailGlobalLimiter = newWindowLimiter(time.Minute, 16)
 	})
 }
 
@@ -488,7 +503,7 @@ func (h *Handler) HandleHealthz(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]any{
 		"status": "ok",
 		"e2ee":   h.Identity != nil,
-		"enc":    []string{"bin2", "flate", "stream-sse1"},
+		"enc":    []string{"bin2", "flate", "stream-sse1", "bind1"},
 	}
 	if h.Identity != nil {
 		resp["e2ee_pub"] = h.Identity.PublicKeyB64()
@@ -609,24 +624,31 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		writeE2EEError(w, http.StatusTooManyRequests, "e2ee_decrypt_rate_limited")
 		return
 	}
-	if r.ContentLength > MaxEncryptedRPCBytes {
+	maxBodyBytes := int64(MaxEncryptedRPCBytes)
+	if h.hasRecentDecryptFailures(deviceID) && maxBodyBytes > defaultDecryptWarnBodyCapBytes {
+		maxBodyBytes = defaultDecryptWarnBodyCapBytes
+	}
+	if r.ContentLength > maxBodyBytes {
 		writeE2EEError(w, http.StatusRequestEntityTooLarge, "payload_too_large")
 		return
 	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(180 * time.Second))
-	encBody, err := io.ReadAll(io.LimitReader(r.Body, MaxEncryptedRPCBytes+1))
+	encBody, reservedBytes, readStatus, readErrCode := h.readRPCBodyBudgeted(r.Body, r.ContentLength, maxBodyBytes)
 	_ = rc.SetReadDeadline(time.Time{})
-	if err != nil {
-		writeE2EEError(w, http.StatusBadRequest, "read_body_failed")
-		return
+	if reservedBytes > 0 {
+		defer h.releaseInFlightBytes(reservedBytes)
 	}
-	if len(encBody) > MaxEncryptedRPCBytes {
-		writeE2EEError(w, http.StatusRequestEntityTooLarge, "payload_too_large")
+	if readErrCode != "" {
+		if readStatus == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "5")
+		}
+		writeE2EEError(w, readStatus, readErrCode)
 		return
 	}
 
 	plainBytes, err := DecryptWithAEAD(aead, encBody, FrameAAD(deviceID, "c2s"))
+	encBody = nil
 	if err != nil {
 		h.recordDecryptFailure(r, deviceID)
 		writeE2EEError(w, http.StatusUnauthorized, "e2ee_decrypt_failed")
@@ -645,6 +667,18 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	if !h.checkInnerAuthMatchesDevice(innerHeaders, deviceID) {
 		writeE2EEError(w, http.StatusUnauthorized, "invalid_auth")
 		return
+	}
+	acceptEnc := r.Header.Get(HeaderAcceptEnc)
+	bindReq := headerContainsToken(acceptEnc, "bind1")
+	if bindReq {
+		if reqID == "" {
+			writeE2EEError(w, http.StatusBadRequest, ErrReplayRequired)
+			return
+		}
+		if strings.ContainsAny(reqID, ":\r\n\x00") {
+			writeE2EEError(w, http.StatusBadRequest, ErrReplayInvalidID)
+			return
+		}
 	}
 	if !h.checkReplay(w, deviceID, reqID, tsMs) {
 		return
@@ -707,7 +741,6 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	acceptEnc := r.Header.Get(HeaderAcceptEnc)
 	var respPlain []byte
 	if headerContainsToken(acceptEnc, "bin2") {
 		respPlain, err = EncodeBinaryHTTPResponse(respStatus, respHeaders, respBody, headerContainsToken(acceptEnc, "flate"))
@@ -722,7 +755,11 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		writeE2EEError(w, http.StatusInternalServerError, "encode_inner_response_failed")
 		return
 	}
-	respEnc, err := EncryptWithAEAD(aead, respPlain, FrameAAD(deviceID, "s2c"))
+	respAAD := FrameAAD(deviceID, "s2c")
+	if bindReq {
+		respAAD = FrameBoundAAD(deviceID, "s2c", reqID)
+	}
+	respEnc, err := EncryptWithAEAD(aead, respPlain, respAAD)
 	if err != nil {
 		writeE2EEError(w, http.StatusInternalServerError, "encrypt_response_failed")
 		return
@@ -817,7 +854,20 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		writeE2EEError(w, http.StatusBadRequest, "invalid_stream_request")
 		return
 	}
-	if !h.checkReplay(w, deviceID, openReq.ReqID, openReq.TSMs) {
+	acceptEnc := r.Header.Get(HeaderAcceptEnc)
+	bindStream := headerContainsToken(acceptEnc, "bind1")
+	streamReqID := strings.TrimSpace(openReq.ReqID)
+	if bindStream {
+		if streamReqID == "" {
+			writeE2EEError(w, http.StatusBadRequest, ErrReplayRequired)
+			return
+		}
+		if strings.ContainsAny(streamReqID, ":\r\n\x00") {
+			writeE2EEError(w, http.StatusBadRequest, ErrReplayInvalidID)
+			return
+		}
+	}
+	if !h.checkReplay(w, deviceID, streamReqID, openReq.TSMs) {
 		return
 	}
 	authHdr := strings.TrimSpace(openReq.Auth)
@@ -845,7 +895,7 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		innerReq.Header.Set("X-Modex-Grant", openReq.Grant)
 	}
 
-	allowFlate := headerContainsToken(r.Header.Get(HeaderAcceptEnc), "flate")
+	allowFlate := headerContainsToken(acceptEnc, "flate")
 	sw := &encryptedSSEWriter{
 		w:          w,
 		innerHdr:   make(http.Header),
@@ -853,6 +903,9 @@ func (h *Handler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		aead:       aead,
 		deviceID:   deviceID,
 		allowFlate: allowFlate,
+	}
+	if bindStream {
+		sw.bindReqID = streamReqID
 	}
 	h.InnerHandler.ServeHTTP(sw, innerReq)
 	sw.finish()
@@ -919,6 +972,7 @@ type encryptedSSEWriter struct {
 	writeErr    error
 	aead        cipher.AEAD
 	deviceID    string
+	bindReqID   string
 	allowFlate  bool
 	seq         uint64
 	lineBuf     bytes.Buffer
@@ -984,7 +1038,12 @@ func (s *encryptedSSEWriter) emitEncryptedFrame(jsonLine []byte) error {
 		payload[0] = StreamFlagRaw
 		copy(payload[1:], jsonLine)
 	}
-	aad := FrameSeqAAD(s.deviceID, "stream-s2c", s.seq)
+	var aad []byte
+	if s.bindReqID != "" {
+		aad = FrameBoundSeqAAD(s.deviceID, "stream-s2c", s.bindReqID, s.seq)
+	} else {
+		aad = FrameSeqAAD(s.deviceID, "stream-s2c", s.seq)
+	}
 	enc, err := EncryptWithAEAD(s.aead, payload, aad)
 	if err != nil {
 		return s.fail(err)
@@ -1114,22 +1173,47 @@ func normalizeIP(raw string) string {
 	return s
 }
 
+func isValidCFRay(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) != 20 || s[16] != '-' {
+		return false
+	}
+	for i := 0; i < 16; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	for i := 17; i < 20; i++ {
+		c := s[i]
+		if c < 'A' || c > 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
 func extractClientIP(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
 	if IsRelayTransport(r.Context()) {
-		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" && r.Header.Get("CF-Ray") != "" {
-			if addr, err := netip.ParseAddr(strings.Trim(cf, "[]")); err == nil {
-				return normalizeIP(addr.String())
-			}
-		}
+		// Prefer the rightmost valid IP in X-Forwarded-For (appended by the relay proxy
+		// from the TCP peer address) so client-supplied CF-Connecting-IP/CF-Ray headers on
+		// direct VPS relay nodes cannot spoof arbitrary rate-limit buckets.
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {
 				cand := strings.Trim(strings.TrimSpace(parts[i]), "[]")
 				if addr, err := netip.ParseAddr(cand); err == nil {
 					return normalizeIP(addr.Unmap().String())
+				}
+			}
+		}
+		if len(r.Header.Values("CF-Connecting-IP")) == 1 && len(r.Header.Values("CF-Ray")) == 1 && isValidCFRay(r.Header.Get("CF-Ray")) {
+			if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+				if addr, err := netip.ParseAddr(strings.Trim(cf, "[]")); err == nil {
+					return normalizeIP(addr.String())
 				}
 			}
 		}
@@ -1240,6 +1324,21 @@ func (l *windowLimiter) blockedRetryAfter(key string, limit int) (bool, int) {
 	return true, secs
 }
 
+func (l *windowLimiter) currentCount(key string) int {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.buckets[key]
+	if !ok {
+		return 0
+	}
+	if now.Sub(b.start) > l.window {
+		delete(l.buckets, key)
+		return 0
+	}
+	return b.count
+}
+
 func (l *windowLimiter) recordFailure(key string) {
 	now := time.Now()
 	l.mu.Lock()
@@ -1281,17 +1380,63 @@ func (h *Handler) allowPairRequest(r *http.Request) bool {
 	return true
 }
 
+func (h *Handler) effectiveDecryptLimits() (ipLimit, devLimit, globalLimit int) {
+	if h.DecryptFailLimitPerMin < 0 {
+		return -1, -1, -1
+	}
+	ipLimit = h.DecryptFailLimitPerMin
+	if ipLimit == 0 {
+		ipLimit = defaultDecryptFailLimitPerMin
+	}
+	devLimit = h.DecryptFailLimitPerDevice
+	if devLimit == 0 {
+		devLimit = defaultDecryptFailLimitPerDevice
+		if ipLimit*2 > devLimit {
+			devLimit = ipLimit * 2
+		}
+	}
+	globalLimit = h.DecryptFailLimitGlobal
+	if globalLimit == 0 {
+		globalLimit = defaultDecryptFailLimitGlobal
+		if ipLimit*6 > globalLimit {
+			globalLimit = ipLimit * 6
+		}
+	}
+	return ipLimit, devLimit, globalLimit
+}
+
 func (h *Handler) allowDecryptAttempt(r *http.Request, deviceID string) (bool, int) {
 	h.initLimiters()
-	limit := h.DecryptFailLimitPerMin
-	if limit == 0 {
-		limit = defaultDecryptFailLimitPerMin
-	}
-	if limit < 0 {
+	ipLimit, devLimit, globalLimit := h.effectiveDecryptLimits()
+	if ipLimit < 0 {
 		return true, 0
 	}
-	blocked, secs := h.decryptFailLimiter.blockedRetryAfter(extractClientIP(r)+"|"+deviceID, limit)
-	return !blocked, secs
+	maxRetry := 0
+	if blocked, secs := h.decryptFailLimiter.blockedRetryAfter(extractClientIP(r)+"|"+deviceID, ipLimit); blocked && secs > maxRetry {
+		maxRetry = secs
+	}
+	if devLimit > 0 {
+		if blocked, secs := h.decryptFailDevLimiter.blockedRetryAfter(deviceID, devLimit); blocked && secs > maxRetry {
+			maxRetry = secs
+		}
+	}
+	if globalLimit > 0 {
+		if blocked, secs := h.decryptFailGlobalLimiter.blockedRetryAfter("global", globalLimit); blocked && secs > maxRetry {
+			maxRetry = secs
+		}
+	}
+	if maxRetry > 0 {
+		return false, maxRetry
+	}
+	return true, 0
+}
+
+func (h *Handler) hasRecentDecryptFailures(deviceID string) bool {
+	h.initLimiters()
+	if h.DecryptFailLimitPerMin < 0 || h.DecryptFailLimitPerDevice < 0 {
+		return false
+	}
+	return h.decryptFailDevLimiter.currentCount(deviceID) >= defaultDecryptWarnThreshold
 }
 
 func (h *Handler) recordDecryptFailure(r *http.Request, deviceID string) {
@@ -1300,4 +1445,106 @@ func (h *Handler) recordDecryptFailure(r *http.Request, deviceID string) {
 		return
 	}
 	h.decryptFailLimiter.recordFailure(extractClientIP(r) + "|" + deviceID)
+	if h.DecryptFailLimitPerDevice >= 0 {
+		h.decryptFailDevLimiter.recordFailure(deviceID)
+	}
+	if h.DecryptFailLimitGlobal >= 0 {
+		h.decryptFailGlobalLimiter.recordFailure("global")
+	}
+}
+
+func (h *Handler) maxInFlightBudget() int64 {
+	if h.MaxInFlightRPCBytes < 0 {
+		return 0
+	}
+	if h.MaxInFlightRPCBytes == 0 {
+		return defaultMaxInFlightRPCBytes
+	}
+	return h.MaxInFlightRPCBytes
+}
+
+func (h *Handler) acquireInFlightBytes(n int64) bool {
+	if n <= 0 {
+		return true
+	}
+	limit := h.maxInFlightBudget()
+	if limit <= 0 {
+		return true
+	}
+	for {
+		cur := h.inFlightRPCBytes.Load()
+		if cur+n > limit {
+			return false
+		}
+		if h.inFlightRPCBytes.CompareAndSwap(cur, cur+n) {
+			return true
+		}
+	}
+}
+
+func (h *Handler) releaseInFlightBytes(n int64) {
+	if n <= 0 || h.maxInFlightBudget() <= 0 {
+		return
+	}
+	for {
+		cur := h.inFlightRPCBytes.Load()
+		next := cur - n
+		if next < 0 {
+			next = 0
+		}
+		if h.inFlightRPCBytes.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+func (h *Handler) readRPCBodyBudgeted(body io.Reader, contentLength, maxBytes int64) ([]byte, int64, int, string) {
+	if contentLength > maxBytes {
+		return nil, 0, http.StatusRequestEntityTooLarge, "payload_too_large"
+	}
+	var reserved int64
+	if contentLength > 0 {
+		if !h.acquireInFlightBytes(contentLength) {
+			return nil, 0, http.StatusTooManyRequests, "e2ee_busy"
+		}
+		reserved = contentLength
+	}
+
+	const chunkSize = 64 << 10
+	initCap := chunkSize
+	if contentLength > 0 && contentLength < int64(initCap) {
+		initCap = int(contentLength)
+	}
+	out := make([]byte, 0, initCap)
+	var scratch [chunkSize]byte
+	for {
+		n, err := body.Read(scratch[:])
+		if n > 0 {
+			newLen := int64(len(out)) + int64(n)
+			if newLen > maxBytes {
+				h.releaseInFlightBytes(reserved)
+				return nil, 0, http.StatusRequestEntityTooLarge, "payload_too_large"
+			}
+			if newLen > reserved {
+				delta := newLen - reserved
+				if !h.acquireInFlightBytes(delta) {
+					h.releaseInFlightBytes(reserved)
+					return nil, 0, http.StatusTooManyRequests, "e2ee_busy"
+				}
+				reserved += delta
+			}
+			out = append(out, scratch[:n]...)
+		}
+		if err == io.EOF {
+			if excess := reserved - int64(len(out)); excess > 0 {
+				h.releaseInFlightBytes(excess)
+				reserved -= excess
+			}
+			return out, reserved, 0, ""
+		}
+		if err != nil {
+			h.releaseInFlightBytes(reserved)
+			return nil, 0, http.StatusBadRequest, "read_body_failed"
+		}
+	}
 }

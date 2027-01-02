@@ -98,10 +98,11 @@ func GenerateIdentity() (*Identity, error) {
 }
 
 // LoadOrCreateIdentity loads stateDir/e2ee_identity.json or generates and persists a new
-// persistent P-256 keypair with mode 0600. Fails closed if an existing file is corrupt.
+// persistent P-256 keypair with mode 0600. Fails closed if an existing file is corrupt,
+// a symlink, or not owned by the current user.
 func LoadOrCreateIdentity(stateDir string) (*Identity, error) {
 	path := filepath.Join(stateDir, "e2ee_identity.json")
-	data, readErr := os.ReadFile(path)
+	data, readErr := readPrivateFileNoFollow(path, 16<<10)
 	if readErr == nil {
 		var saved persistedIdentity
 		if err := json.Unmarshal(data, &saved); err != nil {
@@ -115,7 +116,6 @@ func LoadOrCreateIdentity(stateDir string) (*Identity, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid P-256 key in %s: %w", path, err)
 		}
-		_ = os.Chmod(path, 0600)
 		return &Identity{priv: priv, pub: priv.PublicKey()}, nil
 	}
 	if !os.IsNotExist(readErr) {
@@ -331,6 +331,38 @@ func FrameSeqAAD(deviceID, direction string, seq uint64) []byte {
 	b = append(b, strings.TrimSpace(deviceID)...)
 	b = append(b, ':')
 	b = append(b, direction...)
+	b = append(b, ':')
+	return strconv.AppendUint(b, seq, 10)
+}
+
+// FrameBoundAAD builds request-bound AAD (bind1): "modex-e2ee-v1:<deviceID>:<direction>:<reqID>".
+func FrameBoundAAD(deviceID, direction, reqID string) []byte {
+	dev := strings.TrimSpace(deviceID)
+	rid := strings.TrimSpace(reqID)
+	b := make([]byte, 0, len(DomainPrefix)+len(dev)+len(direction)+len(rid)+3)
+	b = append(b, DomainPrefix...)
+	b = append(b, ':')
+	b = append(b, dev...)
+	b = append(b, ':')
+	b = append(b, direction...)
+	b = append(b, ':')
+	b = append(b, rid...)
+	return b
+}
+
+// FrameBoundSeqAAD builds stream-bound sequenced AAD (bind1):
+// "modex-e2ee-v1:<deviceID>:<direction>:<reqID>:<seq>".
+func FrameBoundSeqAAD(deviceID, direction, reqID string, seq uint64) []byte {
+	dev := strings.TrimSpace(deviceID)
+	rid := strings.TrimSpace(reqID)
+	b := make([]byte, 0, len(DomainPrefix)+len(dev)+len(direction)+len(rid)+25)
+	b = append(b, DomainPrefix...)
+	b = append(b, ':')
+	b = append(b, dev...)
+	b = append(b, ':')
+	b = append(b, direction...)
+	b = append(b, ':')
+	b = append(b, rid...)
 	b = append(b, ':')
 	return strconv.AppendUint(b, seq, 10)
 }
