@@ -48,6 +48,12 @@ Open a chat and tap the arrow to send. While Codex is working, the curved arrow 
 
 Opening or reconnecting loads the latest 12 turns. Scroll to the top to load earlier messages. The outline indexes up to 32 earlier pages of 64 turns each. A partial index covers only the loaded range.
 
+### Suggested follow-ups on iPhone
+
+On a compatible Mac with shared desktop launch enabled, Codex may suggest a follow-up after a reply. In the classic layout, look between **+** and the model picker. In the floating layout, look above the input card. Tap the suggestion to fill the empty composer and place the cursor at the end. You can edit the full text before tapping Send. Tap **×** to dismiss it for this turn. Starting a draft hides the suggestion.
+
+Modex uses the desktop's own text after its filter allows it. It never requests a second prediction. Disconnecting clears the suggestion on your phone. When you reconnect or return to a chat, the suggestion can reappear only if your Mac still confirms it for the same turn. Confirmed suggestions have no two-minute countdown. Starting a new turn, a withdrawal from Codex or quitting the desktop app clears the offer. The Mac tracks only a small number of recent chats in memory. Timing and visibility can differ because the desktop does not report when gray text appears on screen.
+
 ### Models and plan mode
 
 - Choose two favorite model and effort combinations under **设置 → 模型**. New chats use the first favorite. Existing chats use the desktop model. Tap the model chip to switch favorites. Hold it, slide up to a model and right to its reasoning effort, then release. You can also hold, release and tap the entries. Switching during a turn applies to the next new message.

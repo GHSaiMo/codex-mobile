@@ -115,6 +115,7 @@ type rpc struct {
 	n                int
 	pid              int
 	defaultReadLimit int64
+	endpoint         string // Original desktop path, even when rpc.sock is a symlink.
 	// A notice during a final thread/turns/list or other prerequisite
 	// invalidates the request even if the same mailbox signs back in.
 	watchingAccount bool
@@ -391,6 +392,7 @@ func dial(path string) (*rpc, error) {
 		ws.Close()
 		return nil, e
 	}
+	c.endpoint = path
 	return c, nil
 }
 

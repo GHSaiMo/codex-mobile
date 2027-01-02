@@ -418,6 +418,8 @@ struct ChatComposer: View {
   var realtimeVoice: ModexRealtimeVoiceManager? = nil
   let open: (ComposerAction) -> Void
   @State private var dictationManager = ModexAudioDictationManager()
+  @State private var inputEditor = ComposerText.Editor()
+  @State private var toolbarWidth: CGFloat = 0
   @State private var selection = DraftSelection()
   @State private var pendingSelection: PendingSelection? = nil
   @State private var pendingSelectionSeq: UInt64 = 0
@@ -821,6 +823,9 @@ struct ChatComposer: View {
       if expanded {
         expandedComposerBody
       } else if floating {
+        if let offer = visiblePrediction {
+          predictionChip(offer).padding(.horizontal, 14).padding(.top, 6)
+        }
         unifiedFloatingCard
       } else {
         classicComposerBody
@@ -1403,6 +1408,7 @@ struct ChatComposer: View {
       : chat.live ? String(localized: "向本轮追加指令…") : String(localized: "发送给 Agent 的指令…")
     let reserveTrailing = (!expanded && multiline) || (!expanded && !floating && showInlineMicButton)
     return ComposerText(
+      editor: inputEditor,
       text: $chat.draft,
       selection: $selection,
       pendingSelection: $pendingSelection,
@@ -1749,10 +1755,43 @@ struct ChatComposer: View {
     }
   }
 
+  private var visiblePrediction: ComposerPrediction? {
+    guard let offer = chat.composerPrediction, offer.available,
+      offer.key.turnID == chat.current, !chat.live, chat.streaming, !chat.isShowingCached,
+      !chat.denied, !chat.busy, chat.error == nil, chat.sendingPreview == nil,
+      chat.effectiveMode != "plan", chat.permissionDraft != .expired,
+      chat.reviews.isEmpty, chat.awaiting.isEmpty, chat.editingQueueItem == nil,
+      chat.queue?.items.isEmpty != false, chat.draft.isEmpty, chat.quotes.isEmpty,
+      chat.photos.isEmpty, chat.files.isEmpty, chat.selectedSkills.isEmpty, !chat.importing,
+      !selection.marked, !expanded, !more, phase == .active, !isWeChatVoiceBarVisible,
+      !isInRealtimeCall, !dictationManager.isDictating, !dictationManager.isFinalizing
+    else { return nil }
+    return offer
+  }
+
+  private func predictionChip(_ offer: ComposerPrediction) -> some View {
+    ComposerPredictionChip(
+      text: offer.text,
+      fill: {
+        guard visiblePrediction?.id == offer.id, inputEditor.canInsertPrediction else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        chat.dismissPrediction(offer)
+        insert(offer.text)
+      },
+      dismiss: {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.easeInOut(duration: 0.15)) { chat.dismissPrediction(offer) }
+      })
+  }
+
   private var toolbar: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(alignment: .top, spacing: 8) {
         plus
+        if let offer = visiblePrediction {
+          // Leave room for the + button, spacing and both margins in the scroll view.
+          PredictionWidthLimit(limit: max(120, toolbarWidth - 74)) { predictionChip(offer) }
+        }
         model
         if full { PermissionChip(chat: chat) }
         if let speedRow, !chat.live { TurnSpeedMenu(chat: chat, row: speedRow) }
@@ -1761,8 +1800,9 @@ struct ChatComposer: View {
         if slash { slashShortcutMenu(compact: false) }
         if full && !chat.chat.localDraft { skillsButton }
         if chat.canReadChanges || chat.canSearchFiles { workspaceButton }
-      }.padding(.horizontal, 16).padding(.top, 6)
+      }.padding(.horizontal, 16).padding(.top, 8)
     }
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { toolbarWidth = $0 }
   }
 
   @ViewBuilder private var floatingAboveNotices: some View {
@@ -1985,6 +2025,73 @@ struct ChatComposer: View {
       .accessibilityIdentifier("chat.send")
       .transition(.scale.combined(with: .opacity))
     }
+  }
+}
+
+// MARK: - Desktop composer prediction
+
+// Adapted from Multigravity's SuggestedReplyChipView and ConstrainedMaxWidthLayout.
+// Desktop Tab accepts editable text. Neither tap nor long press should send a turn.
+private struct ComposerPredictionChip: View {
+  let text: String
+  let fill, dismiss: () -> Void
+
+  var body: some View {
+    Button(action: fill) {
+      HStack(alignment: .top, spacing: 5) {
+        Image(systemName: "sparkles")
+          .font(.system(size: 11.5, weight: .semibold))
+          .padding(.top, 2.5)
+          .accessibilityHidden(true)
+        Text(verbatim: text)
+          .font(.footnote.weight(.medium))
+          .lineSpacing(2)
+          .lineLimit(3)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .foregroundStyle(.indigo)
+      .padding(.leading, 11).padding(.trailing, 15).padding(.vertical, 7)
+      .frame(minHeight: 32, alignment: .leading)
+      .background(Color.indigo.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+      .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.indigo.opacity(0.35)))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(Text(verbatim: text))
+    .accessibilityHint("轻点即可插入到输入框")
+    .accessibilityIdentifier("chat.composerPrediction")
+    .overlay(alignment: .topTrailing) {
+      Button(action: dismiss) {
+        Image(systemName: "xmark.circle.fill")
+          .font(.system(size: 15))
+          .foregroundStyle(.white, Color.indigo.opacity(0.85))
+          .background(Color(uiColor: .systemBackground), in: Circle())
+          .frame(width: 30, height: 30)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .offset(x: 11, y: -11)
+      .accessibilityLabel("关闭建议")
+      .accessibilityIdentifier("chat.dismissComposerPrediction")
+    }
+    .padding(.trailing, 4)
+  }
+}
+
+private struct PredictionWidthLimit: Layout {
+  let limit: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let chip = subviews.first else { return .zero }
+    let ideal = chip.sizeThatFits(.unspecified)
+    return ideal.width <= limit ? ideal : chip.sizeThatFits(.init(width: limit, height: nil))
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: .init(bounds.size))
   }
 }
 

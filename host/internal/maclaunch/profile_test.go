@@ -6,12 +6,12 @@ func TestOfficialDesktopAncestry(t *testing.T) {
 	helper := framework + "160.0/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)"
 	for _, tc := range []struct {
 		parent, owner string
-		want          bool
+		want          int
 	}{
-		{GUI, "", true}, {helper, GUI, true}, {helper, "", false}, {helper, "/Applications/Other.app/Contents/MacOS/ChatGPT", false},
-		{"/tmp/ChatGPT", GUI, false}, {"/bin/zsh", GUI, false}, {framework + "../../Helpers/X.app/Contents/MacOS/ChatGPT", GUI, false}, {CLI, GUI, false},
+		{GUI, "", 40}, {helper, GUI, 30}, {helper, "", 0}, {helper, "/Applications/Other.app/Contents/MacOS/ChatGPT", 0},
+		{"/tmp/ChatGPT", GUI, 0}, {"/bin/zsh", GUI, 0}, {framework + "../../Helpers/X.app/Contents/MacOS/ChatGPT", GUI, 0}, {CLI, GUI, 0},
 	} {
-		got := fromDesktop(40, func(pid int) (int, string) {
+		got := desktopPID(40, func(pid int) (int, string) {
 			if pid == 40 {
 				return 30, tc.parent
 			}
@@ -22,7 +22,7 @@ func TestOfficialDesktopAncestry(t *testing.T) {
 			return 0, ""
 		})
 		if got != tc.want {
-			t.Errorf("parent %q owner %q got %t", tc.parent, tc.owner, got)
+			t.Errorf("parent %q owner %q got %d", tc.parent, tc.owner, got)
 		}
 	}
 }

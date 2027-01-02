@@ -198,6 +198,7 @@ struct ChatSettings: Codable, Equatable {
 }
 struct ModeChange: Encodable { let from, to: String }
 struct ChatEvent: Decodable, @unchecked Sendable {
+  let threadId, suggestion: String?
   let textStart: Bool?
   let settings: ChatSettings?
   let canSwitchMode, canFork, isFork: Bool?
@@ -491,6 +492,12 @@ final class Conversation: ObservableObject {
       {
         permissionDraft.invalidate()
       }
+      if let prediction = composerPrediction,
+        newValue.last?.id != prediction.key.turnID || newValue.last?.status != "completed"
+          || newValue.last?.errorKind != nil
+      {
+        composerPrediction = nil
+      }
       transcript.turns = newValue
     }
   }
@@ -516,6 +523,25 @@ final class Conversation: ObservableObject {
     }
   }
   @Published var liveTitle: String
+  @Published private(set) var composerPrediction: ComposerPrediction?
+
+  private func receivePrediction(_ event: ChatEvent) {
+    guard streaming, !isShowingCached, !denied, !isArchived, !chat.localDraft,
+      let last = turns.last, last.status == "completed", last.errorKind == nil
+    else { return }
+    let next = ComposerPrediction.update(
+      composerPrediction, latest: .init(deviceID: device.id, threadID: chat.id, turnID: last.id),
+      threadID: event.threadId, turnID: event.turnId, suggestion: event.suggestion)
+    guard next?.id != composerPrediction?.id else { return }
+    composerPrediction = next
+  }
+
+  func dismissPrediction(_ prediction: ComposerPrediction) {
+    guard composerPrediction?.id == prediction.id else { return }
+    prediction.dismiss()
+    composerPrediction = nil
+  }
+
   @Published var forkParentId: String?
   @Published var requestedForkTurnID: String?
   @Published var sendingPreview: SendingPreview?
@@ -1298,6 +1324,8 @@ final class Conversation: ObservableObject {
     streamCoalescer.flushImmediately()
 
     switch event.kind {
+    case "composerPrediction":
+      receivePrediction(event)
     case "sync":
       if let rev = event.itemsRevision, !rev.isEmpty {
         itemsRevision = rev
@@ -1548,6 +1576,7 @@ final class Conversation: ObservableObject {
     }
   }
   private func prepareSeamlessRenewal() {
+    composerPrediction = nil
     permissionDraft.invalidate()
     streamCoalescer.flushImmediately()
     reconciliation?.cancel()
@@ -1556,6 +1585,7 @@ final class Conversation: ObservableObject {
     readSyncTask = nil
   }
   private func disconnected() {
+    composerPrediction = nil
     permissionDraft.invalidate()
     streamCoalescer.reset()
     reconciliation?.cancel()

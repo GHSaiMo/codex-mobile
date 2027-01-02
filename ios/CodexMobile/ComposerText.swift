@@ -353,6 +353,15 @@ struct PendingSelection: Equatable {
 }
 
 struct ComposerText: UIViewRepresentable {
+  // Recheck UIKit at tap time in case an input method has just started composing.
+  @MainActor final class Editor {
+    weak var view: UITextView?
+    var canInsertPrediction: Bool {
+      guard let view, view.window != nil, view.isEditable else { return false }
+      return !view.hasText && view.markedTextRange == nil
+    }
+  }
+  var editor: Editor? = nil
   @Binding var text: String
   @Binding var selection: DraftSelection
   @Binding var pendingSelection: PendingSelection?
@@ -386,6 +395,7 @@ struct ComposerText: UIViewRepresentable {
 
   func makeUIView(context: Context) -> ModexComposerTextView {
     let view = ModexComposerTextView()
+    editor?.view = view
     view.accessibilityIdentifier = "chat.composer"
     view.accessibilityLabel = placeholder
     view.backgroundColor = .clear

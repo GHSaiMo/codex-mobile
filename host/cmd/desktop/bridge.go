@@ -46,7 +46,7 @@ func isDefaultServer(argv []string) bool {
 	return found
 }
 
-func bridgeInput(ws *websocket.Conn, in io.Reader) error {
+func bridgeInput(ws *websocket.Conn, in io.Reader, observe func([]byte)) error {
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), maxMessage+2)
 	for sc.Scan() {
@@ -57,6 +57,9 @@ func bridgeInput(ws *websocket.Conn, in io.Reader) error {
 		if len(line) > maxMessage {
 			return errors.New("oversize stdio frame")
 		}
+		if observe != nil {
+			observe(line)
+		}
 		if err := ws.WriteMessage(websocket.TextMessage, line); err != nil {
 			return err
 		}
@@ -64,7 +67,7 @@ func bridgeInput(ws *websocket.Conn, in io.Reader) error {
 	return sc.Err()
 }
 
-func bridgeOutput(ws *websocket.Conn, out io.Writer) error {
+func bridgeOutput(ws *websocket.Conn, out io.Writer, observe func([]byte)) error {
 	ws.SetReadLimit(maxMessage)
 	for {
 		kind, p, err := ws.ReadMessage()
@@ -73,6 +76,9 @@ func bridgeOutput(ws *websocket.Conn, out io.Writer) error {
 		}
 		if kind != websocket.TextMessage || bytes.ContainsAny(p, "\r\n") {
 			return errors.New("unexpected frame for JSONL")
+		}
+		if observe != nil {
+			observe(p)
 		}
 		if _, err := out.Write(append(p, '\n')); err != nil {
 			return err
