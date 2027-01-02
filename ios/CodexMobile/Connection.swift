@@ -730,20 +730,21 @@ enum API {
     return path
   }
 
-  private static func buildEncryptedRPCRequest(
+  private static func prepareEncryptedRPCRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
     path: String, method: String, body: Data?, contentType: String,
     extraHeaders: [String: String] = [:], grantVersion: String?,
-    timestampOverrideMs: Int64? = nil
-  ) throws -> URLRequest {
+    gatewayID: String?, timestampOverrideMs: Int64? = nil
+  ) throws -> ModexE2EE.PreparedRequest {
     var mergedExtra = extraHeaders
     if body != nil && contentType != "application/json" {
       mergedExtra["Content-Type"] = contentType
     }
-    return try ModexE2EE.shared.buildEncryptedRPCRequest(
+    return try ModexE2EE.shared.prepareEncryptedRPCRequest(
       relayBaseURL: relayBaseURL, deviceID: deviceID, key: key, token: token,
       path: path, method: method, body: body, grantVersion: grantVersion,
-      extraHeaders: mergedExtra, timestampOverrideMs: timestampOverrideMs)
+      extraHeaders: mergedExtra, timestampOverrideMs: timestampOverrideMs,
+      gatewayID: gatewayID)
   }
 
   static func call(
@@ -891,11 +892,13 @@ enum API {
     let session = customSession ?? ModexConnectionPool.shared.relaySession()
 
     let overrideTs = pendingClockOffsetMs.map { ModexE2EE.currentTimestampMs() + $0 }
-    var outerReq = try buildEncryptedRPCRequest(
+    let prepared = try prepareEncryptedRPCRequest(
       relayBaseURL: relayURL, deviceID: device.id, key: key, token: device.token,
       path: path, method: method, body: body, contentType: contentType,
       extraHeaders: extraHeaders, grantVersion: grantVersion,
+      gatewayID: device.host.expectedGatewayID,
       timestampOverrideMs: overrideTs)
+    var outerReq = prepared.urlRequest
     if let timeout {
       outerReq.timeoutInterval = timeout
     }
@@ -973,10 +976,13 @@ enum API {
 
     let inner: ModexE2EE.DecryptedHTTPResponse
     do {
-      inner = try ModexE2EE.shared.unwrapRPCResponse(encData: data, deviceID: device.id, key: key)
+      inner = try ModexE2EE.shared.unwrapRPCResponse(
+        encData: data, deviceID: device.id, key: key, boundReqID: prepared.boundRequestID)
     } catch {
       throw writing ? LinkFailure.unknown : LinkFailure.rejected
     }
+    ModexE2EE.shared.recordServerCapabilities(
+      from: resp, hostOrURL: relayURL, gatewayID: device.host.expectedGatewayID)
     if let offset = pendingClockOffsetMs, let host = outerReq.url?.host {
       ModexE2EE.shared.recordValidatedClockOffset(host: host, offsetMs: offset)
     }
@@ -1108,6 +1114,12 @@ enum API {
     }
     updatedHost.e2eePub = gwPub
     updatedHost.gatewayID = reply.gateway_id ?? ModexE2EE.deriveGatewayID(fromPubKeyB64: gwPub)
+    ModexE2EE.shared.recordServerCapabilities(
+      from: resp, hostOrURL: cleanBase, gatewayID: updatedHost.expectedGatewayID)
+    if let updatedRelay = updatedHost.relayURL, updatedRelay != cleanBase {
+      ModexE2EE.shared.recordServerCapabilities(
+        from: resp, hostOrURL: updatedRelay, gatewayID: updatedHost.expectedGatewayID)
+    }
     return Device(
       host: updatedHost, token: reply.token, name: reply.host, id: reply.id,
       e2eeKey: ModexE2EE.base64URLEncode(devKey))
@@ -1224,16 +1236,18 @@ extension API {
       try Task.checkCancellation()
       let session = makeRelaySession(requestTimeout: 30, resourceTimeout: 900)
       let overrideTs = pendingClockOffsetMs.map { ModexE2EE.currentTimestampMs() + $0 }
-      let req: URLRequest
+      let prepared: ModexE2EE.PreparedRequest
       do {
-        req = try ModexE2EE.shared.buildEncryptedStreamRequest(
+        prepared = try ModexE2EE.shared.prepareEncryptedStreamRequest(
           relayBaseURL: currentRelayURL, deviceID: currentDevice.id, key: key,
           token: currentDevice.token, thread: threadID, grantVersion: currentDevice.grantVersion,
-          sync: sync, timestampOverrideMs: overrideTs)
+          sync: sync, timestampOverrideMs: overrideTs,
+          gatewayID: currentDevice.host.expectedGatewayID)
       } catch {
         session.invalidateAndCancel()
         throw error
       }
+      let req = prepared.urlRequest
 
       let bytes: URLSession.AsyncBytes
       let res: URLResponse
@@ -1313,13 +1327,20 @@ extension API {
       let decoder = JSONDecoder()
       var seq: UInt64 = 0
       var pendingOffset = pendingClockOffsetMs
+      var recordedCaps = false
       for try await line in bytes.lines {
         try Task.checkCancellation()
         guard line.hasPrefix("data: ") else { continue }
         let b64 = String(line.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !b64.isEmpty else { continue }
         let payload = try ModexE2EE.decryptStreamEventLine(
-          b64Frame: b64, deviceID: currentDevice.id, key: key, seq: seq)
+          b64Frame: b64, deviceID: currentDevice.id, key: key, seq: seq,
+          boundReqID: prepared.boundRequestID)
+        if !recordedCaps {
+          ModexE2EE.shared.recordServerCapabilities(
+            from: res, hostOrURL: currentRelayURL, gatewayID: currentDevice.host.expectedGatewayID)
+          recordedCaps = true
+        }
         if let offset = pendingOffset, let host = req.url?.host {
           ModexE2EE.shared.recordValidatedClockOffset(host: host, offsetMs: offset)
           pendingOffset = nil

@@ -1128,49 +1128,6 @@ final class ModexRealtimeVoiceManager {
       allowClockRetry: true, allowFailover: true, receive: receive)
   }
 
-  nonisolated private static func buildEncryptedRealtimeStreamRequest(
-    relayBaseURL: String, deviceID: String, key: Data, token: String,
-    sessionID: String, grantVersion: String?, timestampOverrideMs: Int64? = nil
-  ) throws -> URLRequest {
-    let cleanBase =
-      relayBaseURL
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
-      let outerURL = URL(string: cleanBase + "/v1/e2ee/stream")
-    else { throw URLError(.badURL) }
-
-    struct RealtimeStreamOpen: Encodable {
-      let session: String
-      let path: String
-      let grant: String?
-      let auth: String
-      let ts: Int64
-      let id: String
-    }
-
-    let open = RealtimeStreamOpen(
-      session: sessionID,
-      path: "/v1/realtime/events",
-      grant: grantVersion,
-      auth: "Bearer " + token,
-      ts: timestampOverrideMs ?? ModexE2EE.shared.adjustedTimestampMs(forHost: host),
-      id: ModexE2EE.generateRequestID()
-    )
-    let plain = try JSONEncoder().encode(open)
-    let enc = try ModexE2EE.encrypt(
-      key: key, plaintext: plain,
-      aad: ModexE2EE.frameAAD(deviceID: deviceID, direction: "stream-open"))
-
-    var req = URLRequest(url: outerURL)
-    req.httpMethod = "POST"
-    req.httpBody = enc
-    req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-    req.setValue(deviceID, forHTTPHeaderField: ModexE2EE.deviceHeader)
-    req.setValue("flate", forHTTPHeaderField: ModexE2EE.acceptEncHeader)
-    return req
-  }
-
   nonisolated private static func streamRealtimeEventsViaRelay(
     device: Device, relayURL: String, key: Data, sessionID: String,
     allowClockRetry: Bool, allowFailover: Bool,
@@ -1195,16 +1152,18 @@ final class ModexRealtimeVoiceManager {
         configuration: config, delegate: RealtimeNoRedirectDelegate(), delegateQueue: nil)
 
       let overrideTs = pendingClockOffsetMs.map { ModexE2EE.currentTimestampMs() + $0 }
-      let req: URLRequest
+      let prepared: ModexE2EE.PreparedRequest
       do {
-        req = try buildEncryptedRealtimeStreamRequest(
+        prepared = try ModexE2EE.shared.prepareEncryptedRealtimeStreamRequest(
           relayBaseURL: currentRelayURL, deviceID: currentDevice.id, key: key,
           token: currentDevice.token, sessionID: sessionID,
-          grantVersion: currentDevice.grantVersion, timestampOverrideMs: overrideTs)
+          grantVersion: currentDevice.grantVersion, timestampOverrideMs: overrideTs,
+          gatewayID: currentDevice.host.expectedGatewayID)
       } catch {
         session.invalidateAndCancel()
         throw error
       }
+      let req = prepared.urlRequest
 
       let bytes: URLSession.AsyncBytes
       let res: URLResponse
@@ -1279,13 +1238,20 @@ final class ModexRealtimeVoiceManager {
       let decoder = JSONDecoder()
       var seq: UInt64 = 0
       var pendingOffset = pendingClockOffsetMs
+      var recordedCaps = false
       for try await line in bytes.lines {
         try Task.checkCancellation()
         guard line.hasPrefix("data: ") else { continue }
         let b64 = String(line.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !b64.isEmpty else { continue }
         let payload = try ModexE2EE.decryptStreamEventLine(
-          b64Frame: b64, deviceID: currentDevice.id, key: key, seq: seq)
+          b64Frame: b64, deviceID: currentDevice.id, key: key, seq: seq,
+          boundReqID: prepared.boundRequestID)
+        if !recordedCaps {
+          ModexE2EE.shared.recordServerCapabilities(
+            from: res, hostOrURL: currentRelayURL, gatewayID: currentDevice.host.expectedGatewayID)
+          recordedCaps = true
+        }
         if let offset = pendingOffset, let host = req.url?.host {
           ModexE2EE.shared.recordValidatedClockOffset(host: host, offsetMs: offset)
           pendingOffset = nil

@@ -26,6 +26,7 @@ final class RelayPoolResolver: Sendable {
     let status: String?
     let e2ee: Bool?
     let gateway_id: String?
+    let enc: [String]?
   }
 
   private struct CacheState {
@@ -216,6 +217,20 @@ final class RelayPoolResolver: Sendable {
     }
   }
 
+  static func verifyHealthResponse(
+    data: Data, response: URLResponse, baseURL: String, expectedGatewayID: String?
+  ) -> Bool {
+    guard (response as? HTTPURLResponse)?.statusCode == 200,
+      let health = try? JSONDecoder().decode(HealthReply.self, from: data),
+      matchesPinnedGatewayHealth(
+        status: health.status, e2ee: health.e2ee,
+        gatewayID: health.gateway_id, expectedGatewayID: expectedGatewayID)
+    else { return false }
+    ModexE2EE.shared.recordServerCapabilities(
+      from: response, hostOrURL: baseURL, gatewayID: expectedGatewayID, healthEnc: health.enc)
+    return true
+  }
+
   private static func probeFastest(candidates: [String], expectedGatewayID: String?) async -> String? {
     guard !candidates.isEmpty,
       let expected = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -234,11 +249,8 @@ final class RelayPoolResolver: Sendable {
       guard let url = URL(string: base + "/healthz") else { return false }
       do {
         let (data, resp) = try await session.data(from: url)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
-        let health = try JSONDecoder().decode(HealthReply.self, from: data)
-        return matchesPinnedGatewayHealth(
-          status: health.status, e2ee: health.e2ee,
-          gatewayID: health.gateway_id, expectedGatewayID: pinned)
+        return verifyHealthResponse(
+          data: data, response: resp, baseURL: base, expectedGatewayID: pinned)
       } catch {
         return false
       }

@@ -32,6 +32,7 @@ struct PairingChecks {
     try profiles(host)
     try await addresses(host)
     try await e2eeAndV2Checks()
+    try bind1HardeningChecks()
     try pinnedTrustAndLANHeaderChecks()
     pictures()
     print("Pairing checks passed")
@@ -223,6 +224,316 @@ struct PairingChecks {
       preconditionFailure("probe must not execute when expectedGatewayID is nil")
     }
     precondition(unpinnedProbe == nil)
+  }
+
+  static func bind1HardeningChecks() throws {
+    let devID = "dev-bind1-ios"
+    let devKey = Data((0..<32).map { UInt8($0 &+ 0x11) })
+    let tok = key
+
+    // 1. Exact byte-for-byte AAD format matching Go host/internal/e2ee/crypto.go
+    precondition(
+      ModexE2EE.frameBoundAAD(deviceID: " \(devID) ", direction: "s2c", reqID: " req-0001 ")
+        == Data("modex-e2ee-v1:\(devID):s2c:req-0001".utf8))
+    precondition(
+      ModexE2EE.frameBoundSeqAAD(
+        deviceID: " \(devID) ", direction: "stream-s2c", reqID: " st-0001 ", seq: 7)
+        == Data("modex-e2ee-v1:\(devID):stream-s2c:st-0001:7".utf8))
+
+    // 2. Request ID validation (reject empty, ':', '\r', '\n', '\r\n', '\0')
+    precondition(ModexE2EE.isValidBindRequestID("bind1-rpc-req-0001"))
+    precondition(ModexE2EE.isValidBindRequestID(ModexE2EE.generateRequestID()))
+    for badID in ["", "   ", "bad:req:id", "bad\rid", "bad\nid", "bad\r\nid", "bad\0id"] {
+      precondition(!ModexE2EE.isValidBindRequestID(badID), "Must reject invalid reqID: \(badID.debugDescription)")
+    }
+
+    // 3. Token parsing accuracy (no substring false positives, case-insensitive exact tokens)
+    precondition(ModexE2EE.advertisesBind1(capsHeader: "req-bin2,replay-v1,stream-sse1,bind-v1"))
+    precondition(ModexE2EE.advertisesBind1(capsHeader: "req-bin2, BIND-V1 "))
+    precondition(!ModexE2EE.advertisesBind1(capsHeader: "req-bin2,replay-v1,stream-sse1"))
+    precondition(!ModexE2EE.advertisesBind1(capsHeader: "req-bin2,not-bind-v1,bind-v10"))
+    precondition(ModexE2EE.advertisesBind1(healthEnc: ["bin2", "flate", "stream-sse1", "bind1"]))
+    precondition(ModexE2EE.advertisesBind1(healthEnc: [" BIN2 ", " BIND1 "]))
+    precondition(!ModexE2EE.advertisesBind1(healthEnc: ["bin2", "flate", "stream-sse1"]))
+    precondition(!ModexE2EE.advertisesBind1(healthEnc: ["bind10", "pre-bind1"]))
+    precondition(!ModexE2EE.advertisesBind1(capsHeader: nil, healthEnc: nil))
+
+    // 4. Capability discovery & legacy fallback + anti-downgrade ratchet + /healthz verification
+    let legacyURL = "https://r-11111111.hk1.modex.page"
+    let legacyGW = "gw_1111111111111111"
+    let headerModernURL = "https://r-22222222.hk1.modex.page"
+    let headerModernMigratedURL = "https://r-22222222.us1.modex.page"
+    let headerModernGW = "gw_2222222222222222"
+    let healthModernURL = "https://r-33333333.hk1.modex.page"
+    let healthModernGW = "gw_3333333333333333"
+    let wrongGWURL = "https://r-44444444.hk1.modex.page"
+    let wrongGW = "gw_4444444444444444"
+
+    defer {
+      ModexE2EE.shared.clearCapabilities(hostOrURL: legacyURL, gatewayID: legacyGW)
+      ModexE2EE.shared.clearCapabilities(hostOrURL: headerModernURL, gatewayID: headerModernGW)
+      ModexE2EE.shared.clearCapabilities(hostOrURL: headerModernMigratedURL, gatewayID: headerModernGW)
+      ModexE2EE.shared.clearCapabilities(hostOrURL: healthModernURL, gatewayID: healthModernGW)
+      ModexE2EE.shared.clearCapabilities(hostOrURL: wrongGWURL, gatewayID: wrongGW)
+    }
+
+    // Fresh unknown host defaults to legacy (no bind1)
+    precondition(!ModexE2EE.shared.supportsBind1(hostOrURL: legacyURL, gatewayID: legacyGW))
+    ModexE2EE.shared.recordServerCapabilities(
+      hostOrURL: legacyURL, gatewayID: legacyGW,
+      capsHeader: "req-bin2,replay-v1,stream-sse1",
+      healthEnc: ["bin2", "flate", "stream-sse1"])
+    precondition(!ModexE2EE.shared.supportsBind1(hostOrURL: legacyURL, gatewayID: legacyGW))
+
+    // Legacy host RPC request omits bind1 and decrypts under legacy s2c AAD
+    let legacyRPC = try ModexE2EE.shared.prepareEncryptedRPCRequest(
+      relayBaseURL: legacyURL, deviceID: devID, key: devKey, token: tok,
+      path: "ping", method: "GET", body: nil, grantVersion: nil, gatewayID: legacyGW)
+    precondition(!legacyRPC.usesBind1 && legacyRPC.boundRequestID == nil)
+    precondition(legacyRPC.urlRequest.value(forHTTPHeaderField: ModexE2EE.acceptEncHeader) == "bin2,flate")
+    let legacyRespPlain = makeBinaryV2Response(status: 200, body: Data(#"{"legacy":true}"#.utf8))
+    let legacyRespEnc = try ModexE2EE.encrypt(
+      key: devKey, plaintext: legacyRespPlain,
+      aad: ModexE2EE.frameAAD(deviceID: devID, direction: "s2c"))
+    let legacyResp = try ModexE2EE.shared.unwrapRPCResponse(
+      encData: legacyRespEnc, deviceID: devID, key: devKey, boundReqID: legacyRPC.boundRequestID)
+    precondition(legacyResp.statusCode == 200 && legacyResp.body == Data(#"{"legacy":true}"#.utf8))
+
+    // Legacy host normal & realtime stream requests omit bind1 and decrypt under legacy stream-s2c:<seq>
+    let legacyStream = try ModexE2EE.shared.prepareEncryptedStreamRequest(
+      relayBaseURL: legacyURL, deviceID: devID, key: devKey, token: tok,
+      thread: "t-legacy", grantVersion: nil, gatewayID: legacyGW)
+    precondition(!legacyStream.usesBind1 && legacyStream.boundRequestID == nil)
+    precondition(legacyStream.urlRequest.value(forHTTPHeaderField: ModexE2EE.acceptEncHeader) == "flate")
+    let legacyVoiceStream = try ModexE2EE.shared.prepareEncryptedRealtimeStreamRequest(
+      relayBaseURL: legacyURL, deviceID: devID, key: devKey, token: tok,
+      sessionID: "rt-legacy", grantVersion: nil, gatewayID: legacyGW)
+    precondition(!legacyVoiceStream.usesBind1 && legacyVoiceStream.boundRequestID == nil)
+    precondition(legacyVoiceStream.urlRequest.value(forHTTPHeaderField: ModexE2EE.acceptEncHeader) == "flate")
+    let legacyFramePlain = Data(#"{"kind":"ping"}"#.utf8)
+    let legacyFrameEnc = try ModexE2EE.encrypt(
+      key: devKey, plaintext: Data([0x00]) + legacyFramePlain,
+      aad: ModexE2EE.frameSeqAAD(deviceID: devID, direction: "stream-s2c", seq: 0))
+    let legacyFrameDec = try ModexE2EE.decryptStreamEventLine(
+      b64Frame: ModexE2EE.base64URLEncode(legacyFrameEnc),
+      deviceID: devID, key: devKey, seq: 0, boundReqID: legacyStream.boundRequestID)
+    precondition(legacyFrameDec == legacyFramePlain)
+
+    // Discovery via X-Modex-E2EE-Caps header (`bind-v1`)
+    let capsHTTP = HTTPURLResponse(
+      url: URL(string: headerModernURL + "/v1/e2ee/rpc")!, statusCode: 200,
+      httpVersion: nil, headerFields: [ModexE2EE.capsHeader: "req-bin2,replay-v1,stream-sse1,bind-v1"])!
+    precondition(
+      ModexE2EE.shared.recordServerCapabilities(
+        from: capsHTTP, hostOrURL: headerModernURL, gatewayID: headerModernGW))
+    precondition(ModexE2EE.shared.supportsBind1(hostOrURL: headerModernURL, gatewayID: headerModernGW))
+    // Same pinned gatewayID inherits bind1 across relay node migration immediately
+    precondition(
+      ModexE2EE.shared.supportsBind1(hostOrURL: headerModernMigratedURL, gatewayID: headerModernGW))
+    // Anti-downgrade ratchet: stripped or legacy-rewritten caps header never downgrades bind1 -> false
+    let strippedHTTP = HTTPURLResponse(
+      url: URL(string: headerModernURL + "/v1/e2ee/rpc")!, statusCode: 200,
+      httpVersion: nil, headerFields: [ModexE2EE.capsHeader: "req-bin2,replay-v1,stream-sse1"])!
+    ModexE2EE.shared.recordServerCapabilities(
+      from: strippedHTTP, hostOrURL: headerModernURL, gatewayID: headerModernGW)
+    precondition(ModexE2EE.shared.supportsBind1(hostOrURL: headerModernURL, gatewayID: headerModernGW))
+
+    // Discovery via GET /healthz JSON `"enc"` containing `"bind1"` (even without X-Modex-E2EE-Caps)
+    let healthResp = HTTPURLResponse(
+      url: URL(string: healthModernURL + "/healthz")!, statusCode: 200,
+      httpVersion: nil, headerFields: nil)!
+    let healthData = Data(
+      #"{"status":"ok","e2ee":true,"gateway_id":"\#(healthModernGW)","enc":["bin2","flate","stream-sse1","bind1"]}"#
+        .utf8)
+    precondition(
+      RelayPoolResolver.verifyHealthResponse(
+        data: healthData, response: healthResp, baseURL: healthModernURL,
+        expectedGatewayID: healthModernGW))
+    precondition(ModexE2EE.shared.supportsBind1(hostOrURL: healthModernURL, gatewayID: healthModernGW))
+
+    // Unpinned / mismatched gateway_id on /healthz must fail and MUST NOT pollute capability cache
+    let spoofHealthResp = HTTPURLResponse(
+      url: URL(string: wrongGWURL + "/healthz")!, statusCode: 200,
+      httpVersion: nil, headerFields: [ModexE2EE.capsHeader: "req-bin2,replay-v1,stream-sse1,bind-v1"])!
+    let spoofHealthData = Data(
+      #"{"status":"ok","e2ee":true,"gateway_id":"gw_attacker","enc":["bin2","flate","stream-sse1","bind1"]}"#
+        .utf8)
+    precondition(
+      !RelayPoolResolver.verifyHealthResponse(
+        data: spoofHealthData, response: spoofHealthResp, baseURL: wrongGWURL,
+        expectedGatewayID: wrongGW))
+    precondition(!ModexE2EE.shared.supportsBind1(hostOrURL: wrongGWURL, gatewayID: wrongGW))
+
+    // 5. bind1 RPC round-trip + cross-reqID substitution rejection + unbound-AAD downgrade rejection
+    let boundRPC = try ModexE2EE.shared.prepareEncryptedRPCRequest(
+      relayBaseURL: headerModernURL, deviceID: devID, key: devKey, token: tok,
+      path: "ping", method: "GET", body: nil, grantVersion: nil, gatewayID: headerModernGW)
+    precondition(boundRPC.usesBind1)
+    guard let rpcReqID = boundRPC.boundRequestID, ModexE2EE.isValidBindRequestID(rpcReqID) else {
+      preconditionFailure("bind1 RPC must carry a valid boundRequestID")
+    }
+    precondition(
+      boundRPC.urlRequest.value(forHTTPHeaderField: ModexE2EE.acceptEncHeader) == "bin2,flate,bind1")
+    // Verify inner encrypted request metadata carries the exact same reqID
+    let decInnerRPC = try ModexE2EE.decrypt(
+      key: devKey, frame: boundRPC.urlRequest.httpBody!,
+      aad: ModexE2EE.frameAAD(deviceID: devID, direction: "c2s"))
+    precondition(decInnerRPC.first == 0x01 && decInnerRPC.count >= 5)
+    let rpcMetaLen =
+      (Int(decInnerRPC[1]) << 24) | (Int(decInnerRPC[2]) << 16) | (Int(decInnerRPC[3]) << 8)
+      | Int(decInnerRPC[4])
+    struct InnerIDCheck: Decodable { let id: String }
+    let rpcInnerMeta = try JSONDecoder().decode(
+      InnerIDCheck.self, from: decInnerRPC.subdata(in: 5..<(5 + rpcMetaLen)))
+    precondition(rpcInnerMeta.id == rpcReqID)
+
+    // Matching bound response succeeds
+    let boundRespPlain = makeBinaryV2Response(status: 200, body: Data(#"{"ok":true}"#.utf8))
+    let boundRespEnc = try ModexE2EE.encrypt(
+      key: devKey, plaintext: boundRespPlain,
+      aad: ModexE2EE.frameBoundAAD(deviceID: devID, direction: "s2c", reqID: rpcReqID))
+    let boundResp = try ModexE2EE.shared.unwrapRPCResponse(
+      encData: boundRespEnc, deviceID: devID, key: devKey, boundReqID: rpcReqID)
+    precondition(boundResp.statusCode == 200 && boundResp.body == Data(#"{"ok":true}"#.utf8))
+
+    // Cross-reqID substitution MUST fail GCM authentication
+    let otherReqRespEnc = try ModexE2EE.encrypt(
+      key: devKey, plaintext: boundRespPlain,
+      aad: ModexE2EE.frameBoundAAD(deviceID: devID, direction: "s2c", reqID: "other-req-id-9999"))
+    do {
+      _ = try ModexE2EE.shared.unwrapRPCResponse(
+        encData: otherReqRespEnc, deviceID: devID, key: devKey, boundReqID: rpcReqID)
+      preconditionFailure("Cross-reqID substituted RPC response must fail GCM auth")
+    } catch {}
+
+    // Relay strip-downgrade (unbound legacy s2c AAD when client requested bind1) MUST fail GCM auth
+    let unboundRespEnc = try ModexE2EE.encrypt(
+      key: devKey, plaintext: boundRespPlain,
+      aad: ModexE2EE.frameAAD(deviceID: devID, direction: "s2c"))
+    do {
+      _ = try ModexE2EE.shared.unwrapRPCResponse(
+        encData: unboundRespEnc, deviceID: devID, key: devKey, boundReqID: rpcReqID)
+      preconditionFailure("Unbound legacy RPC response must never be accepted when bind1 was requested")
+    } catch {}
+
+    // Invalid boundReqID passed to prepare/unwrap MUST throw (never silently degrade to unbound)
+    do {
+      _ = try ModexE2EE.shared.prepareEncryptedRPCRequest(
+        relayBaseURL: headerModernURL, deviceID: devID, key: devKey, token: tok,
+        path: "ping", method: "GET", body: nil, grantVersion: nil,
+        gatewayID: headerModernGW, requestIDOverride: "bad:id")
+      preconditionFailure("bind1 RPC with ':' in reqID must fail")
+    } catch ModexE2EEError.invalidEnvelope {}
+    do {
+      _ = try ModexE2EE.shared.unwrapRPCResponse(
+        encData: unboundRespEnc, deviceID: devID, key: devKey, boundReqID: "")
+      preconditionFailure("Empty boundReqID must fail instead of falling back to unbound AAD")
+    } catch ModexE2EEError.decryptionFailed {}
+
+    // 6. bind1 SSE stream (normal thread stream + realtime voice stream) round-trip & rejections
+    let boundStream = try ModexE2EE.shared.prepareEncryptedStreamRequest(
+      relayBaseURL: healthModernURL, deviceID: devID, key: devKey, token: tok,
+      thread: "thread-bind1", grantVersion: "g1", gatewayID: healthModernGW)
+    precondition(boundStream.usesBind1)
+    guard let streamReqID = boundStream.boundRequestID else {
+      preconditionFailure("bind1 thread stream must carry boundRequestID")
+    }
+    precondition(boundStream.urlRequest.value(forHTTPHeaderField: ModexE2EE.acceptEncHeader) == "flate,bind1")
+    let decStreamOpen = try ModexE2EE.decrypt(
+      key: devKey, frame: boundStream.urlRequest.httpBody!,
+      aad: ModexE2EE.frameAAD(deviceID: devID, direction: "stream-open"))
+    let openID = try JSONDecoder().decode(InnerIDCheck.self, from: decStreamOpen)
+    precondition(openID.id == streamReqID)
+
+    // Realtime voice stream also negotiates bind1 and carries matching openReq.id + /v1/realtime/events
+    let boundVoice = try ModexE2EE.shared.prepareEncryptedRealtimeStreamRequest(
+      relayBaseURL: healthModernURL, deviceID: devID, key: devKey, token: tok,
+      sessionID: "rt-sess-1", grantVersion: "g1", gatewayID: healthModernGW)
+    precondition(boundVoice.usesBind1)
+    guard let voiceReqID = boundVoice.boundRequestID else {
+      preconditionFailure("bind1 realtime voice stream must carry boundRequestID")
+    }
+    precondition(boundVoice.urlRequest.value(forHTTPHeaderField: ModexE2EE.acceptEncHeader) == "flate,bind1")
+    let decVoiceOpen = try ModexE2EE.decrypt(
+      key: devKey, frame: boundVoice.urlRequest.httpBody!,
+      aad: ModexE2EE.frameAAD(deviceID: devID, direction: "stream-open"))
+    struct VoiceOpenCheck: Decodable {
+      let session: String
+      let path: String
+      let id: String
+    }
+    let voiceMeta = try JSONDecoder().decode(VoiceOpenCheck.self, from: decVoiceOpen)
+    precondition(
+      voiceMeta.session == "rt-sess-1" && voiceMeta.path == "/v1/realtime/events"
+        && voiceMeta.id == voiceReqID)
+
+    // Multi-frame bound SSE round-trip (seq 0, 1) + wrong-reqID, wrong-seq, and unbound rejections
+    for (reqIDForStream, payloadText) in [
+      (streamReqID, #"{"kind":"ping"}"#),
+      (voiceReqID, #"{"kind":"started"}"#),
+    ] {
+      for seq: UInt64 in [0, 1] {
+        let framePlain = Data(payloadText.utf8)
+        let boundFrameEnc = try ModexE2EE.encrypt(
+          key: devKey, plaintext: Data([0x00]) + framePlain,
+          aad: ModexE2EE.frameBoundSeqAAD(
+            deviceID: devID, direction: "stream-s2c", reqID: reqIDForStream, seq: seq))
+        let b64 = ModexE2EE.base64URLEncode(boundFrameEnc)
+
+        let decOK = try ModexE2EE.decryptStreamEventLine(
+          b64Frame: b64, deviceID: devID, key: devKey, seq: seq, boundReqID: reqIDForStream)
+        precondition(decOK == framePlain)
+
+        // Wrong reqID MUST fail
+        do {
+          _ = try ModexE2EE.decryptStreamEventLine(
+            b64Frame: b64, deviceID: devID, key: devKey, seq: seq,
+            boundReqID: "other-stream-req-9999")
+          preconditionFailure("Bound stream frame must fail under different reqID")
+        } catch {}
+
+        // Wrong seq MUST fail
+        do {
+          _ = try ModexE2EE.decryptStreamEventLine(
+            b64Frame: b64, deviceID: devID, key: devKey, seq: seq + 1, boundReqID: reqIDForStream)
+          preconditionFailure("Bound stream frame must fail under wrong seq")
+        } catch {}
+
+        // Relay strip-downgrade (legacy unbound stream-s2c:<seq> frame) MUST fail when boundReqID is set
+        let unboundFrameEnc = try ModexE2EE.encrypt(
+          key: devKey, plaintext: Data([0x00]) + framePlain,
+          aad: ModexE2EE.frameSeqAAD(deviceID: devID, direction: "stream-s2c", seq: seq))
+        do {
+          _ = try ModexE2EE.decryptStreamEventLine(
+            b64Frame: ModexE2EE.base64URLEncode(unboundFrameEnc),
+            deviceID: devID, key: devKey, seq: seq, boundReqID: reqIDForStream)
+          preconditionFailure("Unbound legacy stream frame must fail when bind1 was requested")
+        } catch {}
+      }
+    }
+
+    // 7. Bounded capability cache (<= maxCapabilityEntries)
+    let baseTime = Date(timeIntervalSince1970: 1_767_312_000)
+    for i in 0..<(ModexE2EE.maxCapabilityEntries + 16) {
+      let h = "r-cap0\(String(format: "%04x", i)).hk1.modex.page"
+      ModexE2EE.shared.recordServerCapabilities(
+        hostOrURL: h, capsHeader: "req-bin2,bind-v1", now: baseTime.addingTimeInterval(TimeInterval(i)))
+    }
+    precondition(ModexE2EE.shared.capabilityEntryCount() <= ModexE2EE.maxCapabilityEntries)
+    for i in 0..<(ModexE2EE.maxCapabilityEntries + 16) {
+      ModexE2EE.shared.clearCapabilities(hostOrURL: "r-cap0\(String(format: "%04x", i)).hk1.modex.page")
+    }
+  }
+
+  private static func makeBinaryV2Response(status: Int, body: Data) -> Data {
+    let meta = Data(#"{"s":\#(status)}"#.utf8)
+    var out = Data(capacity: 1 + 4 + meta.count + body.count)
+    out.append(0x01)
+    var lenBE = UInt32(meta.count).bigEndian
+    withUnsafeBytes(of: &lenBE) { out.append(contentsOf: $0) }
+    out.append(meta)
+    out.append(body)
+    return out
   }
 
   static func pinnedTrustAndLANHeaderChecks() throws {

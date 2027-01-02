@@ -606,6 +606,8 @@ struct MainView: View {
     }
     guard var next = catalog, next.devices.contains(where: { $0.id == device.id }) else { return }
     ModexE2EE.shared.forgetDevice(device.id)
+    ModexE2EE.shared.clearCapabilities(
+      hostOrURL: device.host.relayURL, gatewayID: device.host.expectedGatewayID)
     ModexConnectionPool.shared.invalidate(pin: device.host.pin)
     ModexSessionCache.shared.clear(deviceID: device.id)
     ModexMediaDiskCache.shared.clear(deviceID: device.id)

@@ -20,9 +20,15 @@ final class ModexE2EE: Sendable {
 
   static let deviceHeader = "X-Modex-E2EE-Device"
   static let acceptEncHeader = "X-Modex-E2EE-Enc"
+  static let capsHeader = "X-Modex-E2EE-Caps"
   static let cloudURLHeader = "X-Modex-Cloud-URL"
   static let lanAddressesHeader = "X-Modex-LAN-Addresses"
+  static let bind1CapToken = "bind-v1"
+  static let bind1EncToken = "bind1"
   static let supportedEncValue = "bin2,flate"
+  static let supportedBoundEncValue = "bin2,flate,bind1"
+  static let streamEncValue = "flate"
+  static let streamBoundEncValue = "flate,bind1"
   static let pairSalt = Data("modex-e2ee-pair-v1".utf8)
   static let domainPrefix = "modex-e2ee-v1"
   static let deviceInfoPrefix = "modex-e2ee-device-v1:"
@@ -30,13 +36,20 @@ final class ModexE2EE: Sendable {
   static let maxClockSkewMs: Int64 = 60 * 60 * 1000
   static let minPlausibleServerTimestampMs: Int64 = 1_700_000_000_000
   static let maxClockOffsetEntries = 32
+  static let maxCapabilityEntries = 64
 
   private struct ClockOffsetEntry {
     let offsetMs: Int64
     var updatedAt: Date
   }
 
+  private struct CapabilityEntry {
+    var supportsBind1: Bool
+    var updatedAt: Date
+  }
+
   private let clockOffsets = OSAllocatedUnfairLock(initialState: [String: ClockOffsetEntry]())
+  private let serverCapabilities = OSAllocatedUnfairLock(initialState: [String: CapabilityEntry]())
   private let upgradeAttemptAt = OSAllocatedUnfairLock(initialState: [String: Date]())
   private let runtimeDevices = OSAllocatedUnfairLock(initialState: [String: Device]())
   private let persistHook = OSAllocatedUnfairLock<(@Sendable (Device) -> Void)?>(initialState: nil)
@@ -87,8 +100,144 @@ final class ModexE2EE: Sendable {
   }
 
   func forgetDevice(_ id: String) {
-    runtimeDevices.withLock { _ = $0.removeValue(forKey: id) }
+    let removed = runtimeDevices.withLock { $0.removeValue(forKey: id) }
     upgradeAttemptAt.withLock { _ = $0.removeValue(forKey: id) }
+    if let removed {
+      clearCapabilities(
+        hostOrURL: removed.host.relayURL, gatewayID: removed.host.expectedGatewayID)
+    }
+  }
+
+  // MARK: - Capability Discovery & Negotiation (`bind-v1` / `bind1`)
+
+  static func headerContainsToken(_ raw: String?, token: String) -> Bool {
+    guard let raw else { return false }
+    for part in raw.split(separator: ",") {
+      if part.trimmingCharacters(in: .whitespacesAndNewlines)
+        .caseInsensitiveCompare(token) == .orderedSame
+      {
+        return true
+      }
+    }
+    return false
+  }
+
+  static func advertisesBind1(capsHeader: String? = nil, healthEnc: [String]? = nil) -> Bool {
+    if headerContainsToken(capsHeader, token: bind1CapToken) {
+      return true
+    }
+    if let healthEnc,
+      healthEnc.contains(where: {
+        $0.trimmingCharacters(in: .whitespacesAndNewlines)
+          .caseInsensitiveCompare(bind1EncToken) == .orderedSame
+      })
+    {
+      return true
+    }
+    return false
+  }
+
+  private static func normalizedCapabilityHostKey(_ hostOrURL: String?) -> String? {
+    guard let raw = hostOrURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return nil
+    }
+    let host: String
+    if raw.contains("://"), let url = URL(string: raw), let extracted = url.host, !extracted.isEmpty
+    {
+      host = extracted
+    } else {
+      host = raw
+    }
+    let clean = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return clean.isEmpty ? nil : "host:" + clean
+  }
+
+  private static func normalizedCapabilityGatewayKey(_ gatewayID: String?) -> String? {
+    guard let clean = gatewayID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+      !clean.isEmpty
+    else { return nil }
+    return "gw:" + clean
+  }
+
+  /// Records E2EE capabilities advertised by a gateway (`X-Modex-E2EE-Caps` header and/or
+  /// `GET /healthz` JSON `"enc"` array). Once a host/gateway is observed supporting `bind1`,
+  /// missing or stripped headers on subsequent responses never downgrade it back to `false`.
+  @discardableResult
+  func recordServerCapabilities(
+    hostOrURL: String?,
+    gatewayID: String? = nil,
+    capsHeader: String? = nil,
+    healthEnc: [String]? = nil,
+    now: Date = Date()
+  ) -> Bool {
+    let hasCaps = capsHeader?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    guard hasCaps || healthEnc != nil else { return false }
+    let advertised = Self.advertisesBind1(capsHeader: capsHeader, healthEnc: healthEnc)
+
+    let keys = [
+      Self.normalizedCapabilityHostKey(hostOrURL),
+      Self.normalizedCapabilityGatewayKey(gatewayID),
+    ].compactMap { $0 }
+    guard !keys.isEmpty else { return false }
+
+    serverCapabilities.withLock { map in
+      for key in keys {
+        let merged = (map[key]?.supportsBind1 ?? false) || advertised
+        map[key] = CapabilityEntry(supportsBind1: merged, updatedAt: now)
+      }
+      while map.count > Self.maxCapabilityEntries {
+        if let oldestKey = map.min(by: { $0.value.updatedAt < $1.value.updatedAt })?.key {
+          map.removeValue(forKey: oldestKey)
+        } else {
+          break
+        }
+      }
+    }
+    return advertised
+  }
+
+  @discardableResult
+  func recordServerCapabilities(
+    from response: URLResponse,
+    hostOrURL: String? = nil,
+    gatewayID: String? = nil,
+    healthEnc: [String]? = nil,
+    now: Date = Date()
+  ) -> Bool {
+    let http = response as? HTTPURLResponse
+    let caps = http?.value(forHTTPHeaderField: Self.capsHeader)
+    let effectiveHost = hostOrURL ?? http?.url?.host ?? response.url?.host
+    return recordServerCapabilities(
+      hostOrURL: effectiveHost,
+      gatewayID: gatewayID,
+      capsHeader: caps,
+      healthEnc: healthEnc,
+      now: now
+    )
+  }
+
+  func supportsBind1(hostOrURL: String?, gatewayID: String? = nil) -> Bool {
+    let hKey = Self.normalizedCapabilityHostKey(hostOrURL)
+    let gKey = Self.normalizedCapabilityGatewayKey(gatewayID)
+    guard hKey != nil || gKey != nil else { return false }
+    return serverCapabilities.withLock { map in
+      if let hKey, map[hKey]?.supportsBind1 == true { return true }
+      if let gKey, map[gKey]?.supportsBind1 == true { return true }
+      return false
+    }
+  }
+
+  func clearCapabilities(hostOrURL: String? = nil, gatewayID: String? = nil) {
+    let hKey = Self.normalizedCapabilityHostKey(hostOrURL)
+    let gKey = Self.normalizedCapabilityGatewayKey(gatewayID)
+    serverCapabilities.withLock { map in
+      if let hKey { map.removeValue(forKey: hKey) }
+      if let gKey { map.removeValue(forKey: gKey) }
+    }
+  }
+
+  func capabilityEntryCount() -> Int {
+    serverCapabilities.withLock { $0.count }
   }
 
   func shouldAttemptSilentUpgrade(deviceID: String, now: Date = Date()) -> Bool {
@@ -166,6 +315,14 @@ final class ModexE2EE: Sendable {
       return bytes.map { String(format: "%02x", $0) }.joined()
     }
     return UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+  }
+
+  static func isValidBindRequestID(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    return !raw.unicodeScalars.contains { scalar in
+      scalar == ":" || scalar == "\r" || scalar == "\n" || scalar == "\0"
+    }
   }
 
   static func parseClockSkewServerTimestamp(statusCode: Int, data: Data) -> Int64? {
@@ -259,6 +416,22 @@ final class ModexE2EE: Sendable {
     Data("\(domainPrefix):\(deviceID.trimmingCharacters(in: .whitespacesAndNewlines)):\(direction):\(seq)".utf8)
   }
 
+  /// Request-bound AAD (`bind1`): `"modex-e2ee-v1:<deviceID>:<direction>:<reqID>"`.
+  static func frameBoundAAD(deviceID: String, direction: String, reqID: String) -> Data {
+    let dev = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rid = reqID.trimmingCharacters(in: .whitespacesAndNewlines)
+    return Data("\(domainPrefix):\(dev):\(direction):\(rid)".utf8)
+  }
+
+  /// Stream-bound sequenced AAD (`bind1`): `"modex-e2ee-v1:<deviceID>:<direction>:<reqID>:<seq>"`.
+  static func frameBoundSeqAAD(
+    deviceID: String, direction: String, reqID: String, seq: UInt64
+  ) -> Data {
+    let dev = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rid = reqID.trimmingCharacters(in: .whitespacesAndNewlines)
+    return Data("\(domainPrefix):\(dev):\(direction):\(rid):\(seq)".utf8)
+  }
+
   static func pairFrameAAD(clientPubB64: String, direction: String) -> Data {
     Data("modex-e2ee-pair-v1:\(clientPubB64.trimmingCharacters(in: .whitespacesAndNewlines)):\(direction)".utf8)
   }
@@ -348,6 +521,16 @@ final class ModexE2EE: Sendable {
     let body: Data
   }
 
+  struct PreparedRequest: Sendable {
+    let urlRequest: URLRequest
+    let requestID: String
+    /// Non-nil strictly when `bind1` was requested in `X-Modex-E2EE-Enc`.
+    /// Response/stream decryption MUST authenticate with bound AAD and never fall back.
+    let boundRequestID: String?
+
+    var usesBind1: Bool { boundRequestID != nil }
+  }
+
   static func encryptPairEnvelope(code: String, name: String, gatewayPubB64: String) throws -> (
     privateKey: P256.KeyAgreement.PrivateKey, clientPubB64: String, bodyData: Data
   ) {
@@ -381,15 +564,23 @@ final class ModexE2EE: Sendable {
     return (status, bodyData)
   }
 
-  func buildEncryptedRPCRequest(
+  func prepareEncryptedRPCRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
     path: String, method: String, body: Data?, grantVersion: String?,
-    extraHeaders: [String: String] = [:], timestampOverrideMs: Int64? = nil
-  ) throws -> URLRequest {
+    extraHeaders: [String: String] = [:], timestampOverrideMs: Int64? = nil,
+    gatewayID: String? = nil, bind1Override: Bool? = nil, requestIDOverride: String? = nil
+  ) throws -> PreparedRequest {
     let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
       let outerURL = URL(string: cleanBase + "/v1/e2ee/rpc")
     else { throw URLError(.badURL) }
+
+    let useBind1 = bind1Override ?? supportsBind1(hostOrURL: host, gatewayID: gatewayID)
+    let rawReqID = requestIDOverride ?? Self.generateRequestID()
+    if useBind1 && !Self.isValidBindRequestID(rawReqID) {
+      throw ModexE2EEError.invalidEnvelope
+    }
+    let reqID = rawReqID.trimmingCharacters(in: .whitespacesAndNewlines)
 
     var headers = extraHeaders
     headers["Authorization"] = "Bearer " + token
@@ -399,7 +590,7 @@ final class ModexE2EE: Sendable {
     let innerPath = path.hasPrefix("/") ? path : "/v1/" + path
     let meta = InnerReqMeta(
       m: method.uppercased(), p: innerPath, h: headers,
-      ts: timestampOverrideMs ?? adjustedTimestampMs(forHost: host), id: Self.generateRequestID())
+      ts: timestampOverrideMs ?? adjustedTimestampMs(forHost: host), id: reqID)
     let metaData = try JSONEncoder().encode(meta)
     let rawBody = body ?? Data()
     var frame = Data(capacity: 1 + 4 + metaData.count + rawBody.count)
@@ -415,12 +606,42 @@ final class ModexE2EE: Sendable {
     req.httpBody = enc
     req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
     req.setValue(deviceID, forHTTPHeaderField: Self.deviceHeader)
-    req.setValue(Self.supportedEncValue, forHTTPHeaderField: Self.acceptEncHeader)
-    return req
+    req.setValue(
+      useBind1 ? Self.supportedBoundEncValue : Self.supportedEncValue,
+      forHTTPHeaderField: Self.acceptEncHeader)
+    return PreparedRequest(
+      urlRequest: req,
+      requestID: reqID,
+      boundRequestID: useBind1 ? reqID : nil)
   }
 
-  func unwrapRPCResponse(encData: Data, deviceID: String, key: Data) throws -> DecryptedHTTPResponse {
-    let plain = try Self.decrypt(key: key, frame: encData, aad: Self.frameAAD(deviceID: deviceID, direction: "s2c"))
+  func buildEncryptedRPCRequest(
+    relayBaseURL: String, deviceID: String, key: Data, token: String,
+    path: String, method: String, body: Data?, grantVersion: String?,
+    extraHeaders: [String: String] = [:], timestampOverrideMs: Int64? = nil,
+    gatewayID: String? = nil, bind1Override: Bool? = nil, requestIDOverride: String? = nil
+  ) throws -> URLRequest {
+    try prepareEncryptedRPCRequest(
+      relayBaseURL: relayBaseURL, deviceID: deviceID, key: key, token: token,
+      path: path, method: method, body: body, grantVersion: grantVersion,
+      extraHeaders: extraHeaders, timestampOverrideMs: timestampOverrideMs,
+      gatewayID: gatewayID, bind1Override: bind1Override, requestIDOverride: requestIDOverride
+    ).urlRequest
+  }
+
+  func unwrapRPCResponse(
+    encData: Data, deviceID: String, key: Data, boundReqID: String? = nil
+  ) throws -> DecryptedHTTPResponse {
+    let aad: Data
+    if let boundReqID {
+      guard Self.isValidBindRequestID(boundReqID) else {
+        throw ModexE2EEError.decryptionFailed
+      }
+      aad = Self.frameBoundAAD(deviceID: deviceID, direction: "s2c", reqID: boundReqID)
+    } else {
+      aad = Self.frameAAD(deviceID: deviceID, direction: "s2c")
+    }
+    let plain = try Self.decrypt(key: key, frame: encData, aad: aad)
     guard let first = plain.first else { throw ModexE2EEError.invalidEnvelope }
     if first == 0x01 || first == 0x02 {
       let unpacked = first == 0x02 ? try Self.inflateRaw(Data(plain.dropFirst())) : Data(plain.dropFirst())
@@ -443,15 +664,23 @@ final class ModexE2EE: Sendable {
     return DecryptedHTTPResponse(statusCode: decoded.s, headers: decoded.h ?? [:], body: body)
   }
 
-  func buildEncryptedStreamRequest(
+  func prepareEncryptedStreamRequest(
     relayBaseURL: String, deviceID: String, key: Data, token: String,
     thread: String, grantVersion: String?, sync: StreamSyncParams? = nil,
-    timestampOverrideMs: Int64? = nil
-  ) throws -> URLRequest {
+    timestampOverrideMs: Int64? = nil,
+    gatewayID: String? = nil, bind1Override: Bool? = nil, requestIDOverride: String? = nil
+  ) throws -> PreparedRequest {
     let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
       let outerURL = URL(string: cleanBase + "/v1/e2ee/stream")
     else { throw URLError(.badURL) }
+
+    let useBind1 = bind1Override ?? supportsBind1(hostOrURL: host, gatewayID: gatewayID)
+    let rawReqID = requestIDOverride ?? Self.generateRequestID()
+    if useBind1 && !Self.isValidBindRequestID(rawReqID) {
+      throw ModexE2EEError.invalidEnvelope
+    }
+    let reqID = rawReqID.trimmingCharacters(in: .whitespacesAndNewlines)
 
     struct StreamOpen: Encodable {
       let thread: String
@@ -473,7 +702,7 @@ final class ModexE2EE: Sendable {
       anchorItem: sync?.anchorItem,
       auth: "Bearer " + token,
       ts: timestampOverrideMs ?? adjustedTimestampMs(forHost: host),
-      id: Self.generateRequestID())
+      id: reqID)
     let plain = try JSONEncoder().encode(open)
     let enc = try Self.encrypt(key: key, plaintext: plain, aad: Self.frameAAD(deviceID: deviceID, direction: "stream-open"))
 
@@ -482,13 +711,92 @@ final class ModexE2EE: Sendable {
     req.httpBody = enc
     req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
     req.setValue(deviceID, forHTTPHeaderField: Self.deviceHeader)
-    req.setValue("flate", forHTTPHeaderField: Self.acceptEncHeader)
-    return req
+    req.setValue(
+      useBind1 ? Self.streamBoundEncValue : Self.streamEncValue,
+      forHTTPHeaderField: Self.acceptEncHeader)
+    return PreparedRequest(
+      urlRequest: req,
+      requestID: reqID,
+      boundRequestID: useBind1 ? reqID : nil)
   }
 
-  static func decryptStreamEventLine(b64Frame: String, deviceID: String, key: Data, seq: UInt64) throws -> Data {
+  func buildEncryptedStreamRequest(
+    relayBaseURL: String, deviceID: String, key: Data, token: String,
+    thread: String, grantVersion: String?, sync: StreamSyncParams? = nil,
+    timestampOverrideMs: Int64? = nil,
+    gatewayID: String? = nil, bind1Override: Bool? = nil, requestIDOverride: String? = nil
+  ) throws -> URLRequest {
+    try prepareEncryptedStreamRequest(
+      relayBaseURL: relayBaseURL, deviceID: deviceID, key: key, token: token,
+      thread: thread, grantVersion: grantVersion, sync: sync,
+      timestampOverrideMs: timestampOverrideMs, gatewayID: gatewayID,
+      bind1Override: bind1Override, requestIDOverride: requestIDOverride
+    ).urlRequest
+  }
+
+  func prepareEncryptedRealtimeStreamRequest(
+    relayBaseURL: String, deviceID: String, key: Data, token: String,
+    sessionID: String, grantVersion: String?, timestampOverrideMs: Int64? = nil,
+    gatewayID: String? = nil, bind1Override: Bool? = nil, requestIDOverride: String? = nil
+  ) throws -> PreparedRequest {
+    let cleanBase = relayBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    guard let baseURL = URL(string: cleanBase), let host = baseURL.host,
+      let outerURL = URL(string: cleanBase + "/v1/e2ee/stream")
+    else { throw URLError(.badURL) }
+
+    let useBind1 = bind1Override ?? supportsBind1(hostOrURL: host, gatewayID: gatewayID)
+    let rawReqID = requestIDOverride ?? Self.generateRequestID()
+    if useBind1 && !Self.isValidBindRequestID(rawReqID) {
+      throw ModexE2EEError.invalidEnvelope
+    }
+    let reqID = rawReqID.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    struct RealtimeStreamOpen: Encodable {
+      let session: String
+      let path: String
+      let grant: String?
+      let auth: String
+      let ts: Int64
+      let id: String
+    }
+    let open = RealtimeStreamOpen(
+      session: sessionID,
+      path: "/v1/realtime/events",
+      grant: grantVersion,
+      auth: "Bearer " + token,
+      ts: timestampOverrideMs ?? adjustedTimestampMs(forHost: host),
+      id: reqID)
+    let plain = try JSONEncoder().encode(open)
+    let enc = try Self.encrypt(key: key, plaintext: plain, aad: Self.frameAAD(deviceID: deviceID, direction: "stream-open"))
+
+    var req = URLRequest(url: outerURL)
+    req.httpMethod = "POST"
+    req.httpBody = enc
+    req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+    req.setValue(deviceID, forHTTPHeaderField: Self.deviceHeader)
+    req.setValue(
+      useBind1 ? Self.streamBoundEncValue : Self.streamEncValue,
+      forHTTPHeaderField: Self.acceptEncHeader)
+    return PreparedRequest(
+      urlRequest: req,
+      requestID: reqID,
+      boundRequestID: useBind1 ? reqID : nil)
+  }
+
+  static func decryptStreamEventLine(
+    b64Frame: String, deviceID: String, key: Data, seq: UInt64, boundReqID: String? = nil
+  ) throws -> Data {
     guard let raw = decodeBase64Flexible(b64Frame) else { throw ModexE2EEError.invalidEnvelope }
-    let plain = try decrypt(key: key, frame: raw, aad: frameSeqAAD(deviceID: deviceID, direction: "stream-s2c", seq: seq))
+    let aad: Data
+    if let boundReqID {
+      guard isValidBindRequestID(boundReqID) else {
+        throw ModexE2EEError.decryptionFailed
+      }
+      aad = frameBoundSeqAAD(deviceID: deviceID, direction: "stream-s2c", reqID: boundReqID, seq: seq)
+    } else {
+      aad = frameSeqAAD(deviceID: deviceID, direction: "stream-s2c", seq: seq)
+    }
+    let plain = try decrypt(key: key, frame: raw, aad: aad)
     guard let flag = plain.first else { throw ModexE2EEError.invalidEnvelope }
     switch flag {
     case 0x00: return Data(plain.dropFirst())
