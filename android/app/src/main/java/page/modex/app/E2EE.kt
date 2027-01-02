@@ -45,9 +45,15 @@ data class StreamSyncParams(
 object ModexE2EE {
     const val HEADER_DEVICE_ID = "X-Modex-E2EE-Device"
     const val HEADER_ACCEPT_ENC = "X-Modex-E2EE-Enc"
+    const val HEADER_CAPS = "X-Modex-E2EE-Caps"
     const val HEADER_CLOUD_URL = "X-Modex-Cloud-URL"
     const val HEADER_LAN_ADDRESSES = "X-Modex-LAN-Addresses"
     const val SUPPORTED_ENC = "bin2,flate"
+    const val SUPPORTED_ENC_BIND1 = "bin2,flate,bind1"
+    const val SUPPORTED_STREAM_ENC = "flate"
+    const val SUPPORTED_STREAM_ENC_BIND1 = "flate,bind1"
+    const val CAP_BIND_V1 = "bind-v1"
+    const val ENC_BIND1 = "bind1"
     const val FRAME_BIN_RAW: Byte = 0x01
     const val FRAME_BIN_FLATE: Byte = 0x02
     const val STREAM_FLAG_RAW: Byte = 0x00
@@ -59,10 +65,12 @@ object ModexE2EE {
     private const val MAX_INFLATE_BYTES = 65 * 1024 * 1024
     internal const val MAX_CLOCK_SKEW_MS = 24L * 60L * 60L * 1000L
     internal const val MAX_CLOCK_OFFSET_ENTRIES = 64
+    internal const val MAX_CAPABILITY_ENTRIES = 64
     internal const val CLOCK_PROBE_TOLERANCE_MS = 120_000L
 
     private val secureRandom = SecureRandom()
     private val clockOffsetsMs = ConcurrentHashMap<String, Long>()
+    private val bind1Capabilities = ConcurrentHashMap<String, Boolean>()
     private val upgradeAttemptMs = ConcurrentHashMap<String, Long>()
 
     data class RuntimeRelayState(
@@ -133,8 +141,139 @@ object ModexE2EE {
     }
 
     fun forgetDevice(deviceId: String) {
-        runtimeStates.remove(deviceId)
+        val removed = runtimeStates.remove(deviceId)
         upgradeAttemptMs.remove(deviceId)
+        if (removed != null) {
+            clearCapabilities(removed.relayUrl, removed.gatewayId)
+        }
+    }
+
+    // --- Capability Discovery & Negotiation (`bind-v1` / `bind1`) ---
+
+    fun headerContainsToken(raw: String?, token: String): Boolean {
+        if (raw.isNullOrBlank()) return false
+        return raw.split(',').any { it.trim().equals(token, ignoreCase = true) }
+    }
+
+    fun capsHeaderSupportsBind1(capsHeader: String?): Boolean =
+        headerContainsToken(capsHeader, CAP_BIND_V1)
+
+    fun healthzJsonSupportsBind1(healthzObj: Obj): Boolean =
+        healthzObj.strings("enc").any { it.trim().equals(ENC_BIND1, ignoreCase = true) }
+
+    fun healthzSupportsBind1(capsHeader: String?, healthzObj: Obj?): Boolean =
+        capsHeaderSupportsBind1(capsHeader) ||
+            (healthzObj != null && healthzJsonSupportsBind1(healthzObj))
+
+    fun rpcAcceptEncHeader(useBind1: Boolean): String =
+        if (useBind1) SUPPORTED_ENC_BIND1 else SUPPORTED_ENC
+
+    fun streamAcceptEncHeader(useBind1: Boolean): String =
+        if (useBind1) SUPPORTED_STREAM_ENC_BIND1 else SUPPORTED_STREAM_ENC
+
+    internal fun isValidBindRequestId(reqId: String): Boolean {
+        if (reqId.any { it == ':' || it == '\r' || it == '\n' || it == '\u0000' }) return false
+        return reqId.trim().isNotEmpty()
+    }
+
+    internal fun normalizeCapabilityHost(relayBaseUrlOrHost: String?): String {
+        val raw = relayBaseUrlOrHost?.trim()?.takeIf { it.isNotEmpty() } ?: return ""
+        val uri = runCatching { URI(if ("://" in raw) raw else "https://$raw") }.getOrNull()
+        val host = uri?.host?.trim()?.lowercase().orEmpty()
+        if (host.isEmpty()) return ""
+        val port = uri?.port ?: -1
+        return if (port > 0 && port != 443 && port != 80) "$host:$port" else host
+    }
+
+    private fun evictCapabilitiesForCapacity() {
+        val falseKeys = bind1Capabilities.entries.filter { !it.value }.map { it.key }
+        if (falseKeys.isNotEmpty()) {
+            falseKeys.forEach { bind1Capabilities.remove(it, false) }
+            if (bind1Capabilities.size < MAX_CAPABILITY_ENTRIES) return
+        }
+        val it = bind1Capabilities.entries.iterator()
+        while (it.hasNext() && bind1Capabilities.size >= MAX_CAPABILITY_ENTRIES) {
+            it.next()
+            it.remove()
+        }
+    }
+
+    private fun putBind1CapabilitySticky(key: String, supported: Boolean) {
+        if (supported) {
+            if (!bind1Capabilities.containsKey(key) && bind1Capabilities.size >= MAX_CAPABILITY_ENTRIES) {
+                evictCapabilitiesForCapacity()
+            }
+            bind1Capabilities[key] = true
+        } else {
+            // Never downgrade an already-negotiated bind1 gateway back to legacy unbound AAD
+            // on a stripped or missing unauthenticated outer capability header.
+            if (bind1Capabilities.containsKey(key)) return
+            if (bind1Capabilities.size >= MAX_CAPABILITY_ENTRIES) {
+                evictCapabilitiesForCapacity()
+            }
+            bind1Capabilities.putIfAbsent(key, false)
+        }
+    }
+
+    private fun recordBind1Support(relayBaseUrl: String?, gatewayId: String?, supported: Boolean) {
+        val effectiveSupported = supported || supportsBind1(relayBaseUrl, gatewayId)
+        gatewayId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let {
+            putBind1CapabilitySticky("gw:$it", effectiveSupported)
+        }
+        normalizeCapabilityHost(relayBaseUrl).takeIf { it.isNotEmpty() }?.let {
+            putBind1CapabilitySticky("host:$it", effectiveSupported)
+        }
+    }
+
+    fun recordCapabilities(
+        relayBaseUrl: String?,
+        gatewayId: String? = null,
+        capsHeader: String?,
+    ): Boolean {
+        if (capsHeader.isNullOrBlank()) {
+            val alreadySupported = supportsBind1(relayBaseUrl, gatewayId)
+            if (alreadySupported) {
+                recordBind1Support(relayBaseUrl, gatewayId, true)
+            }
+            return alreadySupported
+        }
+        val supported = capsHeaderSupportsBind1(capsHeader)
+        recordBind1Support(relayBaseUrl, gatewayId, supported)
+        return supportsBind1(relayBaseUrl, gatewayId)
+    }
+
+    fun recordHealthzCapabilities(
+        relayBaseUrl: String?,
+        gatewayId: String? = null,
+        capsHeader: String?,
+        healthzObj: Obj?,
+    ): Boolean {
+        val supported = healthzSupportsBind1(capsHeader, healthzObj)
+        recordBind1Support(relayBaseUrl, gatewayId, supported)
+        return supportsBind1(relayBaseUrl, gatewayId)
+    }
+
+    fun supportsBind1(relayBaseUrl: String?, gatewayId: String? = null): Boolean {
+        val gwKey = gatewayId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { "gw:$it" }
+        if (gwKey != null && bind1Capabilities[gwKey] == true) return true
+        val hostKey = normalizeCapabilityHost(relayBaseUrl).takeIf { it.isNotEmpty() }?.let { "host:$it" }
+        if (hostKey != null && bind1Capabilities[hostKey] == true) return true
+        return false
+    }
+
+    internal fun capabilityCacheSize(): Int = bind1Capabilities.size
+
+    fun clearCapabilities(relayBaseUrl: String? = null, gatewayId: String? = null) {
+        if (relayBaseUrl == null && gatewayId == null) {
+            bind1Capabilities.clear()
+            return
+        }
+        gatewayId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let {
+            bind1Capabilities.remove("gw:$it")
+        }
+        normalizeCapabilityHost(relayBaseUrl).takeIf { it.isNotEmpty() }?.let {
+            bind1Capabilities.remove("host:$it")
+        }
     }
 
     fun shouldAttemptSilentUpgrade(deviceId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -322,6 +461,17 @@ object ModexE2EE {
     fun frameSeqAad(deviceId: String, direction: String, seq: Long): ByteArray =
         "$DOMAIN_PREFIX:${deviceId.trim()}:$direction:$seq".toByteArray(Charsets.UTF_8)
 
+    fun frameBoundAad(deviceId: String, direction: String, reqId: String): ByteArray {
+        require(isValidBindRequestId(reqId)) { "invalid bind1 reqID" }
+        return "$DOMAIN_PREFIX:${deviceId.trim()}:$direction:${reqId.trim()}".toByteArray(Charsets.UTF_8)
+    }
+
+    fun frameBoundSeqAad(deviceId: String, direction: String, reqId: String, seq: Long): ByteArray {
+        require(isValidBindRequestId(reqId)) { "invalid bind1 reqID" }
+        require(seq >= 0L) { "invalid stream seq" }
+        return "$DOMAIN_PREFIX:${deviceId.trim()}:$direction:${reqId.trim()}:$seq".toByteArray(Charsets.UTF_8)
+    }
+
     fun pairFrameAad(clientPubB64: String, direction: String): ByteArray =
         "modex-e2ee-pair-v1:${clientPubB64.trim()}:$direction".toByteArray(Charsets.UTF_8)
 
@@ -419,7 +569,10 @@ object ModexE2EE {
         contentType: String = "application/json",
         extraHeaders: Map<String, String> = emptyMap(),
         timestampOverrideMs: Long? = null,
+        requestId: String = generateRequestId(),
     ): ByteArray {
+        require(isValidBindRequestId(requestId)) { "invalid E2EE reqID" }
+        val cleanReqId = requestId.trim()
         val host = runCatching { URI(relayBaseUrl).host.orEmpty() }.getOrDefault("")
         val resolvedContentType = contentType.trim().ifBlank { "application/json" }
         val headerPairs = mutableListOf<Pair<String, Any?>>()
@@ -434,7 +587,7 @@ object ModexE2EE {
                     "p" to innerPath,
                     "h" to headersObj,
                     "ts" to (timestampOverrideMs ?: adjustedTimestampMs(host)),
-                    "id" to generateRequestId(),
+                    "id" to cleanReqId,
                 )
                 .toString()
                 .encodeToByteArray()
@@ -451,8 +604,19 @@ object ModexE2EE {
         return encrypt(key, frame, frameAad(deviceId, "c2s"))
     }
 
-    fun decryptRpcResponse(encData: ByteArray, deviceId: String, key: ByteArray): DecryptedRpcResponse {
-        val plain = decrypt(key, encData, frameAad(deviceId, "s2c"))
+    fun decryptRpcResponse(
+        encData: ByteArray,
+        deviceId: String,
+        key: ByteArray,
+        boundReqId: String? = null,
+    ): DecryptedRpcResponse {
+        val aad =
+            if (boundReqId != null) {
+                frameBoundAad(deviceId, "s2c", boundReqId)
+            } else {
+                frameAad(deviceId, "s2c")
+            }
+        val plain = decrypt(key, encData, aad)
         if (plain.isEmpty()) throw IOException("empty E2EE response")
         val first = plain[0]
         if (first == FRAME_BIN_RAW || first == FRAME_BIN_FLATE) {
@@ -491,7 +655,10 @@ object ModexE2EE {
         session: String? = null,
         path: String? = null,
         sync: StreamSyncParams? = null,
+        requestId: String = generateRequestId(),
     ): ByteArray {
+        require(isValidBindRequestId(requestId)) { "invalid E2EE reqID" }
+        val cleanReqId = requestId.trim()
         val host = runCatching { URI(relayBaseUrl).host.orEmpty() }.getOrDefault("")
         val payload =
             fields(
@@ -505,7 +672,7 @@ object ModexE2EE {
                     "anchorItem" to sync?.anchorItem?.takeIf { it.isNotBlank() },
                     "auth" to "Bearer $token",
                     "ts" to adjustedTimestampMs(host),
-                    "id" to generateRequestId(),
+                    "id" to cleanReqId,
                 )
                 .toString()
                 .encodeToByteArray()
@@ -519,6 +686,7 @@ object ModexE2EE {
         token: String,
         sessionId: String,
         grant: String,
+        requestId: String = generateRequestId(),
     ): ByteArray =
         encryptStreamOpen(
             relayBaseUrl = relayBaseUrl,
@@ -529,11 +697,24 @@ object ModexE2EE {
             grant = grant,
             session = sessionId,
             path = "/v1/realtime/events",
+            requestId = requestId,
         )
 
-    fun decryptStreamEventLine(b64Frame: String, deviceId: String, key: ByteArray, seq: Long): String {
+    fun decryptStreamEventLine(
+        b64Frame: String,
+        deviceId: String,
+        key: ByteArray,
+        seq: Long,
+        boundReqId: String? = null,
+    ): String {
         val raw = decodeBase64Flexible(b64Frame) ?: throw IOException("bad sse b64")
-        val plain = decrypt(key, raw, frameSeqAad(deviceId, "stream-s2c", seq))
+        val aad =
+            if (boundReqId != null) {
+                frameBoundSeqAad(deviceId, "stream-s2c", boundReqId, seq)
+            } else {
+                frameSeqAad(deviceId, "stream-s2c", seq)
+            }
+        val plain = decrypt(key, raw, aad)
         if (plain.isEmpty()) throw IOException("empty sse frame")
         val jsonBytes =
             when (plain[0]) {

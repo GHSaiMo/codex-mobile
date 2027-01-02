@@ -738,11 +738,17 @@ private constructor(
         )
     }
 
+    private class RawRelayResponse(
+        val code: Int,
+        val body: ByteArray,
+        val capsHeader: String?,
+    )
+
     private suspend fun executeRaw(
         client: OkHttpClient,
         req: Request,
         timeoutSec: Long? = null,
-    ): Pair<Int, ByteArray> = suspendCancellableCoroutine { cont ->
+    ): RawRelayResponse = suspendCancellableCoroutine { cont ->
         val effectiveTimeout = timeoutSec?.coerceAtLeast(3L) ?: 28L
         val effectiveClient =
             if (effectiveTimeout > 28L) {
@@ -764,9 +770,12 @@ private constructor(
                 override fun onResponse(call: Call, response: Response) {
                     val res = runCatching {
                         response.use { r ->
-                            val source = r.body?.source() ?: return@use r.code to ByteArray(0)
+                            val capsHeader = r.header(ModexE2EE.HEADER_CAPS)
+                            val source =
+                                r.body?.source()
+                                    ?: return@use RawRelayResponse(r.code, ByteArray(0), capsHeader)
                             if (source.request(MAX_PAYLOAD + 1)) fail(Fault.INVALID)
-                            r.code to source.readByteArray()
+                            RawRelayResponse(r.code, source.readByteArray(), capsHeader)
                         }
                     }
                     cont.resumeWith(res)
@@ -787,6 +796,7 @@ private constructor(
 
     private suspend fun calibrateClockViaAuthenticatedPing(
         relayBaseUrl: String,
+        gatewayId: String?,
         devId: String,
         devKey: ByteArray,
         tok: String,
@@ -794,6 +804,8 @@ private constructor(
     ): Boolean {
         if (!ModexE2EE.isValidClockSkewCandidate(candidateServerTsMs)) return false
         val cleanBase = relayBaseUrl.trim().trimEnd('/')
+        val useBind1 = ModexE2EE.supportsBind1(cleanBase, gatewayId)
+        val reqId = ModexE2EE.generateRequestId()
         val encBody =
             ModexE2EE.encryptRpcRequest(
                 relayBaseUrl = cleanBase,
@@ -805,15 +817,16 @@ private constructor(
                 grant = "",
                 body = null,
                 timestampOverrideMs = candidateServerTsMs,
+                requestId = reqId,
             )
         val pingReq =
             Request.Builder()
                 .url("$cleanBase/v1/e2ee/rpc")
                 .header(ModexE2EE.HEADER_DEVICE_ID, devId)
-                .header(ModexE2EE.HEADER_ACCEPT_ENC, ModexE2EE.SUPPORTED_ENC)
+                .header(ModexE2EE.HEADER_ACCEPT_ENC, ModexE2EE.rpcAcceptEncHeader(useBind1))
                 .post(Once(encBody, "application/octet-stream"))
                 .build()
-        val (outerCode, outerBytes) =
+        val resp =
             try {
                 executeRaw(relayHttpReads, pingReq, timeoutSec = 8L)
             } catch (ce: CancellationException) {
@@ -821,20 +834,26 @@ private constructor(
             } catch (_: Exception) {
                 return false
             }
-        if (outerCode != 200) return false
+        if (resp.code != 200) return false
         val decrypted =
             try {
-                ModexE2EE.decryptRpcResponse(outerBytes, devId, devKey)
+                ModexE2EE.decryptRpcResponse(
+                    resp.body,
+                    devId,
+                    devKey,
+                    boundReqId = if (useBind1) reqId else null,
+                )
             } catch (_: Exception) {
                 return false
             }
         val authServerTs =
             ModexE2EE.validateAuthenticatedPingTimestamp(decrypted, candidateServerTsMs)
                 ?: return false
+        ModexE2EE.recordCapabilities(cleanBase, gatewayId, resp.capsHeader)
         return ModexE2EE.recordClockSkew(pingReq.url.host, authServerTs)
     }
 
-    private suspend fun sendViaRelayRaw(
+    internal suspend fun sendViaRelayRaw(
         mergedHost: Host,
         relayUrl: String,
         devId: String,
@@ -854,7 +873,10 @@ private constructor(
         val upper = method.uppercase()
         val writing = upper != "GET" && upper != "HEAD"
         val cleanBase = relayUrl.trim().trimEnd('/')
+        val gatewayId = mergedHost.expectedGatewayId
         val innerPath = buildInnerPath(path, params)
+        val useBind1 = ModexE2EE.supportsBind1(cleanBase, gatewayId)
+        val reqId = ModexE2EE.generateRequestId()
         val encBody =
             ModexE2EE.encryptRpcRequest(
                 relayBaseUrl = cleanBase,
@@ -867,17 +889,18 @@ private constructor(
                 body = bodyBytes,
                 contentType = contentType,
                 extraHeaders = extraHeaders,
+                requestId = reqId,
             )
         val req =
             Request.Builder()
                 .url("$cleanBase/v1/e2ee/rpc")
                 .header(ModexE2EE.HEADER_DEVICE_ID, devId)
-                .header(ModexE2EE.HEADER_ACCEPT_ENC, ModexE2EE.SUPPORTED_ENC)
+                .header(ModexE2EE.HEADER_ACCEPT_ENC, ModexE2EE.rpcAcceptEncHeader(useBind1))
                 .post(Once(encBody, "application/octet-stream"))
                 .build()
 
         val startedNs = System.nanoTime()
-        val (outerCode, outerBytes) =
+        val rawResp =
             try {
                 executeRaw(
                     if (writing) relayHttpBase else relayHttpReads,
@@ -916,6 +939,8 @@ private constructor(
                 }
                 fail(if (writing) Fault.UNKNOWN else Fault.OFFLINE)
             }
+        val outerCode = rawResp.code
+        val outerBytes = rawResp.body
 
         if (outerCode == 401) {
             val snippet = outerBytes.copyOf(minOf(outerBytes.size, 4096)).decodeToString()
@@ -925,6 +950,7 @@ private constructor(
                     val calibrated =
                         calibrateClockViaAuthenticatedPing(
                             cleanBase,
+                            gatewayId,
                             devId,
                             devKey,
                             tok,
@@ -996,10 +1022,16 @@ private constructor(
 
         val decrypted =
             try {
-                ModexE2EE.decryptRpcResponse(outerBytes, devId, devKey)
+                ModexE2EE.decryptRpcResponse(
+                    outerBytes,
+                    devId,
+                    devKey,
+                    boundReqId = if (useBind1) reqId else null,
+                )
             } catch (_: Exception) {
                 fail(if (writing) Fault.UNKNOWN else Fault.INVALID)
             }
+        ModexE2EE.recordCapabilities(cleanBase, gatewayId, rawResp.capsHeader)
         val cloudHdr =
             decrypted.headers.entries
                 .firstOrNull { it.key.equals(ModexE2EE.HEADER_CLOUD_URL, ignoreCase = true) }
@@ -1010,6 +1042,14 @@ private constructor(
                 ?.value
         if (cloudHdr != null || lanHdr != null) {
             applyHotResponseHeaders(cloudHdr, lanHdr, mergedHost, ModexE2EE.base64UrlEncode(devKey))
+            val cleanCloud = cloudHdr?.trim()?.trimEnd('/').orEmpty()
+            if (cleanCloud.isNotEmpty() && RelayPoolResolver.isValidRelayUrl(cleanCloud)) {
+                if (ModexE2EE.supportsBind1(cleanBase, gatewayId)) {
+                    ModexE2EE.recordCapabilities(cleanCloud, gatewayId, ModexE2EE.CAP_BIND_V1)
+                } else {
+                    ModexE2EE.recordCapabilities(cleanCloud, gatewayId, rawResp.capsHeader)
+                }
+            }
         }
 
         if (decrypted.status !in listOf(200, 204)) {
@@ -1551,8 +1591,9 @@ private constructor(
         val clockSkewCandidateTs: Long? = null,
     ) : IOException()
 
-    private fun relayEventStream(
+    internal fun relayEventStream(
         relayUrl: String,
+        gatewayId: String?,
         devId: String,
         devKey: ByteArray,
         tok: String,
@@ -1563,6 +1604,8 @@ private constructor(
         sync: StreamSyncParams? = null,
     ) = callbackFlow {
         val cleanBase = relayUrl.trim().trimEnd('/')
+        val useBind1 = ModexE2EE.supportsBind1(cleanBase, gatewayId)
+        val reqId = ModexE2EE.generateRequestId()
         val encOpen =
             ModexE2EE.encryptStreamOpen(
                 relayBaseUrl = cleanBase,
@@ -1574,12 +1617,13 @@ private constructor(
                 session = session,
                 path = path,
                 sync = sync,
+                requestId = reqId,
             )
         val req =
             Request.Builder()
                 .url("$cleanBase/v1/e2ee/stream")
                 .header(ModexE2EE.HEADER_DEVICE_ID, devId)
-                .header(ModexE2EE.HEADER_ACCEPT_ENC, "flate")
+                .header(ModexE2EE.HEADER_ACCEPT_ENC, ModexE2EE.streamAcceptEncHeader(useBind1))
                 .post(Once(encOpen, "application/octet-stream"))
                 .build()
         val call = relayHttpStream.newCall(req)
@@ -1622,6 +1666,9 @@ private constructor(
                                     httpCode = r.code,
                                 )
                             }
+                            val capsHeader = r.header(ModexE2EE.HEADER_CAPS)
+                            var capsRecorded = false
+                            val boundReqId = if (useBind1) reqId else null
                             val src = r.body?.source() ?: fail(Fault.INVALID)
                             var seq = 0L
                             while (!call.isCanceled() && !src.exhausted()) {
@@ -1630,7 +1677,21 @@ private constructor(
                                 val b64 = line.removePrefix("data: ").trim()
                                 if (b64.isEmpty()) continue
                                 val jsonStr =
-                                    ModexE2EE.decryptStreamEventLine(b64, devId, devKey, seq)
+                                    try {
+                                        ModexE2EE.decryptStreamEventLine(
+                                            b64Frame = b64,
+                                            deviceId = devId,
+                                            key = devKey,
+                                            seq = seq,
+                                            boundReqId = boundReqId,
+                                        )
+                                    } catch (_: Exception) {
+                                        fail(Fault.INVALID)
+                                    }
+                                if (!capsRecorded) {
+                                    ModexE2EE.recordCapabilities(cleanBase, gatewayId, capsHeader)
+                                    capsRecorded = true
+                                }
                                 seq++
                                 val obj = Json.parseToJsonElement(jsonStr).jsonObject
                                 if (obj.str("kind") == "_http_error") {
@@ -1721,6 +1782,7 @@ private constructor(
                 try {
                     relayEventStream(
                             relayUrl = activeRelay,
+                            gatewayId = mergedHost.expectedGatewayId,
                             devId = deviceId!!,
                             devKey = devKey!!,
                             tok = token!!,
@@ -1746,6 +1808,7 @@ private constructor(
                             val calibrated =
                                 calibrateClockViaAuthenticatedPing(
                                     activeRelay,
+                                    mergedHost.expectedGatewayId,
                                     deviceId!!,
                                     devKey!!,
                                     token!!,
@@ -1940,9 +2003,9 @@ private constructor(
                     .url("$cleanBase/v1/e2ee/pair")
                     .post(Once(envJson.encodeToByteArray(), "application/json"))
                     .build()
-            val (code, bytes) =
+            val rawPairResp =
                 try {
-                    suspendCancellableCoroutine<Pair<Int, ByteArray>> { cont ->
+                    suspendCancellableCoroutine<RawRelayResponse> { cont ->
                         val call = relayHttpBase.newCall(req)
                         call.timeout().timeout(24L, TimeUnit.SECONDS)
                         cont.invokeOnCancellation { call.cancel() }
@@ -1955,8 +2018,11 @@ private constructor(
                                 override fun onResponse(call: Call, response: Response) {
                                     val r = runCatching {
                                         response.use {
-                                            it.code to
-                                                readBoundedBytes(it.body, MAX_PAIR_BODY_BYTES)
+                                            RawRelayResponse(
+                                                code = it.code,
+                                                body = readBoundedBytes(it.body, MAX_PAIR_BODY_BYTES),
+                                                capsHeader = it.header(ModexE2EE.HEADER_CAPS),
+                                            )
                                         }
                                     }
                                     cont.resumeWith(r)
@@ -1969,6 +2035,9 @@ private constructor(
                 } catch (_: IOException) {
                     fail(Fault.OFFLINE)
                 }
+            val code = rawPairResp.code
+            val bytes = rawPairResp.body
+            val pairCapsHeader = rawPairResp.capsHeader
 
             val text = bytes.decodeToString()
             if (
@@ -2007,12 +2076,25 @@ private constructor(
                 reply.str("relay_url").trim().trimEnd('/').takeIf {
                     it.isNotEmpty() && RelayPoolResolver.isValidRelayUrl(it)
                 } ?: cleanBase
+            val resolvedGatewayId =
+                reply.str("gateway_id").ifBlank { ModexE2EE.deriveGatewayId(gwPub) }
+            ModexE2EE.recordCapabilities(
+                relayBaseUrl = effectiveRelay,
+                gatewayId = resolvedGatewayId,
+                capsHeader = pairCapsHeader,
+            )
+            if (!effectiveRelay.equals(cleanBase, ignoreCase = true)) {
+                ModexE2EE.recordCapabilities(
+                    relayBaseUrl = cleanBase,
+                    gatewayId = resolvedGatewayId,
+                    capsHeader = pairCapsHeader,
+                )
+            }
             val host =
                 invite.host.copy(
                     relayUrl = effectiveRelay,
                     e2eePub = gwPub,
-                    gatewayId =
-                        reply.str("gateway_id").ifBlank { ModexE2EE.deriveGatewayId(gwPub) },
+                    gatewayId = resolvedGatewayId,
                 )
             return try {
                 Device(

@@ -201,6 +201,26 @@ object RelayPoolResolver {
         }
     }
 
+    internal fun verifyAndRecordHealthz(
+        base: String,
+        pinnedGatewayId: String,
+        capsHeader: String?,
+        healthzObj: Obj,
+    ): Boolean {
+        val matched =
+            healthzObj.str("status") == "ok" &&
+                healthzObj.flag("e2ee") &&
+                healthzObj.str("gateway_id") == pinnedGatewayId
+        if (!matched) return false
+        ModexE2EE.recordHealthzCapabilities(
+            relayBaseUrl = base,
+            gatewayId = pinnedGatewayId,
+            capsHeader = capsHeader,
+            healthzObj = healthzObj,
+        )
+        return true
+    }
+
     private suspend fun probeFastest(candidates: List<String>, expectedGatewayId: String?): String? {
         val pinnedGatewayId = expectedGatewayId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (candidates.isEmpty()) return null
@@ -210,15 +230,14 @@ object RelayPoolResolver {
                     val req = Request.Builder().url("$base/healthz").get().build()
                     probeHttp.newCall(req).await().use { r ->
                         if (r.code != 200) return@use null
-                        val matched =
+                        val capsHeader = r.header(ModexE2EE.HEADER_CAPS)
+                        val obj =
                             withContext(Dispatchers.IO) {
                                 val bodyText = readBoundedUtf8(r.body, MAX_HEALTHZ_BODY_BYTES)
-                                val obj = Json.parseToJsonElement(bodyText).jsonObject
-                                obj.str("status") == "ok" &&
-                                    obj.flag("e2ee") &&
-                                    obj.str("gateway_id") == pinnedGatewayId
+                                Json.parseToJsonElement(bodyText).jsonObject
                             }
-                        if (matched) base else null
+                        if (verifyAndRecordHealthz(base, pinnedGatewayId, capsHeader, obj)) base
+                        else null
                     }
                 }
             }

@@ -857,6 +857,7 @@ class Mobile(app: Application) : AndroidViewModel(app) {
             },
             commit = { latest, _ ->
                 ModexE2EE.forgetDevice(device.id)
+                ModexE2EE.clearCapabilities(device.host.relayUrl, device.host.expectedGatewayId)
                 Gateway.invalidatePin(device.host.pin)
                 ModexCache.clearDevice(device.id)
                 ModexDraftStore.clearDevice(getApplication(), device.id)
