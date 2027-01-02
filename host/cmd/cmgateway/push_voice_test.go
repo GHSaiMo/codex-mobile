@@ -212,13 +212,13 @@ func TestPushWatcherBaselineTransitionsScrubbingAndDedup(t *testing.T) {
 		t.Fatalf("expected question alert, got %#v", evts)
 	}
 
-	// 6. Transition question -> idle fires completed
+	// 6. Leaving a question is not evidence that Codex replied.
 	pm.reconcileThreads(ctx, "acct-A", []threadSummary{
 		makeThread("t-live", "Fix", "idle", nil, 104),
 	})
 	evts = takeEvents()
-	if len(evts) != 1 || evts[0].Category != pushCategoryCompleted || evts[0].Level != "active" {
-		t.Fatalf("expected completed alert, got %#v", evts)
+	if len(evts) != 0 {
+		t.Fatalf("question -> idle must stay silent, got %#v", evts)
 	}
 
 	// 7. Transition running -> systemError fires error
@@ -1630,7 +1630,7 @@ func TestPushWatcherNoDuplicatesAcrossArrivalOrders(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Order A: thread/status/changed(idle) -> turn/completed(completed) -> reconcileThreads(idle) => exactly 1 completed.
+	// Neither order of notifications proves there is a new reply in a visible thread.
 	t.Run("status_changed then turn_completed", func(t *testing.T) {
 		pm, take := newSeededPM(t)
 		pm.handleWatcherNotification(ctx, "thread/status/changed", nil,
@@ -1642,12 +1642,11 @@ func TestPushWatcherNoDuplicatesAcrossArrivalOrders(t *testing.T) {
 		pm.reconcileThreads(ctx, "acct-A", []threadSummary{idle})
 
 		evts := take()
-		if len(evts) != 1 || evts[0].Category != pushCategoryCompleted {
-			t.Fatalf("expected exactly 1 completed alert, got %d: %#v", len(evts), evts)
+		if len(evts) != 0 {
+			t.Fatalf("unverified completion from status change: %#v", evts)
 		}
 	})
 
-	// Order B: turn/completed(completed) -> thread/status/changed(idle) -> reconcileThreads(idle) => exactly 1 completed.
 	t.Run("turn_completed then status_changed", func(t *testing.T) {
 		pm, take := newSeededPM(t)
 		pm.handleWatcherNotification(ctx, "turn/completed", nil,
@@ -1659,8 +1658,19 @@ func TestPushWatcherNoDuplicatesAcrossArrivalOrders(t *testing.T) {
 		pm.reconcileThreads(ctx, "acct-A", []threadSummary{idle})
 
 		evts := take()
-		if len(evts) != 1 || evts[0].Category != pushCategoryCompleted {
-			t.Fatalf("expected exactly 1 completed alert, got %d: %#v", len(evts), evts)
+		if len(evts) != 0 {
+			t.Fatalf("unverified completion from turn event: %#v", evts)
+		}
+	})
+
+	t.Run("unlisted worker finishes while visible thread runs", func(t *testing.T) {
+		pm, take := newSeededPM(t)
+		pm.handleWatcherNotification(ctx, "thread/status/changed", nil,
+			json.RawMessage(`{"threadId":"worker","status":{"type":"active"}}`))
+		pm.handleWatcherNotification(ctx, "turn/completed", nil,
+			json.RawMessage(`{"threadId":"worker","turn":{"id":"child-turn","status":"completed"}}`))
+		if evts := take(); len(evts) != 0 {
+			t.Fatalf("worker completion must stay silent: %#v", evts)
 		}
 	})
 
