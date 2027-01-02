@@ -400,6 +400,15 @@ internal object ModexRouteCache {
 }
 
 private const val MAX_PAYLOAD = 65L * 1024 * 1024
+private const val MAX_CUSTOM_PAYLOAD = 257L * 1024 * 1024
+
+private fun effectiveMaxPayloadBytes(hostOrUrl: String? = null): Long {
+    if (!hostOrUrl.isNullOrBlank() && RelayPoolResolver.isOfficialRelayHost(hostOrUrl)) {
+        return MAX_PAYLOAD
+    }
+    val relayMB = AttachmentRules.configuredRelayMaxUploadMB
+    return minOf(MAX_CUSTOM_PAYLOAD, maxOf(MAX_PAYLOAD, (relayMB + 1L) * 1024L * 1024L))
+}
 
 class Gateway
 private constructor(
@@ -714,11 +723,12 @@ private constructor(
                                 onHotHeaders?.invoke(cloudHdr, lanHdr)
                             }
                             val source = r.body?.source()
+                            val payloadCap = effectiveMaxPayloadBytes(req.url.host)
                             val bytes =
                                 if (source == null) {
                                     ByteArray(0)
                                 } else {
-                                    if (source.request(MAX_PAYLOAD + 1)) fail(Fault.INVALID)
+                                    if (source.request(payloadCap + 1)) fail(Fault.INVALID)
                                     source.readByteArray()
                                 }
                             if (r.code !in listOf(200, 204)) {
@@ -774,7 +784,8 @@ private constructor(
                             val source =
                                 r.body?.source()
                                     ?: return@use RawRelayResponse(r.code, ByteArray(0), capsHeader)
-                            if (source.request(MAX_PAYLOAD + 1)) fail(Fault.INVALID)
+                            val payloadCap = effectiveMaxPayloadBytes(req.url.host)
+                            if (source.request(payloadCap + 1)) fail(Fault.INVALID)
                             RawRelayResponse(r.code, source.readByteArray(), capsHeader)
                         }
                     }
@@ -842,6 +853,7 @@ private constructor(
                     devId,
                     devKey,
                     boundReqId = if (useBind1) reqId else null,
+                    maxInflateBytes = effectiveMaxPayloadBytes(cleanBase).toInt(),
                 )
             } catch (_: Exception) {
                 return false
@@ -1027,6 +1039,7 @@ private constructor(
                     devId,
                     devKey,
                     boundReqId = if (useBind1) reqId else null,
+                    maxInflateBytes = effectiveMaxPayloadBytes(relayUrl).toInt(),
                 )
             } catch (_: Exception) {
                 fail(if (writing) Fault.UNKNOWN else Fault.INVALID)
@@ -1414,7 +1427,13 @@ private constructor(
                 bodyBytes = rawBytes,
                 contentType = "application/octet-stream",
                 extraHeaders = mapOf("X-File-Name" to encodedName),
-                timeoutSec = maxOf(timeoutSec, 180L),
+                timeoutSec =
+                    maxOf(
+                            timeoutSec,
+                            180L,
+                            ((totalBytes / (64L * 1024L * 1024L)) + 1L) * 180L,
+                        )
+                        .coerceAtMost(720L),
             )
         onProgress(1f)
         return UploadedAttachment.fromObj(parseJsonValue(respBytes, writing = true).obj())

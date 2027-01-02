@@ -189,7 +189,25 @@ ExecReload=/bin/kill -HUP $MAINPID
 
 ---
 
-## 四、上线与拆分触发线
+## 四、自建中继单文件上限自定义与上线触发线
+
+### 4.1 自建中继自定义传输上限（10 ~ 256 MiB）
+
+官方共享中继（`*.modex.page`）在服务端、电脑端网关与双端客户端强制锁死单文件 **64 MiB**，避免大文件挤占公共带宽。若用户通过自有 `MODEX_RELAY_DISPATCHER` + 私有 `mgy-relay` VPS 自建中继，可按以下两步将单文件上限调整至 **10 ~ 256 MiB**（默认仍为 64 MiB；受整包 AES-256-GCM 内存缓冲物理约束，硬封顶 256 MiB）：
+
+1. **自建中继 VPS（`/etc/mgy-relay/relay.env`）**：
+   - 将 `MGY_RELAY_MAX_REQ_BODY_MB` 调至 `目标上限 + 16` 以上（例如 200 MiB 填 `216`，或 `0` 关闭限制）；`mgy-relay` 会按请求体上限自动把大文件读写超时从 `240s` 放大至最高 `900s`（也可通过 `MGY_RELAY_LARGE_TRANSFER_TIMEOUT` 显式覆盖）；
+   - 若前方存在 Nginx/Caddy 反代，同步调大请求体上限；若超过 **100 MiB**，请使用**灰云直连**而非 Cloudflare Free/Pro 橙云代理（受平台 100 MB 硬限）。
+2. **电脑端网关（`~/.codex-mobile/.env`）**：
+   ```env
+   MODEX_RELAY_DISPATCHER=https://dispatcher.example.com
+   MODEX_CUSTOM_RELAY_MAX_MB=200
+   # 若设置超过 200 MiB（如 256），同步放宽局域网直连上限
+   # MODEX_MAX_UPLOAD_MB=256
+   ```
+   重启 `modex restart` 后，网关通过 `/v1/overview` 的 `relayMaxUploadMB` 自动下发给 iOS / Android 客户端（当客户端连接官方 `*.modex.page` 域名时，两端均会二次兜底强制钳制在 `64 MiB`）。
+
+### 4.2 上线与拆分触发线
 
 1. **上线顺序**：
    - Step 1：将 `antigravity-mobile` `feat/relay-multi-tenant`（`mgy-relay v1.3.0`）灰度滚动升级至 6 台共享节点（先金丝雀 `vps-sg4`，再 `eu2 → la2 → jp3 → hk5 → hk4`，每台保留 `mgy-relay.bak` 回滚）；

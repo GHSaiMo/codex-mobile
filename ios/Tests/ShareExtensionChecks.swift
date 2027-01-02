@@ -49,6 +49,14 @@ struct ShareExtensionChecks {
     precondition(ShareExtensionHandoff.normalizedMaxUploadMB(99999) == ShareExtensionHandoff.maxConfigurableUploadMB)
     precondition(ShareExtensionHandoff.normalizedMaxUploadMB(200) == 200)
 
+    precondition(ShareExtensionHandoff.normalizedRelayMaxUploadMB(0) == 64)
+    precondition(ShareExtensionHandoff.normalizedRelayMaxUploadMB(3) == 10)
+    precondition(ShareExtensionHandoff.normalizedRelayMaxUploadMB(200) == 200)
+    precondition(ShareExtensionHandoff.normalizedRelayMaxUploadMB(999) == 256)
+    precondition(ShareExtensionHandoff.normalizedRelayMaxUploadMB(200, officialHost: true) == 64)
+
+    ShareExtensionHandoff.saveConfiguredMaxUploadMB(200)
+    ShareExtensionHandoff.saveConfiguredRelayMaxUploadMB(64)
     precondition(AttachmentRules.maxFileBytes(isRelay: true) == AttachmentRules.maxRelayFileBytes)
     precondition(AttachmentRules.validate(name: "", size: 10, existing: []) != nil)
     precondition(AttachmentRules.validate(name: "empty.zip", size: 0, existing: []) != nil)
@@ -58,6 +66,13 @@ struct ShareExtensionChecks {
     precondition(
       AttachmentRules.validate(name: "聊天记录.zip", size: 4 * 1024 * 1024, existing: [], isRelay: true) == nil
     )
+
+    AttachmentRules.syncUploadLimits(maxUploadMB: 256, relayMaxUploadMB: 200, officialRelayHost: false)
+    precondition(AttachmentRules.maxFileBytes(isRelay: true) == 200 * 1024 * 1024)
+    AttachmentRules.syncUploadLimits(maxUploadMB: 256, relayMaxUploadMB: 200, officialRelayHost: true)
+    precondition(AttachmentRules.maxFileBytes(isRelay: true) == 64 * 1024 * 1024)
+    ShareExtensionHandoff.saveConfiguredMaxUploadMB(ShareExtensionHandoff.defaultMaxUploadMB)
+    ShareExtensionHandoff.saveConfiguredRelayMaxUploadMB(ShareExtensionHandoff.defaultRelayMaxUploadMB)
   }
 
   static func checkWeChatAndBlockParsing() {

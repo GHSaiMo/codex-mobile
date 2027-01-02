@@ -130,8 +130,16 @@ open ios/CodexMobile.xcodeproj
 网关启动时会自动读取 `~/.codex-mobile/.env`（也可用 `MODEX_ENV` 指定自定义路径；已有进程环境变量优先级更高），无需在 macOS 上手动修改 LaunchAgent plist（升级网关时也不会丢失配置）：
 
 ```env
-# 自定义云端中继调度地址
+# 自定义自建云端中继调度地址
 # MODEX_RELAY_DISPATCHER=https://relay.example.com
+
+# 自建中继单文件传输上限（MiB，范围 10~256，默认 64；仅在非官方 MODEX_RELAY_DISPATCHER 自建中继下生效，
+# 官方 *.modex.page 中继始终强制 64 MiB；同时请在自建 VPS 上将 MGY_RELAY_MAX_REQ_BODY_MB 调至 目标值+16 以上，
+# 超过 200 MiB 时同步调大 MODEX_MAX_UPLOAD_MB，超过 100 MiB 勿套 Cloudflare 橙云代理）
+# MODEX_CUSTOM_RELAY_MAX_MB=200
+
+# 局域网直连单文件上传上限（MiB，范围 10~4096，默认 200）
+# MODEX_MAX_UPLOAD_MB=200
 
 # 关闭云端中继，仅保留局域网直连
 # MODEX_RELAY_DISABLE=1

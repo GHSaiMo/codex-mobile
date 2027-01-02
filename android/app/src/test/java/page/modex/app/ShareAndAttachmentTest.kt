@@ -272,4 +272,30 @@ class ShareAndAttachmentTest {
         assertFalse(safe.name.contains(".."))
         assertFalse(safe.name.contains('/'))
     }
+
+    @Test
+    fun `AttachmentRules custom relay max MB clamps self-hosted and locks official host to 64 MB`() {
+        val mb = 1024L * 1024L
+        try {
+            AttachmentRules.setConfiguredMaxUploadMB(256)
+
+            assertEquals(200, AttachmentRules.setConfiguredRelayMaxUploadMB(200, officialHost = false))
+            assertEquals(200L * mb, AttachmentRules.maxFileBytes(isRelay = true))
+            assertNull(AttachmentRules.validate("clip.mp4", 190L * mb, emptyList(), isRelay = true))
+
+            assertEquals(256, AttachmentRules.setConfiguredRelayMaxUploadMB(999, officialHost = false))
+            assertEquals(256L * mb, AttachmentRules.maxFileBytes(isRelay = true))
+
+            assertEquals(10, AttachmentRules.setConfiguredRelayMaxUploadMB(3, officialHost = false))
+            assertEquals(10L * mb, AttachmentRules.maxFileBytes(isRelay = true))
+
+            // Official *.modex.page relay host always clamps at 64 MB.
+            assertEquals(64, AttachmentRules.setConfiguredRelayMaxUploadMB(200, officialHost = true))
+            assertEquals(64L * mb, AttachmentRules.maxFileBytes(isRelay = true))
+            assertNotNull(AttachmentRules.validate("big.zip", 70L * mb, emptyList(), isRelay = true))
+        } finally {
+            AttachmentRules.setConfiguredMaxUploadMB(AttachmentRules.DEFAULT_MAX_UPLOAD_MB)
+            AttachmentRules.setConfiguredRelayMaxUploadMB(AttachmentRules.DEFAULT_RELAY_MAX_UPLOAD_MB)
+        }
+    }
 }

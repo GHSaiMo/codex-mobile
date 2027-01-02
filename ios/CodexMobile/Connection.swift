@@ -977,7 +977,8 @@ enum API {
     let inner: ModexE2EE.DecryptedHTTPResponse
     do {
       inner = try ModexE2EE.shared.unwrapRPCResponse(
-        encData: data, deviceID: device.id, key: key, boundReqID: prepared.boundRequestID)
+        encData: data, deviceID: device.id, key: key, boundReqID: prepared.boundRequestID,
+        officialRelayHost: RelayPoolResolver.isOfficialRelayHost(relayURL))
     } catch {
       throw writing ? LinkFailure.unknown : LinkFailure.rejected
     }

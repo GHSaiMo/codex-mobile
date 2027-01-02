@@ -577,6 +577,12 @@ class Mobile(app: Application) : AndroidViewModel(app) {
                 if (link !== api) return@withLock
                 pollDebouncer.recordSuccess()
                 AttachmentRules.setConfiguredMaxUploadMB(rawNext.maxUploadMB)
+                val isOfficialRelay =
+                    activeDevice.host.relayUrl?.let { RelayPoolResolver.isOfficialRelayHost(it) } == true
+                AttachmentRules.setConfiguredRelayMaxUploadMB(
+                    rawNext.relayMaxUploadMB,
+                    officialHost = isOfficialRelay,
+                )
                 val previous = session
                 issue =
                     when {

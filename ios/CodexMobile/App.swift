@@ -930,7 +930,11 @@ struct MainView: View {
       if snapshot != reconciled {
         snapshot = reconciled
       }
-      AttachmentRules.syncUploadLimits(maxUploadMB: reconciled.maxUploadMB)
+      let isOfficialRelay = device.host.relayURL.map(RelayPoolResolver.isOfficialRelayHost) ?? false
+      AttachmentRules.syncUploadLimits(
+        maxUploadMB: reconciled.maxUploadMB,
+        relayMaxUploadMB: reconciled.relayMaxUploadMB,
+        officialRelayHost: isOfficialRelay)
       if message != nil || failureKind != nil {
         message = nil
         failureKind = nil

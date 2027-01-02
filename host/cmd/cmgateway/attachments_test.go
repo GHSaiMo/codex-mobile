@@ -536,3 +536,55 @@ func TestAttachmentConcurrentIdenticalUploadsGlobDirAndMetaPrune(t *testing.T) {
 		t.Fatalf("expected stale metadata for externally removed file %s to be pruned", results[0].ID)
 	}
 }
+
+func TestCustomRelayMaxUploadMBPolicy(t *testing.T) {
+	t.Setenv("MODEX_MAX_UPLOAD_MB", "")
+	t.Setenv("MODEX_RELAY_DISABLE", "")
+	t.Setenv("MODEX_RELAY_DISPATCHER", "")
+	t.Setenv("MODEX_CUSTOM_RELAY_MAX_MB", "200")
+
+	// Official default dispatcher ignores MODEX_CUSTOM_RELAY_MAX_MB.
+	if got := EffectiveRelayMaxUploadMB(); got != defaultRelayMaxUploadMB {
+		t.Fatalf("official default EffectiveRelayMaxUploadMB() = %d, want %d", got, defaultRelayMaxUploadMB)
+	}
+
+	// Explicit official dispatcher URL also ignores MODEX_CUSTOM_RELAY_MAX_MB.
+	t.Setenv("MODEX_RELAY_DISPATCHER", "https://dispatcher.modex.page")
+	if got := EffectiveRelayMaxUploadMB(); got != defaultRelayMaxUploadMB {
+		t.Fatalf("explicit official dispatcher EffectiveRelayMaxUploadMB() = %d, want %d", got, defaultRelayMaxUploadMB)
+	}
+
+	// Self-hosted dispatcher unlocks MODEX_CUSTOM_RELAY_MAX_MB (clamped to [10, 256]).
+	t.Setenv("MODEX_RELAY_DISPATCHER", "https://dispatcher.myrelay.example.com")
+	if got := EffectiveRelayMaxUploadMB(); got != 200 {
+		t.Fatalf("self-hosted EffectiveRelayMaxUploadMB() = %d, want 200", got)
+	}
+
+	// Request arriving over custom host gets 200 MiB, while official host stays 64 MiB.
+	customReq := httptest.NewRequest(http.MethodPost, "https://r-1234abcd.myrelay.example.com/v1/attachments", nil)
+	customReq = customReq.WithContext(e2ee.WithRelayTransport(customReq.Context()))
+	if lim, capped := maxUploadBytesForRequest(customReq); lim != 200*1024*1024 || capped {
+		t.Fatalf("custom relay (direct=200, relay=200) = (%d, %v), want (200MiB, false)", lim, capped)
+	}
+
+	t.Setenv("MODEX_MAX_UPLOAD_MB", "300")
+	if lim, capped := maxUploadBytesForRequest(customReq); lim != 200*1024*1024 || !capped {
+		t.Fatalf("custom relay (direct=300, relay=200) = (%d, %v), want (200MiB, true)", lim, capped)
+	}
+
+	officialReq := httptest.NewRequest(http.MethodPost, "https://r-1234abcd.hk1.modex.page/v1/attachments", nil)
+	officialReq = officialReq.WithContext(e2ee.WithRelayTransport(officialReq.Context()))
+	if lim, capped := maxUploadBytesForRequest(officialReq); lim != 64*1024*1024 || !capped {
+		t.Fatalf("official relay host must stay capped at 64MiB, got (%d, %v)", lim, capped)
+	}
+
+	// Clamping bounds.
+	t.Setenv("MODEX_CUSTOM_RELAY_MAX_MB", "999")
+	if got := EffectiveRelayMaxUploadMB(); got != maxCustomRelayMaxUploadMB {
+		t.Fatalf("upper clamp = %d, want %d", got, maxCustomRelayMaxUploadMB)
+	}
+	t.Setenv("MODEX_CUSTOM_RELAY_MAX_MB", "4")
+	if got := EffectiveRelayMaxUploadMB(); got != minCustomRelayMaxUploadMB {
+		t.Fatalf("lower clamp = %d, want %d", got, minCustomRelayMaxUploadMB)
+	}
+}

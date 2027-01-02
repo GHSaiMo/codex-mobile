@@ -199,6 +199,9 @@ object AttachmentRules {
     const val DEFAULT_MAX_UPLOAD_MB = 200
     const val MIN_MAX_UPLOAD_MB = 10
     const val MAX_CONFIGURABLE_UPLOAD_MB = 4096
+    const val DEFAULT_RELAY_MAX_UPLOAD_MB = 64
+    const val MIN_RELAY_MAX_UPLOAD_MB = 10
+    const val MAX_CUSTOM_RELAY_MAX_UPLOAD_MB = 256
     const val MAX_RELAY_FILE_BYTES = 64L * 1024L * 1024L
     const val MAX_FILES_PER_MESSAGE = 24
     const val MAX_TOTAL_BYTES = 100L * 1024L * 1024L
@@ -303,17 +306,35 @@ object AttachmentRules {
     @Volatile var configuredMaxUploadMB: Int = DEFAULT_MAX_UPLOAD_MB
         private set
 
+    @Volatile var configuredRelayMaxUploadMB: Int = DEFAULT_RELAY_MAX_UPLOAD_MB
+        private set
+
     val configuredMaxUploadBytes: Long
         get() = configuredMaxUploadMB.toLong() * 1024L * 1024L
+
+    val configuredRelayMaxUploadBytes: Long
+        get() = configuredRelayMaxUploadMB.toLong() * 1024L * 1024L
 
     fun setConfiguredMaxUploadMB(mb: Int?) {
         if (mb == null || mb < MIN_MAX_UPLOAD_MB) return
         configuredMaxUploadMB = mb.coerceIn(MIN_MAX_UPLOAD_MB, MAX_CONFIGURABLE_UPLOAD_MB)
     }
 
+    fun normalizeRelayMaxUploadMB(mb: Int?, officialHost: Boolean = false): Int {
+        if (mb == null || mb <= 0) return DEFAULT_RELAY_MAX_UPLOAD_MB
+        val upper = if (officialHost) DEFAULT_RELAY_MAX_UPLOAD_MB else MAX_CUSTOM_RELAY_MAX_UPLOAD_MB
+        return mb.coerceIn(MIN_RELAY_MAX_UPLOAD_MB, upper)
+    }
+
+    fun setConfiguredRelayMaxUploadMB(mb: Int?, officialHost: Boolean = false): Int {
+        val norm = normalizeRelayMaxUploadMB(mb, officialHost)
+        configuredRelayMaxUploadMB = norm
+        return norm
+    }
+
     fun maxFileBytes(isRelay: Boolean): Long {
         val directCap = configuredMaxUploadBytes
-        return if (isRelay) minOf(directCap, MAX_RELAY_FILE_BYTES) else directCap
+        return if (isRelay) minOf(directCap, configuredRelayMaxUploadBytes) else directCap
     }
 
     fun isImageName(name: String): Boolean =

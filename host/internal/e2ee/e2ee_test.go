@@ -1135,3 +1135,53 @@ func TestEncryptedSSEWriterShrinksIdleLineBuf(t *testing.T) {
 		t.Fatalf("expected 2 emitted frames, got %d", sw.seq)
 	}
 }
+
+func TestHandlerCustomRelayMaxPayloadEnforcesOfficialHostGuard(t *testing.T) {
+	id, err := GenerateIdentity()
+	if err != nil {
+		t.Fatalf("GenerateIdentity: %v", err)
+	}
+	key := make([]byte, KeySize)
+	const devID = "dev-modex-custom-max"
+	h := &Handler{
+		Identity:         id,
+		LookupKey:        func(d string) ([]byte, bool) { return key, d == devID },
+		InnerHandler:     http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }),
+		MaxPayloadBytes:  200 << 20,
+		MaxResponseBytes: 200 << 20,
+		IsOfficialHost: func(host string) bool {
+			low := strings.ToLower(host)
+			return low == "modex.page" || strings.HasSuffix(low, ".modex.page")
+		},
+	}
+
+	wantMinBudget := int64((200<<20)+RelayEnvelopeHeadroom) * 2
+	if got := h.maxInFlightBudget(); got < wantMinBudget {
+		t.Fatalf("auto-scaled maxInFlightBudget() = %d, want >= %d", got, wantMinBudget)
+	}
+
+	officialReq := httptest.NewRequest(http.MethodPost, "https://r-1234abcd.hk1.modex.page/v1/e2ee/rpc", bytes.NewReader(nil))
+	officialReq.ContentLength = 70 << 20
+	officialReq.Header.Set(HeaderDeviceID, devID)
+	rrOff := httptest.NewRecorder()
+	h.ServeHTTP(rrOff, officialReq)
+	if rrOff.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("official host 70 MiB status = %d, want 413", rrOff.Code)
+	}
+
+	customOver := httptest.NewRequest(http.MethodPost, "https://r-1234abcd.myrelay.example.com/v1/e2ee/rpc", bytes.NewReader(nil))
+	customOver.ContentLength = 205 << 20
+	customOver.Header.Set(HeaderDeviceID, devID)
+	rrCustom := httptest.NewRecorder()
+	h.ServeHTTP(rrCustom, customOver)
+	if rrCustom.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("custom host 205 MiB status = %d, want 413", rrCustom.Code)
+	}
+
+	if got := h.effectivePayloadLimitForRequest(officialReq); got != MaxRelayPayloadBytes {
+		t.Fatalf("official effectivePayloadLimitForRequest = %d, want %d", got, MaxRelayPayloadBytes)
+	}
+	if got := h.effectivePayloadLimitForRequest(customOver); got != 200<<20 {
+		t.Fatalf("custom effectivePayloadLimitForRequest = %d, want %d", got, 200<<20)
+	}
+}

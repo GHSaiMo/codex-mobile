@@ -498,8 +498,14 @@ object ModexE2EE {
         return cipher.doFinal(frame, 12, frame.size - 12)
     }
 
-    fun inflateRaw(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): ByteArray {
+    fun inflateRaw(
+        data: ByteArray,
+        offset: Int = 0,
+        length: Int = data.size - offset,
+        maxBytes: Int = MAX_INFLATE_BYTES,
+    ): ByteArray {
         if (length <= 0) return ByteArray(0)
+        val cap = maxBytes.coerceAtLeast(1)
         val inflater = Inflater(true)
         try {
             inflater.setInput(data, offset, length)
@@ -508,7 +514,7 @@ object ModexE2EE {
             while (!inflater.finished()) {
                 val n = inflater.inflate(buf)
                 if (n > 0) {
-                    if (out.size() + n > MAX_INFLATE_BYTES) throw IOException("inflated payload exceeded cap")
+                    if (out.size() + n > cap) throw IOException("inflated payload exceeded cap")
                     out.write(buf, 0, n)
                 } else if (inflater.needsInput() || inflater.needsDictionary()) {
                     break
@@ -609,6 +615,7 @@ object ModexE2EE {
         deviceId: String,
         key: ByteArray,
         boundReqId: String? = null,
+        maxInflateBytes: Int = MAX_INFLATE_BYTES,
     ): DecryptedRpcResponse {
         val aad =
             if (boundReqId != null) {
@@ -621,7 +628,7 @@ object ModexE2EE {
         val first = plain[0]
         if (first == FRAME_BIN_RAW || first == FRAME_BIN_FLATE) {
             val unpacked =
-                if (first == FRAME_BIN_FLATE) inflateRaw(plain, 1, plain.size - 1)
+                if (first == FRAME_BIN_FLATE) inflateRaw(plain, 1, plain.size - 1, maxBytes = maxInflateBytes)
                 else plain.copyOfRange(1, plain.size)
             if (unpacked.size < 4) throw IOException("truncated binary E2EE response")
             val metaLen =

@@ -52,14 +52,20 @@ const (
 	compressMinBytes = 512
 	flateLevel       = 4
 
-	// MaxRelayPayloadBytes is the max plaintext payload transported via E2EE relay RPC (64 MiB).
+	// MaxRelayPayloadBytes is the default/official max plaintext payload transported via E2EE relay RPC (64 MiB).
 	MaxRelayPayloadBytes = 64 << 20
+	// MaxCustomRelayPayloadBytes is the absolute safety ceiling for self-hosted custom relays (256 MiB)
+	// to protect mobile RAM under whole-body AES-256-GCM encryption.
+	MaxCustomRelayPayloadBytes = 256 << 20
 	// RelayEnvelopeHeadroom reserves framing, metadata, and GCM tag overhead on top of MaxRelayPayloadBytes.
 	RelayEnvelopeHeadroom = 64 << 10
-	// MaxEncryptedRPCBytes caps outer encrypted RPC request bodies (covers 64 MiB attachment uploads + framing overhead).
+	// MaxEncryptedRPCBytes caps default outer encrypted RPC request bodies (covers 64 MiB attachment uploads + framing overhead).
 	MaxEncryptedRPCBytes = MaxRelayPayloadBytes + RelayEnvelopeHeadroom
-	// MaxResponseBytes caps buffered inner RPC responses (covers 64 MiB attachment/archive downloads).
+	// MaxResponseBytes caps default buffered inner RPC responses (covers 64 MiB attachment/archive downloads).
 	MaxResponseBytes = 64 << 20
+
+	defaultRPCReadTimeout        = 180 * time.Second
+	maxAutoRPCReadTimeout        = 720 * time.Second
 
 	defaultPairRateLimitPerIP        = 12
 	defaultPairRateLimitGlobal       = 60
@@ -268,6 +274,13 @@ func DecodeBinaryHTTPResponse(plain []byte) (status int, headers map[string]stri
 }
 
 func decodeInnerHTTPRequest(plain []byte) (method, reqPath string, headers map[string]string, body []byte, tsMs int64, reqID string, errStatus int, errCode string) {
+	return decodeInnerHTTPRequestWithLimit(plain, MaxEncryptedRPCBytes)
+}
+
+func decodeInnerHTTPRequestWithLimit(plain []byte, maxUnpackedBytes int) (method, reqPath string, headers map[string]string, body []byte, tsMs int64, reqID string, errStatus int, errCode string) {
+	if maxUnpackedBytes <= 0 {
+		maxUnpackedBytes = MaxEncryptedRPCBytes
+	}
 	if len(plain) == 0 {
 		return "", "", nil, nil, 0, "", http.StatusBadRequest, "invalid_inner_request"
 	}
@@ -276,7 +289,7 @@ func decodeInnerHTTPRequest(plain []byte) (method, reqPath string, headers map[s
 		var unpacked []byte
 		if first == FrameTypeBinFlate {
 			var err error
-			unpacked, err = InflateRaw(plain[1:], MaxEncryptedRPCBytes)
+			unpacked, err = InflateRaw(plain[1:], maxUnpackedBytes)
 			if err != nil {
 				if err == io.ErrShortBuffer {
 					return "", "", nil, nil, 0, "", http.StatusRequestEntityTooLarge, "payload_too_large"
@@ -428,6 +441,10 @@ type Handler struct {
 	ReplayGuard    *ReplayGuard
 	StrictReplay   bool
 
+	MaxPayloadBytes  int                    // optional override for self-hosted relays; defaults to MaxRelayPayloadBytes (64 MiB), clamped <= 256 MiB
+	MaxResponseBytes int                    // optional override; defaults to MaxResponseBytes (64 MiB), clamped <= 256 MiB
+	IsOfficialHost   func(host string) bool // optional predicate; official relay hosts are always forced <= 64 MiB
+
 	PairRateLimitPerIP        int
 	PairRateLimitGlobal       int
 	DecryptFailLimitPerMin    int
@@ -449,6 +466,48 @@ type Handler struct {
 	aeadCache   map[string]cachedAEADEntry
 
 	inFlightRPCBytes atomic.Int64
+}
+
+func (h *Handler) effectivePayloadLimitForRequest(r *http.Request) int {
+	limit := h.MaxPayloadBytes
+	if limit <= 0 {
+		limit = MaxRelayPayloadBytes
+	}
+	if limit > MaxCustomRelayPayloadBytes {
+		limit = MaxCustomRelayPayloadBytes
+	}
+	if r != nil && h.IsOfficialHost != nil && h.IsOfficialHost(r.Host) && limit > MaxRelayPayloadBytes {
+		return MaxRelayPayloadBytes
+	}
+	return limit
+}
+
+func (h *Handler) effectiveResponseLimitForRequest(r *http.Request) int {
+	limit := h.MaxResponseBytes
+	if limit <= 0 {
+		limit = MaxResponseBytes
+	}
+	if limit > MaxCustomRelayPayloadBytes {
+		limit = MaxCustomRelayPayloadBytes
+	}
+	if r != nil && h.IsOfficialHost != nil && h.IsOfficialHost(r.Host) && limit > MaxResponseBytes {
+		return MaxResponseBytes
+	}
+	return limit
+}
+
+func rpcReadTimeoutForLimit(maxPayloadBytes int) time.Duration {
+	if maxPayloadBytes <= MaxRelayPayloadBytes {
+		return defaultRPCReadTimeout
+	}
+	scaled := time.Duration(int64(defaultRPCReadTimeout) * int64(maxPayloadBytes) / int64(MaxRelayPayloadBytes))
+	if scaled < defaultRPCReadTimeout {
+		return defaultRPCReadTimeout
+	}
+	if scaled > maxAutoRPCReadTimeout {
+		return maxAutoRPCReadTimeout
+	}
+	return scaled
 }
 
 func (h *Handler) replayGuard() *ReplayGuard {
@@ -669,7 +728,9 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		writeE2EEError(w, http.StatusTooManyRequests, "e2ee_decrypt_rate_limited")
 		return
 	}
-	maxBodyBytes := int64(MaxEncryptedRPCBytes)
+	maxPayloadBytes := h.effectivePayloadLimitForRequest(r)
+	maxEncBytes := maxPayloadBytes + RelayEnvelopeHeadroom
+	maxBodyBytes := int64(maxEncBytes)
 	if h.hasRecentDecryptFailures(deviceID) && maxBodyBytes > defaultDecryptWarnBodyCapBytes {
 		maxBodyBytes = defaultDecryptWarnBodyCapBytes
 	}
@@ -678,7 +739,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(180 * time.Second))
+	_ = rc.SetReadDeadline(time.Now().Add(rpcReadTimeoutForLimit(maxPayloadBytes)))
 	encBody, reservedBytes, readStatus, readErrCode := h.readRPCBodyBudgeted(r.Body, r.ContentLength, maxBodyBytes)
 	_ = rc.SetReadDeadline(time.Time{})
 	if reservedBytes > 0 {
@@ -700,7 +761,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	innerMethod, innerPath, innerHeaders, innerBody, tsMs, reqID, errStatus, errCode := decodeInnerHTTPRequest(plainBytes)
+	innerMethod, innerPath, innerHeaders, innerBody, tsMs, reqID, errStatus, errCode := decodeInnerHTTPRequestWithLimit(plainBytes, maxEncBytes)
 	if errCode != "" {
 		writeE2EEError(w, errStatus, errCode)
 		return
@@ -743,6 +804,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		writeE2EEError(w, http.StatusBadRequest, "build_inner_request_failed")
 		return
 	}
+	innerReq.Host = r.Host
 	innerReq.RemoteAddr = r.RemoteAddr
 	for k, v := range innerHeaders {
 		if isRestrictedInnerHeader(k) {
@@ -754,7 +816,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	rec := &bufferedResponseWriter{
 		header:     make(http.Header),
 		statusCode: http.StatusOK,
-		maxBytes:   MaxResponseBytes,
+		maxBytes:   h.effectiveResponseLimitForRequest(r),
 	}
 	h.InnerHandler.ServeHTTP(rec, innerReq)
 
@@ -1510,7 +1572,21 @@ func (h *Handler) maxInFlightBudget() int64 {
 		return 0
 	}
 	if h.MaxInFlightRPCBytes == 0 {
-		return defaultMaxInFlightRPCBytes
+		budget := int64(defaultMaxInFlightRPCBytes)
+		peak := h.MaxPayloadBytes
+		if h.MaxResponseBytes > peak {
+			peak = h.MaxResponseBytes
+		}
+		if peak > MaxRelayPayloadBytes {
+			if peak > MaxCustomRelayPayloadBytes {
+				peak = MaxCustomRelayPayloadBytes
+			}
+			scaled := int64(peak+RelayEnvelopeHeadroom) * 2
+			if scaled > budget {
+				budget = scaled
+			}
+		}
+		return budget
 	}
 	return h.MaxInFlightRPCBytes
 }

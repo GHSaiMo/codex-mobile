@@ -25,9 +25,20 @@ nonisolated public enum ShareExtensionHandoff {
     public static let minMaxUploadMB: Int = 10
     public static let maxConfigurableUploadMB: Int = 4096
 
+    public static let relayMaxUploadMBDefaultsKey = "modex_relay_max_upload_mb"
+    public static let defaultRelayMaxUploadMB: Int = 64
+    public static let minRelayMaxUploadMB: Int = 10
+    public static let maxCustomRelayMaxUploadMB: Int = 256
+
     public static func normalizedMaxUploadMB(_ raw: Int) -> Int {
         guard raw > 0 else { return defaultMaxUploadMB }
         return min(maxConfigurableUploadMB, max(minMaxUploadMB, raw))
+    }
+
+    public static func normalizedRelayMaxUploadMB(_ raw: Int, officialHost: Bool = false) -> Int {
+        guard raw > 0 else { return defaultRelayMaxUploadMB }
+        let upper = officialHost ? defaultRelayMaxUploadMB : maxCustomRelayMaxUploadMB
+        return min(upper, max(minRelayMaxUploadMB, raw))
     }
 
     public static func configuredMaxUploadMB() -> Int {
@@ -48,6 +59,26 @@ nonisolated public enum ShareExtensionHandoff {
         let normalized = normalizedMaxUploadMB(raw)
         UserDefaults.standard.set(normalized, forKey: maxUploadMBDefaultsKey)
         UserDefaults(suiteName: appGroupID)?.set(normalized, forKey: maxUploadMBDefaultsKey)
+    }
+
+    public static func configuredRelayMaxUploadMB() -> Int {
+        if let shared = UserDefaults(suiteName: appGroupID) {
+            let v = shared.integer(forKey: relayMaxUploadMBDefaultsKey)
+            if v >= minRelayMaxUploadMB {
+                return normalizedRelayMaxUploadMB(v)
+            }
+        }
+        let local = UserDefaults.standard.integer(forKey: relayMaxUploadMBDefaultsKey)
+        if local >= minRelayMaxUploadMB {
+            return normalizedRelayMaxUploadMB(local)
+        }
+        return defaultRelayMaxUploadMB
+    }
+
+    public static func saveConfiguredRelayMaxUploadMB(_ raw: Int, officialHost: Bool = false) {
+        let normalized = normalizedRelayMaxUploadMB(raw, officialHost: officialHost)
+        UserDefaults.standard.set(normalized, forKey: relayMaxUploadMBDefaultsKey)
+        UserDefaults(suiteName: appGroupID)?.set(normalized, forKey: relayMaxUploadMBDefaultsKey)
     }
 
     /// Active staging copy cap inside ShareExtension: scales with the gateway-synced upload limit

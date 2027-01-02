@@ -263,15 +263,19 @@ func (g *gateway) handleE2EEUpgrade(w http.ResponseWriter, r *http.Request, id s
 }
 
 func (g *gateway) newE2EEHandler() *e2ee.Handler {
+	relayMaxBytes := EffectiveRelayMaxUploadMB() << 20
 	return &e2ee.Handler{
-		Identity:      g.e2eeID,
-		LookupKey:     g.e2eeKeyByDevice,
-		LookupAEAD:    g.e2eeAEADByDevice,
-		ValidateToken: g.validateBearerToken,
-		InnerHandler:  http.HandlerFunc(g.mobile),
-		CloudURL:      g.activeRelayURL,
-		LANAddresses:  g.activeLANAddressesHeader,
-		StrictReplay:  true,
+		Identity:         g.e2eeID,
+		LookupKey:        g.e2eeKeyByDevice,
+		LookupAEAD:       g.e2eeAEADByDevice,
+		ValidateToken:    g.validateBearerToken,
+		InnerHandler:     http.HandlerFunc(g.mobile),
+		CloudURL:         g.activeRelayURL,
+		LANAddresses:     g.activeLANAddressesHeader,
+		StrictReplay:     true,
+		MaxPayloadBytes:  relayMaxBytes,
+		MaxResponseBytes: relayMaxBytes,
+		IsOfficialHost:   isOfficialModexRelayHost,
 		PairDispatcher: func(rawPairBody []byte, clientPubB64 string, _ *http.Request) ([]byte, string, int, error) {
 			var req struct {
 				Code string `json:"code"`
@@ -327,6 +331,13 @@ func (g *gateway) startRelay(ctx context.Context) {
 	dispatcher := strings.TrimSpace(os.Getenv("MODEX_RELAY_DISPATCHER"))
 	if dispatcher == "" {
 		dispatcher = relay.DefaultDispatcherURL
+	}
+	if rawCustomMB := rawCustomRelayMaxUploadMB(); rawCustomMB > 0 {
+		if isSelfHostedRelayConfigured() {
+			log.Printf("relay: custom self-hosted relay max payload enabled (%d MiB, ceiling %d MiB)", EffectiveRelayMaxUploadMB(), maxCustomRelayMaxUploadMB)
+		} else if rawCustomMB > defaultRelayMaxUploadMB {
+			log.Printf("relay: ignoring MODEX_CUSTOM_RELAY_MAX_MB=%d on official shared relay; enforcing %d MiB cap", rawCustomMB, defaultRelayMaxUploadMB)
+		}
 	}
 	machineID, err := relay.LoadOrCreateMachineID(stateDir(g.dir))
 	if err != nil {

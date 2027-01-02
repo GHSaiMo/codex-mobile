@@ -28,10 +28,12 @@ import (
 )
 
 const (
-	defaultMaxUploadMB      = 200
-	minConfigurableUploadMB = 10
-	maxConfigurableUploadMB = 4096
-	defaultRelayMaxUploadMB = 64
+	defaultMaxUploadMB        = 200
+	minConfigurableUploadMB   = 10
+	maxConfigurableUploadMB   = 4096
+	defaultRelayMaxUploadMB   = 64
+	minCustomRelayMaxUploadMB = 10
+	maxCustomRelayMaxUploadMB = 256
 	defaultInboxQuotaMB     = 4096
 	defaultInboxTTLDays     = 30
 	defaultOrphanGraceTTL   = 24 * time.Hour
@@ -303,6 +305,85 @@ func EffectiveMaxUploadMB() int {
 	return raw
 }
 
+func extractModexRelayHostname(hostOrURL string) string {
+	s := strings.TrimSpace(hostOrURL)
+	if s == "" {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+}
+
+// isOfficialModexRelayHost reports whether hostOrURL belongs to the official managed
+// Modex relay pool (*.modex.page). Official relay hosts are unconditionally capped at 64 MiB.
+func isOfficialModexRelayHost(hostOrURL string) bool {
+	host := extractModexRelayHostname(hostOrURL)
+	if host == "" {
+		return false
+	}
+	return host == "modex.page" || strings.HasSuffix(host, ".modex.page")
+}
+
+// isSelfHostedRelayConfigured reports whether the gateway points MODEX_RELAY_DISPATCHER
+// at a user-owned non-official relay dispatcher.
+func isSelfHostedRelayConfigured() bool {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("MODEX_RELAY_DISABLE")), "1") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("MODEX_RELAY_DISABLE")), "true") {
+		return false
+	}
+	dispatcher := strings.TrimSpace(os.Getenv("MODEX_RELAY_DISPATCHER"))
+	if dispatcher == "" {
+		return false
+	}
+	return !isOfficialModexRelayHost(dispatcher)
+}
+
+func rawCustomRelayMaxUploadMB() int {
+	raw := strings.TrimSpace(os.Getenv("MODEX_CUSTOM_RELAY_MAX_MB"))
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return 0
+	}
+	if v < minCustomRelayMaxUploadMB {
+		return minCustomRelayMaxUploadMB
+	}
+	if v > maxCustomRelayMaxUploadMB {
+		return maxCustomRelayMaxUploadMB
+	}
+	return v
+}
+
+// EffectiveRelayMaxUploadMB returns the active per-file relay limit in MiB.
+// Official shared relays always stay hard-capped at 64 MiB; self-hosted relays honor
+// MODEX_CUSTOM_RELAY_MAX_MB in [10, 256] (defaulting to 64 MiB when unset).
+func EffectiveRelayMaxUploadMB() int {
+	if !isSelfHostedRelayConfigured() {
+		return defaultRelayMaxUploadMB
+	}
+	if custom := rawCustomRelayMaxUploadMB(); custom > 0 {
+		return custom
+	}
+	return defaultRelayMaxUploadMB
+}
+
+// EffectiveRelayMaxUploadMBForHost returns the active per-file relay limit in MiB for a specific
+// host or relay URL. Official *.modex.page hosts are always clamped to 64 MiB.
+func EffectiveRelayMaxUploadMBForHost(hostOrURL string) int {
+	if strings.TrimSpace(hostOrURL) != "" && isOfficialModexRelayHost(hostOrURL) {
+		return defaultRelayMaxUploadMB
+	}
+	return EffectiveRelayMaxUploadMB()
+}
+
 // AttachmentInboxDir returns the host inbox directory where mobile-uploaded attachments live.
 // It deliberately sits outside ~/.codex-mobile so Codex can read uploaded files directly.
 func AttachmentInboxDir() (string, error) {
@@ -423,7 +504,11 @@ func maxUploadBytesForRequest(r *http.Request) (maxBytes int64, relayCapped bool
 	if !isRelayAttachmentRequest(r) {
 		return directCap, false
 	}
-	relayCap := int64(defaultRelayMaxUploadMB) * 1024 * 1024
+	host := ""
+	if r != nil {
+		host = r.Host
+	}
+	relayCap := int64(EffectiveRelayMaxUploadMBForHost(host)) * 1024 * 1024
 	if directCap > relayCap {
 		return relayCap, true
 	}

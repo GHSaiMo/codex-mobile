@@ -630,7 +630,8 @@ final class ModexE2EE: Sendable {
   }
 
   func unwrapRPCResponse(
-    encData: Data, deviceID: String, key: Data, boundReqID: String? = nil
+    encData: Data, deviceID: String, key: Data, boundReqID: String? = nil,
+    officialRelayHost: Bool = false
   ) throws -> DecryptedHTTPResponse {
     let aad: Data
     if let boundReqID {
@@ -644,7 +645,16 @@ final class ModexE2EE: Sendable {
     let plain = try Self.decrypt(key: key, frame: encData, aad: aad)
     guard let first = plain.first else { throw ModexE2EEError.invalidEnvelope }
     if first == 0x01 || first == 0x02 {
-      let unpacked = first == 0x02 ? try Self.inflateRaw(Data(plain.dropFirst())) : Data(plain.dropFirst())
+      let configuredMB =
+        officialRelayHost
+        ? ShareExtensionHandoff.defaultRelayMaxUploadMB
+        : ShareExtensionHandoff.configuredRelayMaxUploadMB()
+      let maxInflateBytes = min(
+        257 * 1024 * 1024, max(65 * 1024 * 1024, (configuredMB + 1) * 1024 * 1024))
+      let unpacked =
+        first == 0x02
+        ? try Self.inflateRaw(Data(plain.dropFirst()), maxBytes: maxInflateBytes)
+        : Data(plain.dropFirst())
       guard unpacked.count >= 4 else { throw ModexE2EEError.invalidEnvelope }
       let b = [UInt8](unpacked.prefix(4))
       let metaLen = (Int(b[0]) << 24) | (Int(b[1]) << 16) | (Int(b[2]) << 8) | Int(b[3])

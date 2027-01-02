@@ -196,14 +196,34 @@ public enum AttachmentRules {
     Int64(configuredMaxUploadMB) * 1024 * 1024
   }
 
-  public static func syncUploadLimits(maxUploadMB: Int?) {
-    guard let maxUploadMB, maxUploadMB >= ShareExtensionHandoff.minMaxUploadMB else { return }
-    ShareExtensionHandoff.saveConfiguredMaxUploadMB(maxUploadMB)
+  public static var configuredRelayMaxUploadMB: Int {
+    ShareExtensionHandoff.configuredRelayMaxUploadMB()
+  }
+
+  public static var configuredRelayMaxUploadBytes: Int64 {
+    Int64(configuredRelayMaxUploadMB) * 1024 * 1024
+  }
+
+  public static func syncUploadLimits(
+    maxUploadMB: Int?,
+    relayMaxUploadMB: Int? = nil,
+    officialRelayHost: Bool = false
+  ) {
+    if let maxUploadMB, maxUploadMB >= ShareExtensionHandoff.minMaxUploadMB {
+      ShareExtensionHandoff.saveConfiguredMaxUploadMB(maxUploadMB)
+    }
+    if let relayMaxUploadMB, relayMaxUploadMB >= ShareExtensionHandoff.minRelayMaxUploadMB {
+      ShareExtensionHandoff.saveConfiguredRelayMaxUploadMB(
+        relayMaxUploadMB, officialHost: officialRelayHost)
+    } else if officialRelayHost {
+      ShareExtensionHandoff.saveConfiguredRelayMaxUploadMB(
+        ShareExtensionHandoff.defaultRelayMaxUploadMB, officialHost: true)
+    }
   }
 
   public static func maxFileBytes(isRelay: Bool) -> Int64 {
     let directCap = configuredMaxUploadBytes
-    return isRelay ? min(directCap, maxRelayFileBytes) : directCap
+    return isRelay ? min(directCap, configuredRelayMaxUploadBytes) : directCap
   }
 
   public static func estimateLocalTokens(name: String, size: Int64) -> Int64 {

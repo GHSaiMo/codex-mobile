@@ -587,7 +587,11 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 		ov.TerminalStop = a.TerminalStop
 		ov.Attachments = true
 		ov.MaxUploadMB = EffectiveMaxUploadMB()
-		ov.RelayMaxUploadMB = defaultRelayMaxUploadMB
+		relayMaxHost := r.Host
+		if activeRelay := g.activeRelayURL(); activeRelay != "" && isOfficialModexRelayHost(activeRelay) {
+			relayMaxHost = activeRelay
+		}
+		ov.RelayMaxUploadMB = EffectiveRelayMaxUploadMBForHost(relayMaxHost)
 		ov.applyExtendedAccess(a)
 		if ov.Platform == "" {
 			ov.Platform = runtime.GOOS

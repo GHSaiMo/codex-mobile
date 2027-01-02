@@ -130,8 +130,16 @@ For remote updates on a registered iPhone, see [Private installation over Tailsc
 The gateway automatically loads `~/.codex-mobile/.env` on startup (or a custom path via `MODEX_ENV`; existing process environment variables take precedence), so macOS and Windows users do not need to edit LaunchAgent plists or system env vars—and settings persist across upgrades:
 
 ```env
-# Custom relay dispatcher URL
+# Custom self-hosted relay dispatcher URL
 # MODEX_RELAY_DISPATCHER=https://relay.example.com
+
+# Custom per-file relay limit in MiB (10..256, default 64; effective ONLY with a self-hosted non-official MODEX_RELAY_DISPATCHER;
+# official *.modex.page relays always enforce 64 MiB. Also raise MGY_RELAY_MAX_REQ_BODY_MB >= value + 16 on your relay VPS,
+# raise MODEX_MAX_UPLOAD_MB if exceeding 200 MiB, and use grey-cloud direct DNS above 100 MiB)
+# MODEX_CUSTOM_RELAY_MAX_MB=200
+
+# Direct LAN single-file upload limit in MiB (10..4096, default 200)
+# MODEX_MAX_UPLOAD_MB=200
 
 # Disable cloud relay (LAN direct only)
 # MODEX_RELAY_DISABLE=1
