@@ -306,6 +306,15 @@ extension API {
     return result
   }
 }
+/// Isolated high-frequency draft text model so typing and streaming voice dictation
+/// only invalidate `ChatComposer` (never `ChatScreen`, `DraftConversationContent`,
+/// or `ModelMenu` via `Conversation.objectWillChange`).
+@Observable
+@MainActor
+final class DraftTextState {
+  var text: String = ""
+}
+
 /// Isolated high-frequency transcript model so streaming text updates only invalidate
 /// the message list (never `ChatComposer` or unrelated controls), and typing in `draft`
 /// never invalidates the message list.
@@ -493,10 +502,14 @@ final class Conversation: ObservableObject {
     get { transcript.revision }
     set { transcript.revision = newValue }
   }
-  @Published var draft = "" {
-    didSet {
-      newChatDraft?.text = draft
-      guard draft != oldValue, !chat.localDraft, !isArchived, editingQueueItem == nil else {
+  let draftState = DraftTextState()
+  var draft: String {
+    get { draftState.text }
+    set {
+      let oldValue = draftState.text
+      draftState.text = newValue
+      newChatDraft?.text = newValue
+      guard newValue != oldValue, !chat.localDraft, !isArchived, editingQueueItem == nil else {
         return
       }
       scheduleDraftPersist()
@@ -620,14 +633,14 @@ final class Conversation: ObservableObject {
       self?.applyCoalescedDeltas(batch)
     }
     if let newChatDraft {
-      self._draft = Published(initialValue: newChatDraft.text)
+      self.draftState.text = newChatDraft.text
       if newChatDraft.needsConfirmation {
         self._permissionDraft = Published(initialValue: .expired)
       }
     } else if !chat.localDraft && !isArchived {
       let savedDraft = ModexDraftStore.load(deviceID: device.id, threadID: chat.id)
       if !savedDraft.isEmpty {
-        self._draft = Published(initialValue: savedDraft)
+        self.draftState.text = savedDraft
       }
       let restoredFiles = DraftFileStore.shared.loadMetadata(key: "\(device.id)_\(chat.id)")
       if (!savedDraft.isEmpty || !restoredFiles.isEmpty),

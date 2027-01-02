@@ -419,6 +419,8 @@ struct ChatComposer: View {
   let open: (ComposerAction) -> Void
   @State private var dictationManager = ModexAudioDictationManager()
   @State private var selection = DraftSelection()
+  @State private var pendingSelection: PendingSelection? = nil
+  @State private var pendingSelectionSeq: UInt64 = 0
   @State private var writing = false
   @State private var more = false
   @State private var showAttachmentSheet = false
@@ -538,6 +540,8 @@ struct ChatComposer: View {
   private func insert(_ value: String, replacing range: NSRange? = nil, separate: Bool = false) {
     var text = chat.draft
     selection.insert(value, into: &text, replacing: range, separate: separate)
+    pendingSelectionSeq &+= 1
+    pendingSelection = PendingSelection(id: pendingSelectionSeq, range: selection.range)
     chat.draft = text
     dismissed = nil
     writing = true
@@ -902,8 +906,8 @@ struct ChatComposer: View {
   private var composerWithDraftLifecycle: some View {
     composerWithAppearanceLifecycle
       .onChange(of: chat.chat.id, initial: true) { _, _ in
-        guard chat.chat.localDraft else { return }
         selection = DraftSelection(range: NSRange(location: chat.draft.utf16.count, length: 0))
+        pendingSelection = nil
       }
       .onChange(of: expanded) { _, _ in if more { syncAttachmentPopover() } }
       .onChange(of: chat.photos.count) { _, _ in if more { syncAttachmentPopover() } }
@@ -1401,6 +1405,7 @@ struct ChatComposer: View {
     return ComposerText(
       text: $chat.draft,
       selection: $selection,
+      pendingSelection: $pendingSelection,
       focused: $writing,
       expanded: expanded,
       multiline: multiline,
@@ -1416,13 +1421,6 @@ struct ChatComposer: View {
       $0.size.height > 74
     } action: {
       if !expanded { multiline = $0 }
-    }
-    .overlay(alignment: .topLeading) {
-      if chat.draft.isEmpty {
-        Text(hint).font(.system(size: 16)).foregroundStyle(.tertiary).padding(.horizontal, 16)
-          .padding(.top, 12)
-          .allowsHitTesting(false).accessibilityHidden(true)
-      }
     }
     .overlay(alignment: .topTrailing) {
       if multiline && !expanded {
