@@ -468,3 +468,89 @@ func TestReadDocumentViaRPCRejectsIntermediateSymlinkDir(t *testing.T) {
 		t.Fatal("fs/readFile must never be called when an ancestor directory is a symlink")
 	}
 }
+
+func TestReadDocumentInExternalProject(t *testing.T) {
+	project := fixturePath("/modex-external/project")
+	docPath := filepath.Join(project, "docs", "spec.md")
+	pdfPath := filepath.Join(project, "docs", "plan.pdf")
+	siblingPath := filepath.Join(project+"-other", "spec.md")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeDoc := filepath.Join(home, "Documents", "plan.md")
+	mdData := []byte("# External Project Spec\n")
+	pdfData := []byte("%PDF-1.7\n%%EOF\n")
+
+	for _, tc := range []struct {
+		name             string
+		ref              string
+		wantOK           bool
+		wantPath         string
+		wantData         []byte
+		forbidThreadRead bool
+	}{
+		{"external absolute markdown", filepath.ToSlash(docPath), true, docPath, mdData, false},
+		{"external absolute pdf", filepath.ToSlash(pdfPath), true, pdfPath, pdfData, false},
+		{"tilde under home skips thread read", "~/Documents/plan.md", true, homeDoc, mdData, true},
+		{"sibling external rejected", filepath.ToSlash(siblingPath), false, "", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replyText := "[doc](" + tc.ref + ")"
+			c, closeRPC := dialTestWS(t, func(ws *websocket.Conn) {
+				for {
+					var req struct {
+						ID     int
+						Method string
+						Params struct{ ThreadID, Path string }
+					}
+					if ws.ReadJSON(&req) != nil {
+						return
+					}
+					var res wire
+					switch req.Method {
+					case "thread/items/read":
+						res = wire{"data": []wire{{"turnId": "turn", "item": wire{"type": "agentMessage", "id": "item", "text": replyText}}}}
+					case "thread/read":
+						if tc.forbidThreadRead {
+							t.Errorf("unexpected thread/read for %q", tc.ref)
+						}
+						res = wire{"thread": wire{"id": "thread", "cwd": project}}
+					case "fs/getMetadata":
+						if tc.wantOK && isStrictAncestorPath(req.Params.Path, tc.wantPath) {
+							res = wire{"isDirectory": true, "isSymlink": false}
+							break
+						}
+						if !tc.wantOK || req.Params.Path != tc.wantPath {
+							t.Errorf("unexpected fs/getMetadata %q (want %q)", req.Params.Path, tc.wantPath)
+							return
+						}
+						res = wire{"isFile": true, "sizeBytes": len(tc.wantData)}
+					case "fs/readFile":
+						if !tc.wantOK || req.Params.Path != tc.wantPath {
+							t.Errorf("unexpected fs/readFile %q", req.Params.Path)
+							return
+						}
+						res = wire{"dataBase64": base64.StdEncoding.EncodeToString(tc.wantData)}
+					default:
+						t.Errorf("unexpected method %s", req.Method)
+						return
+					}
+					if ws.WriteJSON(wire{"id": req.ID, "result": res}) != nil {
+						return
+					}
+				}
+			})
+			defer closeRPC()
+
+			got, err := c.readDocument(t.Context(), "thread", "", url.Values{"turn": {"turn"}, "item": {"item"}, "q": {tc.ref}})
+			if tc.wantOK {
+				if err != nil || !bytes.Equal(got.Data, tc.wantData) {
+					t.Fatalf("readDocument(%q) got err=%v data=%q", tc.ref, err, string(got.Data))
+				}
+			} else if err != errDenied {
+				t.Fatalf("readDocument(%q) expected errDenied, got %v", tc.ref, err)
+			}
+		})
+	}
+}

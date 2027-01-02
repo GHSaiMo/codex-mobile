@@ -237,9 +237,8 @@ func (c *rpc) readDocumentScoped(ctx context.Context, thread, dir string, q url.
 		return none, false, errDenied
 	}
 	cwd := dir
-	normalizedRef := fileRef(ref)
-	if cwd == "" && !filepath.IsAbs(filepath.FromSlash(normalizedRef)) && !strings.HasPrefix(normalizedRef, "~/") {
-		cwd = c.threadCwd(thread)
+	if cwd == "" {
+		cwd = c.imageCwd(thread, ref)
 	}
 	if isImageExt(filepath.Ext(ref)) {
 		if name, data, err := c.readVerifiedImageViaRPC(ref, cwd, sizeMode); err == nil {

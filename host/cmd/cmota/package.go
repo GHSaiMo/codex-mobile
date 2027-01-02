@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"time"
 )
 
 // Read the same signed bytes that will be served. Do not extract the app,
@@ -60,12 +62,32 @@ func readPackage(file string) (appInfo, []byte, error) {
 	}
 	defer rc.Close()
 	// iOS archives usually contain binary property lists. Use macOS's
-	// built-in parser and only pass the embedded Info.plist to it.
-	convert := exec.Command("/usr/bin/plutil", "-convert", "json", "-o", "-", "--", "-")
+	// built-in parser with a strict timeout and bounded stdout read.
+	const maxPlistJSONBytes = 4 << 20
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	convert := exec.CommandContext(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", "--", "-")
 	convert.Stdin = io.LimitReader(rc, 1<<20+1)
-	raw, err := convert.Output()
+	stdout, err := convert.StdoutPipe()
 	if err != nil {
 		return info, nil, fmt.Errorf("plutil: %w", err)
+	}
+	if err := convert.Start(); err != nil {
+		return info, nil, fmt.Errorf("plutil: %w", err)
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(stdout, maxPlistJSONBytes+1))
+	if len(raw) > maxPlistJSONBytes {
+		cancel()
+		_ = stdout.Close()
+		_ = convert.Wait()
+		return info, nil, errors.New("Info.plist JSON exceeds 4 MiB")
+	}
+	waitErr := convert.Wait()
+	if readErr != nil {
+		return info, nil, fmt.Errorf("plutil: %w", readErr)
+	}
+	if waitErr != nil {
+		return info, nil, fmt.Errorf("plutil: %w", waitErr)
 	}
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return info, nil, err

@@ -136,3 +136,46 @@ func TestLANAddressesHeaderFilteringAndPingSync(t *testing.T) {
 		t.Fatalf("empty-addr ping code=%d lanHdr=%q", eRec.Code, eRec.Header().Get(e2ee.HeaderLANAddresses))
 	}
 }
+
+func TestLANPairRateLimitAndPreECDHValidation(t *testing.T) {
+	dir := t.TempDir()
+	g, _, err := load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Invalid offer fails before ECDH runs (invalid clientPub would otherwise error with pubkey decode).
+	if _, _, _, err := g.pairWithE2EE("wrong-code", "Phone", "not-a-valid-pubkey"); err == nil || err.Error() != "invalid offer" {
+		t.Fatalf("expected invalid offer before ECDH, got %v", err)
+	}
+
+	// LAN POST /v1/pair enforces 12/min per-IP limit with 429 + Retry-After.
+	for i := 0; i < lanPairRateLimitPerIP; i++ {
+		req := httptest.NewRequest("POST", "https://127.0.0.1:47357/v1/pair", bytes.NewReader([]byte(`{"code":"bad","name":"Phone"}`)))
+		req.RemoteAddr = "192.168.1.50:40000"
+		req.TLS = &tls.ConnectionState{}
+		rec := httptest.NewRecorder()
+		g.mobile(rec, req)
+		if rec.Code != 410 {
+			t.Fatalf("attempt %d: got %d, want 410", i, rec.Code)
+		}
+	}
+	limited := httptest.NewRequest("POST", "https://127.0.0.1:47357/v1/pair", bytes.NewReader([]byte(`{"code":"bad","name":"Phone"}`)))
+	limited.RemoteAddr = "192.168.1.50:40001"
+	limited.TLS = &tls.ConnectionState{}
+	limRec := httptest.NewRecorder()
+	g.mobile(limRec, limited)
+	if limRec.Code != 429 || limRec.Header().Get("Retry-After") != "60" {
+		t.Fatalf("expected 429 with Retry-After=60, got %d (%q)", limRec.Code, limRec.Header().Get("Retry-After"))
+	}
+
+	// Another LAN IP is not blocked by the first IP's bucket.
+	other := httptest.NewRequest("POST", "https://127.0.0.1:47357/v1/pair", bytes.NewReader([]byte(`{"code":"bad","name":"Phone"}`)))
+	other.RemoteAddr = "192.168.1.51:40002"
+	other.TLS = &tls.ConnectionState{}
+	otherRec := httptest.NewRecorder()
+	g.mobile(otherRec, other)
+	if otherRec.Code != 410 {
+		t.Fatalf("other IP got %d, want 410", otherRec.Code)
+	}
+}

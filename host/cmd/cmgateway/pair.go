@@ -91,6 +91,75 @@ type gateway struct {
 	archivedCache             archivedCountCacheEntry
 	sectionsCache             sectionsCacheEntry
 	lastSlowProbeLog          time.Time
+	lanPairMu                 sync.Mutex
+	lanPairBuckets            map[string]*pairRateBucket
+	lanPairGlobal             pairRateBucket
+}
+
+type pairRateBucket struct {
+	start time.Time
+	count int
+}
+
+const (
+	lanPairRateWindow      = time.Minute
+	lanPairRateLimitPerIP  = 12
+	lanPairRateLimitGlobal = 60
+	lanPairRateMaxEntries  = 1024
+)
+
+func (g *gateway) allowLANPair(ip string) bool {
+	if ip == "" {
+		ip = "unknown"
+	}
+	now := time.Now()
+	if g.nowFunc != nil {
+		now = g.nowFunc()
+	}
+	g.lanPairMu.Lock()
+	defer g.lanPairMu.Unlock()
+	if g.lanPairBuckets == nil {
+		g.lanPairBuckets = make(map[string]*pairRateBucket)
+	}
+	if b, ok := g.lanPairBuckets[ip]; ok {
+		if now.Sub(b.start) > lanPairRateWindow {
+			b.start = now
+			b.count = 1
+		} else {
+			b.count++
+			if b.count > lanPairRateLimitPerIP {
+				return false
+			}
+		}
+	} else {
+		if len(g.lanPairBuckets) >= lanPairRateMaxEntries {
+			for k, v := range g.lanPairBuckets {
+				if now.Sub(v.start) > lanPairRateWindow {
+					delete(g.lanPairBuckets, k)
+				}
+			}
+			if len(g.lanPairBuckets) >= lanPairRateMaxEntries {
+				var oldestKey string
+				var oldestAt time.Time
+				for k, v := range g.lanPairBuckets {
+					if oldestKey == "" || v.start.Before(oldestAt) {
+						oldestKey = k
+						oldestAt = v.start
+					}
+				}
+				if oldestKey != "" {
+					delete(g.lanPairBuckets, oldestKey)
+				}
+			}
+		}
+		g.lanPairBuckets[ip] = &pairRateBucket{start: now, count: 1}
+	}
+	if g.lanPairGlobal.start.IsZero() || now.Sub(g.lanPairGlobal.start) > lanPairRateWindow {
+		g.lanPairGlobal = pairRateBucket{start: now, count: 1}
+		return true
+	}
+	g.lanPairGlobal.count++
+	return g.lanPairGlobal.count <= lanPairRateLimitGlobal
 }
 
 func random(size int) string {
@@ -240,7 +309,8 @@ func (g *gateway) pair(code, name string) (string, string, error) {
 	}
 	tok := random(32)
 	peer := device{ID: random(12), Name: name, Digest: digest([]byte(tok)), Created: time.Now()}
-	if e := g.persist(append(g.peers, peer)); e != nil {
+	next := append(append([]device(nil), g.peers...), peer)
+	if e := g.persist(next); e != nil {
 		return "", "", e
 	}
 	g.offer = grant{}
@@ -378,6 +448,11 @@ func (g *gateway) mobile(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/pair" && r.Method == "POST" {
 		if decDevID != "" || !localSource(src) {
 			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if !g.allowLANPair(src.String()) {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		var req struct {

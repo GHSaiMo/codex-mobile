@@ -462,25 +462,44 @@ func findAttachmentInInbox(inbox, id string) (Attachment, string, bool) {
 	if err != nil {
 		return Attachment{}, "", false
 	}
-	matches, err := filepath.Glob(filepath.Join(resolvedInbox, "*", id+"-*"))
+	topEntries, err := os.ReadDir(resolvedInbox)
 	if err != nil {
 		return Attachment{}, "", false
 	}
-	for _, m := range matches {
-		st, err := os.Lstat(m)
-		if err != nil || !st.Mode().IsRegular() {
+	prefix := id + "-"
+	for _, top := range topEntries {
+		if !top.IsDir() || top.Name() == ".tmp" {
 			continue
 		}
-		resolvedMatch, err := filepath.EvalSymlinks(m)
-		if err != nil || !hostContains(resolvedInbox, resolvedMatch) {
+		subDir := filepath.Join(resolvedInbox, top.Name())
+		subInfo, err := os.Lstat(subDir)
+		if err != nil || !subInfo.IsDir() || subInfo.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		rel, err := filepath.Rel(resolvedInbox, resolvedMatch)
-		if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		files, err := os.ReadDir(subDir)
+		if err != nil {
 			continue
 		}
-		if a, ok := attachmentFromPath(resolvedMatch); ok {
-			return a, filepath.ToSlash(rel), true
+		for _, f := range files {
+			if !strings.HasPrefix(f.Name(), prefix) {
+				continue
+			}
+			m := filepath.Join(subDir, f.Name())
+			st, err := os.Lstat(m)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			resolvedMatch, err := filepath.EvalSymlinks(m)
+			if err != nil || !hostContains(resolvedInbox, resolvedMatch) {
+				continue
+			}
+			rel, err := filepath.Rel(resolvedInbox, resolvedMatch)
+			if err != nil || !filepath.IsLocal(rel) || rel == "." {
+				continue
+			}
+			if a, ok := attachmentFromPath(resolvedMatch); ok {
+				return a, filepath.ToSlash(rel), true
+			}
 		}
 	}
 	return Attachment{}, "", false
@@ -511,8 +530,9 @@ func openInboxRegularFile(inbox, relPath string) (*os.File, os.FileInfo, error) 
 	return f, fi, nil
 }
 
-// Inbox quota tracking
+// Inbox quota tracking & commit serialization
 var (
+	inboxCommitMu     sync.Mutex
 	inboxQuotaMu      sync.Mutex
 	trackedInboxDir   string
 	trackedInboxBytes int64
@@ -534,7 +554,7 @@ func inboxSizeScan(inbox string) int64 {
 		if strings.HasPrefix(d.Name(), "upload-") && strings.HasSuffix(d.Name(), ".tmp") {
 			return nil
 		}
-		if d.Name() == attachmentMetaFilename || d.Name() == attachmentMetaFilename+".tmp" {
+		if d.Name() == attachmentMetaFilename || d.Name() == attachmentMetaFilename+".tmp" || strings.HasPrefix(d.Name(), ".cm-") {
 			return nil
 		}
 		if info, err := d.Info(); err == nil {
@@ -634,14 +654,7 @@ func saveAttachmentMetaLocked(inbox string, items map[string]*attachmentLifecycl
 	if err != nil {
 		return
 	}
-	p := filepath.Join(clean, attachmentMetaFilename)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-	}
+	_ = save(filepath.Join(clean, attachmentMetaFilename), raw)
 }
 
 func recordAttachmentUploadedInInbox(inbox, id, deviceID string) {
@@ -821,6 +834,7 @@ func CleanupAttachmentInbox(inbox string, ttl time.Duration) int {
 
 	removed := 0
 	var removedIDs []string
+	presentIDs := make(map[string]struct{}, len(snapshot))
 	_ = filepath.WalkDir(inbox, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -832,7 +846,7 @@ func CleanupAttachmentInbox(inbox string, ttl time.Duration) int {
 			return nil
 		}
 		name := d.Name()
-		if name == attachmentMetaFilename || name == attachmentMetaFilename+".tmp" {
+		if name == attachmentMetaFilename || name == attachmentMetaFilename+".tmp" || strings.HasPrefix(name, ".cm-") {
 			return nil
 		}
 		var attID string
@@ -864,7 +878,11 @@ func CleanupAttachmentInbox(inbox string, ttl time.Duration) int {
 				if attID != "" {
 					removedIDs = append(removedIDs, attID)
 				}
+				return nil
 			}
+		}
+		if attID != "" {
+			presentIDs[attID] = struct{}{}
 		}
 		return nil
 	})
@@ -892,21 +910,33 @@ func CleanupAttachmentInbox(inbox string, ttl time.Duration) int {
 
 	if removed > 0 {
 		invalidateInboxSizeCache(inbox)
-		if len(removedIDs) > 0 {
-			attachmentMetaMu.Lock()
-			items := loadAttachmentMetaLocked(inbox)
-			dirty := false
-			for _, id := range removedIDs {
-				if _, ok := items[id]; ok {
-					delete(items, id)
-					dirty = true
-				}
-			}
-			if dirty {
-				saveAttachmentMetaLocked(inbox, items)
-			}
-			attachmentMetaMu.Unlock()
+	}
+	var staleIDs []string
+	for id := range snapshot {
+		if _, alive := presentIDs[id]; !alive {
+			staleIDs = append(staleIDs, id)
 		}
+	}
+	if len(removedIDs) > 0 || len(staleIDs) > 0 {
+		attachmentMetaMu.Lock()
+		items := loadAttachmentMetaLocked(inbox)
+		dirty := false
+		for _, id := range removedIDs {
+			if _, ok := items[id]; ok {
+				delete(items, id)
+				dirty = true
+			}
+		}
+		for _, id := range staleIDs {
+			if _, ok := items[id]; ok {
+				delete(items, id)
+				dirty = true
+			}
+		}
+		if dirty {
+			saveAttachmentMetaLocked(inbox, items)
+		}
+		attachmentMetaMu.Unlock()
 	}
 	return removed
 }
@@ -1044,21 +1074,25 @@ func (g *gateway) handleAttachmentUpload(w http.ResponseWriter, r *http.Request,
 	sum := hex.EncodeToString(hasher.Sum(nil))
 	id := sum[:attachmentIDLen]
 
+	inboxCommitMu.Lock()
 	att, _, exists := findAttachmentInInbox(inbox, id)
 	if !exists {
 		if !commitInboxBytes(inbox, n, quota) {
+			inboxCommitMu.Unlock()
 			writeAttachmentError(w, http.StatusInsufficientStorage, "quota_exceeded", "电脑端收件箱已满")
 			return
 		}
 		monthDir := filepath.Join(inbox, time.Now().Format("2006-01"))
 		if err := os.MkdirAll(monthDir, 0o700); err != nil {
 			commitInboxBytes(inbox, -n, 0)
+			inboxCommitMu.Unlock()
 			writeAttachmentError(w, http.StatusInternalServerError, "write_failed", "附件保存失败")
 			return
 		}
 		finalPath := filepath.Join(monthDir, id+"-"+name)
 		if err := os.Rename(tmpPath, finalPath); err != nil {
 			commitInboxBytes(inbox, -n, 0)
+			inboxCommitMu.Unlock()
 			writeAttachmentError(w, http.StatusInternalServerError, "write_failed", "附件保存失败")
 			return
 		}
@@ -1077,6 +1111,7 @@ func (g *gateway) handleAttachmentUpload(w http.ResponseWriter, r *http.Request,
 		now := time.Now()
 		_ = os.Chtimes(att.Path, now, now)
 	}
+	inboxCommitMu.Unlock()
 	att.SHA256 = sum
 	att.Line = attachmentLine(att)
 	recordAttachmentUploadedInInbox(inbox, id, device)

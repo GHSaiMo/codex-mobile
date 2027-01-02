@@ -77,8 +77,9 @@ func handler(info appInfo, ipa []byte, host, peers string, expires time.Time) (h
 		// The random path is required even for a process on the same Mac.
 		ip, err := netip.ParseAddr(r.Header.Get("X-Forwarded-For"))
 		dst := r.Header.Get("X-Forwarded-Host")
-		if err != nil || len(r.Header.Values("X-Forwarded-For")) != 1 || !allowed[ip] ||
-			(dst != host && dst != host+":443") || r.Header.Get("X-Forwarded-Proto") != "https" ||
+		if err != nil || len(r.Header.Values("X-Forwarded-For")) != 1 ||
+			len(r.Header.Values("X-Forwarded-Host")) != 1 || len(r.Header.Values("X-Forwarded-Proto")) != 1 ||
+			!allowed[ip] || (dst != host && dst != host+":443") || r.Header.Get("X-Forwarded-Proto") != "https" ||
 			!time.Now().Before(expires) || (r.Method != "GET" && r.Method != "HEAD") {
 			http.NotFound(w, r)
 			return
