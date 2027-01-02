@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 )
 
@@ -72,47 +73,57 @@ func (w *watchedQuestions) update(ctx context.Context, read questionRead, thread
 		return true
 	}
 
-	query := wire{"threadId": thread, "turnId": turn, "limit": defaultTurnItemsLimit,
-		"sortDirection": "asc", "deferImages": true, "deferOutput": defaultDeferOutput}
-	if w.anchor != "" {
-		query["cursor"] = wire{"type": "item", "itemId": w.anchor}
-	}
-	for {
-		var items threadItemsListResp
-		if ctx.Err() != nil {
-			return false
+	// A turn can complete, or a desktop answer/tool item can arrive, while paging.
+	// Allow one fast incremental catch-up when the same turn is still active so
+	// busy tool streams do not transiently drop pendingQuestionIDs.
+	for attempt := 0; attempt < 2; attempt++ {
+		query := wire{"threadId": thread, "turnId": turn, "limit": defaultTurnItemsLimit,
+			"sortDirection": "asc", "deferImages": true, "deferOutput": defaultDeferOutput}
+		if w.anchor != "" {
+			query["cursor"] = wire{"type": "item", "itemId": w.anchor}
 		}
-		if err := read(ctx, "thread/items/list", query, &items); err != nil || items.Data == nil {
-			if err == errRPC {
-				w.set = questionSet{}
-			}
-			return false
-		}
-		for _, row := range items.Data {
-			var item struct{ ID string }
-			if row.TurnID != turn || json.Unmarshal(row.Item, &item) != nil || !validEntityID(item.ID) {
+		for {
+			var items threadItemsListResp
+			if ctx.Err() != nil {
 				return false
 			}
-			w.set.observeRaw(row.Item)
-			w.anchor = item.ID
+			if err := read(ctx, "thread/items/list", query, &items); err != nil || items.Data == nil {
+				if errors.Is(err, errRPC) {
+					w.set = questionSet{}
+				}
+				return false
+			}
+			for _, row := range items.Data {
+				var item struct{ ID string }
+				if row.TurnID != turn || json.Unmarshal(row.Item, &item) != nil || !validEntityID(item.ID) {
+					return false
+				}
+				w.set.observeRaw(row.Item)
+				w.anchor = item.ID
+			}
+			if items.NextCursor == "" {
+				break
+			}
+			if len(items.Data) == 0 || len(items.NextCursor) > 4096 || items.NextCursor == query["cursor"] {
+				return false
+			}
+			query["cursor"] = items.NextCursor
 		}
-		if items.NextCursor == "" {
-			break
+		if len(w.set.items) == 0 {
+			w.revision = revision
+			return true
 		}
-		if len(items.Data) == 0 || len(items.NextCursor) > 4096 || items.NextCursor == query["cursor"] {
+		t, rev := questionHead(ctx, read, thread)
+		if t != turn {
 			return false
 		}
-		query["cursor"] = items.NextCursor
-	}
-	// A turn can complete, or a desktop answer can arrive, while paging.
-	// Recheck before publishing forms from a changed revision.
-	if len(w.set.items) > 0 {
-		if t, rev := questionHead(ctx, read, thread); t != turn || rev != revision {
-			return false
+		if rev == revision {
+			w.revision = revision
+			return true
 		}
+		revision = rev
 	}
-	w.revision = revision
-	return true
+	return false
 }
 
 func (w *questionWatch) poll(ctx context.Context, pm *pushManager, account string, threads []threadSummary, read questionRead, valid func() bool) {

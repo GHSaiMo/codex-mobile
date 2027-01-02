@@ -201,3 +201,51 @@ func TestAsyncQuestionScopeAndEvents(t *testing.T) {
 	}
 	w.poll(context.Background(), pm, "acct", threads, func(context.Context, string, any, any) error { t.Fatal("read outside scope"); return nil }, func() bool { return true })
 }
+
+func TestAsyncQuestionBusyTurnRetriesIncrementally(t *testing.T) {
+	items := []wire{
+		{"id": "q1", "type": "agentMessage", "delivery": "async", "phase": "final_answer",
+			"questions": []wire{{"title": "Choose?", "options": []string{"A", "B"}}}},
+	}
+	injectedTool := false
+	read := func(_ context.Context, method string, params, out any) error {
+		q := params.(wire)
+		switch method {
+		case "thread/turns/list":
+			b, _ := json.Marshal(wire{"itemsRevision": fmt.Sprint(len(items)), "data": []wire{{"id": "turn-1", "status": "inProgress"}}})
+			return json.Unmarshal(b, out)
+		case "thread/items/list":
+			start := 0
+			if cur, ok := q["cursor"].(wire); ok {
+				for start < len(items) && items[start]["id"] != cur["itemId"] {
+					start++
+				}
+				start++
+			}
+			var data []wire
+			for _, it := range items[start:] {
+				data = append(data, wire{"turnId": "turn-1", "item": it})
+			}
+			// Simulate a new tool item arriving mid-poll so the first head recheck sees a newer revision.
+			if !injectedTool {
+				injectedTool = true
+				items = append(items, wire{"id": "tool-2", "type": "commandExecution"})
+			}
+			if data == nil {
+				data = []wire{}
+			}
+			b, _ := json.Marshal(wire{"data": data})
+			return json.Unmarshal(b, out)
+		default:
+			t.Fatalf("unexpected method %s", method)
+			return nil
+		}
+	}
+	var w watchedQuestions
+	if !w.update(context.Background(), read, "one") {
+		t.Fatal("busy turn with one incremental revision bump should recover without dropping pending questions")
+	}
+	if got := w.set.pending(); len(got) != 1 || got[0].SourceItem != "q1" || w.revision != "2" || w.anchor != "tool-2" {
+		t.Fatalf("unexpected state after catch-up: pending=%+v rev=%q anchor=%q", got, w.revision, w.anchor)
+	}
+}

@@ -276,11 +276,15 @@ func (c *rpc) readEarlierQuestions(s *questionSet, cursor any) bool {
 	// Bound work on unusually large turns and malformed cursor cycles.
 	for range 16 {
 		var page threadItemsListResp
-		err := c.call("thread/items/list", wire{
-			"threadId": s.thread, "turnId": s.turn, "cursor": cursor,
+		params := wire{
+			"threadId": s.thread, "turnId": s.turn,
 			"limit": maxSyncItemWindow, "sortDirection": "desc",
 			"deferImages": true, "deferOutput": defaultDeferOutput,
-		}, &page)
+		}
+		if cursor != nil {
+			params["cursor"] = cursor
+		}
+		err := c.call("thread/items/list", params, &page)
 		if err != nil || page.Data == nil {
 			return false
 		}

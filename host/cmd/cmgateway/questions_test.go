@@ -196,6 +196,9 @@ func TestQuestionItemRefresh(t *testing.T) {
 						if req.Params["turnId"] != "turn" || req.Params["deferImages"] != true || req.Params["deferOutput"] == nil {
 							t.Error("wrong turn or missing deferral")
 						}
+						if cur, hasCursor := req.Params["cursor"]; hasCursor && cur == nil {
+							t.Error("nil cursor must be omitted instead of serialized as null")
+						}
 						reads++
 						switch {
 						case mode == "plain":

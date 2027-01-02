@@ -1372,7 +1372,7 @@ final class Conversation: ObservableObject {
         for item in t.items {
           if let position = copy.items.firstIndex(where: { $0.id == item.id }) {
             copy.items[position] = item
-          } else {
+          } else if !(copy.hasMoreItems == true && item.unansweredQuestion == true) {
             copy.items.append(item)
           }
         }
