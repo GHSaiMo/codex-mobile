@@ -241,7 +241,7 @@ enum ReadingTarget: Identifiable {
   }
 }
 
-struct SharedDocument: Identifiable {
+struct SharedDocument: Identifiable, Sendable {
   let id = UUID()
   let url: URL
   init(data: Data, name: String) throws {

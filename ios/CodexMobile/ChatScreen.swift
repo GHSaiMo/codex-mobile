@@ -1116,60 +1116,71 @@ private struct ChatToolbarPrincipal: View {
 private struct ChatJumpStepperOverlay: View {
   let scrollHUD: ModexScrollHUD
   let orderedTurnIDs: [String]
-  let compactBottomOnly: Bool
   let onJumpToTurn: (String, String) -> Void
   let onJumpToBottom: () -> Void
+  @State private var keyboardVisible = false
 
   var body: some View {
-    if !scrollHUD.isNearBottom && !orderedTurnIDs.isEmpty {
-      let currentID = scrollHUD.positionTurnID(latestTurnID: orderedTurnIDs.last)
-      let currentIdx = currentID.flatMap { orderedTurnIDs.firstIndex(of: $0) } ?? (orderedTurnIDs.count - 1)
-      let isAtTop = currentIdx <= 0
-      let isAtLast = currentIdx >= orderedTurnIDs.count - 1
-      let buttonSize: CGFloat = compactBottomOnly ? 38 : 40
+    Group {
+      if !scrollHUD.isNearBottom && !orderedTurnIDs.isEmpty {
+        let currentID = scrollHUD.positionTurnID(latestTurnID: orderedTurnIDs.last)
+        let currentIdx = currentID.flatMap { orderedTurnIDs.firstIndex(of: $0) } ?? (orderedTurnIDs.count - 1)
+        let isAtTop = currentIdx <= 0
+        let isAtLast = currentIdx >= orderedTurnIDs.count - 1
+        let compactBottomOnly = keyboardVisible
+        let buttonSize: CGFloat = compactBottomOnly ? 38 : 40
 
-      VStack(spacing: 7) {
-        if !compactBottomOnly && !isAtTop, let firstID = orderedTurnIDs.first {
-          stepperCircle(
-            icon: "chevron.up.2", size: buttonSize, tint: .indigo,
-            borderColor: Color.indigo.opacity(0.36), label: "回到顶部"
-          ) {
-            onJumpToTurn(firstID, String(localized: "第 1 轮"))
-          }
-        }
-
-        if !compactBottomOnly && orderedTurnIDs.count >= 2 {
-          stepperCircle(
-            icon: "chevron.up", size: buttonSize,
-            tint: isAtTop ? Color.secondary.opacity(0.45) : Color.primary.opacity(0.9),
-            borderColor: Color.primary.opacity(0.15), label: "上一轮"
-          ) {
-            let prevIdx = max(0, currentIdx - 1)
-            onJumpToTurn(orderedTurnIDs[prevIdx], String(localized: "第 \(prevIdx + 1) 轮"))
-          }
-          .disabled(isAtTop)
-
-          if !isAtLast {
+        VStack(spacing: 7) {
+          if !compactBottomOnly && !isAtTop, let firstID = orderedTurnIDs.first {
             stepperCircle(
-              icon: "chevron.down", size: buttonSize,
-              tint: Color.primary.opacity(0.9),
-              borderColor: Color.primary.opacity(0.15), label: "下一轮"
+              icon: "chevron.up.2", size: buttonSize, tint: .indigo,
+              borderColor: Color.indigo.opacity(0.36), label: "回到顶部"
             ) {
-              let nextIdx = min(orderedTurnIDs.count - 1, currentIdx + 1)
-              onJumpToTurn(orderedTurnIDs[nextIdx], String(localized: "第 \(nextIdx + 1) 轮"))
+              onJumpToTurn(firstID, String(localized: "第 1 轮"))
             }
           }
-        }
 
-        stepperCircle(
-          icon: "chevron.down.2", size: buttonSize, tint: .indigo,
-          borderColor: Color.indigo.opacity(0.36), label: "直达最新"
-        ) {
-          onJumpToBottom()
+          if !compactBottomOnly && orderedTurnIDs.count >= 2 {
+            stepperCircle(
+              icon: "chevron.up", size: buttonSize,
+              tint: isAtTop ? Color.secondary.opacity(0.45) : Color.primary.opacity(0.9),
+              borderColor: Color.primary.opacity(0.15), label: "上一轮"
+            ) {
+              let prevIdx = max(0, currentIdx - 1)
+              onJumpToTurn(orderedTurnIDs[prevIdx], String(localized: "第 \(prevIdx + 1) 轮"))
+            }
+            .disabled(isAtTop)
+
+            if !isAtLast {
+              stepperCircle(
+                icon: "chevron.down", size: buttonSize,
+                tint: Color.primary.opacity(0.9),
+                borderColor: Color.primary.opacity(0.15), label: "下一轮"
+              ) {
+                let nextIdx = min(orderedTurnIDs.count - 1, currentIdx + 1)
+                onJumpToTurn(orderedTurnIDs[nextIdx], String(localized: "第 \(nextIdx + 1) 轮"))
+              }
+            }
+          }
+
+          stepperCircle(
+            icon: "chevron.down.2", size: buttonSize, tint: .indigo,
+            borderColor: Color.indigo.opacity(0.36), label: "直达最新"
+          ) {
+            onJumpToBottom()
+          }
         }
+        .padding(14)
+        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottomTrailing)))
       }
-      .padding(14)
-      .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottomTrailing)))
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) {
+      _ in
+      keyboardVisible = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
+      _ in
+      keyboardVisible = false
     }
   }
 
@@ -1240,7 +1251,6 @@ private struct ChatTranscriptScrollView: View, Equatable {
 
   @State private var highlightedRowID: String? = nil
   @State private var highlightClearTask: Task<Void, Never>? = nil
-  @State private var keyboardVisible = false
   @State private var jumpHUDLabel: String? = nil
   @State private var jumpHUDTask: Task<Void, Never>? = nil
 
@@ -1433,7 +1443,6 @@ private struct ChatTranscriptScrollView: View, Equatable {
           ChatJumpStepperOverlay(
             scrollHUD: scrollHUD,
             orderedTurnIDs: orderedTurnIDs,
-            compactBottomOnly: keyboardVisible,
             onJumpToTurn: { turnId, label in
               flashJumpHUD(label)
               setTarget(turnId)
@@ -1448,14 +1457,6 @@ private struct ChatTranscriptScrollView: View, Equatable {
               }
             }
           )
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) {
-          _ in
-          keyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) {
-          _ in
-          keyboardVisible = false
         }
         .onChange(of: transcript.revision) { _, _ in
           guard scrollHUD.isAutoFollowing, !paging, !expanded else { return }

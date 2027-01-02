@@ -1766,6 +1766,30 @@ private enum RecentlyReturnedCardStyle {
   }
 }
 
+private struct CompactRelativeTimeLabel: View {
+  let timestamp: Int
+  let prefix: String?
+  let fontSize: CGFloat
+
+  var body: some View {
+    TimelineView(.periodic(from: .now, by: 60)) { context in
+      let formatted = CompactRelativeTime.string(for: timestamp, now: context.date)
+      if let prefix {
+        Text("\(prefix) \(formatted)")
+          .font(.system(size: fontSize))
+          .monospacedDigit()
+          .lineLimit(1)
+      } else {
+        Text(formatted)
+          .font(.system(size: fontSize))
+          .monospacedDigit()
+          .lineLimit(1)
+          .fixedSize()
+      }
+    }
+  }
+}
+
 struct ConversationCard: View {
   @Environment(\.colorScheme) private var colorScheme
   let item: Snapshot.Chat
@@ -1788,49 +1812,46 @@ struct ConversationCard: View {
   }
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 60)) { context in
-      VStack(alignment: .leading, spacing: 8) {
-        HStack(alignment: .center, spacing: 6) {
-          if pinned {
-            Image(systemName: "pin.fill")
-              .font(.system(size: 11, weight: .bold))
-              .foregroundStyle(.orange)
-          }
-          if branch {
-            Image(systemName: "arrow.triangle.branch")
-              .font(.system(size: 12, weight: .bold))
-              .foregroundStyle(.indigo)
-              .accessibilityLabel("分叉会话")
-          }
-          Text(item.title)
-            .font(.system(size: 15.5, weight: .semibold))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .foregroundStyle(.primary)
-
-          Spacer(minLength: 4)
-
-          statusAccessory
-
-          if locked {
-            Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
-          }
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .center, spacing: 6) {
+        if pinned {
+          Image(systemName: "pin.fill")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.orange)
         }
-        HStack(spacing: 6) {
-          if hideProjectTag {
-            if showBranch, let ref = item.branch, !ref.isEmpty {
-              branchBadge(ref)
-            } else if sortOrder == "created", let created = item.created, created > 0 {
-              HStack(spacing: 3.5) {
-                Image(systemName: "calendar")
-                  .font(.system(size: 10))
-                Text("创建 \(CompactRelativeTime.string(for: created, now: context.date))")
-                  .font(.system(size: 11.5))
-                  .monospacedDigit()
-                  .lineLimit(1)
-              }
+        if branch {
+          Image(systemName: "arrow.triangle.branch")
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(.indigo)
+            .accessibilityLabel("分叉会话")
+        }
+        Text(item.title)
+          .font(.system(size: 15.5, weight: .semibold))
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .foregroundStyle(.primary)
+
+        Spacer(minLength: 4)
+
+        statusAccessory
+
+        if locked {
+          Image(systemName: "lock").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      HStack(spacing: 6) {
+        if hideProjectTag {
+          if showBranch, let ref = item.branch, !ref.isEmpty {
+            branchBadge(ref)
+          } else if sortOrder == "created", let created = item.created, created > 0 {
+            HStack(spacing: 3.5) {
+              Image(systemName: "calendar")
+                .font(.system(size: 10))
+              CompactRelativeTimeLabel(
+                timestamp: created, prefix: String(localized: "创建"), fontSize: 11.5)
             }
-          } else {
+          }
+        } else {
             if let focusProject {
               Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1908,11 +1929,7 @@ struct ConversationCard: View {
               if formattedModel != nil {
                 Text("·").font(.system(size: 12))
               }
-              Text(CompactRelativeTime.string(for: date, now: context.date))
-                .font(.system(size: 12))
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize()
+              CompactRelativeTimeLabel(timestamp: date, prefix: nil, fontSize: 12)
                 .layoutPriority(2)
             }
           }
@@ -1938,7 +1955,6 @@ struct ConversationCard: View {
       }
       .contentShape(Rectangle())
       .onTapGesture { open() }
-    }
   }
 
   private func branchBadge(_ ref: String) -> some View {
@@ -2279,6 +2295,7 @@ private struct HomeListScrollObserver: UIViewRepresentable {
 
   func updateUIView(_ uiView: ScrollObserverHostView, context: Context) {
     context.coordinator.state = state
+    guard !context.coordinator.isAttachedToLiveScrollView else { return }
     DispatchQueue.main.async { [weak uiView, weak coordinator = context.coordinator] in
       guard let uiView, let coordinator else { return }
       coordinator.attachIfNeeded(from: uiView)
@@ -2298,6 +2315,10 @@ private struct HomeListScrollObserver: UIViewRepresentable {
     private var sizeObserver: NSKeyValueObservation?
     private var boundsObserver: NSKeyValueObservation?
 
+    var isAttachedToLiveScrollView: Bool {
+      scrollView != nil && scrollView?.window != nil
+    }
+
     init(state: HomeEdgeJumpState) {
       self.state = state
     }
@@ -2308,19 +2329,22 @@ private struct HomeListScrollObserver: UIViewRepresentable {
       detach()
       scrollView = target
       offsetObserver = target.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
-        Task { @MainActor [weak self, weak sv] in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { [weak self, weak sv] in
           guard let self, let sv else { return }
           self.emit(for: sv)
         }
       }
       sizeObserver = target.observe(\.contentSize, options: [.new]) { [weak self] sv, _ in
-        Task { @MainActor [weak self, weak sv] in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { [weak self, weak sv] in
           guard let self, let sv else { return }
           self.emit(for: sv)
         }
       }
       boundsObserver = target.observe(\.bounds, options: [.new]) { [weak self] sv, _ in
-        Task { @MainActor [weak self, weak sv] in
+        guard Thread.isMainThread else { return }
+        MainActor.assumeIsolated { [weak self, weak sv] in
           guard let self, let sv else { return }
           self.emit(for: sv)
         }

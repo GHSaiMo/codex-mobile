@@ -197,6 +197,32 @@ struct PairingChecks {
     let unpinnedEmpty = await RelayPoolResolver.shared.resolveActiveRelayURL(
       failedURL: relayURL, expectedGatewayID: "   ")
     precondition(unpinnedEmpty == nil)
+
+    // P4: probeFirstHealthy returns immediately on first verified winner & cancels slow/dead peers
+    let fastNode = "https://r-a1b2c3d4.hk1.modex.page"
+    let deadNode = "https://r-a1b2c3d4.us1.modex.page"
+    let probeStart = ProcessInfo.processInfo.systemUptime
+    let firstWinner = await RelayPoolResolver.probeFirstHealthy(
+      candidates: [deadNode, fastNode],
+      expectedGatewayID: "gw_abc123"
+    ) { candidate, pinned in
+      precondition(pinned == "gw_abc123")
+      if candidate == fastNode {
+        try? await Task.sleep(for: .milliseconds(20))
+        return true
+      }
+      try? await Task.sleep(for: .seconds(5))
+      return true
+    }
+    let elapsed = ProcessInfo.processInfo.systemUptime - probeStart
+    precondition(firstWinner == fastNode)
+    precondition(elapsed < 1.5, "Fast healthy relay must not wait for dead peer timeout: \(elapsed)s")
+    let unpinnedProbe = await RelayPoolResolver.probeFirstHealthy(
+      candidates: [fastNode], expectedGatewayID: nil
+    ) { _, _ in
+      preconditionFailure("probe must not execute when expectedGatewayID is nil")
+    }
+    precondition(unpinnedProbe == nil)
   }
 
   static func pinnedTrustAndLANHeaderChecks() throws {

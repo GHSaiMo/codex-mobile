@@ -515,8 +515,7 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     let previousStates = trackedStatesByDevice[deviceID] ?? [:]
     trackedStatesByDevice[deviceID] = nextStates
 
-    let hosts = try? Keychain.read()
-    let isMultiHost = (hosts?.devices.count ?? 1) > 1
+    let isMultiHost = update.isMultiHost
     let isAppActive = UIApplication.shared.applicationState == .active
 
     for chat in visibleChats {
@@ -540,9 +539,10 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
         eligible: update.snapshot.permits(chat) && (chat.queuedCount ?? 0) == 0
           && !(isCurrentlyViewing && chat.unread == true))
       {
-        if var device = hosts?.current, device.id == deviceID,
+        if update.device.id == deviceID,
           shouldDeliverLocalNotification(for: .completed, deviceID: deviceID)
         {
+          var device = update.device
           device.grantVersion = receipt.grantVersion
           verifyShortReply(receipt, chat: chat, device: device, isMultiHost: isMultiHost)
         } else {

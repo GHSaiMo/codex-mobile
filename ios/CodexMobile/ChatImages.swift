@@ -130,6 +130,7 @@ private struct DraftPhotoPreviewSheet: View {
   @ObservedObject var chat: Conversation
   @State private var currentIndex: Int
   @State private var editingPhoto: PhotoDraft?
+  @State private var editingSourceImage: UIImage?
   @Environment(\.dismiss) private var dismiss
 
   init(chat: Conversation, initialIndex: Int) {
@@ -154,7 +155,7 @@ private struct DraftPhotoPreviewSheet: View {
       if !chat.photos.isEmpty {
         TabView(selection: $currentIndex) {
           ForEach(Array(chat.photos.enumerated()), id: \.element.id) { idx, draft in
-            DraftZoomableImageView(data: draft.data, fallback: draft.thumbnail)
+            DraftZoomableImageView(photoID: draft.id, data: draft.data, fallback: draft.thumbnail)
               .tag(idx)
           }
         }
@@ -192,6 +193,7 @@ private struct DraftPhotoPreviewSheet: View {
           if let photo = currentPhoto {
             Button {
               UIImpactFeedbackGenerator(style: .light).impactOccurred()
+              editingSourceImage = UIImage(data: photo.data) ?? photo.thumbnail
               editingPhoto = photo
             } label: {
               Label("编辑", systemImage: "pencil.tip.crop.circle")
@@ -236,16 +238,20 @@ private struct DraftPhotoPreviewSheet: View {
         }
       }
 
-      if let target = editingPhoto, let sourceImage = UIImage(data: target.data) ?? Optional(target.thumbnail) {
+      if let target = editingPhoto, let sourceImage = editingSourceImage {
         QuickImageEditorSheet(
           image: sourceImage,
           onCancel: {
-            withAnimation(.easeOut(duration: 0.16)) { editingPhoto = nil }
+            withAnimation(.easeOut(duration: 0.16)) {
+              editingPhoto = nil
+              editingSourceImage = nil
+            }
           },
           onComplete: { edited in
             Task {
               await chat.replacePhoto(id: target.id, with: edited)
               editingPhoto = nil
+              editingSourceImage = nil
             }
           }
         )
@@ -257,12 +263,14 @@ private struct DraftPhotoPreviewSheet: View {
 }
 
 private struct DraftZoomableImageView: View {
+  let photoID: UUID
   let data: Data
   let fallback: UIImage
   @State private var scale: CGFloat = 1
+  @State private var decodedImage: UIImage?
 
   var body: some View {
-    let img = UIImage(data: data) ?? fallback
+    let img = decodedImage ?? fallback
     ScrollView([.horizontal, .vertical], showsIndicators: false) {
       Image(uiImage: img)
         .resizable()
@@ -279,6 +287,14 @@ private struct DraftZoomableImageView: View {
         scale = max(1, min(4, value.magnification))
       }
     )
+    .task(id: "\(photoID)-\(data.count)") {
+      let raw = data
+      let decoded = await Task.detached(priority: .userInitiated) {
+        UIImage(data: raw)
+      }.value
+      guard !Task.isCancelled else { return }
+      decodedImage = decoded
+    }
   }
 }
 
@@ -396,14 +412,20 @@ struct QuickImageEditorSheet: View {
   @State private var selectedColor: InkColor = Self.palette[0]
   @State private var selectedWidth: CGFloat = 6.5
   @State private var rotationQuarterTurns: Int = 0
+  @State private var cachedRotatedImage: UIImage? = nil
+  @State private var cachedRotationTurns: Int = 0
   @State private var cropRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
   @State private var drawing = PKDrawing()
+  @State private var drawingExternalRevision: Int = 0
   @State private var canvasRef = CanvasHolder()
   @State private var displayedCanvasSize: CGSize = .zero
 
   private var rotatedImage: UIImage {
     let turns = ((rotationQuarterTurns % 4) + 4) % 4
     guard turns != 0 else { return image }
+    if cachedRotationTurns == turns, let cachedRotatedImage {
+      return cachedRotatedImage
+    }
     return Self.rotate(image, quarterTurns: turns)
   }
 
@@ -424,6 +446,7 @@ struct QuickImageEditorSheet: View {
 
             MarkupCanvasRepresentable(
               drawing: $drawing,
+              externalRevision: drawingExternalRevision,
               inkColor: selectedColor.uiColor,
               strokeWidth: selectedWidth,
               isInteractive: mode == .markup,
@@ -475,6 +498,7 @@ struct QuickImageEditorSheet: View {
 
           Button {
             drawing = PKDrawing()
+            drawingExternalRevision &+= 1
             canvasRef.canvas?.drawing = PKDrawing()
           } label: {
             Image(systemName: "trash")
@@ -486,8 +510,12 @@ struct QuickImageEditorSheet: View {
         } else {
           Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
+            let nextTurns = (rotationQuarterTurns + 1) % 4
+            rotationQuarterTurns = nextTurns
+            cachedRotationTurns = nextTurns
+            cachedRotatedImage = nextTurns == 0 ? nil : Self.rotate(image, quarterTurns: nextTurns)
             drawing = PKDrawing()
+            drawingExternalRevision &+= 1
             canvasRef.canvas?.drawing = PKDrawing()
             cropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
           } label: {
@@ -670,6 +698,7 @@ private final class CanvasHolder {
 
 private struct MarkupCanvasRepresentable: UIViewRepresentable {
   @Binding var drawing: PKDrawing
+  let externalRevision: Int
   let inkColor: UIColor
   let strokeWidth: CGFloat
   let isInteractive: Bool
@@ -685,6 +714,9 @@ private struct MarkupCanvasRepresentable: UIViewRepresentable {
     view.tool = PKInkingTool(.pen, color: inkColor, width: strokeWidth)
     view.drawing = drawing
     view.delegate = context.coordinator
+    context.coordinator.appliedExternalRevision = externalRevision
+    context.coordinator.appliedInkColor = inkColor
+    context.coordinator.appliedStrokeWidth = strokeWidth
     holder.canvas = view
     return view
   }
@@ -692,9 +724,18 @@ private struct MarkupCanvasRepresentable: UIViewRepresentable {
   func updateUIView(_ uiView: PKCanvasView, context: Context) {
     context.coordinator.parent = self
     holder.canvas = uiView
-    uiView.isUserInteractionEnabled = isInteractive
-    uiView.tool = PKInkingTool(.pen, color: inkColor, width: strokeWidth)
-    if uiView.drawing.dataRepresentation() != drawing.dataRepresentation() {
+    if uiView.isUserInteractionEnabled != isInteractive {
+      uiView.isUserInteractionEnabled = isInteractive
+    }
+    if context.coordinator.appliedInkColor != inkColor
+      || context.coordinator.appliedStrokeWidth != strokeWidth
+    {
+      context.coordinator.appliedInkColor = inkColor
+      context.coordinator.appliedStrokeWidth = strokeWidth
+      uiView.tool = PKInkingTool(.pen, color: inkColor, width: strokeWidth)
+    }
+    if context.coordinator.appliedExternalRevision != externalRevision {
+      context.coordinator.appliedExternalRevision = externalRevision
       context.coordinator.isSyncing = true
       uiView.drawing = drawing
       context.coordinator.isSyncing = false
@@ -704,6 +745,9 @@ private struct MarkupCanvasRepresentable: UIViewRepresentable {
   final class Coordinator: NSObject, PKCanvasViewDelegate {
     var parent: MarkupCanvasRepresentable
     var isSyncing = false
+    var appliedExternalRevision: Int = 0
+    var appliedInkColor: UIColor?
+    var appliedStrokeWidth: CGFloat = 0
     init(_ parent: MarkupCanvasRepresentable) { self.parent = parent }
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {

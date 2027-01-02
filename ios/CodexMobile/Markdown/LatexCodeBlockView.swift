@@ -87,7 +87,8 @@ struct LatexCodeBlockView: View {
                 latex: latex,
                 displayMode: true,
                 fontSize: fontSize,
-                isDark: effectiveIsDark
+                isDark: effectiveIsDark,
+                includeDisk: isShareExport
             )
         }()
 

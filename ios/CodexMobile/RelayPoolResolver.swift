@@ -188,6 +188,34 @@ final class RelayPoolResolver: Sendable {
     return out
   }
 
+  /// Races candidate probes concurrently and returns immediately on the first verified healthy match,
+  /// cancelling remaining slow/dead candidates (matching `LANProbePolicy.runPass`).
+  static func probeFirstHealthy(
+    candidates: [String],
+    expectedGatewayID: String?,
+    probe: @escaping @Sendable (String, String) async -> Bool
+  ) async -> String? {
+    guard !candidates.isEmpty,
+      let expected = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !expected.isEmpty
+    else { return nil }
+    return await withTaskGroup(of: String?.self) { group in
+      for base in candidates {
+        group.addTask {
+          guard !Task.isCancelled else { return nil }
+          return await probe(base, expected) ? base : nil
+        }
+      }
+      for await hit in group {
+        if let hit {
+          group.cancelAll()
+          return hit
+        }
+      }
+      return nil
+    }
+  }
+
   private static func probeFastest(candidates: [String], expectedGatewayID: String?) async -> String? {
     guard !candidates.isEmpty,
       let expected = expectedGatewayID?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -199,34 +227,21 @@ final class RelayPoolResolver: Sendable {
     cfg.urlCache = nil
     cfg.httpShouldSetCookies = false
     let session = URLSession(configuration: cfg)
-    defer { session.finishTasksAndInvalidate() }
+    defer { session.invalidateAndCancel() }
 
-    var winners: [(String, TimeInterval)] = []
-    await withTaskGroup(of: (String, TimeInterval)?.self) { group in
-      for base in candidates {
-        group.addTask {
-          guard let url = URL(string: base + "/healthz") else { return nil }
-          let start = Date()
-          do {
-            let (data, resp) = try await session.data(from: url)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-            let health = try JSONDecoder().decode(HealthReply.self, from: data)
-            guard matchesPinnedGatewayHealth(
-              status: health.status, e2ee: health.e2ee,
-              gatewayID: health.gateway_id, expectedGatewayID: expected)
-            else {
-              return nil
-            }
-            return (base, Date().timeIntervalSince(start))
-          } catch {
-            return nil
-          }
-        }
-      }
-      for await hit in group {
-        if let hit { winners.append(hit) }
+    return await probeFirstHealthy(candidates: candidates, expectedGatewayID: expected) {
+      base, pinned in
+      guard let url = URL(string: base + "/healthz") else { return false }
+      do {
+        let (data, resp) = try await session.data(from: url)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        let health = try JSONDecoder().decode(HealthReply.self, from: data)
+        return matchesPinnedGatewayHealth(
+          status: health.status, e2ee: health.e2ee,
+          gatewayID: health.gateway_id, expectedGatewayID: pinned)
+      } catch {
+        return false
       }
     }
-    return winners.min(by: { $0.1 < $1.1 })?.0
   }
 }

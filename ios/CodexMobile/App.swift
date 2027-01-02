@@ -12,6 +12,8 @@ extension Notification.Name {
 struct ModexSnapshotUpdate {
   let deviceID: String
   let deviceName: String
+  let device: Device
+  let isMultiHost: Bool
   let snapshot: Snapshot
   let activeThreadID: String?
 }
@@ -932,9 +934,12 @@ struct MainView: View {
         failureKind = nil
       }
       let activeThreadID = path.last?.owner == device.id ? path.last?.chat.id : nil
+      let isMultiHost = (effectiveCatalog?.devices.count ?? 1) > 1
       let update = ModexSnapshotUpdate(
         deviceID: device.id,
         deviceName: device.displayName,
+        device: device,
+        isMultiHost: isMultiHost,
         snapshot: reconciled,
         activeThreadID: activeThreadID
       )

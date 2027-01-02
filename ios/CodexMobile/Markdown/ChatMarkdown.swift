@@ -106,6 +106,17 @@ final class InlineMarkdownCache: @unchecked Sendable {
     let allowDocumentLinks: Bool
   }
 
+  private struct MathKey: Hashable {
+    let raw: String
+    let sizeCenti: Int
+    let baseWeight: Font.Weight
+    let isDark: Bool
+    let allowDocumentLinks: Bool
+    let widthBucket: Int
+    let isShareExport: Bool
+    let formulaSignature: String
+  }
+
   enum Segment {
     case text(AttributedString, codeSpanID: Int?)
     case math(RenderedMathFormula)
@@ -214,6 +225,10 @@ final class InlineMarkdownCache: @unchecked Sendable {
   private var insertionOrder: [Key] = []
   /// 1-slot buffer for active streaming frames so 20Hz deltas never evict completed history.
   private var streamingSlot: (key: Key, entry: Entry)? = nil
+  private let maxMathEntries = 256
+  private var mathCache: [MathKey: Entry] = [:]
+  private var mathInsertionOrder: [MathKey] = []
+  private var mathStreamingSlot: (key: MathKey, entry: Entry)? = nil
   private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
   private init() {
@@ -238,7 +253,40 @@ final class InlineMarkdownCache: @unchecked Sendable {
     insertionOrder.removeAll(keepingCapacity: false)
     totalCachedChars = 0
     streamingSlot = nil
+    mathCache.removeAll(keepingCapacity: false)
+    mathInsertionOrder.removeAll(keepingCapacity: false)
+    mathStreamingSlot = nil
     lock.unlock()
+  }
+
+  private func getMath(_ key: MathKey, isStreaming: Bool) -> Entry? {
+    lock.lock()
+    defer { lock.unlock() }
+    if let hit = mathCache[key] { return hit }
+    if isStreaming, let slot = mathStreamingSlot, slot.key == key {
+      return slot.entry
+    }
+    return nil
+  }
+
+  private func setMath(_ key: MathKey, entry: Entry, isStreaming: Bool) {
+    guard key.raw.count <= maxSingleChars else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    if isStreaming {
+      mathStreamingSlot = (key, entry)
+      return
+    }
+    if mathCache[key] != nil {
+      mathCache[key] = entry
+      return
+    }
+    while mathInsertionOrder.count >= maxMathEntries, !mathInsertionOrder.isEmpty {
+      let oldest = mathInsertionOrder.removeFirst()
+      mathCache.removeValue(forKey: oldest)
+    }
+    mathCache[key] = entry
+    mathInsertionOrder.append(key)
   }
 
   func get(_ key: Key, isStreaming: Bool) -> Entry? {
@@ -1179,8 +1227,27 @@ final class InlineMarkdownCache: @unchecked Sendable {
     allowDocumentLinks: Bool,
     isStreaming: Bool,
     inlineMathImages: [String: RenderedMathFormula],
-    maxInlineWidth: CGFloat?
+    maxInlineWidth: CGFloat?,
+    isShareExport: Bool = false,
+    formulaSignature: String? = nil
   ) -> Entry {
+    let widthBucket = maxInlineWidth.map { Int(($0 / 4.0).rounded()) * 4 } ?? -1
+    let cacheKey: MathKey? = formulaSignature.map { sig in
+      MathKey(
+        raw: raw,
+        sizeCenti: Int(fontSize * 100),
+        baseWeight: baseWeight,
+        isDark: isDark,
+        allowDocumentLinks: allowDocumentLinks,
+        widthBucket: widthBucket,
+        isShareExport: isShareExport,
+        formulaSignature: sig
+      )
+    }
+    if let cacheKey, let cached = shared.getMath(cacheKey, isStreaming: isStreaming) {
+      return cached
+    }
+
     struct ExtractedInlineMath {
       let token: String
       let latex: String
@@ -1253,7 +1320,8 @@ final class InlineMarkdownCache: @unchecked Sendable {
         latex: item.latex,
         displayMode: item.isDisplay,
         fontSize: fontSize,
-        isDark: isDark
+        isDark: isDark,
+        includeDisk: isShareExport
       )
     }
 
@@ -1274,22 +1342,28 @@ final class InlineMarkdownCache: @unchecked Sendable {
     if #available(iOS 18.0, *) { supportsPills = true } else { supportsPills = false }
 
     if !hasRenderedFormula {
+      let entry: Entry
       if !hasCode || !supportsPills {
-        return Entry(segments: [.text(styled, codeSpanID: nil)], hasInlineCode: false)
+        entry = Entry(segments: [.text(styled, codeSpanID: nil)], hasInlineCode: false)
+      } else {
+        var segments: [Segment] = []
+        var nextSpanID = 0
+        var hasInlineCodeOut = false
+        appendCodePillSegments(
+          for: styled.startIndex..<styled.endIndex,
+          in: styled,
+          fontSize: fontSize,
+          supportsPills: true,
+          into: &segments,
+          nextSpanID: &nextSpanID,
+          hasInlineCodeOut: &hasInlineCodeOut
+        )
+        entry = Entry(segments: segments, hasInlineCode: hasInlineCodeOut)
       }
-      var segments: [Segment] = []
-      var nextSpanID = 0
-      var hasInlineCodeOut = false
-      appendCodePillSegments(
-        for: styled.startIndex..<styled.endIndex,
-        in: styled,
-        fontSize: fontSize,
-        supportsPills: true,
-        into: &segments,
-        nextSpanID: &nextSpanID,
-        hasInlineCodeOut: &hasInlineCodeOut
-      )
-      return Entry(segments: segments, hasInlineCode: hasInlineCodeOut)
+      if let cacheKey {
+        shared.setMath(cacheKey, entry: entry, isStreaming: isStreaming)
+      }
+      return entry
     }
 
     // Pass 2: locate stable token ranges after fallback text replacements and splice KaTeX images.
@@ -1338,7 +1412,11 @@ final class InlineMarkdownCache: @unchecked Sendable {
       )
     }
 
-    return Entry(segments: segments, hasInlineCode: hasInlineCodeOut)
+    let entry = Entry(segments: segments, hasInlineCode: hasInlineCodeOut)
+    if let cacheKey {
+      shared.setMath(cacheKey, entry: entry, isStreaming: isStreaming)
+    }
+    return entry
   }
 
   static func buildText(from entry: Entry) -> Text {
@@ -1441,6 +1519,29 @@ private struct MathHydratedInlineText: View {
   @State private var inlineMathImages: [String: RenderedMathFormula] = [:]
 
   var body: some View {
+    let formulaSignature: String = {
+      var sig = String()
+      sig.reserveCapacity(complexFormulas.count + 4)
+      for item in complexFormulas {
+        let key = KaTeXRenderEngine.cacheKey(
+          latex: item.latex,
+          displayMode: item.isDisplay,
+          fontSize: fontSize,
+          isDark: isDark
+        )
+        let available =
+          inlineMathImages[key] != nil
+          || KaTeXRenderEngine.shared.cached(
+            latex: item.latex,
+            displayMode: item.isDisplay,
+            fontSize: fontSize,
+            isDark: isDark,
+            includeDisk: isShareExport
+          ) != nil
+        sig.append(available ? "1" : "0")
+      }
+      return sig
+    }()
     let entry = InlineMarkdownCache.prepareWithInlineMath(
       raw,
       fontSize: fontSize,
@@ -1449,7 +1550,9 @@ private struct MathHydratedInlineText: View {
       allowDocumentLinks: allowDocumentLinks,
       isStreaming: isStreaming,
       inlineMathImages: inlineMathImages,
-      maxInlineWidth: markdownAvailableWidth
+      maxInlineWidth: markdownAvailableWidth,
+      isShareExport: isShareExport,
+      formulaSignature: formulaSignature
     )
     let richText = InlineMarkdownCache.buildText(from: entry)
     let taskKey = "\(raw)|\(Int((fontSize * 2).rounded()))|\(isDark)|\(isStreaming)"

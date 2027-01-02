@@ -547,13 +547,20 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
         return max(256, cg.width * cg.height * 4)
     }
 
-    /// Synchronous thread-safe L1+L2 cache lookup so previously rendered formulas paint on Frame 0
-    /// with zero flicker even after app relaunch or memory pressure.
-    nonisolated public func cached(latex: String, displayMode: Bool, fontSize: CGFloat, isDark: Bool) -> RenderedMathFormula? {
+    /// Synchronous thread-safe L1 memory cache lookup for interactive SwiftUI rendering
+    /// (zero main-thread disk I/O). Pass `includeDisk: true` strictly for offline export snapshots.
+    nonisolated public func cached(
+        latex: String,
+        displayMode: Bool,
+        fontSize: CGFloat,
+        isDark: Bool,
+        includeDisk: Bool = false
+    ) -> RenderedMathFormula? {
         let info = makeCacheKey(latex: latex, displayMode: displayMode, fontSize: fontSize, isDark: isDark)
         if let entry = cache.object(forKey: info.key as NSString) {
             return entry.formula
         }
+        guard includeDisk else { return nil }
         if let diskHit = diskCache.read(cacheKey: info.key) {
             cache.setObject(
                 RenderedMathCacheEntry(diskHit),
