@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -385,6 +386,28 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	if questionAnchor != "" {
 		syncPayload["turn"] = latest
 	}
+
+	// Read the desktop tip before folding early notifications. This optional
+	// read can itself observe a new turn while restoring a cached conversation.
+	predictionLatest := latest
+	var gate *predictionGate
+	var predictionConn net.Conn
+	if !stale && validEntityID(tid) && a.permits(tid) {
+		if conn := c.predictionSocket(r.Context(), g.dir); conn != nil {
+			defer conn.Close()
+			if subscribePredictions(conn, tid) == nil {
+				if syncPayload["unchanged"] == true && settings.threadStatus == "idle" {
+					predictionLatest = c.predictionHead(tid, settings.itemsRevision)
+				}
+				gate = &predictionGate{current: predictionLatest.ID}
+				if settings.threadStatus != "active" {
+					gate.advance(predictionLatest)
+				}
+				predictionConn = conn
+			}
+		}
+	}
+
 	// A desktop reply or completion can race any of the reads above. Fold
 	// these into the initial form state before offering anything actionable.
 	replay := early[:0]
@@ -406,6 +429,10 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				continue
 			}
 			questions = questionsFor(tid, c.pid, t)
+			if gate != nil {
+				gate.advance(t)
+				predictionLatest = t
+			}
 		}
 		replay = append(replay, e)
 	}
@@ -505,6 +532,18 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 
 	stop := make(chan struct{})
 	defer close(stop)
+	var predictions <-chan struct{}
+	if gate != nil {
+		gate.sent(predictionLatest)
+		predictions = gate.watch(predictionConn, tid)
+	}
+	sendPrediction := func() bool {
+		if e := gate.next(); e != nil && readerCloseReason.Load() == nil && r.Context().Err() == nil && !send(e) {
+			closeReason = "prediction_delivery_failed"
+			return false
+		}
+		return true
+	}
 	updates := make(chan wire, 32)
 	go func() {
 		defer close(updates)
@@ -552,6 +591,11 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				}
 			}
 			if e != nil {
+				if gate != nil {
+					if t, ok := e["turn"].(turn); ok {
+						gate.advance(t)
+					}
+				}
 				select {
 				case updates <- e:
 				case <-stop:
@@ -585,6 +629,13 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				}
 				return
 			}
+		case _, ok := <-predictions:
+			if !ok {
+				predictions = nil
+			}
+			if !sendPrediction() {
+				return
+			}
 		case e, ok := <-updates:
 			if !ok {
 				if rsn, has := readerCloseReason.Load().(string); has && rsn != "" {
@@ -602,8 +653,14 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 				}
 				return
 			}
-			if e["kind"] == "turn" {
+			if t, ok := e["turn"].(turn); ok {
 				g.invalidate()
+				if gate != nil {
+					gate.sent(t)
+					if !sendPrediction() {
+						return
+					}
+				}
 			}
 		}
 	}

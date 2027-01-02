@@ -109,10 +109,11 @@ type Chat struct {
 	PendingQuestionIDs []string `json:"pendingQuestionIDs,omitempty"`
 }
 type rpc struct {
-	observe func(notification)
-	ws      *websocket.Conn
-	n       int
-	pid     int
+	observe  func(notification)
+	ws       *websocket.Conn
+	n        int
+	pid      int
+	endpoint string // Original desktop path, even when rpc.sock is a symlink.
 	// A notice during a final thread/turns/list or other prerequisite
 	// invalidates the request even if the same mailbox signs back in.
 	watchingAccount bool
@@ -380,6 +381,7 @@ func dial(path string) (*rpc, error) {
 		ws.Close()
 		return nil, e
 	}
+	c.endpoint = path
 	return c, nil
 }
 

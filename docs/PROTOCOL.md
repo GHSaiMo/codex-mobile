@@ -69,6 +69,7 @@ The [App Server method inventory](APP_SERVER.md) distinguishes the default and e
 | Desktop photo attachments | GET /v1/image | For `source=localImage`, verify the saved `userMessage` and original content index with `thread/items/read`, then use the same path and image checks as viewed images. |
 | Viewed and saved generated images | GET /v1/image | Verify the turn and item with thread/items/read. Resolve the saved path under the home or temporary directories, or use thread/read to check the conversation's working directory. Read the validated image with fs/getMetadata and fs/readFile. |
 | Live conversation | GET /v1/events | thread/resume, thread/turns/list, turn and item notifications |
+| Optional iPhone follow-up suggestion | GET /v1/events | Passive observation of the shared Mac desktop's own composer sample and filter decision |
 | Send, steer, stop | POST /v1/action | turn/start, turn/steer, turn/interrupt |
 | Questions while Codex continues working | GET /v1/events, POST /v1/action | agentMessage with async delivery and questions, thread/turns/list, turn/steer |
 | Limited approvals and blocking questions | GET /v1/events, POST /v1/action | item/commandExecution/requestApproval, item/tool/requestUserInput, serverRequest/resolved |
@@ -105,6 +106,10 @@ The [App Server method inventory](APP_SERVER.md) distinguishes the default and e
 ## Consistency
 
 The foreground client opens a newline-delimited JSON stream. The gateway subscribes before it fetches the latest page of twelve turns. It filters notifications by thread and forwards visible messages, selected activity summaries, text deltas and token usage. The client batches completion events and reconciles finished turns from recent history without blocking incoming events. Reconnecting reloads a snapshot. Earlier pages are merged by turn ID.
+
+The optional `composerPrediction` event carries `threadId`, `turnId` and `suggestion`. An empty suggestion retracts a previous offer without recording a user dismissal. Only the latest completed turn of the authorized conversation qualifies. The gateway checks the peer of the private `pred.sock` next to that launch's App Server socket. The adapter waits up to two minutes for confirmation and tracks at most 12 threads in process memory. A fresh subscription can receive a still-confirmed offer for the same turn. Suggestions never enter history or replay buffers. Older clients can ignore the event.
+
+On macOS the adapter correlates the desktop's `thread/sample` request marked `composer_predictions` with its final response and an explicit `suppressed=false` decision from that GUI process's local diagnostics. This is a version-dependent desktop detail. It confirms filtering, not rendering. No sample is initiated by Modex. Missing evidence, conflicting decisions, cancellation or a need to redact the text withhold the entire suggestion.
 
 The outline uses the same thread grant as history. It continues from the oldest history cursor, reads up to 64 turns per page in descending order and returns only ID, status, start time and question and reply excerpts (up to 180 characters each plus an ellipsis). The client indexes up to 32 earlier pages. If the index is incomplete, it labels the loaded range and supports manual paging. Selecting an earlier entry loads history until the target ID exists. The display preference for hiding activities is local and does not affect approvals or the underlying transcript.
 

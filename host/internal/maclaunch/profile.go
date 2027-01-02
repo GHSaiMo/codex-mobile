@@ -34,24 +34,25 @@ func Requested(base string) bool {
 	return err == nil && string(b) == Enabled
 }
 
-// The launchd variable is visible to other GUI apps. Only change the
-// transport of the official app or its own Electron helper's local server.
-func FromDesktop(parent int) bool {
-	return fromDesktop(parent, process)
-}
-func fromDesktop(parent int, lookup func(int) (int, string)) bool {
+// DesktopPID returns the owning GUI, including launches through its helper.
+func DesktopPID(parent int) int { return desktopPID(parent, process) }
+
+func desktopPID(parent int, lookup func(int) (int, string)) int {
 	if parent <= 1 {
-		return false
+		return 0
 	}
 	next, image := lookup(parent)
 	if image == GUI {
-		return true
+		return parent
 	}
 	if next <= 1 || !strings.HasPrefix(image, framework) || path.Clean(image) != image || !strings.Contains(image, "/Helpers/") || !strings.Contains(image, ".app/Contents/MacOS/") {
-		return false
+		return 0
 	}
 	_, owner := lookup(next)
-	return owner == GUI
+	if owner == GUI {
+		return next
+	}
+	return 0
 }
 func process(pid int) (int, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

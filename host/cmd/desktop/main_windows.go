@@ -142,7 +142,7 @@ func sharedWindows(cli, root string, args []string, in io.Reader, out io.Writer)
 		return errors.New("unexpected server PID")
 	}
 	done := make(chan error, 2)
-	go func() { done <- bridgeInput(ws, in) }()
-	go func() { done <- bridgeOutput(ws, out) }()
+	go func() { done <- bridgeInput(ws, in, nil) }()
+	go func() { done <- bridgeOutput(ws, out, nil) }()
 	return <-done
 }

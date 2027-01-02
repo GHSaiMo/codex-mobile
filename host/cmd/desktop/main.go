@@ -36,7 +36,8 @@ func privateDir(p string) error {
 
 func run() error {
 	if len(os.Args) == 3 && os.Args[1] == "--cm-transport" {
-		return transport(os.Args[2])
+		pid, _ := strconv.Atoi(os.Getenv("CM_DESKTOP_PID"))
+		return transport(os.Args[2], pid)
 	}
 
 	self, err := os.Executable()
@@ -47,6 +48,7 @@ func run() error {
 	automatic := os.Getenv("CM_REAL_CODEX") == "" && os.Getenv("CM_RUNTIME_DIR") == ""
 	root := os.Getenv("CM_RUNTIME_DIR")
 	real := os.Getenv("CM_REAL_CODEX")
+	guiPID := 0
 	if automatic {
 		// The login variable is visible to other applications. Stay transparent
 		// for ordinary CLI commands and for servers outside the desktop.
@@ -56,10 +58,17 @@ func run() error {
 		if self != maclaunch.Adapter(base) || !isDefaultServer(args) ||
 			privateDir(base) != nil || privateDir(filepath.Dir(self)) != nil ||
 			!maclaunch.Requested(base) || privateDir(root) != nil ||
-			!maclaunch.SocketFits(base) || !maclaunch.FromDesktop(os.Getppid()) {
+			!maclaunch.SocketFits(base) {
 			os.Unsetenv("CODEX_CLI_PATH")
 			return syscall.Exec(real, append([]string{real}, args...), os.Environ())
 		}
+	}
+	if real == maclaunch.CLI && isDefaultServer(args) {
+		guiPID = maclaunch.DesktopPID(os.Getppid())
+	}
+	if automatic && guiPID <= 1 {
+		os.Unsetenv("CODEX_CLI_PATH")
+		return syscall.Exec(real, append([]string{real}, args...), os.Environ())
 	}
 	if !filepath.IsAbs(real) {
 		return errors.New("CM_REAL_CODEX must point to the real CLI")
@@ -104,7 +113,7 @@ func run() error {
 	child.Stdin = os.Stdin
 	child.Stdout = os.Stdout
 	child.Stderr = os.Stderr
-	child.Env = []string{"HOME=" + os.Getenv("HOME")}
+	child.Env = []string{"HOME=" + os.Getenv("HOME"), "CM_DESKTOP_PID=" + strconv.Itoa(guiPID)}
 	if err := child.Start(); err != nil {
 		return err
 	}
@@ -120,7 +129,7 @@ func run() error {
 	dev.Close()
 	return syscall.Exec(real, append(append([]string{real}, args...), "--listen", "unix://"+path), os.Environ())
 }
-func transport(path string) error {
+func transport(path string, guiPID int) error {
 	dir := filepath.Dir(path)
 	if err := privateDir(dir); err != nil {
 		return err
@@ -158,9 +167,11 @@ func transport(path string) error {
 			_ = os.Remove(path)
 		}
 	}()
+	observeRequest, observeResponse, closeObserver := observePredictions(ctx, dir, guiPID)
+	defer closeObserver()
 	done := make(chan error, 2)
-	go func() { done <- bridgeInput(ws, os.Stdin) }()
-	go func() { done <- bridgeOutput(ws, os.Stdout) }()
+	go func() { done <- bridgeInput(ws, os.Stdin, observeRequest) }()
+	go func() { done <- bridgeOutput(ws, os.Stdout, observeResponse) }()
 	select {
 	case <-ctx.Done():
 		return nil

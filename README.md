@@ -34,6 +34,7 @@ Modex is an independent, experimental project. It has no affiliation with OpenAI
 | --- | --- |
 | Follow a long task | Watch streamed replies and plan steps. Tap the turn count under the title to search the outline and jump to an earlier exchange. |
 | Change direction | Steer the active turn, queue a follow-up or interrupt. The gateway checks the turn ID before steering or stopping. |
+| Use a suggested follow-up on iPhone | With a compatible shared Mac desktop, tap its suggestion to fill an empty draft. Edit before sending or tap × to dismiss it for this turn. |
 | Start the next task | Pick a project or an independent chat. Switch between two favorite models, or hold and slide to change reasoning effort. |
 | Share a result | Hold a reply to share Markdown or a long image. Tap a linked document or image in a chat to preview or save the original. |
 | Review code | Inspect patches across turns, search a Git working directory and preview source or Markdown. Approve eligible commands and file changes once. |
