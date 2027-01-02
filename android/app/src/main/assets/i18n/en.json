@@ -1614,7 +1614,7 @@
   "轻点主机切换，也可在首页标题左右轻扫。每台电脑单独配对和授权。": "Tap a host to switch, or swipe left/right on the home title. Each computer is paired and authorized separately.",
   "轻点主机即可切换当前连接；点击右侧「⋯」可重命名、复制设备 ID 或移除该主机。切换后，原主机的任务仍在电脑上执行。": "Tap a host to switch connections, or tap “⋯” on the right to rename, copy Device ID, or remove it. Tasks on the previous host keep running on desktop.",
   "轻点任一渠道查看或编辑配置，点击「测试推送」可立即验证连通性；环境变量渠道支持开关与测试。": "Tap any channel to view or edit its settings, and tap “Test Push” to verify connectivity immediately. Environment-variable channels support toggling and testing.",
-  "轻点卡片上的项目名称，只查看这个项目的会话。": "Tap the project name on a card to view only conversations in that project.",
+  "轻点卡片上的项目图标筛选会话，再点一次取消筛选。轻点项目名打开会话。": "Tap the project icon to filter chats. Tap it again to clear the filter. Tap the project name to open the chat.",
   "轻点可查看当前主机状态或添加更多电脑主机；配对多台主机后支持左右轻扫切换。": "Tap to view the current host status or add more computers; swipe left or right to switch once multiple hosts are paired.",
   "轻点右上角概览": "Tap Overview in Top Right",
   "轻点或长按 +": "Tap or Long-Press +",

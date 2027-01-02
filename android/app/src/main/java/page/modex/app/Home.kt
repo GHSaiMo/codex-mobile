@@ -1634,6 +1634,7 @@ private fun HomePage(
                                     archived = false,
                                     pinned = optimistic.isPinned(row, s),
                                     tray = tray,
+                                    projectFilter = project,
                                     hideProjectTag = grouping == "项目",
                                     sortOrder = sortOrder,
                                     section = secObj,

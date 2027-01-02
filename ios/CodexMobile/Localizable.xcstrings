@@ -49623,30 +49623,30 @@
         }
       }
     },
-    "轻点卡片上的项目名称，只查看这个项目的会话。": {
+    "轻点卡片上的项目图标筛选会话，再点一次取消筛选。轻点项目名打开会话。": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tap the project name on a card to view only conversations in that project."
+            "value": "Tap the project icon to filter chats. Tap it again to clear the filter. Tap the project name to open the chat."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "カード上のプロジェクト名をタップすると、そのプロジェクトの会話だけを表示します。"
+            "value": "カードのプロジェクトアイコンをタップすると会話を絞り込み、もう一度タップすると解除します。プロジェクト名をタップすると会話が開きます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "轻点卡片上的项目名称，只查看这个项目的会话。"
+            "value": "轻点卡片上的项目图标筛选会话，再点一次取消筛选。轻点项目名打开会话。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "點一下卡片上的專案名稱，即可僅檢視該專案的對話。"
+            "value": "點一下卡片上的專案圖示來篩選對話，再點一次即可取消篩選。點一下專案名稱可開啟對話。"
           }
         }
       }

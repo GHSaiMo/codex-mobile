@@ -1358,8 +1358,7 @@ struct HomeView: View {
       showBranch: branchLabels,
       isRecentlyReturned: highlightReturningID == chat.id,
       open: show,
-      focusProject: !hideProjectTag && projectTap && project != chat.project
-        ? { project = chat.project } : nil
+      projectFilter: projectTap ? $project : nil
     )
     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
     .accessibilityElement(children: .combine)
@@ -1803,7 +1802,7 @@ struct ConversationCard: View {
   let showBranch: Bool
   var isRecentlyReturned: Bool = false
   let open: () -> Void
-  let focusProject: (() -> Void)?
+  let projectFilter: Binding<String?>?
 
   private var formattedModel: String? {
     guard let raw = item.model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
@@ -1852,46 +1851,11 @@ struct ConversationCard: View {
             }
           }
         } else {
-            if let focusProject {
-              Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                focusProject()
-              } label: {
-                HStack(spacing: 4) {
-                  Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
-                    .font(.system(size: item.project.isEmpty ? 10.5 : 11))
-                    .frame(width: 15, height: 14)
-                  Text(project)
-                    .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 5)
-                .contentShape(Rectangle())
-              }
-              .buttonStyle(.borderless)
-              .foregroundStyle(.secondary)
-              .padding(.vertical, -6)
-              .padding(.horizontal, -5)
-              .layoutPriority(2)
-              .accessibilityLabel("筛选 \(project) 的会话")
-            } else {
-              HStack(spacing: 4) {
-                Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
-                  .font(.system(size: item.project.isEmpty ? 10.5 : 11))
-                  .frame(width: 15, height: 14)
-                Text(project)
-                  .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-              }
-              .layoutPriority(2)
-            }
-            if showBranch, let ref = item.branch, !ref.isEmpty {
-              branchBadge(ref)
-            }
+          projectTag.layoutPriority(2)
+          if showBranch, let ref = item.branch, !ref.isEmpty {
+            branchBadge(ref)
           }
+        }
 
           if let section {
             sectionBadge(section)
@@ -1955,6 +1919,41 @@ struct ConversationCard: View {
       }
       .contentShape(Rectangle())
       .onTapGesture { open() }
+  }
+
+  private var projectTag: some View {
+    HStack(spacing: 4) {
+      let icon = Image(systemName: item.project.isEmpty ? "bubble.left" : "folder")
+        .font(.system(size: item.project.isEmpty ? 10.5 : 11))
+        .frame(width: 15, height: 14)
+      if let projectFilter {
+        let selected = projectFilter.wrappedValue == item.project
+        Button {
+          UIImpactFeedbackGenerator(style: .light).impactOccurred()
+          projectFilter.wrappedValue = selected ? nil : item.project
+        } label: {
+          icon
+            .padding(.vertical, 6)
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .padding(.vertical, -6)
+        .padding(.horizontal, -4)
+        .accessibilityLabel(selected ? Text("退出项目筛选") : Text("筛选 \(project) 的会话"))
+      } else {
+        icon.allowsHitTesting(false)
+      }
+
+      // An explicit tap keeps iOS from extending the icon's hit area over the first letters.
+      Text(project)
+        .font(.system(size: 12, design: item.project.isEmpty ? .default : .monospaced))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+    }
   }
 
   private func branchBadge(_ ref: String) -> some View {
