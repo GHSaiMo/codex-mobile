@@ -141,6 +141,14 @@ func cloneHistory(src history) history {
 	return out
 }
 
+// A status-only transition need not change the persisted item revision.
+func (h history) matchesStatus(status string) bool {
+	if status == "" || len(h.Turns) == 0 {
+		return true
+	}
+	return (h.Turns[len(h.Turns)-1].Status == "inProgress") == (status == "active")
+}
+
 func cloneAppliedPage(src appliedPage) appliedPage {
 	out := src
 	if src.Items != nil {
@@ -438,6 +446,7 @@ func (c *rpc) historyWindowedFor(id string, a access, itemWindow int) (history, 
 		}
 	}
 	appendTurnError(&latestTurn, latest)
+	latestTurn.markUnanswered(id)
 
 	// Build remaining turns (summaryPage.Data[1..]) in descending order first, then reverse.
 	descTurns := make([]turn, len(sumPage.Data))
@@ -498,6 +507,7 @@ func (c *rpc) historyWindowedFor(id string, a access, itemWindow int) (history, 
 							t = rt.viewFor(a)
 						} else {
 							appendTurnError(&t, rt)
+							t.markUnanswered(id)
 						}
 						descTurns[i] = t
 					case i == oldestHitIdx:
@@ -642,10 +652,14 @@ func (c *rpc) turnItemsPage(tid, turnID, cursor, beforeItem string, limit int, a
 	items := make([]entry, 0, len(resp.Data))
 	for i := len(resp.Data) - 1; i >= 0; i-- {
 		rawEntry := resp.Data[i]
+		if rawEntry.TurnID != turnID {
+			return turnItemsPage{}, errChanged
+		}
 		if e, ok := displayEntryFor(rawEntry.Item, turnID, a, rawEntry.OutputDeferred); ok {
 			items = append(items, e)
 		}
 	}
+	c.markPageQuestions(tid, turnID, items)
 	return turnItemsPage{
 		TurnID:  turnID,
 		Items:   items,

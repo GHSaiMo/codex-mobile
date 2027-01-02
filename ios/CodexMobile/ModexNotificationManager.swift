@@ -288,6 +288,7 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
   @ObservationIgnored private var activeThreadID: String?
   @ObservationIgnored private var recentStarts = NotificationTurns()
   @ObservationIgnored private var trackedStatesByDevice: [String: [String: TrackedThreadState]] = [:]
+  @ObservationIgnored private var questionAlerts = QuestionNotificationTracker()
   @ObservationIgnored private var seededDevices: Set<String> = []
   @ObservationIgnored private var registeredDeviceSignatures: [String: String] = [:]
   @ObservationIgnored private var syncedSettingsDevices: Set<String> = []
@@ -489,9 +490,14 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     recentStarts.reconcile(deviceID: deviceID, grantVersion: update.snapshot.grantVersion)
 
     var nextStates: [String: TrackedThreadState] = [:]
+    var newQuestions: [String: [String]] = [:]
     let visibleChats = update.snapshot.chats.filter { !$0.localDraft && $0.isArchived != true }
     for chat in visibleChats {
       nextStates[chat.id] = Self.classifyState(chat)
+      let ids = questionAlerts.observe(
+        prefix: Self.notificationIdentifier(deviceID: deviceID, threadID: chat.id, event: .question),
+        active: chat.active, pendingIDs: chat.pendingQuestionIDs)
+      if !ids.isEmpty { newQuestions[chat.id] = ids }
     }
 
     // Seed baseline on first snapshot for each host without spamming historical alerts.
@@ -534,30 +540,42 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
         eligible: update.snapshot.permits(chat) && (chat.queuedCount ?? 0) == 0
           && !(isCurrentlyViewing && chat.unread == true))
       {
-        guard var device = hosts?.current, device.id == deviceID,
+        if var device = hosts?.current, device.id == deviceID,
           shouldDeliverLocalNotification(for: .completed, deviceID: deviceID)
-        else {
+        {
+          device.grantVersion = receipt.grantVersion
+          verifyShortReply(receipt, chat: chat, device: device, isMultiHost: isMultiHost)
+        } else {
           recentStarts.endCheck(receipt)
+        }
+      }
+
+      var alerts: [(NotificationEvent, String)] = []
+      if let event {
+        alerts.append((event, Self.notificationIdentifier(deviceID: deviceID, threadID: chat.id, event: event)))
+      }
+      if let identifiers = newQuestions.removeValue(forKey: chat.id), settings.enabled,
+        allowsEvent(.question)
+      {
+        for identifier in identifiers { alerts.append((.question, identifier)) }
+      }
+
+      for (event, identifier) in alerts {
+        if isCurrentlyViewing {
+          triggerForegroundHapticIfNeeded(identifier: identifier, event: event)
           continue
         }
-        device.grantVersion = receipt.grantVersion
-        verifyShortReply(receipt, chat: chat, device: device, isMultiHost: isMultiHost)
-      }
 
-      guard let event else { continue }
-      if isCurrentlyViewing {
-        triggerForegroundHapticIfNeeded(deviceID: deviceID, threadID: chat.id, event: event)
-        continue
+        guard shouldDeliverLocalNotification(for: event, deviceID: deviceID) else { continue }
+        scheduleLocalNotification(
+          identifier: identifier,
+          event: event,
+          chat: chat,
+          deviceID: deviceID,
+          deviceName: update.deviceName,
+          includeHostSubtitle: isMultiHost
+        )
       }
-
-      guard shouldDeliverLocalNotification(for: event, deviceID: deviceID) else { continue }
-      scheduleLocalNotification(
-        event: event,
-        chat: chat,
-        deviceID: deviceID,
-        deviceName: update.deviceName,
-        includeHostSubtitle: isMultiHost
-      )
     }
   }
 
@@ -576,6 +594,8 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
         shouldDeliverLocalNotification(for: .completed, deviceID: device.id)
       else { return }
       scheduleLocalNotification(
+        identifier: Self.notificationIdentifier(
+          deviceID: device.id, threadID: chat.id, event: .completed),
         event: .completed, chat: chat, deviceID: device.id, deviceName: device.displayName,
         includeHostSubtitle: isMultiHost)
     }
@@ -626,6 +646,10 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     {
       return false
     }
+    return allowsEvent(event)
+  }
+
+  private func allowsEvent(_ event: NotificationEvent) -> Bool {
     switch event {
     case .approval:
       guard settings.notifyApproval else { return false }
@@ -676,13 +700,13 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
   }
 
   private func scheduleLocalNotification(
+    identifier: String,
     event: NotificationEvent,
     chat: Snapshot.Chat,
     deviceID: String,
     deviceName: String,
     includeHostSubtitle: Bool
   ) {
-    let identifier = Self.notificationIdentifier(deviceID: deviceID, threadID: chat.id, event: event)
     let now = Date()
     if let last = recentNotifications[identifier], now.timeIntervalSince(last) < Self.dedupWindow {
       return
@@ -711,15 +735,12 @@ final class ModexNotificationManager: NSObject, UNUserNotificationCenterDelegate
     UNUserNotificationCenter.current().add(request)
   }
 
-  private func triggerForegroundHapticIfNeeded(
-    deviceID: String, threadID: String, event: NotificationEvent
-  ) {
-    let key = "\(deviceID):\(threadID):\(event.rawValue)"
+  private func triggerForegroundHapticIfNeeded(identifier: String, event: NotificationEvent) {
     let now = Date()
-    if let last = recentHaptics[key], now.timeIntervalSince(last) < Self.dedupWindow {
+    if let last = recentHaptics[identifier], now.timeIntervalSince(last) < Self.dedupWindow {
       return
     }
-    recentHaptics[key] = now
+    recentHaptics[identifier] = now
     pruneTimestampMap(&recentHaptics, now: now)
     let generator = UINotificationFeedbackGenerator()
     generator.prepare()

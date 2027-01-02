@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -167,6 +168,10 @@ func (l *outputLimiter) trim(e wire) (wire, bool) {
 	return e, item.ToolOutput != ""
 }
 
+// Cached transcripts from before unanswered-question support can have the
+// same upstream revision but different rows. Refresh that window once.
+const syncProjection = "v2:"
+
 func formatSyncRevision(raw string, a access) string {
 	if raw == "" {
 		return ""
@@ -179,7 +184,7 @@ func formatSyncRevision(raw string, a access) string {
 	if a.allowsRichTools() {
 		r = "1"
 	}
-	return raw + ":" + c + r
+	return syncProjection + raw + ":" + c + r
 }
 
 // One device stream owns one App Server subscription. Fetch history after
@@ -187,6 +192,7 @@ func formatSyncRevision(raw string, a access) string {
 func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device string, a access, tid string) {
 	var early []wire
 	var partial pendingText
+	restoringQuestions := false
 	stale := false
 	c.observe = func(n notification) {
 		if n.Method == "account/updated" {
@@ -205,6 +211,17 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			}
 		}
 		switch n.Method {
+		case "turn/started":
+			// Starts after the snapshot can race the question prefix reads.
+			// Earlier starts are already covered by the fetched turn.
+			if !restoringQuestions {
+				break
+			}
+			fallthrough
+		case "turn/completed":
+			if e := n.eventFor(tid, a); e != nil {
+				early = append(early, e)
+			}
 		case "item/started", "item/completed", "item/agentMessage/delta", "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 			e := n.eventFor(tid, a)
 			if item, ok := e["item"].(entry); ok {
@@ -226,6 +243,9 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	sinceRev := q.Get("sinceRev")
 	anchorTurn := q.Get("anchorTurn")
 	anchorItem := q.Get("anchorItem")
+	if sinceRev != "" && !strings.HasPrefix(sinceRev, syncProjection) {
+		anchorTurn, anchorItem = "", ""
+	}
 	if len(sinceRev) > 256 {
 		sinceRev = ""
 	}
@@ -298,7 +318,11 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 	// Fast Path 2: Client is behind on the same active turn — fetch only new items after anchorItem.
 	if !useSyncEvent && itemWindow > 0 && anchorTurn != "" && anchorItem != "" {
 		if delta, deltaRev, ok := c.historyDeltaFor(tid, a, anchorTurn, anchorItem, itemWindow); ok {
-			if rev := formatSyncRevision(deltaRev, a); rev != "" {
+			// iOS omits sinceRev while running. An anchor-only delta cannot
+			// certify older cached rows. Leave their revision for the next open.
+			if sinceRev == "" {
+				effectiveRev = ""
+			} else if rev := formatSyncRevision(deltaRev, a); rev != "" {
 				effectiveRev = rev
 			}
 			partial.mergeTurn(&delta)
@@ -314,7 +338,7 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 
 	// Standard Path: Serve from gateway syncCache if revision matches, else fetch windowed/full history.
 	if !useSyncEvent {
-		if cached, hit := sc.getHistory(cacheKey, settings.itemsRevision); hit {
+		if cached, hit := sc.getHistory(cacheKey, settings.itemsRevision); hit && cached.matchesStatus(settings.threadStatus) {
 			initial = cached
 		} else if itemWindow > 0 {
 			initial, err = c.historyWindowedFor(tid, a, itemWindow)
@@ -345,6 +369,40 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		}
 	} else {
 		replayEvents = partial.asEvents(anchorTurn)
+	}
+
+	questionAnchor := ""
+	if useSyncEvent && latest.ID != "" {
+		questionAnchor = anchorItem
+	}
+	restoringQuestions = true
+	questions := c.restoreQuestions(tid, &latest, questionAnchor)
+	if questionAnchor != "" {
+		syncPayload["turn"] = latest
+	}
+	// A desktop reply or completion can race any of the reads above. Fold
+	// these into the initial form state before offering anything actionable.
+	replay := early[:0]
+	for _, e := range early {
+		if item, ok := e["item"].(entry); ok && (len(item.ask) > 0 || len(item.answered) > 0) {
+			if e["turnId"] != questions.turn {
+				continue
+			}
+			questions.observe(item)
+		}
+		if t, ok := e["turn"].(turn); ok {
+			switch {
+			case t.Status == "inProgress" && t.ID != questions.turn:
+				// Replay the new turn before its form so the phone can verify the turn ID.
+			case t.ID == questions.turn && settled(t.Status):
+				questions.finish(&t)
+				e["turn"] = t
+			default:
+				continue
+			}
+			questions = questionsFor(tid, c.pid, t)
+		}
+		replay = append(replay, e)
 	}
 
 	c.observe = nil
@@ -407,13 +465,21 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 		}
 	}
 
-	questions := questionsFor(tid, c.pid, latest)
+	for _, e := range replay {
+		if !send(e) {
+			return
+		}
+	}
 	for _, r := range questions.pending() {
 		if !send(wire{"kind": "review", "review": r}) {
 			return
 		}
 	}
 	deliver := func(e wire) bool {
+		if t, ok := e["turn"].(turn); ok && settled(t.Status) {
+			questions.finish(&t)
+			e["turn"] = t
+		}
 		if !send(e) {
 			return false
 		}
@@ -423,11 +489,6 @@ func (g *gateway) events(w http.ResponseWriter, r *http.Request, c *rpc, device 
 			}
 		}
 		return true
-	}
-	for _, e := range early {
-		if !deliver(e) {
-			return
-		}
 	}
 	streamStart := time.Now()
 	closeReason := "unknown"

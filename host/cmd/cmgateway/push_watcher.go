@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,10 +80,11 @@ type pushManager struct {
 	dedup      *pushDedupCache
 	nowFunc    func() time.Time
 
-	stateMu sync.Mutex
-	seeded  bool
-	account string
-	threads map[string]watchedThreadState
+	stateMu     sync.Mutex
+	seeded      bool
+	account     string
+	threads     map[string]watchedThreadState
+	questionIDs map[string][]string
 
 	deferredMu sync.Mutex
 	deferred   map[string]*deferredPushApproval
@@ -451,9 +453,13 @@ func (pm *pushManager) scheduleDeferredApproval(dedupKey string, payload pushPay
 		suppressedAt: now,
 		dueAt:        now.Add(delay),
 	}
-	entry.timer = time.AfterFunc(delay, func() {
-		pm.fireDeferredApproval(dedupKey)
-	})
+	// Async questions do not pause the turn. Recheck them on a fresh poll
+	// before releasing the delayed alert, never from a stale timer.
+	if !strings.HasPrefix(dedupKey, asyncPushPrefix) {
+		entry.timer = time.AfterFunc(delay, func() {
+			pm.fireDeferredApproval(dedupKey)
+		})
+	}
 	pm.deferred[dedupKey] = entry
 	pm.deferredMu.Unlock()
 }
@@ -465,17 +471,29 @@ func (pm *pushManager) fireDeferredApproval(dedupKey string) {
 		pm.deferredMu.Unlock()
 		return
 	}
+	// The watcher holds no state lock while scheduling or firing alerts.
+	pm.stateMu.Lock()
+	cur, exists := pm.threads[entry.threadID]
+	ids, tracked := pm.questionIDs[entry.threadID]
+	unknown := pm.questionIDs == nil || (tracked && ids == nil)
+	pm.stateMu.Unlock()
+	id, async := strings.CutPrefix(dedupKey, asyncPushPrefix)
+	if async && unknown {
+		// An interrupted read gives no evidence for sending or expiring it.
+		pm.deferredMu.Unlock()
+		return
+	}
 	delete(pm.deferred, dedupKey)
 	if entry.timer != nil {
 		entry.timer.Stop()
 	}
 	pm.deferredMu.Unlock()
 
-	// Verify thread is still awaiting approval/question before escalating.
-	pm.stateMu.Lock()
-	cur, exists := pm.threads[entry.threadID]
-	pm.stateMu.Unlock()
-	if exists && cur.State != "approval" && cur.State != "question" {
+	if async {
+		if !isWatchedActiveState(cur.State) || !slices.Contains(ids, id) {
+			return
+		}
+	} else if exists && cur.State != "approval" && cur.State != "question" {
 		return
 	}
 	settings := pm.settings.Get()
@@ -526,7 +544,7 @@ func (pm *pushManager) cancelDeferredApproval(threadID string) bool {
 	cancelled := 0
 	allUnpushed := true
 	for k, e := range pm.deferred {
-		if e.threadID != threadID {
+		if e.threadID != threadID || strings.HasPrefix(k, asyncPushPrefix) {
 			continue
 		}
 		if e.timer != nil {
@@ -578,6 +596,7 @@ func (pm *pushManager) reconcileThreads(ctx context.Context, account string, sum
 	if !pm.seeded || accountChanged {
 		pm.threads = make(map[string]watchedThreadState, len(summaries))
 		pm.account = account
+		pm.questionIDs = nil
 		for _, t := range summaries {
 			if t.ID == "" {
 				continue
@@ -691,6 +710,7 @@ func (pm *pushManager) handleWatcherNotification(ctx context.Context, method str
 		pm.stateMu.Lock()
 		pm.seeded = false
 		pm.account = ""
+		pm.questionIDs = nil
 		pm.threads = make(map[string]watchedThreadState)
 		pm.stateMu.Unlock()
 		return true
@@ -1159,6 +1179,7 @@ func (g *gateway) discoverDesktopSocket() string {
 func (g *gateway) watchNotifications(ctx context.Context) {
 	pm := g.pushMgr()
 	defer pm.closeDeferred()
+	var questions questionWatch
 
 	for {
 		if ctx.Err() != nil {
@@ -1178,7 +1199,7 @@ func (g *gateway) watchNotifications(ctx context.Context) {
 			}
 			continue
 		}
-		if err := g.runWatcherSession(ctx, pm, c, sockPath); err != nil && ctx.Err() == nil {
+		if err := g.runWatcherSession(ctx, pm, c, sockPath, &questions); err != nil && ctx.Err() == nil {
 			log.Printf("push watcher: reconnecting after session end: %v", err)
 		}
 		if !sleepCtx(ctx, watcherReconnectBackoff) {
@@ -1187,13 +1208,18 @@ func (g *gateway) watchNotifications(ctx context.Context) {
 	}
 }
 
-func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc, sockPath string) error {
+func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc, sockPath string, questions *questionWatch) error {
+	// Match the regular RPC limit for paged thread/items/list responses.
+	c.ws.SetReadLimit(128 << 20)
 	conn := newMuxedWSConn(c, 64)
 	defer conn.Close()
 
+	defer questions.disconnect()
+	defer pm.clearPendingQuestions()
 	var replies map[string]watchedReply
 	var replyAccount string
 	reconcile := func() (bool, error) {
+		revision := conn.visibilityRevision.Load()
 		rCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 		defer cancel()
 		readReply := conn.replyReader()
@@ -1207,6 +1233,8 @@ func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc
 			replyAccount = acctKey
 		}
 		if acctKey == "" {
+			*questions = questionWatch{}
+			pm.clearPendingQuestions()
 			return false, nil
 		}
 		var page struct {
@@ -1223,6 +1251,13 @@ func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc
 		}
 		page.Data = uniqueThreadSummaries(page.Data)
 		anyActive := pm.reconcileThreads(ctx, acctKey, page.Data)
+		valid := func() bool { return conn.visibilityRevision.Load() == revision }
+		questions.poll(ctx, pm, acctKey, page.Data, func(ctx context.Context, method string, params, out any) error {
+			if !valid() || ctx.Err() != nil {
+				return errChanged
+			}
+			return conn.call(ctx, method, params, out)
+		}, valid)
 		pm.checkDeferredApprovals()
 		replies = pm.reconcileReplies(ctx, readReply, replies, page.Data)
 		return anyActive || len(replies) > 0, nil
@@ -1254,9 +1289,10 @@ func (g *gateway) runWatcherSession(ctx context.Context, pm *pushManager, c *rpc
 				return errors.New("app server notices closed")
 			}
 			if notice.method == "account/updated" {
+				questions.disconnect()
 				replies = nil
 			}
-			if pm.handleWatcherNotification(ctx, notice.method, notice.id, notice.params) {
+			if pm.handleWatcherNotification(ctx, notice.method, notice.id, notice.params) || questionUpdate(notice) {
 				active, err := reconcile()
 				if err != nil {
 					return err

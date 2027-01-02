@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -79,6 +80,19 @@ type questionSet struct {
 	pid          int
 	items        []entry
 	answers      map[string]string
+	partial      bool
+}
+
+// Question-only reads must use the same projection as the conversation, but
+// needn't hydrate, sanitize or retain unrelated tool output.
+func (s *questionSet) observeRaw(raw json.RawMessage) {
+	var meta struct{ Type, Delivery string }
+	if json.Unmarshal(raw, &meta) != nil || (meta.Type != "userMessage" && !(meta.Type == "agentMessage" && meta.Delivery == "async")) {
+		return
+	}
+	if item, ok := display(raw, s.turn); ok {
+		s.observe(item)
+	}
 }
 
 func (s *questionSet) observe(item entry) {
@@ -99,22 +113,24 @@ func (s *questionSet) observe(item entry) {
 	}
 }
 
+func (s *questionSet) unanswered(item entry) (review, bool) {
+	r, ok := item.asyncPrompt(s.thread, s.turn, s.pid)
+	if !ok {
+		return review{}, false
+	}
+	// Never resubmit a partly answered group to another client.
+	for i, q := range r.Questions {
+		if s.answers[answerKey(item.ID, i)] == q.Question {
+			return review{}, false
+		}
+	}
+	return r, true
+}
+
 func (s *questionSet) pending() []review {
 	var result []review
 	for _, item := range s.items {
-		r, ok := item.asyncPrompt(s.thread, s.turn, s.pid)
-		if !ok {
-			continue
-		}
-		answered := false
-		for i, q := range r.Questions {
-			if s.answers[answerKey(item.ID, i)] == q.Question {
-				answered = true
-				break
-			}
-		}
-		// Never resubmit a partly answered group to another client.
-		if !answered {
+		if r, ok := s.unanswered(item); ok {
 			result = append(result, r)
 		}
 	}
@@ -122,8 +138,10 @@ func (s *questionSet) pending() []review {
 }
 
 func questionsFor(thread string, pid int, t turn) questionSet {
-	s := questionSet{thread: thread, turn: t.ID, pid: pid}
+	s := questionSet{thread: thread, pid: pid}
 	if t.Status == "inProgress" {
+		s.turn = t.ID
+		s.partial = t.HasMoreItems
 		for _, item := range t.Items {
 			s.observe(item)
 		}
@@ -131,10 +149,170 @@ func questionsFor(thread string, pid int, t turn) questionSet {
 	return s
 }
 
+// A missing answer is meaningful only for a complete turn. Never annotate
+// summary rows, isolated pages or a failed replay of earlier items.
+func (t *turn) markUnanswered(thread string) {
+	if !t.HasMoreItems {
+		s := questionSet{thread: thread, turn: t.ID}
+		s.finish(t)
+	}
+}
+
+// A turn/completed notice can contain just the last item. Include the original
+// question in the update so clients can replace the existing row by ID.
+func (s *questionSet) finish(t *turn) {
+	if s.partial || s.turn != t.ID || !settled(t.Status) {
+		return
+	}
+	for _, item := range t.Items {
+		s.observe(item)
+	}
+	var missing []entry
+	for _, item := range s.items {
+		if _, ok := s.unanswered(item); !ok {
+			continue
+		}
+		if i := slices.IndexFunc(t.Items, func(e entry) bool { return e.ID == item.ID }); i >= 0 {
+			if len(t.Items[i].ask) > 0 {
+				t.Items[i].UnansweredQuestion = true
+			}
+		} else if !t.HasMoreItems {
+			item.UnansweredQuestion = true
+			missing = append(missing, item)
+		}
+	}
+	if len(missing) > 0 {
+		t.Items = append(missing, t.Items...)
+	}
+}
+
+// /v1/items replaces live rows after completion, and can also be an isolated
+// older page. Only a settled turn and a complete answer scan can prove absence.
+func (c *rpc) markPageQuestions(thread, turnID string, items []entry) {
+	page := questionSet{thread: thread, turn: turnID}
+	for _, item := range items {
+		page.observe(item)
+	}
+	candidates := page.pending()
+	if len(candidates) == 0 || !c.questionTurnSettled(thread, turnID) {
+		return
+	}
+	// The answer may be on either side of this page, or may have arrived
+	// between the first item read and the terminal status check.
+	all := questionSet{thread: thread, turn: turnID}
+	if !c.readEarlierQuestions(&all, nil) {
+		return
+	}
+	versions := make(map[string]string)
+	for _, r := range all.pending() {
+		versions[r.SourceItem] = r.Version
+	}
+	for _, r := range candidates {
+		if versions[r.SourceItem] == r.Version {
+			if i := slices.IndexFunc(items, func(e entry) bool { return e.ID == r.SourceItem }); i >= 0 {
+				items[i].UnansweredQuestion = true
+			}
+		}
+	}
+}
+
+func (c *rpc) questionTurnSettled(thread, turnID string) bool {
+	params := wire{"threadId": thread, "sortDirection": "desc", "itemsView": "notLoaded", "limit": 64}
+	for range 16 {
+		var page struct {
+			Data       []struct{ ID, Status string }
+			NextCursor string
+		}
+		if c.call("thread/turns/list", params, &page) != nil {
+			return false
+		}
+		for _, t := range page.Data {
+			if t.ID == turnID {
+				return settled(t.Status)
+			}
+		}
+		if page.NextCursor == "" || page.NextCursor == params["cursor"] || len(page.NextCursor) > 4096 {
+			return false
+		}
+		params["cursor"] = page.NextCursor
+	}
+	return false
+}
+
+// The visible tail alone cannot restore unanswered forms. Read the omitted
+// prefix of this turn only, keeping the phone's normal delta/window unchanged.
+func (c *rpc) restoreQuestions(thread string, t *turn, anchor string) questionSet {
+	if t.ID == "" || (t.Status != "inProgress" && !settled(t.Status)) {
+		return questionsFor(thread, c.pid, *t)
+	}
+	var cursor any
+	if anchor != "" {
+		cursor = wire{"type": "item", "itemId": anchor}
+	} else if t.HasMoreItems && t.ItemsCursor != "" && (t.Status == "inProgress" ||
+		slices.ContainsFunc(t.Items, func(e entry) bool { return len(e.ask) > 0 })) {
+		cursor = t.ItemsCursor
+	} else {
+		return questionsFor(thread, c.pid, *t)
+	}
+	s := questionSet{thread: thread, turn: t.ID, pid: c.pid}
+	if !c.readEarlierQuestions(&s, cursor) {
+		// Don't block text replay or infer an unanswered question from a
+		// truncated scan. Live items still arrive on the same subscription.
+		s = questionsFor(thread, c.pid, *t)
+		s.partial = true
+		return s
+	}
+	if settled(t.Status) {
+		s.finish(t)
+		return questionsFor(thread, c.pid, *t)
+	}
+	for _, item := range t.Items {
+		s.observe(item)
+	}
+	return s
+}
+
+func (c *rpc) readEarlierQuestions(s *questionSet, cursor any) bool {
+	// Bound work on unusually large turns and malformed cursor cycles.
+	for range 16 {
+		var page threadItemsListResp
+		params := wire{
+			"threadId": s.thread, "turnId": s.turn,
+			"limit": maxSyncItemWindow, "sortDirection": "desc",
+			"deferImages": true, "deferOutput": defaultDeferOutput,
+		}
+		if cursor != nil {
+			params["cursor"] = cursor
+		}
+		err := c.call("thread/items/list", params, &page)
+		if err != nil || page.Data == nil {
+			return false
+		}
+		for _, row := range page.Data {
+			if row.TurnID != s.turn {
+				return false
+			}
+			s.observeRaw(row.Item)
+		}
+		if page.NextCursor == "" {
+			slices.Reverse(s.items)
+			return true
+		}
+		if page.NextCursor == cursor || len(page.NextCursor) > 4096 {
+			return false
+		}
+		cursor = page.NextCursor
+	}
+	return false
+}
+
 // Use the existing questions wire format so previously paired phones can
 // render and submit their form. The client never supplies a desktop call ID.
 func (s *questionSet) changes(e wire) []wire {
 	if t, ok := e["turn"].(turn); ok {
+		if t.Status != "inProgress" && t.ID != s.turn {
+			return nil
+		}
 		if s.turn != t.ID || t.Status != "inProgress" {
 			*s = questionsFor(s.thread, s.pid, t)
 			var events []wire
@@ -145,7 +323,7 @@ func (s *questionSet) changes(e wire) []wire {
 		}
 	}
 	item, ok := e["item"].(entry)
-	if !ok || e["turnId"] != s.turn || (len(item.ask) == 0 && len(item.answered) == 0) {
+	if !ok || s.turn == "" || e["turnId"] != s.turn || (len(item.ask) == 0 && len(item.answered) == 0) {
 		return nil
 	}
 	before := s.pending()

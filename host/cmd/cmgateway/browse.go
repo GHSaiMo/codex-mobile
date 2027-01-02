@@ -285,6 +285,7 @@ func visibleCards(chats []Chat, a access) []Chat {
 		if !a.permits(ch.ID) {
 			ch.Unread = false
 			ch.State = ""
+			ch.PendingQuestionIDs = nil
 			ch.Fork = false
 			ch.QueuedCount = 0
 			ch.RunningCommand = false

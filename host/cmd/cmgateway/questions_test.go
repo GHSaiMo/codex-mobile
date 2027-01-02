@@ -103,9 +103,316 @@ func TestLiveAsyncQuestions(t *testing.T) {
 	if len(s.pending()) != 1 {
 		t.Fatal("secret question")
 	}
+	s.changes(wire{"kind": "turn", "turn": turn{ID: "older", Status: "completed"}})
+	if len(s.pending()) != 1 {
+		t.Fatal("old completion closed a newer question")
+	}
 	s.changes(wire{"kind": "turn", "turn": turn{ID: "turn", Status: "completed"}})
 	if len(s.pending()) != 0 {
 		t.Fatal("turn completed")
+	}
+	event["turnId"] = "turn"
+	if len(s.changes(event)) != 0 || len(s.pending()) != 0 {
+		t.Fatal("late replay reopened a completed turn")
+	}
+}
+
+func TestUnansweredQuestionHistory(t *testing.T) {
+	asked, answered := testQuestionItem("a"), testQuestionItem("b")
+	reply := entry{ID: "reply", Role: "user", answered: []questionAnswer{{answerKey("b", 1), "Notes?", "none"}}}
+	invalid := testQuestionItem("invalid")
+	invalid.ask[0].Options = []string{"same", "same"}
+	for _, status := range []string{"inProgress", "unknown", "completed", "failed", "interrupted"} {
+		v := turn{ID: "turn", Status: status, Items: []entry{asked, reply, answered, invalid, {ID: "text", Role: "assistant", Text: asked.Text}}}
+		v.HasMoreItems = true
+		v.markUnanswered("chat")
+		if v.Items[0].UnansweredQuestion {
+			t.Fatal("inferred a missing answer on a partial page")
+		}
+		v.HasMoreItems = false
+		v.markUnanswered("chat")
+		h := cloneHistory(history{Turns: []turn{v}})
+		b, err := json.Marshal(h)
+		want := 0
+		if settled(status) {
+			want = 1
+		}
+		if err != nil || v.Items[0].UnansweredQuestion != settled(status) ||
+			strings.Count(string(b), `"unansweredQuestion":true`) != want ||
+			strings.Contains(string(b), `"unansweredQuestion":false`) {
+			t.Fatalf("unexpected history for %s: %s", status, b)
+		}
+		if status == "inProgress" && h.matchesStatus("idle") {
+			t.Fatal("cached active question outlived the turn")
+		}
+	}
+}
+
+// iOS reconciles a completed turn with /v1/items and caches the replacement
+// rows. Exercise that read separately from the live completion and snapshot.
+func TestQuestionItemRefresh(t *testing.T) {
+	for _, mode := range []string{"expired", "active", "answered", "lateReply", "olderPage", "foreign", "unknown", "plain", "changed"} {
+		t.Run(mode, func(t *testing.T) {
+			row := func(id, title string) wire {
+				return wire{"turnId": "turn", "item": wire{"id": id, "type": "agentMessage", "delivery": "async",
+					"questions": []wire{{"title": title, "options": []string{"A", "B"}}}}}
+			}
+			q := row("q", "Choose?")
+			end := wire{"turnId": "turn", "item": wire{"id": "end", "type": "agentMessage", "text": "done"}}
+			answer, _ := json.Marshal([]questionAnswer{{answerKey("q", 0), "Choose?", "A"}})
+			reply := wire{"turnId": "turn", "item": wire{"id": "answer", "type": "userMessage",
+				"content": []wire{{"type": "text", "text": answerOpen + string(answer) + answerClose}}}}
+			c, closeWS := dialTestWS(t, func(ws *websocket.Conn) {
+				reads := 0
+				for {
+					var req struct {
+						ID     int
+						Method string
+						Params wire
+					}
+					if ws.ReadJSON(&req) != nil {
+						return
+					}
+					if req.Params["threadId"] != "chat" {
+						t.Error("wrong thread")
+						return
+					}
+					result := wire{}
+					switch req.Method {
+					case "thread/turns/list":
+						if req.Params["itemsView"] != "notLoaded" || mode == "plain" || mode == "answered" {
+							t.Error("unnecessary history lookup")
+						}
+						status := "completed"
+						if mode == "active" {
+							status = "inProgress"
+						}
+						headers := []wire{{"id": "new", "status": "completed"}}
+						if mode != "unknown" {
+							headers = append(headers, wire{"id": "turn", "status": status})
+						}
+						result["data"] = headers
+					case "thread/items/list":
+						if req.Params["turnId"] != "turn" || req.Params["deferImages"] != true || req.Params["deferOutput"] == nil {
+							t.Error("wrong turn or missing deferral")
+						}
+						if cur, hasCursor := req.Params["cursor"]; hasCursor && cur == nil {
+							t.Error("nil cursor must be omitted instead of serialized as null")
+						}
+						reads++
+						switch {
+						case mode == "plain":
+							result["data"] = []wire{end}
+						case mode == "answered":
+							result["data"] = []wire{end, reply, q}
+						case reads == 1 && mode == "olderPage":
+							result["data"] = []wire{q}
+						case reads > 1 && mode == "changed":
+							result["data"] = []wire{end, row("q", "Different?")}
+						case reads > 1 && (mode == "lateReply" || mode == "foreign" || mode == "olderPage"):
+							if req.Params["cursor"] == "older" {
+								result["data"] = []wire{q}
+							} else {
+								newer := end
+								if mode == "lateReply" {
+									newer = reply
+								}
+								if mode == "foreign" {
+									newer = wire{"turnId": "other", "item": end["item"]}
+								}
+								result["data"], result["nextCursor"] = []wire{newer}, "older"
+							}
+						default:
+							result["data"] = []wire{end, q}
+						}
+					default:
+						t.Error("unexpected method", req.Method)
+						return
+					}
+					if ws.WriteJSON(wire{"id": req.ID, "result": result}) != nil {
+						return
+					}
+				}
+			})
+			defer closeWS()
+			before := ""
+			if mode == "olderPage" {
+				before = "end"
+			}
+			page, err := c.turnItemsPage("chat", "turn", "", before, 200, access{})
+			if err != nil || page.TurnID != "turn" || len(page.Items) == 0 || page.HasMore {
+				t.Fatalf("refresh failed: %v", err)
+			}
+			b, err := json.Marshal(page)
+			want := mode == "expired" || mode == "olderPage"
+			if err != nil || strings.Contains(string(b), `"unansweredQuestion":true`) != want ||
+				page.Items[0].UnansweredQuestion != want || (want && page.Items[0].ID != "q") ||
+				(mode == "olderPage" && len(page.Items) != 1) {
+				t.Fatalf("wrong refreshed page: %s", b)
+			}
+		})
+	}
+}
+
+// An incremental reconnect only includes the most recent anchor and new items.
+// The older question and its possible answer are on different deferred pages.
+func TestAsyncQuestionsReconnect(t *testing.T) {
+	for _, mode := range []string{"live", "ended", "answered", "duringRead", "nextTurn", "foreignPage", "brokenCursor"} {
+		t.Run(mode, func(t *testing.T) {
+			account := desktopAccount{Type: "chatgpt", Email: "u@test", ID: "acc1"}
+			g := &gateway{peers: []device{{ID: "phone"}}}
+			grant := g.accessFor("phone", account.key())
+			c, closeWS := dialTestWS(t, func(ws *websocket.Conn) {
+				defer ws.Close()
+				question := wire{"id": "before", "type": "agentMessage", "delivery": "async", "phase": "final_answer",
+					"questions": []wire{{"title": "Choose?", "options": []string{"A", "B"}}}}
+				completion := wire{"method": "turn/completed", "params": wire{"threadId": "chat", "turn": wire{
+					"id": "turn", "status": "completed", "items": []wire{{"id": "last", "type": "agentMessage", "text": "done"}},
+				}}}
+				for {
+					var req struct {
+						ID     int
+						Method string
+						Params wire
+					}
+					if ws.ReadJSON(&req) != nil {
+						return
+					}
+					done := false
+					result := wire{}
+					switch req.Method {
+					case "collaborationMode/list":
+					case "thread/resume":
+						result = wire{"thread": wire{"id": "chat", "status": wire{"type": "active"}}, "itemsRevision": "R"}
+					case "account/read":
+						result = wire{"account": wire{"type": account.Type, "email": account.Email, "id": account.ID}}
+					case "thread/turns/list":
+						status := "inProgress"
+						if mode == "ended" {
+							status = "completed"
+						}
+						result = wire{"data": []wire{{"id": "turn", "status": status}}}
+					case "thread/items/read":
+						result = wire{"data": []wire{{"turnId": "turn", "item": wire{"id": "anchor", "type": "agentMessage", "text": "after"}}}}
+					case "thread/items/list":
+						if req.Params["turnId"] != "turn" || req.Params["threadId"] != "chat" || req.Params["deferImages"] != true || req.Params["deferOutput"] == nil {
+							t.Error("question read must stay within the turn and defer large output")
+							return
+						}
+						if req.Params["sortDirection"] == "asc" {
+							result = wire{"data": []wire{}}
+						} else if req.Params["cursor"] != "older" {
+							if cur, _ := req.Params["cursor"].(map[string]any); cur["itemId"] != "anchor" {
+								t.Error("expected anchor cursor")
+								return
+							}
+							data := []wire{{"turnId": "turn", "item": wire{"type": "commandExecution", "id": "tool"}}}
+							if mode == "answered" {
+								answer, _ := json.Marshal([]questionAnswer{{answerKey("before", 0), "Choose?", "A"}})
+								data = append(data, wire{"turnId": "turn", "item": wire{"type": "userMessage", "id": "reply",
+									"content": []wire{{"type": "text", "text": answerOpen + string(answer) + answerClose}}}})
+							}
+							result = wire{"data": data, "nextCursor": "older"}
+						} else {
+							turnID := "turn"
+							if mode == "foreignPage" {
+								turnID = "other"
+							}
+							result = wire{"data": []wire{{"turnId": turnID, "item": question}}}
+							if mode == "brokenCursor" {
+								result["nextCursor"] = "older"
+							}
+							if mode == "duringRead" || mode == "nextTurn" {
+								_ = ws.WriteJSON(completion)
+								if mode == "nextTurn" {
+									_ = ws.WriteJSON(wire{"method": "turn/started", "params": wire{"threadId": "chat",
+										"turn": wire{"id": "next", "status": "inProgress"}}})
+									question["id"] = "new-question"
+									_ = ws.WriteJSON(wire{"method": "item/completed", "params": wire{"threadId": "chat",
+										"turnId": "next", "item": question}})
+									question["id"] = "before"
+								}
+							} else if mode == "live" {
+								_ = ws.WriteJSON(wire{"method": "turn/completed", "params": wire{"threadId": "chat",
+									"turn": wire{"id": "older", "status": "completed"}}})
+							}
+							done = true
+						}
+					default:
+						t.Error("unexpected RPC", req.Method)
+						return
+					}
+					_ = ws.WriteJSON(wire{"id": req.ID, "result": result})
+					if done {
+						if mode != "ended" && mode != "duringRead" && mode != "nextTurn" {
+							_ = ws.WriteJSON(completion)
+						}
+						return
+					}
+				}
+			})
+			defer closeWS()
+			req := httptest.NewRequest("GET", "https://gateway/v1/events?thread=chat&itemWindow=200&sinceRev=v2:R:11&anchorTurn=turn&anchorItem=anchor", nil)
+			req.RemoteAddr = "127.0.0.1:12345"
+			rec := httptest.NewRecorder()
+			g.events(rec, req, c, "phone", grant, "chat")
+			body := rec.Body.String()
+			if !strings.Contains(body, `"kind":"sync"`) || !strings.Contains(body, `"status":"completed"`) || strings.Contains(body, `"id":"older"`) {
+				t.Fatalf("missing turn update: %s", body)
+			}
+			if strings.Contains(body, `"sourceItem":"before"`) != (mode == "live") {
+				t.Fatalf("wrong form state: %s", body)
+			}
+			if mode == "nextTurn" {
+				start := strings.Index(body, `"id":"next"`)
+				if start < 0 || strings.Index(body, `"sourceItem":"new-question"`) < start {
+					t.Fatalf("next turn not replayed before its form: %s", body)
+				}
+			}
+			wantHistory := mode == "live" || mode == "ended" || mode == "duringRead" || mode == "nextTurn"
+			if strings.Contains(body, `"unansweredQuestion":true`) != wantHistory ||
+				strings.Contains(body, `"id":"before"`) != wantHistory {
+				t.Fatalf("wrong terminal marker: %s", body)
+			}
+		})
+	}
+}
+
+func TestAsyncQuestionsWindow(t *testing.T) {
+	for _, status := range []string{"completed", "inProgress"} {
+		question := testQuestionItem("visible")
+		tail := turn{ID: "turn", Status: status, HasMoreItems: true, ItemsCursor: "prev", Items: []entry{question}}
+		c, closeWS := dialTestWS(t, func(ws *websocket.Conn) {
+			defer ws.Close()
+			var req struct {
+				ID     int
+				Method string
+				Params wire
+			}
+			if ws.ReadJSON(&req) != nil || req.Method != "thread/items/list" || req.Params["cursor"] != "prev" {
+				t.Error("missing window continuation")
+				return
+			}
+			_ = ws.WriteJSON(wire{"id": req.ID, "result": wire{"data": []wire{
+				{"turnId": "turn", "item": wire{"type": "agentMessage", "id": "outside", "delivery": "async",
+					"questions": []wire{{"title": "Earlier?"}}}},
+				{"turnId": "turn", "item": wire{"type": "agentMessage", "id": "secret", "delivery": "async",
+					"questions": []wire{{"title": "Hidden?", "isSecret": true}}}},
+			}}})
+		})
+		s := c.restoreQuestions("chat", &tail, "")
+		closeWS()
+		if len(tail.Items) != 1 || tail.Items[0].ID != "visible" || tail.Items[0].UnansweredQuestion != settled(status) {
+			t.Fatalf("window changed or premature unanswered marker: %+v", tail)
+		}
+		p := s.pending()
+		if status == "inProgress" {
+			if len(p) != 2 || p[0].SourceItem != "outside" || p[1].SourceItem != "visible" {
+				t.Fatalf("bad active window: %+v", p)
+			}
+		} else if len(p) != 0 {
+			t.Fatal("answered after completion")
+		}
 	}
 }
 

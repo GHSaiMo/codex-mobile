@@ -119,6 +119,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
   var toolDurationMs: Int?
   var toolQuery: String?
   var outputDeferred: Bool?
+  var unansweredQuestion: Bool?
 
   init(
     id: String,
@@ -133,7 +134,8 @@ struct ChatItem: Codable, Identifiable, Equatable {
     toolExitCode: Int? = nil,
     toolDurationMs: Int? = nil,
     toolQuery: String? = nil,
-    outputDeferred: Bool? = nil
+    outputDeferred: Bool? = nil,
+    unansweredQuestion: Bool? = nil
   ) {
     self.id = id
     self.role = role
@@ -148,6 +150,7 @@ struct ChatItem: Codable, Identifiable, Equatable {
     self.toolDurationMs = toolDurationMs
     self.toolQuery = toolQuery
     self.outputDeferred = outputDeferred
+    self.unansweredQuestion = unansweredQuestion
   }
 }
 struct ChatTurn: Codable, Identifiable, Equatable {
@@ -1045,7 +1048,8 @@ final class Conversation: ObservableObject {
     let anchorItem = lastTurn.items.last(where: { !$0.id.hasSuffix("-error") })?.id
     return StreamSyncParams(
       itemWindow: window,
-      sinceRev: rev,
+      // A turn can finish without a new item. Recheck its status and pending questions.
+      sinceRev: lastTurn.status == "inProgress" ? nil : rev,
       anchorTurn: lastTurn.id,
       anchorItem: anchorItem
     )
@@ -1368,7 +1372,7 @@ final class Conversation: ObservableObject {
         for item in t.items {
           if let position = copy.items.firstIndex(where: { $0.id == item.id }) {
             copy.items[position] = item
-          } else {
+          } else if !(copy.hasMoreItems == true && item.unansweredQuestion == true) {
             copy.items.append(item)
           }
         }
